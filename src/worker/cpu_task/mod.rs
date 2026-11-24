@@ -30,7 +30,7 @@ use self::dispatch::process_cpu_task_request_sync;
 use self::metrics::{snapshot_static_cpu_offload_stats, STATIC_CPU_OFFLOAD_EVENT_LOOP_LAG_MS};
 use self::payload::deadline_timeout_error;
 use self::state::{CompressionTask, CpuTaskLimiter, CpuTaskLimits, CpuWorkerState};
-use self::yara::build_yara_scanner_from_main_config;
+use self::yara::build_yara_registry_from_main_config;
 
 pub use self::state::CpuWorkerArgs;
 
@@ -113,7 +113,7 @@ pub async fn run_cpu_worker(
         minifier_caches,
         compression_queue,
         cpu_task_limiter: cpu_task_limiter.clone(),
-        yara_scanner: build_yara_scanner_from_main_config(&main_config),
+        yara_registry: build_yara_registry_from_main_config(&main_config),
     };
 
     response_builder::init_minifier_caches(&state, &main_config);
@@ -393,7 +393,9 @@ pub async fn run_cpu_worker(
                                     }
                                     continue;
                                 }
-                                CpuTaskPayload::YaraScan { .. } => {
+                                CpuTaskPayload::YaraScan { .. }
+                                | CpuTaskPayload::YaraLoad { .. }
+                                | CpuTaskPayload::YaraUnload { .. } => {
                                     // No legacy YARA-specific IPC response shape exists.
                                     // Route through generic CpuTask* response handling below.
                                 }
@@ -603,7 +605,9 @@ pub async fn run_cpu_worker(
                     minifier_caches: caches_for_reload.clone(),
                     compression_queue: queue_for_reload.clone(),
                     cpu_task_limiter: cpu_task_limiter_for_reload.clone(),
-                    yara_scanner: build_yara_scanner_from_main_config(&main_config),
+                    // The periodic reload path only refreshes minifier
+                    // caches; it must not allocate a second rule registry.
+                    yara_registry: None,
                 };
                 response_builder::init_minifier_caches(&temp_state, &main_config);
             }

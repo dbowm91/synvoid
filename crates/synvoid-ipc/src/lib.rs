@@ -4,6 +4,7 @@
 //! rate limiting for IPC connections, and connection pooling.
 
 pub mod command;
+pub mod cpu_task_pool;
 pub mod ipc;
 pub mod ipc_framing;
 pub mod ipc_pool;
@@ -18,6 +19,16 @@ pub mod manager;
 pub mod pidfile;
 pub mod socket_path;
 pub mod worker;
+
+pub use cpu_task_pool::{
+    cpu_worker_reachable, get_global_cpu_offload_stats, record_cpu_offload_fallback,
+    record_cpu_offload_rejection, record_cpu_offload_submission, record_cpu_offload_timeout,
+    recv_framed_cpu_task_message, send_framed_cpu_task_message, CpuTaskConnection,
+    CpuTaskConnectionPool, CpuTaskDispatchError, CpuTaskPoolLimits, CpuTaskPoolStats,
+    GlobalCpuOffloadStats, CPU_TASK_MAX_IN_FLIGHT_PER_CONNECTION_ENV,
+    CPU_TASK_POOL_MAX_CONNECTIONS_ENV, DEFAULT_CPU_TASK_MAX_IN_FLIGHT_PER_CONNECTION,
+    DEFAULT_CPU_TASK_POOL_MAX_CONNECTIONS,
+};
 
 pub use ipc_pool::config::IpcConnectionPoolConfig;
 pub use ipc_pool::{ConnectionPoolStats, IpcConnectionPool, PoolError};

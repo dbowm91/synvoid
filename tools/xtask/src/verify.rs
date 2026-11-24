@@ -294,6 +294,83 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
              --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 6",
         ),
         (
+            // YARA failure-policy disposition at the request boundary. The
+            // suite fails if the dispatch returns to `is_clean()` for the
+            // allow/deny verdict.
+            "yara-upload-policy",
+            "cargo test -p synvoid-http --lib --profile ci upload_validation_dispatch",
+        ),
+        (
+            "yara-upload-policy-guard",
+            "test \"$(cargo test -p synvoid-http --lib --profile ci -- --list \
+             2>/dev/null | grep -c 'upload_validation_dispatch::tests')\" -ge 3",
+        ),
+        (
+            // Real loopback sockets and a temp SQLite database: exact ports,
+            // shared admission, rate limiting, and controller pause/resume.
+            "honeypot-runtime",
+            "cargo nextest run -p synvoid-honeypot --cargo-profile ci --profile ci \
+             --test honeypot_runtime",
+        ),
+        (
+            "honeypot-runtime-guard",
+            "test \"$(cargo test -p synvoid-honeypot --test honeypot_runtime \
+             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 5",
+        ),
+        (
+            // Residual Phase 06: the same exact-port/pause/resume/rate-limit
+            // assertions in both feature profiles, plus the mesh-only facade
+            // test over the controller's shared `PortManager` and the
+            // standalone-only test that the admin lifecycle needs no mesh
+            // facade.
+            "honeypot-control",
+            "cargo nextest run -p synvoid-honeypot --cargo-profile ci --profile ci \
+             --test honeypot_mesh_parity \
+             && cargo nextest run -p synvoid-honeypot --features mesh \
+             --cargo-profile ci --profile ci --test honeypot_mesh_parity",
+        ),
+        (
+            "honeypot-control-guard",
+            "test \"$(cargo test -p synvoid-honeypot --test honeypot_mesh_parity \
+             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 2 \
+             && test \"$(cargo test -p synvoid-honeypot --features mesh \
+             --test honeypot_mesh_parity --profile ci -- --list 2>/dev/null \
+             | grep -c ': test$')\" -ge 2",
+        ),
+        (
+            // Residual Phase 06: the admin status/control/config responses.
+            // The suite drives the handlers directly with a temp database and
+            // a free exact port; no listener is exposed beyond loopback.
+            "honeypot-admin",
+            "cargo test -p synvoid --lib --features mesh,dns,icmp-filter \
+             --profile ci admin::handlers::honeypot",
+        ),
+        (
+            "honeypot-admin-guard",
+            "test \"$(cargo test -p synvoid --lib --features mesh,dns,icmp-filter \
+             --profile ci admin::handlers::honeypot -- --list 2>/dev/null \
+             | grep -c ': test$')\" -ge 6",
+        ),
+        (
+            // Residual Phase 06: executor parity — a fake bounded backend
+            // proves lane-bound auto-windowing, the lane-too-large refusal,
+            // metadata equivalence, and last-generation retention without a
+            // child process or socket.
+            "yara-executor-modes",
+            "cargo nextest run -p synvoid-yara --cargo-profile ci --profile ci \
+             --test executor_parity",
+        ),
+        (
+            "yara-executor-modes-guard",
+            "test \"$(cargo test -p synvoid-yara --test executor_parity \
+             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 5",
+        ),
+        // `scripts/verify-feature-matrix.sh` is deliberately not a step in this
+        // lane. It wraps whole `cargo test`/`cargo check` invocations, so it
+        // has no `--list` output and cannot satisfy the zero-test guard every
+        // feature suite above carries, and it recompiles four packages in two
+        // profiles. It runs locally and in the dedicated CI matrix job.
+        (
             "repo-guards",
             "cargo nextest run -p synvoid-repo-guards --cargo-profile ci --profile ci",
         ),

@@ -17,6 +17,17 @@ pub enum UploadScanFailurePolicy {
     FailOpen,
 }
 
+impl UploadScanFailurePolicy {
+    /// Stable lowercase name used by health output and logs.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::FailClosed => "fail_closed",
+            Self::QuarantineOnError => "quarantine_on_error",
+            Self::FailOpen => "fail_open",
+        }
+    }
+}
+
 /// Scan mode for large file YARA scanning.
 ///
 /// - `Full`: Read and scan the entire file up to configured upload size limit.
@@ -128,6 +139,14 @@ pub struct UploadConfig {
 
     #[serde(default = "default_scan_with_yara")]
     pub scan_with_yara: bool,
+
+    /// Requested YARA execution lane (`in_process` / `jail` / `cpu_offload`).
+    ///
+    /// Recorded for capability reporting only: mode selection and backend
+    /// construction belong to composition, which fails startup when the
+    /// requested lane cannot be realized. Never used to pick a fallback here.
+    #[serde(default = "default_yara_execution")]
+    pub yara_execution: String,
 
     #[serde(default = "default_sandbox_enabled")]
     pub sandbox_enabled: bool,
@@ -253,6 +272,7 @@ impl Default for UploadConfig {
             max_size: default_max_size(),
             memory_threshold: default_memory_threshold(),
             scan_with_yara: default_scan_with_yara(),
+            yara_execution: default_yara_execution(),
             sandbox_enabled: default_sandbox_enabled(),
             sandbox_dir: default_sandbox_dir(),
             quarantine_dir: default_quarantine_dir(),
@@ -304,6 +324,10 @@ fn default_memory_threshold() -> String {
 
 fn default_scan_with_yara() -> bool {
     true
+}
+
+fn default_yara_execution() -> String {
+    "in_process".to_string()
 }
 
 fn default_sandbox_enabled() -> bool {

@@ -10,7 +10,8 @@ use crate::{DrainFlag, RunningFlag};
 use synvoid_config::ConfigManager;
 use synvoid_ipc::ipc_transport::IpcStream as AsyncIpcStream;
 use synvoid_static_files::minifier;
-use synvoid_yara::YaraScanner;
+
+use super::yara::YaraRuleRegistry;
 
 #[derive(Clone)]
 pub struct CpuWorkerArgs {
@@ -32,7 +33,9 @@ pub struct CpuWorkerState {
     pub minifier_caches: Arc<std::sync::RwLock<HashMap<String, Arc<minifier::MinifierCache>>>>,
     pub compression_queue: Arc<std::sync::RwLock<Vec<CompressionTask>>>,
     pub cpu_task_limiter: Arc<CpuTaskLimiter>,
-    pub yara_scanner: Option<Arc<YaraScanner>>,
+    /// Bounded YARA rule-set registry (Phase 03). `None` when scanning is
+    /// disabled; rules are pushed by the composition root via `YaraLoad`.
+    pub yara_registry: Option<Arc<YaraRuleRegistry>>,
 }
 
 impl CpuWorkerState {

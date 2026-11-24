@@ -1991,12 +1991,18 @@ impl MeshTransport {
             }
         };
 
-        if let Some(msg_id) = msg.message_id() {
-            if self.is_message_seen(&msg_id) {
-                tracing::debug!("Duplicate message ignored: {}", msg_id);
-                return Ok(());
+        // Honeypot control owns its own `(peer, request_id)` dedupe so a
+        // duplicate is audited as such instead of being silently dropped by
+        // the generic seen cache.
+        let honeypot_control = matches!(msg, MeshMessage::HoneypotControl { .. });
+        if !honeypot_control {
+            if let Some(msg_id) = msg.message_id() {
+                if self.is_message_seen(&msg_id) {
+                    tracing::debug!("Duplicate message ignored: {}", msg_id);
+                    return Ok(());
+                }
+                self.mark_message_seen(&msg_id);
             }
-            self.mark_message_seen(&msg_id);
         }
 
         if self.is_global_rate_limit_exceeded() {
@@ -2079,6 +2085,31 @@ impl MeshTransport {
             } => {
                 self.handle_lookup_request(peer_id, &request_id, &key, lookup_type)
                     .await;
+            }
+            MeshMessage::HoneypotControl {
+                request_id,
+                command,
+                reason,
+                duration_secs,
+                timestamp,
+                source_node_id,
+                source_role,
+                signature,
+                signer_public_key,
+            } => {
+                self.handle_honeypot_control(
+                    peer_id,
+                    request_id,
+                    command,
+                    reason,
+                    duration_secs,
+                    timestamp,
+                    source_node_id,
+                    source_role,
+                    signature,
+                    signer_public_key,
+                )
+                .await;
             }
             MeshMessage::HotThreatGossip {
                 bloom_filter,
@@ -5159,6 +5190,54 @@ impl MeshTransport {
                         tracing::warn!("Failed to finalize session rotation: {}", e);
                     }
                 }
+            }
+            MeshMessage::HoneypotControl {
+                request_id,
+                command,
+                reason,
+                duration_secs,
+                timestamp,
+                source_node_id,
+                source_role,
+                signature,
+                signer_public_key,
+            } => {
+                // Control is state-bearing, so it travels on an acknowledged
+                // stream (the datagram arm exists for peers that dispatch
+                // datagrams; this is the live path). The ack is written after
+                // the handler has recorded its audit decision.
+                let outcome = self
+                    .handle_honeypot_control(
+                        &peer_node_id,
+                        request_id.clone(),
+                        command,
+                        reason,
+                        duration_secs,
+                        timestamp,
+                        source_node_id,
+                        source_role,
+                        signature,
+                        signer_public_key,
+                    )
+                    .await;
+                let ack = MeshMessage::MeshAck {
+                    original_message_id: request_id,
+                    status: outcome.ack_status(),
+                    timestamp: MeshMessage::generate_timestamp(),
+                };
+                let encoded = ack
+                    .encode()
+                    .map_err(|e| MeshTransportError::SendFailed(format!("{:?}", e)))?;
+                let len = (encoded.len() as u32).to_be_bytes();
+                send_stream.write_all(&len).await.map_err(|e| {
+                    MeshTransportError::SendFailed(format!("ack write failed: {e}"))
+                })?;
+                send_stream.write_all(&encoded).await.map_err(|e| {
+                    MeshTransportError::SendFailed(format!("ack write failed: {e}"))
+                })?;
+                send_stream.finish().map_err(|e| {
+                    MeshTransportError::SendFailed(format!("ack finish failed: {e}"))
+                })?;
             }
             MeshMessage::SiteConfigSync {
                 request_id,

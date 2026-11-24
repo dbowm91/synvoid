@@ -31,6 +31,19 @@ pub trait YaraSyntaxValidator: Send + Sync {
     fn validate(&self, rules: &str) -> Result<(), String>;
 }
 
+/// Receives the canonical generation after the manager stores a new one.
+///
+/// Delivery is **source text only**: the receiver (the supervisor's worker
+/// fan-out) pushes `(version, source, sha256(source))` and every worker
+/// recompiles locally. Implementations must not block: `apply_rules` and the
+/// mesh announce/sync paths call this synchronously while holding no manager
+/// lock, but on the transport task. A callback that needs async work must hand
+/// off (e.g. into a `watch` channel) and return.
+pub trait YaraRuleApplyListener: Send + Sync {
+    /// `digest_sha256` is the lowercase hex SHA-256 of `source`.
+    fn on_rules_applied(&self, version: &str, source: &str, digest_sha256: &str);
+}
+
 #[derive(Debug, Error)]
 pub enum YaraRulesError {
     #[error("Record store not set")]
@@ -322,6 +335,7 @@ pub struct YaraRulesManager {
     record_store: Arc<RwLock<Option<Arc<crate::dht::RecordStoreManager>>>>,
     transport: Arc<RwLock<Option<Arc<crate::transport::MeshTransport>>>>,
     syntax_validator: Arc<RwLock<Option<Arc<dyn YaraSyntaxValidator>>>>,
+    apply_listener: Arc<RwLock<Option<Arc<dyn YaraRuleApplyListener>>>>,
 }
 
 impl YaraRulesManager {
@@ -352,6 +366,7 @@ impl YaraRulesManager {
             record_store: Arc::new(RwLock::new(None)),
             transport: Arc::new(RwLock::new(None)),
             syntax_validator: Arc::new(RwLock::new(None)),
+            apply_listener: Arc::new(RwLock::new(None)),
         };
 
         if manager.node_role.is_global() || manager.node_role.contains(MeshNodeRole::GLOBAL) {
@@ -453,6 +468,29 @@ impl YaraRulesManager {
         *self.syntax_validator.write() = Some(validator);
     }
 
+    /// Register the receiver of newly stored rule generations.
+    ///
+    /// Fires only after a successful apply stores a generation whose content
+    /// differs from the active one (an identical-text version bump is not a
+    /// new generation). The supervisor uses this to push the source text to
+    /// every running worker. Delivery failures never roll back the stored
+    /// generation: the manager remains the authority and the next worker
+    /// start reads the same source.
+    pub fn set_apply_listener(&self, listener: Arc<dyn YaraRuleApplyListener>) {
+        *self.apply_listener.write() = Some(listener);
+    }
+
+    /// Notify the registered listener about the stored generation.
+    ///
+    /// Called with no manager lock held. Never logs rule text.
+    fn notify_rules_applied(&self, version: &str, rules: &str) {
+        let Some(listener) = self.apply_listener.read().clone() else {
+            return;
+        };
+        let digest = self.compute_rules_hash(rules);
+        listener.on_rules_applied(version, rules, &digest);
+    }
+
     /// Construct with a full mesh config (corrective pass testability seam).
     ///
     /// The primary `new()` constructor takes the narrow
@@ -485,6 +523,7 @@ impl YaraRulesManager {
             record_store: Arc::new(RwLock::new(None)),
             transport: Arc::new(RwLock::new(None)),
             syntax_validator: Arc::new(RwLock::new(None)),
+            apply_listener: Arc::new(RwLock::new(None)),
         };
 
         if manager.node_role.is_global() || manager.node_role.contains(MeshNodeRole::GLOBAL) {
@@ -1170,6 +1209,18 @@ impl YaraRulesManager {
         self.local_rules.read().clone()
     }
 
+    /// Active generation as `(version, source, sha256(source))`.
+    ///
+    /// Composition uses this to push the already-active generation once when
+    /// a delivery sink is attached (e.g. after restoring rules from disk)
+    /// instead of waiting for the next apply.
+    pub fn current_generation(&self) -> Option<(String, String, String)> {
+        let version = self.current_version.read().clone()?;
+        let rules = self.local_rules.read().clone()?;
+        let digest = self.compute_rules_hash(&rules);
+        Some((version, rules, digest))
+    }
+
     pub fn has_feed_manager(&self) -> bool {
         self.feed_manager.is_some()
     }
@@ -1238,6 +1289,8 @@ impl YaraRulesManager {
                     }
                 }
 
+                self.notify_rules_applied(&version, &rules);
+
                 return Ok(version);
             }
         }
@@ -1277,7 +1330,8 @@ impl YaraRulesManager {
                 YaraRuleSource::MeshGlobal => "Mesh",
                 YaraRuleSource::MeshEdgeApproved => "MeshApproved",
             };
-            if let Err(e) = fm.add_to_history_inline(version.clone(), rules, source_str.to_string())
+            if let Err(e) =
+                fm.add_to_history_inline(version.clone(), rules.clone(), source_str.to_string())
             {
                 tracing::warn!(error = %e, version = %version, "failed to record YARA rule history");
             }
@@ -1295,6 +1349,11 @@ impl YaraRulesManager {
         }
 
         tracing::info!("Applied YARA rules version {} from {:?}", version, source);
+
+        // Only a stored generation is delivered; the unchanged-hash branch
+        // above is a version-only bookkeeping update.
+        self.notify_rules_applied(&version, &rules);
+
         Ok(version)
     }
 
@@ -2485,6 +2544,7 @@ impl Clone for YaraRulesManager {
             record_store: Arc::clone(&self.record_store),
             transport: Arc::clone(&self.transport),
             syntax_validator: Arc::clone(&self.syntax_validator),
+            apply_listener: Arc::clone(&self.apply_listener),
         }
     }
 }

@@ -33,4 +33,9 @@ ignore = [
     "RUSTSEC-2025-0057",
     "RUSTSEC-2024-0370",
     "RUSTSEC-2026-0173",
+    # RUSTSEC-2026-0543 (chrono 0.4.45 unmaintained, all versions affected;
+    # direct in 15 workspace crates plus openraft -> display-more ->
+    # chrono-tz). No patched release: cargo update cannot clear it. See
+    # deny.toml for path/exposure/removal condition.
+    "RUSTSEC-2026-0543",
 ]

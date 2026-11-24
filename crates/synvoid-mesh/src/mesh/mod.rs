@@ -18,6 +18,7 @@ pub mod config;
 pub mod crypto_verification;
 pub mod dht;
 pub mod hierarchical_routing;
+pub mod honeypot_control;
 pub mod hybrid_signature;
 pub mod kem;
 pub mod lifecycle;
@@ -103,6 +104,12 @@ pub use dht::{
 pub use hierarchical_routing::{
     DirectedRouteQuery, HierarchicalRoutingConfig, HierarchicalRoutingManager, MeshBloomFilter,
     RegionalHubInfo, RouteAdvertisement,
+};
+pub use honeypot_control::{
+    signing_payload as honeypot_control_signing_payload,
+    validate_command as validate_honeypot_control_command, HoneypotControlAuditRecord,
+    HoneypotControlCommand, HoneypotControlCommandWire, HoneypotControlReject, HoneypotControlSink,
+    HoneypotControlSinkError, MAX_HONEYPOT_CONTROL_PAUSE_SECS, MAX_HONEYPOT_CONTROL_REASON_BYTES,
 };
 pub use hybrid_signature::{
     HybridSignature, HybridSignatureError, HybridSigner, ED25519_SIGNATURE_SIZE,

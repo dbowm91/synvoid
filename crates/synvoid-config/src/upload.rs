@@ -24,6 +24,12 @@ pub struct UploadDefaults {
     pub quarantine_dir: String,
     #[serde(default)]
     pub yara_rules_dir: Option<String>,
+    /// YARA execution lane: `in_process` (default), `jail`, or `cpu_offload`.
+    ///
+    /// Selection is validated: an unknown value fails configuration
+    /// validation instead of silently falling back to the in-process engine.
+    #[serde(default = "default_yara_execution")]
+    pub yara_execution: String,
     #[serde(default = "default_yara_timeout_ms")]
     pub yara_timeout_ms: u64,
     #[serde(default = "default_archive_max_depth")]
@@ -100,6 +106,7 @@ impl Default for UploadDefaults {
             sandbox_dir: "/var/lib/synvoid/sandbox".to_string(),
             quarantine_dir: "/var/lib/synvoid/quarantine".to_string(),
             yara_rules_dir: None,
+            yara_execution: "in_process".to_string(),
             yara_timeout_ms: 30000,
             archive_max_depth: 3,
             archive_max_size: 100 * 1024 * 1024,
@@ -126,6 +133,18 @@ impl Default for UploadDefaults {
 
 impl UploadDefaults {
     pub fn validate(&self) -> Result<(), ConfigValidationError> {
+        // Execution-lane selection is validated regardless of `enabled`: an
+        // unknown mode is a typo that must never be silently ignored.
+        if !YARA_EXECUTION_MODES.contains(&self.yara_execution.trim()) {
+            return Err(ConfigValidationError {
+                field: "defaults.upload.yara_execution".to_string(),
+                message: format!(
+                    "unknown YARA execution mode '{}'; expected one of: {}",
+                    self.yara_execution,
+                    YARA_EXECUTION_MODES.join(", ")
+                ),
+            });
+        }
         if self.enabled {
             if let Err(e) = parse_size_string(&self.max_size) {
                 return Err(ConfigValidationError {
@@ -141,7 +160,14 @@ impl UploadDefaults {
             }
             if self.scan_with_yara {
                 if let Some(ref dir) = self.yara_rules_dir {
-                    if !std::path::Path::new(dir).exists() {
+                    // Relative paths resolve against the configuration
+                    // directory (see [`Self::resolved_rules_dir`]), which this
+                    // layer does not know. Only absolute paths can be checked
+                    // here; the startup helper validates the resolved path and
+                    // fails worker startup when the rules cannot be loaded.
+                    if std::path::Path::new(dir).is_absolute()
+                        && !std::path::Path::new(dir).exists()
+                    {
                         return Err(ConfigValidationError {
                             field: "defaults.upload.yara_rules_dir".to_string(),
                             message: format!("YARA rules directory not found: {}", dir),
@@ -152,7 +178,28 @@ impl UploadDefaults {
         }
         Ok(())
     }
+
+    /// Resolve `yara_rules_dir` against the configuration directory.
+    ///
+    /// Absolute paths are returned unchanged; relative paths are joined to
+    /// `config_dir` so a service unit with a different working directory
+    /// resolves the same rules the supervisor validated. `None` stays `None`
+    /// (bundled defaults). This is the only supported way to turn the
+    /// configured string into a path: the process CWD is never consulted.
+    pub fn resolved_rules_dir(&self, config_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        self.yara_rules_dir.as_ref().map(|dir| {
+            let path = std::path::Path::new(dir);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                config_dir.join(path)
+            }
+        })
+    }
 }
+
+/// Accepted `[defaults.upload] yara_execution` values.
+pub const YARA_EXECUTION_MODES: &[&str] = &["in_process", "jail", "cpu_offload"];
 
 fn default_upload_enabled() -> bool {
     true
@@ -180,6 +227,10 @@ fn default_quarantine_dir() -> String {
 }
 fn default_yara_timeout_ms() -> u64 {
     30000
+}
+
+fn default_yara_execution() -> String {
+    "in_process".to_string()
 }
 
 fn default_archive_max_depth() -> u32 {
@@ -301,4 +352,91 @@ fn default_allowed_mime_types() -> Vec<String> {
         "text/plain".to_string(),
         "text/csv".to_string(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults_with(mutate: impl FnOnce(&mut UploadDefaults)) -> UploadDefaults {
+        let mut defaults = UploadDefaults::default();
+        mutate(&mut defaults);
+        defaults
+    }
+
+    #[test]
+    fn yara_execution_defaults_to_in_process() {
+        let defaults = UploadDefaults::default();
+        assert_eq!(defaults.yara_execution, "in_process");
+        // A config file with no `[defaults.upload]` section must still parse
+        // to the documented default.
+        let parsed: UploadDefaults = toml::from_str("").expect("empty table parses");
+        assert_eq!(parsed.yara_execution, "in_process");
+        parsed.validate().expect("default is valid");
+    }
+
+    #[test]
+    fn yara_execution_rejects_unknown_values() {
+        let defaults = defaults_with(|d| d.yara_execution = "jailed".to_string());
+        let err = defaults.validate().expect_err("unknown mode must fail");
+        assert_eq!(err.field, "defaults.upload.yara_execution");
+        assert!(err.message.contains("jailed"));
+        assert!(err.message.contains("cpu_offload"));
+
+        // A typo must fail even when uploads are disabled: the lane selection
+        // is never silently ignored.
+        let disabled = defaults_with(|d| {
+            d.enabled = false;
+            d.yara_execution = "jailed".to_string();
+        });
+        assert!(disabled.validate().is_err());
+    }
+
+    #[test]
+    fn yara_execution_accepts_every_documented_mode() {
+        for mode in YARA_EXECUTION_MODES {
+            let defaults = defaults_with(|d| d.yara_execution = (*mode).to_string());
+            defaults.validate().expect("documented mode is valid");
+        }
+    }
+
+    #[test]
+    fn resolved_rules_dir_joins_relative_paths_to_config_dir() {
+        let config_dir = std::path::Path::new("/etc/synvoid");
+
+        let relative = defaults_with(|d| d.yara_rules_dir = Some("rules".to_string()));
+        assert_eq!(
+            relative.resolved_rules_dir(config_dir),
+            Some(std::path::PathBuf::from("/etc/synvoid/rules"))
+        );
+
+        let absolute = defaults_with(|d| d.yara_rules_dir = Some("/opt/yara/rules".to_string()));
+        assert_eq!(
+            absolute.resolved_rules_dir(config_dir),
+            Some(std::path::PathBuf::from("/opt/yara/rules"))
+        );
+
+        let none = defaults_with(|d| d.yara_rules_dir = None);
+        assert_eq!(none.resolved_rules_dir(config_dir), None);
+    }
+
+    #[test]
+    fn relative_rules_dir_is_not_validated_against_process_cwd() {
+        // Relative paths are resolved (and validated) by the startup helper
+        // against the config directory, not the worker CWD.
+        let defaults =
+            defaults_with(|d| d.yara_rules_dir = Some("definitely-not-a-real-dir-xyz".to_string()));
+        defaults
+            .validate()
+            .expect("relative paths are validated after resolution");
+    }
+
+    #[test]
+    fn absolute_rules_dir_must_exist() {
+        let defaults = defaults_with(|d| {
+            d.yara_rules_dir = Some("/definitely/not/a/real/dir/xyz".to_string())
+        });
+        let err = defaults.validate().expect_err("absolute path must exist");
+        assert_eq!(err.field, "defaults.upload.yara_rules_dir");
+    }
 }

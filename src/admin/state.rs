@@ -286,6 +286,24 @@ pub struct AdminState {
     /// process.
     #[cfg(feature = "dns")]
     dns_health: Arc<RwLock<Option<Arc<crate::dns::health::DnsHealthChecker>>>>,
+
+    /// Upload-validator capability report attached by composition after
+    /// startup. `/health` reports `upload.capabilities` from this handle.
+    ///
+    /// The report owns the worker's live
+    /// [`synvoid_upload::UploadHealth`], so `last_error`/`last_error_at`/
+    /// `last_error_stage` are read when `/health` renders; they are not the
+    /// startup snapshot. The other capability fields keep their startup
+    /// `config_requested` vs `realized` meaning.
+    upload_health: Arc<RwLock<Option<Arc<synvoid_upload::UploadCapabilities>>>>,
+
+    /// Honeypot runtime state (disabled, failed, or running) attached after
+    /// startup. `/health` reports `honeypot.capabilities` from this handle.
+    honeypot_runtime: Arc<RwLock<Option<Arc<crate::honeypot_port::HoneypotRuntime>>>>,
+
+    /// Live honeypot controller attached by composition. The admin control
+    /// endpoints read this, never the `HoneypotState` defaults.
+    honeypot_controller: Arc<RwLock<Option<Arc<crate::honeypot_port::PortHoneypotController>>>>,
 }
 
 #[derive(Clone)]
@@ -404,6 +422,9 @@ impl AdminState {
             secure_cookie: true,
             #[cfg(feature = "dns")]
             dns_health: Arc::new(RwLock::new(None)),
+            upload_health: Arc::new(RwLock::new(None)),
+            honeypot_runtime: Arc::new(RwLock::new(None)),
+            honeypot_controller: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -421,6 +442,33 @@ impl AdminState {
     #[cfg(feature = "dns")]
     pub fn dns_health(&self) -> Option<Arc<crate::dns::health::DnsHealthChecker>> {
         self.dns_health.read().clone()
+    }
+
+    /// Attach the upload-validator capability report that `/health` serves.
+    pub fn set_upload_health(&self, health: Arc<synvoid_upload::UploadCapabilities>) {
+        *self.upload_health.write() = Some(health);
+    }
+
+    /// The attached upload-validator capability report, if startup ran.
+    pub fn upload_health(&self) -> Option<Arc<synvoid_upload::UploadCapabilities>> {
+        self.upload_health.read().clone()
+    }
+
+    /// Attach the honeypot runtime state that `/health` serves and the live
+    /// controller the admin endpoints command.
+    pub fn set_honeypot_runtime(&self, runtime: Arc<crate::honeypot_port::HoneypotRuntime>) {
+        *self.honeypot_controller.write() = Some(runtime.controller.clone());
+        *self.honeypot_runtime.write() = Some(runtime);
+    }
+
+    /// The attached honeypot runtime state, if startup ran.
+    pub fn honeypot_runtime(&self) -> Option<Arc<crate::honeypot_port::HoneypotRuntime>> {
+        self.honeypot_runtime.read().clone()
+    }
+
+    /// The live honeypot controller, if startup ran.
+    pub fn honeypot_controller(&self) -> Option<Arc<crate::honeypot_port::PortHoneypotController>> {
+        self.honeypot_controller.read().clone()
     }
 
     pub fn with_secure_cookie(mut self, secure: bool) -> Self {

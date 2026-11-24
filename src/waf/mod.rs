@@ -1388,24 +1388,66 @@ pub fn set_threat_intel(_intel: Arc<()>) {
     // Relegated to Control Plane (Supervisor)
 }
 
+/// Worker-local mesh YARA snapshot, created on first use.
 #[cfg(feature = "mesh")]
-pub fn set_yara_rules(_rules: Arc<crate::mesh::YaraRulesManager>) {
-    // Relegated to Control Plane (Supervisor)
+static YARA_RULE_SNAPSHOT: std::sync::OnceLock<Arc<yara_snapshot::WorkerYaraRuleSnapshot>> =
+    std::sync::OnceLock::new();
+
+/// Rule-source provider installed for this process.
+///
+/// In a worker this is the supervisor-delivered [`yara_snapshot::WorkerYaraRuleSnapshot`];
+/// it is the authority the upload reload path reads when it compiles a new
+/// generation. Without one, the configured/bundled source stays the baseline.
+#[cfg(feature = "mesh")]
+static YARA_RULE_PROVIDER: std::sync::OnceLock<Arc<dyn synvoid_upload::YaraRuleSnapshotProvider>> =
+    std::sync::OnceLock::new();
+
+/// Install the process-wide mesh YARA rule provider.
+///
+/// Replaces the former no-op: `init_waf`'s `mesh_provider()` reads this, so a
+/// worker that already holds a generation before the upload validator is built
+/// still compiles it as its initial source. Only one provider may be installed
+/// per process (the snapshot object is stable and updates its generation in
+/// place).
+#[cfg(feature = "mesh")]
+pub fn set_yara_rules(provider: Arc<dyn synvoid_upload::YaraRuleSnapshotProvider>) {
+    if YARA_RULE_PROVIDER.set(provider).is_err() {
+        tracing::warn!("set_yara_rules ignored: a rule provider is already installed");
+    }
 }
 
 #[cfg(not(feature = "mesh"))]
 pub fn set_yara_rules(_rules: Arc<()>) {
-    // Relegated to Control Plane (Supervisor)
+    // No mesh rule authority in this build; workers keep the configured source.
 }
 
+/// The installed mesh YARA rule provider, if any.
+///
+/// `None` means no supervisor-delivered generation reached this process, so
+/// the upload validator keeps the configured/bundled source.
 #[cfg(feature = "mesh")]
-pub fn get_yara_rules() -> Option<Arc<crate::mesh::YaraRulesManager>> {
-    None
+pub fn get_yara_rules() -> Option<Arc<dyn synvoid_upload::YaraRuleSnapshotProvider>> {
+    YARA_RULE_PROVIDER.get().cloned()
 }
 
 #[cfg(not(feature = "mesh"))]
 pub fn get_yara_rules() -> Option<Arc<()>> {
     None
+}
+
+/// The worker-local snapshot that receives supervisor-delivered generations.
+///
+/// Creating it installs it as the rule provider exactly once, so the upload
+/// reload path sees the generation as soon as one is stored.
+#[cfg(feature = "mesh")]
+pub fn yara_rule_snapshot() -> Arc<yara_snapshot::WorkerYaraRuleSnapshot> {
+    YARA_RULE_SNAPSHOT
+        .get_or_init(|| {
+            let snapshot = yara_snapshot::WorkerYaraRuleSnapshot::shared();
+            set_yara_rules(snapshot.clone());
+            snapshot
+        })
+        .clone()
 }
 
 #[cfg(test)]

@@ -54,6 +54,11 @@ pub struct DataPlaneServices {
     pub serverless_manager: Arc<ServerlessManager>,
     /// Port honeypot runner for detecting port scans (optional).
     pub port_honeypot_runner: Option<Arc<PortHoneypotRunner>>,
+    /// Honeypot runtime state (disabled, failed, or running) for `/health`.
+    pub honeypot_runtime: Option<Arc<crate::honeypot_port::HoneypotRuntime>>,
+    /// Upload-validator capability report for `/health` (None when the
+    /// validator was never initialized; startup now fails instead).
+    pub upload_health: Option<Arc<synvoid_upload::UploadCapabilities>>,
 
     // -- Mesh/threat-intel data-plane inputs --
     /// Mesh transport manager, provides mesh routing capabilities.
@@ -89,6 +94,8 @@ pub struct DataPlaneServices {
 pub struct DataPlaneServicesBuilder {
     serverless_manager: Arc<ServerlessManager>,
     port_honeypot_runner: Option<Arc<PortHoneypotRunner>>,
+    honeypot_runtime: Option<Arc<crate::honeypot_port::HoneypotRuntime>>,
+    upload_health: Option<Arc<synvoid_upload::UploadCapabilities>>,
     #[cfg(feature = "mesh")]
     mesh_transport_manager: Option<Arc<MeshTransportManager>>,
     #[cfg(feature = "mesh")]
@@ -174,6 +181,8 @@ impl DataPlaneServicesBuilder {
         Self {
             serverless_manager,
             port_honeypot_runner: None,
+            honeypot_runtime: None,
+            upload_health: None,
             #[cfg(feature = "mesh")]
             mesh_transport_manager: None,
             #[cfg(feature = "mesh")]
@@ -191,6 +200,22 @@ impl DataPlaneServicesBuilder {
 
     pub fn with_port_honeypot(mut self, runner: Option<Arc<PortHoneypotRunner>>) -> Self {
         self.port_honeypot_runner = runner;
+        self
+    }
+
+    pub fn with_upload_health(
+        mut self,
+        health: Option<Arc<synvoid_upload::UploadCapabilities>>,
+    ) -> Self {
+        self.upload_health = health;
+        self
+    }
+
+    pub fn with_honeypot_runtime(
+        mut self,
+        runtime: Option<Arc<crate::honeypot_port::HoneypotRuntime>>,
+    ) -> Self {
+        self.honeypot_runtime = runtime;
         self
     }
 
@@ -279,6 +304,8 @@ impl DataPlaneServicesBuilder {
             request_services,
             serverless_manager: self.serverless_manager,
             port_honeypot_runner: self.port_honeypot_runner,
+            honeypot_runtime: self.honeypot_runtime,
+            upload_health: self.upload_health,
             #[cfg(feature = "mesh")]
             mesh_transport_manager: self.mesh_transport_manager,
             #[cfg(feature = "mesh")]
@@ -356,6 +383,47 @@ pub fn cross_wire_mesh_services(unified_server: &Arc<UnifiedServer>, services: &
         &services.threat_intel,
         services.mesh_transport_manager.is_some(),
     );
+    wire_honeypot_control_sink(services);
+}
+
+/// Bind the worker's honeypot controller to the mesh control seam.
+///
+/// The seam is late-bound because the transport is shared before the honeypot
+/// runtime exists. A runtime that was disabled or failed at startup binds no
+/// slot, so a peer command returns a typed `Unavailable` instead of a false
+/// success. The `[honeypot_port].mesh_control_enabled` gate is enforced by the
+/// sink at message time, so an admin config change takes effect without a
+/// restart.
+#[cfg(feature = "mesh")]
+fn wire_honeypot_control_sink(services: &DataPlaneServices) {
+    use synvoid_mesh::HoneypotControlSink;
+
+    let Some(transport_manager) = services.mesh_transport_manager.as_ref() else {
+        return;
+    };
+    let Some(quic) = transport_manager.get_quic_transport() else {
+        return;
+    };
+
+    let sink: Option<Arc<dyn HoneypotControlSink>> = match services.honeypot_runtime.as_ref() {
+        Some(runtime) if runtime.mesh_controller.is_some() => {
+            let slot = crate::honeypot_port::HoneypotControlSlot::new();
+            slot.set(runtime.controller.clone());
+            Some(Arc::new(
+                crate::honeypot_port::MeshHoneypotControlSink::new(slot),
+            ))
+        }
+        Some(runtime) => {
+            tracing::info!(
+                init_error = ?runtime.init_error,
+                "Honeypot is not available; mesh control commands will report unavailable"
+            );
+            None
+        }
+        None => None,
+    };
+
+    quic.get_inner().set_honeypot_control_sink(sink);
 }
 
 #[cfg(test)]

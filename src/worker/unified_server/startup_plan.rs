@@ -195,10 +195,17 @@ pub async fn build_worker_startup(
 
     // ---- Phase 7: WAF ----
     super::init_waf::start_waf_background_tasks(&unified_server);
-    super::init_waf::init_upload_validator(&shared_config).await;
-    let port_honeypot_runner = super::init_waf::build_port_honeypot(&shared_config).await;
-    if let Some(handle) = super::init_waf::spawn_port_honeypot(port_honeypot_runner.clone()) {
-        legacy_handles.push(handle);
+    let upload_health = super::init_waf::init_upload_validator(&shared_config).await?;
+    unified_server.set_upload_health(Some(upload_health.clone()));
+    let honeypot_runtime = super::init_waf::build_port_honeypot(&shared_config).await;
+    unified_server.set_honeypot_runtime(Some(honeypot_runtime.clone()));
+    // The honeypot runner is started once here and its task is handed to the
+    // controller, not to `legacy_handles`. Shutdown aborts legacy handles,
+    // which would kill the runner before its writer drained; instead
+    // `shutdown_executor` stops the honeypot through the controller, which
+    // awaits the same task (see `HoneypotRuntime::spawn_owned_runner`).
+    if honeypot_runtime.spawn_owned_runner() {
+        tracing::info!("Port honeypot runner task is owned by the controller");
     }
 
     // ---- Phase 8: mesh + threat intel ----
@@ -300,16 +307,19 @@ pub async fn build_worker_startup(
     let stop_accepting_tx = Arc::new(TokioMutex::new(Some(stop_accepting_sender)));
 
     #[cfg(feature = "mesh")]
-    let mut builder =
-        DataPlaneServicesBuilder::new(serverless_manager).with_port_honeypot(port_honeypot_runner);
+    let mut builder = DataPlaneServicesBuilder::new(serverless_manager)
+        .with_port_honeypot(honeypot_runtime.runner.clone())
+        .with_honeypot_runtime(Some(honeypot_runtime))
+        .with_upload_health(Some(upload_health));
     #[cfg(not(feature = "mesh"))]
-    let builder =
-        DataPlaneServicesBuilder::new(serverless_manager).with_port_honeypot(port_honeypot_runner);
+    let builder = DataPlaneServicesBuilder::new(serverless_manager)
+        .with_port_honeypot(honeypot_runtime.runner.clone())
+        .with_honeypot_runtime(Some(honeypot_runtime))
+        .with_upload_health(Some(upload_health));
 
     #[cfg(feature = "mesh")]
     {
         use synvoid_mesh::dht::advisory_source::{AdvisoryRecordSource, RecordStoreAdvisorySource};
-        let yara_rules = crate::waf::get_yara_rules();
         let record_store = mesh_init
             .transport_manager
             .as_ref()
@@ -333,7 +343,12 @@ pub async fn build_worker_startup(
         builder = builder
             .with_mesh_transport(mesh_init.transport_manager)
             .with_threat_intel(mesh_init.threat_intel)
-            .with_yara_rules(yara_rules)
+            // The worker's mesh YARA authority is the upload validator's
+            // snapshot provider (`waf::get_yara_rules()` into `init_waf`), not
+            // a mesh `YaraRulesManager`: a worker never owns one, so this
+            // legacy request-services slot stays empty instead of being handed
+            // an unrelated type.
+            .with_yara_rules(None)
             .with_record_store(record_store)
             .with_threat_intel_policy(DataPlaneServicesBuilder::build_threat_intel_policy_context(
                 canonical_reader,

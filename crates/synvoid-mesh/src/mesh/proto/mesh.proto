@@ -297,6 +297,7 @@ message MeshMessage {
         BlocklistSnapshotRequest blocklist_snapshot_request = 181;
         BlocklistSnapshotResponse blocklist_snapshot_response = 182;
         SiteConfigAck site_config_ack = 183;
+        HoneypotControl honeypot_control = 184;
     }
 }
 
@@ -1673,6 +1674,24 @@ message SiteConfigAck {
     optional uint64 applied_version = 3;
     bool accepted = 4;
     string reason = 5;
+}
+
+// Residual Phase 02: signed honeypot control from a registered global node.
+//
+// The receiver authorizes from its authenticated peer registry; `source_role`
+// and `signer_public_key` are advisory wire metadata and are never trusted.
+// The signature covers a domain-separated, length-prefixed payload (see
+// `honeypot_control::signing_payload`), not this serialized message.
+message HoneypotControl {
+    string request_id = 1;
+    uint32 command = 2;       // HoneypotControlCommand: 0 enable, 1 disable, 2 pause, 3 resume
+    optional string reason = 3;
+    optional uint32 duration_secs = 4;
+    uint64 timestamp = 5;
+    string source_node_id = 6;
+    uint32 source_role = 7;   // advisory only; never trusted for authorization
+    bytes signature = 8;
+    optional string signer_public_key = 9; // advisory only; never trusted
 }
 
 enum WasmModuleType {

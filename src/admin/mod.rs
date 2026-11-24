@@ -486,5 +486,67 @@ async fn health_check(
         });
     }
 
+    // Upload scanning is always compiled; the handle exists once startup ran.
+    if let Some(upload) = state.upload_health() {
+        body["upload"] = serde_json::json!({
+            "capabilities": upload.as_ref(),
+        });
+    }
+
+    if let Some(honeypot) = state.honeypot_runtime() {
+        body["honeypot"] = serde_json::json!({
+            "capabilities": honeypot.capabilities(),
+        });
+    }
+
     (StatusCode::OK, Json(body))
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+    use synvoid_upload::{UploadHealthStage, UploadValidator};
+
+    #[tokio::test]
+    async fn health_reads_live_upload_health_not_the_startup_snapshot() {
+        let dir = tempfile::tempdir().expect("temp config dir");
+        let config = Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
+            dir.path().to_path_buf(),
+        )));
+        let state = Arc::new(AdminState::new(config, "test_admin_token".to_string()));
+
+        // YARA disabled: the validator is built without an executor, but its
+        // capability report still owns the live health handle.
+        let validator = UploadValidator::new(synvoid_upload::UploadConfig {
+            scan_with_yara: false,
+            ..Default::default()
+        })
+        .expect("validator without YARA");
+        let capabilities = Arc::new(validator.capabilities());
+        state.set_upload_health(capabilities.clone());
+
+        let (_, Json(before)) = health_check(State(state.clone())).await;
+        assert!(
+            before["upload"]["capabilities"]["last_error"].is_null(),
+            "a clean startup must report no upload error: {before}"
+        );
+
+        // A later runtime failure is recorded after the snapshot was attached;
+        // `/health` must render it, not the startup value.
+        validator
+            .health()
+            .record_error(UploadHealthStage::Scan, "YARA scan failed");
+        let (_, Json(after)) = health_check(State(state)).await;
+        assert_eq!(
+            after["upload"]["capabilities"]["last_error_stage"],
+            serde_json::json!("scan")
+        );
+        assert_eq!(
+            after["upload"]["capabilities"]["last_error"],
+            serde_json::json!("scan: YARA scan failed")
+        );
+        assert!(after["upload"]["capabilities"]["last_error_at"]
+            .as_u64()
+            .is_some());
+    }
 }

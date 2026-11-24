@@ -982,6 +982,21 @@ pub enum MeshMessage {
         /// `no_callback`).
         reason: ArcStr,
     },
+    /// Residual Phase 02: signed honeypot control from a registered global
+    /// node. Authorization and signature verification resolve the sender from
+    /// the authenticated peer registry; `source_role` and `signer_public_key`
+    /// are advisory wire metadata and are never trusted.
+    HoneypotControl {
+        request_id: ArcStr,
+        command: crate::honeypot_control::HoneypotControlCommand,
+        reason: Option<ArcStr>,
+        duration_secs: Option<u32>,
+        timestamp: u64,
+        source_node_id: ArcStr,
+        source_role: MeshNodeRole,
+        signature: Vec<u8>,
+        signer_public_key: Option<ArcStr>,
+    },
     #[cfg(feature = "dns")]
     DnsDomainRegisterRequest {
         request_id: ArcStr,

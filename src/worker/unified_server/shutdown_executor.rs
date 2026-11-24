@@ -137,6 +137,56 @@ impl WorkerShutdownContext {
     }
 }
 
+/// Bound on how long worker shutdown waits for the honeypot writer to drain.
+///
+/// A stuck SQLite write must not hang shutdown, so the controller's own
+/// `stop()` (which awaits the runner task and its writer) is wrapped in this
+/// budget. A disabled or already-stopped honeypot never consumes it.
+pub const HONEYPOT_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How the port honeypot step of worker shutdown ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoneypotShutdownOutcome {
+    /// No honeypot runtime was composed.
+    NotConfigured,
+    /// The controller owned no runner task (disabled, failed, or already
+    /// stopped): nothing to await, no work done.
+    NotRunning,
+    /// The controller stopped the runner and its writer drained.
+    Drained,
+    /// The controller reported an error while stopping.
+    Failed(String),
+    /// The stop exceeded [`HONEYPOT_SHUTDOWN_TIMEOUT`].
+    TimedOut,
+}
+
+/// Step 8.5: stop the port honeypot through its controller.
+///
+/// The startup runner is a controller-owned task (see
+/// `HoneypotRuntime::spawn_owned_runner`), so this awaits the same teardown
+/// path an admin disable uses: listener shutdown, maintenance join, and the
+/// writer drain. It runs before Step 9 (abort remaining handles) because the
+/// task is deliberately *not* in `task_handles` — aborting it would drop a
+/// queued connection row, which is the defect this step closes.
+///
+/// Disabled and failed runtimes have no task, so this is a fast no-op.
+pub(crate) async fn stop_honeypot_runtime(
+    runtime: Option<&std::sync::Arc<crate::honeypot_port::HoneypotRuntime>>,
+) -> HoneypotShutdownOutcome {
+    let Some(runtime) = runtime else {
+        return HoneypotShutdownOutcome::NotConfigured;
+    };
+    if !runtime.controller.is_running() && !runtime.controller.has_task() {
+        return HoneypotShutdownOutcome::NotRunning;
+    }
+
+    match tokio::time::timeout(HONEYPOT_SHUTDOWN_TIMEOUT, runtime.controller.stop()).await {
+        Ok(Ok(())) => HoneypotShutdownOutcome::Drained,
+        Ok(Err(error)) => HoneypotShutdownOutcome::Failed(error),
+        Err(_) => HoneypotShutdownOutcome::TimedOut,
+    }
+}
+
 /// Execute the ordered shutdown procedure.
 ///
 /// Shutdown order (preserved exactly from the original inline implementation):
@@ -150,6 +200,7 @@ impl WorkerShutdownContext {
 /// 6. Broadcast registry cancellation
 /// 7. Bandwidth persist (handled by background task)
 /// 8. Await registry tasks with bounded timeouts
+///    8.5. Stop the port honeypot through its controller and drain its writer
 /// 9. Abort and await remaining non-migrated task handles
 /// 10. Send supervisor acknowledgement
 /// 11. Derive exit code
@@ -350,6 +401,32 @@ pub async fn execute_worker_shutdown(
         }
     }
 
+    // Step 8.5: Stop the port honeypot through its controller and await the
+    // writer drain.
+    //
+    // Every honeypot runner is a controller-owned task, including the startup
+    // runner, so it is deliberately absent from `state.task_handles`. Without
+    // this step the only teardown is process exit: a connection queued in the
+    // writer would be lost, and Step 9 could not (and must not) abort the
+    // task mid-drain.
+    match stop_honeypot_runtime(state.data_plane.honeypot_runtime.as_ref()).await {
+        HoneypotShutdownOutcome::Drained => {
+            tracing::info!("Port honeypot stopped; writer drained");
+        }
+        HoneypotShutdownOutcome::NotConfigured | HoneypotShutdownOutcome::NotRunning => {
+            tracing::debug!("Port honeypot was not running at shutdown");
+        }
+        HoneypotShutdownOutcome::Failed(error) => {
+            tracing::warn!(%error, "Port honeypot stop failed; writer may not have drained");
+        }
+        HoneypotShutdownOutcome::TimedOut => {
+            tracing::warn!(
+                timeout_secs = HONEYPOT_SHUTDOWN_TIMEOUT.as_secs(),
+                "Port honeypot stop timed out; writer may not have drained"
+            );
+        }
+    }
+
     // Step 9: Abort and await any remaining non-migrated task handles.
     {
         let mut handles = state.task_handles.lock().await;
@@ -532,5 +609,174 @@ mod tests {
         let plan = WorkerShutdownPlan::from_supervision_outcome(outcome);
         assert!(plan.graceful);
         assert_eq!(plan.drain_timeout, std::time::Duration::from_secs(30));
+    }
+
+    // -----------------------------------------------------------------
+    // Step 8.5: port honeypot stop + drain
+    // -----------------------------------------------------------------
+
+    fn in_memory_runtime_config() -> synvoid_honeypot::PortHoneypotConfig {
+        synvoid_honeypot::PortHoneypotConfig {
+            storage: synvoid_honeypot::config::StorageConfig {
+                database_path: ":memory:".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Loopback config on a probed ephemeral port (the runner publishes the
+    /// requested port, so `0` cannot be connected to).
+    fn loopback_runtime_config() -> (synvoid_honeypot::PortHoneypotConfig, u16) {
+        let probe =
+            std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("probe bind");
+        let port = probe.local_addr().expect("probe addr").port();
+        drop(probe);
+
+        let config = synvoid_honeypot::PortHoneypotConfig {
+            enabled: true,
+            bind_address: std::net::IpAddr::from([127, 0, 0, 1]),
+            min_port: port,
+            max_port: port,
+            min_rotation_interval_secs: 3600,
+            max_rotation_interval_secs: 3600,
+            stable_ports: vec![synvoid_honeypot::StablePortConfig {
+                port,
+                service: "auto".to_string(),
+                responder: "default".to_string(),
+            }],
+            ..in_memory_runtime_config()
+        };
+        (config, port)
+    }
+
+    fn disabled_honeypot_runtime() -> std::sync::Arc<crate::honeypot_port::HoneypotRuntime> {
+        let config = in_memory_runtime_config();
+        let controller = std::sync::Arc::new(crate::honeypot_port::PortHoneypotController::new(
+            config.clone(),
+        ));
+        std::sync::Arc::new(crate::honeypot_port::HoneypotRuntime::new(
+            synvoid_config::honeypot_port::HoneypotPortConfig::default(),
+            config,
+            None,
+            controller,
+            None,
+            Some("disabled for the test".to_string()),
+        ))
+    }
+
+    async fn wait_until_realized(runtime: &crate::honeypot_port::HoneypotRuntime) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !(runtime.is_running() && !runtime.active_ports().is_empty()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the honeypot runner did not bind: running={} ports={:?}",
+                runtime.is_running(),
+                runtime.active_ports()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn honeypot_shutdown_without_a_runtime_is_a_fast_noop() {
+        let started = std::time::Instant::now();
+        assert_eq!(
+            stop_honeypot_runtime(None).await,
+            HoneypotShutdownOutcome::NotConfigured
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(200),
+            "a missing runtime must not consume the stop budget"
+        );
+    }
+
+    #[tokio::test]
+    async fn honeypot_shutdown_for_a_disabled_runtime_is_a_fast_noop() {
+        let runtime = disabled_honeypot_runtime();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            stop_honeypot_runtime(Some(&runtime)).await,
+            HoneypotShutdownOutcome::NotRunning,
+            "a disabled/failed honeypot has no task to await"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(200),
+            "a disabled honeypot must not consume the stop budget"
+        );
+        assert!(!runtime.controller.has_task());
+        assert!(!runtime.is_running());
+    }
+
+    #[tokio::test]
+    async fn honeypot_shutdown_drains_a_controller_owned_runner() {
+        let (config, port) = loopback_runtime_config();
+        let runner = synvoid_honeypot::PortHoneypotRunner::new(config.clone()).expect("runner");
+        let controller = std::sync::Arc::new(
+            crate::honeypot_port::PortHoneypotController::from_runner(runner.clone()),
+        );
+        let runtime = std::sync::Arc::new(crate::honeypot_port::HoneypotRuntime::new(
+            synvoid_config::honeypot_port::HoneypotPortConfig::default(),
+            config,
+            Some(runner),
+            controller.clone(),
+            None,
+            None,
+        ));
+
+        assert!(runtime.spawn_owned_runner());
+        wait_until_realized(&runtime).await;
+        assert_eq!(runtime.active_ports(), vec![port]);
+
+        assert_eq!(
+            stop_honeypot_runtime(Some(&runtime)).await,
+            HoneypotShutdownOutcome::Drained
+        );
+        assert!(
+            !controller.has_task(),
+            "the shutdown step must await the controller-owned task"
+        );
+        assert!(!controller.is_running());
+        assert!(runtime.active_ports().is_empty());
+
+        // Idempotent: a repeated shutdown step is a no-op, not a 10 s wait.
+        let started = std::time::Instant::now();
+        assert_eq!(
+            stop_honeypot_runtime(Some(&runtime)).await,
+            HoneypotShutdownOutcome::NotRunning
+        );
+        assert!(started.elapsed() < std::time::Duration::from_millis(200));
+    }
+
+    /// Step 8.5 must precede Step 9, and the honeypot runner must not be a
+    /// legacy handle that Step 9 aborts.
+    ///
+    /// `execute_worker_shutdown` needs a full worker state + IPC, so the
+    /// ordering is asserted against the composition source rather than by
+    /// driving the whole executor; the behaviour of the step itself is
+    /// covered by the tests above.
+    #[test]
+    fn shutdown_stops_the_honeypot_before_aborting_remaining_handles() {
+        let source = include_str!("shutdown_executor.rs");
+        let stop_at = source
+            .find("\n    match stop_honeypot_runtime(")
+            .expect("the honeypot stop step must be present in execute_worker_shutdown");
+        let abort_at = source
+            .find("\n    // Step 9: Abort and await any remaining non-migrated task handles.")
+            .expect("the abort-remaining-handles step must be present");
+        assert!(
+            stop_at < abort_at,
+            "the honeypot stop step must run before the abort step"
+        );
+
+        let startup = include_str!("startup_plan.rs");
+        assert!(
+            !startup.contains("spawn_port_honeypot"),
+            "worker startup must not register the honeypot runner as a legacy handle"
+        );
+        assert!(
+            startup.contains("spawn_owned_runner"),
+            "worker startup must hand the honeypot runner task to the controller"
+        );
     }
 }

@@ -211,6 +211,15 @@ pub(crate) async fn spawn_admin_service(
     // keep-alive connections accepted before this point.
     let _ = state.request_log_sink.set(admin_state.clone());
 
+    // `/health` reports what the upload validator realized. Startup now fails
+    // when it cannot be built, so the handle is normally present.
+    if let Some(upload_health) = server.get_upload_health() {
+        admin_state.set_upload_health(upload_health);
+    }
+    if let Some(honeypot_runtime) = server.get_honeypot_runtime() {
+        admin_state.set_honeypot_runtime(honeypot_runtime);
+    }
+
     // R3: `/health` reports what the DNS runtime realized. The DNS server owns
     // the live checker; hand the same handle to the admin state so the two
     // cannot drift apart.

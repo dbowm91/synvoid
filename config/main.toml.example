@@ -171,6 +171,44 @@ links_per_page = 50
 response_delay_ms = 100
 
 # =============================================================================
+# UPLOAD DEFAULTS
+# =============================================================================
+
+[defaults.upload]
+enabled = true
+max_size = "100MB"
+memory_threshold = "10MB"
+# Malware scanning is on by default; a requested scan that cannot be realized
+# fails worker startup rather than silently disabling every upload check.
+scan_with_yara = true
+# fail_closed | quarantine_on_error | fail_open
+yara_failure_policy = "quarantine_on_error"
+# YARA execution lane: in_process (default) | jail | cpu_offload.
+#   in_process  — compile/scan inside the worker (default, no extra process)
+#   jail        — compile/scan in the supervised synvoid-yara-jail child
+#   cpu_offload — compile/scan in the CPU offload worker over IPC
+# Unknown values fail configuration validation. No mode falls back to another.
+yara_execution = "in_process"
+# Rule source. Relative paths resolve against THIS config directory (not the
+# process working directory). The checked-in `rules/` directory ships
+# `default.yar`; omit the key to use the compiled-in bundled rules.
+yara_rules_dir = "rules"
+yara_timeout_ms = 30000
+yara_max_concurrent_scans = 4
+yara_max_queued_scans = 64
+yara_queue_timeout_ms = 1000
+yara_max_rule_files = 256
+yara_max_rule_source_bytes = 8388608
+yara_allow_rule_symlinks = false
+archive_inspection_enabled = false
+archive_max_depth = 3
+archive_max_entries = 1000
+archive_max_total_uncompressed_bytes = 536870912
+archive_max_entry_uncompressed_bytes = 104857600
+archive_max_compression_ratio = 100.0
+archive_max_nested_archives = 5
+
+# =============================================================================
 # RATE LIMITING DEFAULTS
 # =============================================================================
 
@@ -541,3 +579,20 @@ data_dir = "/var/lib/synvoid"
 # deployment before enabling "auto" or "required". This is filesystem
 # confinement only; syscall filtering is not implemented here.
 worker_sandbox = "off"
+
+# =============================================================================
+# PORT HONEYPOT (opt-in deception service)
+# =============================================================================
+
+[honeypot_port]
+# Disabled by default: enabling opens sockets on the listed ports.
+enabled = false
+# Exact simultaneous listeners. Comment out to use random mode.
+ports = [10022, 10080, 13306]
+protocols = ["tcp"]          # only TCP is served; UDP is rejected
+site_scope = "global"
+# storage_path = "honeypot.db"   # relative to this config directory
+# bind_address = "0.0.0.0"       # default when enabled
+# rotation_interval_secs = 1800  # random mode only (60..86400)
+# mesh_control_enabled = false   # opt-in: let a signed GLOBAL peer pause/resume
+#                                # this node's honeypot over the mesh

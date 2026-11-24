@@ -310,6 +310,7 @@ impl MainConfig {
         self.metrics.validate()?;
         self.security.validate()?;
         self.defaults.validate()?;
+        crate::validate_honeypot_port(&self.honeypot_port)?;
         // The runtime listener definitions live in the top-level [tcp]/[udp]
         // sections (the duplicate [defaults.tcp]/[defaults.udp] surface is
         // validated above for schema parity but is not consumed).

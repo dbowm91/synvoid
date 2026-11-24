@@ -49,7 +49,8 @@ scan_with_yara = true
 yara_failure_policy = "quarantine_on_error"  # default
 # Other options: "fail_closed", "fail_open" (unsafe, opt-in only)
 
-yara_rules_dir = "rules/"            # must exist; validate() fails if the path is missing
+yara_execution = "in_process"         # in_process (default), jail, cpu_offload
+yara_rules_dir = "rules"              # resolves against the config directory; loaded strictly at startup
 quarantine_dir = "/var/lib/synvoid/quarantine"
 yara_timeout_ms = 30000
 sandbox_enabled = true
@@ -104,6 +105,15 @@ mime_types = [
 | `quarantine_dir` | `"/var/lib/synvoid/quarantine"` | Quarantine directory |
 | `yara_timeout_ms` | `30000` | Scan timeout in milliseconds |
 
+`yara_execution` selects the execution boundary. `in_process` compiles and
+scans in the worker (the default and behaviorally unchanged); `jail` runs a
+supervised `synvoid-yara-jail` child; `cpu_offload` uses the CPU worker's
+bounded rule registry. Every mode receives the same resolved rule source and
+digest, and worker startup fails if the selected backend cannot spawn or load
+its initial rules — there is no silent fallback. A configured rules directory
+is loaded strictly: a missing or invalid directory is a startup error naming
+the resolved path, not a fallback to the bundled rules.
+
 ### Allowed Types Options
 
 | Option | Default | Description |
@@ -119,7 +129,8 @@ An empty `mime_types` list permits everything in both modes (`AllowedTypesConfig
 |--------|---------|-------------|
 | `scan_with_yara` | `true` | Enable YARA scanning |
 | `yara_failure_policy` | `"quarantine_on_error"` | How to handle scan errors: `quarantine_on_error`, `fail_closed`, or `fail_open` |
-| `yara_rules_dir` | - | Directory containing YARA rules |
+| `yara_execution` | `"in_process"` | Execution lane: `in_process`, `jail`, or `cpu_offload` |
+| `yara_rules_dir` | - | Directory containing YARA rules; relative paths resolve against the config directory |
 | `quarantine_dir` | - | Directory for quarantined files |
 | `yara_timeout_ms` | `30000` | Scan timeout in milliseconds |
 
@@ -226,12 +237,45 @@ For large file uploads (sandbox-backed streaming), SynVoid supports three scan m
 
 ### Windowed Mode
 
-The default `windowed` mode scans up to 8 strategic regions of the file:
+`windowed` (not the default — `full` is) scans up to 8 strategic regions of the file:
 
 1. **Header**: First 1MB — catches header-embedded malware
 2. **Footer**: Last 1MB — catches appended payloads
 3. **Magic region**: Up to 16MB — catches complex magic byte patterns
 4. **Middle windows**: Evenly spaced — catches payload injection in large files
+
+### Isolated Lane Bounds and Auto-Windowing
+
+The isolated YARA lanes cannot accept one arbitrary-size buffer:
+
+| Lane (`yara_execution`) | Per-scan input bound |
+|---|---|
+| `in_process` | none (`usize::MAX`) |
+| `jail` | `JAIL_MAX_SCAN_INPUT_BYTES` (4 MiB, SVJL protocol) |
+| `cpu_offload` | 64 MiB CPU payload cap minus the request-envelope reserve |
+
+When a `full`-mode upload exceeds the selected lane's bound, SynVoid does **not**
+return an opaque scan error and does **not** claim full coverage. It scans the
+same bounded windows `windowed` uses (clamping any configured window to the lane
+cap) and reports the result truthfully:
+
+- `scan_mode` is `windowed`, never `full`, for a lane-forced scan;
+- `coverage_ratio`, `window_count` and `scanned_bytes` describe what was
+  actually scanned;
+- `yara_full_mode_lane_windowed_total{lane}` increments (and
+  `yara_window_clamped_total` when a window had to be split);
+- a warning names the lane, its bound, the file size and the boundary
+  limitation.
+
+**Coverage boundary:** a signature that spans two windows is not matched. A
+`full` scan that stays under the lane bound still scans the whole file; the
+auto-window path only applies above the bound.
+
+If windowing would exceed `yara_max_window_count`, the scan fails closed with a
+typed lane-bound error (`yara_lane_input_rejected_total{lane}`) instead of
+silently reducing coverage further. Startup logs a warning when the lane is
+`jail`/`cpu_offload`, the mode is `full`, and `max_size` exceeds the bound; it
+does not fail startup, because a deployment may never receive such a file.
 
 ### Coverage Metadata
 

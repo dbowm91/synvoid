@@ -90,6 +90,51 @@ impl WorkerMessageIdentity {
     }
 }
 
+/// Version label of a YARA generation message, for logs only.
+fn yara_update_version(message: &Message) -> &str {
+    match message {
+        Message::MasterYaraRulesUpdate { version, .. } => version.as_str(),
+        _ => "not-a-yara-update",
+    }
+}
+
+/// Write every pending mesh YARA generation to a live worker connection.
+///
+/// Non-blocking dequeue (`try_recv`) keeps this safe next to the connection's
+/// own receive: no partially read frame is ever abandoned. On lag the newest
+/// generation is preferred, so an apply storm can never queue a backlog of
+/// full rule texts on a connection.
+pub(super) async fn flush_pending_yara_updates(
+    ipc: &mut AsyncIpcStream,
+    rx: &mut tokio::sync::broadcast::Receiver<Message>,
+) -> usize {
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    let mut written = 0usize;
+    loop {
+        match rx.try_recv() {
+            Ok(update) => {
+                if let Err(error) = ipc.send(&update).await {
+                    tracing::warn!(
+                        %error,
+                        version = yara_update_version(&update),
+                        "failed to push a mesh YARA generation to a worker connection"
+                    );
+                    return written;
+                }
+                written += 1;
+            }
+            Err(TryRecvError::Lagged(skipped)) => {
+                tracing::warn!(
+                    skipped,
+                    "worker connection lagged behind mesh YARA generations; sending the newest"
+                );
+            }
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return written,
+        }
+    }
+}
+
 pub async fn handle_worker_connection(
     ipc: AsyncIpcStream,
     process_manager: Arc<ProcessManager>,
@@ -149,8 +194,15 @@ async fn handle_worker_connection_internal(
     let worker_pid_bindings: RwLock<HashMap<u64, u32>> = RwLock::new(HashMap::new());
 
     let mut first_message = initial_message;
+    let mut yara_updates = state.yara_rule_updates.subscribe();
 
     loop {
+        // Live supervisor -> worker delivery. The ProcessManager's sync IPC
+        // registry is not populated by this async connection, so mesh-approved
+        // YARA generations are written here, on the connection the worker is
+        // actually reading. Bounded by one frame; newest generation wins.
+        flush_pending_yara_updates(&mut ipc, &mut yara_updates).await;
+
         let message_result = if let Some(msg) = first_message.take() {
             Ok(Some(msg))
         } else {
@@ -199,6 +251,23 @@ async fn handle_worker_connection_internal(
                                 wid,
                                 actual_pid
                             );
+                        }
+                    }
+
+                    // Late join: the worker was not connected when the last
+                    // generation was applied. Hand it the retained generation
+                    // after identity/PID verification; the worker applies it
+                    // during its startup sync.
+                    if let Some(update) = process_manager.latest_yara_rules() {
+                        match ipc.send(&update).await {
+                            Ok(()) => tracing::info!(
+                                version = yara_update_version(&update),
+                                "sent the retained mesh YARA generation to a newly connected worker"
+                            ),
+                            Err(error) => tracing::warn!(
+                                %error,
+                                "failed to send the retained mesh YARA generation to a newly connected worker"
+                            ),
                         }
                     }
                 } else if let Some(wid) = worker_id {
@@ -1099,5 +1168,50 @@ mod tests {
         assert_ne!(ErrorSeverity::Warning, ErrorSeverity::Error);
         assert_ne!(ErrorSeverity::Error, ErrorSeverity::Critical);
         assert_ne!(ErrorSeverity::Warning, ErrorSeverity::Critical);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pending_yara_generations_are_written_to_the_worker_connection() {
+        let (supervisor_side, worker_side) = tokio::net::UnixStream::pair().expect("socket pair");
+        let mut supervisor_ipc = AsyncIpcStream::from_unix_stream(supervisor_side);
+        let mut worker_ipc = AsyncIpcStream::from_unix_stream(worker_side);
+
+        let (tx, mut rx) = tokio::sync::broadcast::channel(4);
+        let rules = "rule live_connection_probe { condition: true }";
+        let digest = synvoid_ipc::sha256_hex(rules.as_bytes());
+        tx.send(Message::MasterYaraRulesUpdate {
+            version: "mesh-live-v1".to_string(),
+            rules_text: rules.to_string(),
+            digest_sha256: digest.clone(),
+        })
+        .expect("a subscriber exists");
+
+        let written = flush_pending_yara_updates(&mut supervisor_ipc, &mut rx).await;
+        assert_eq!(written, 1, "one pending generation is written once");
+
+        match worker_ipc
+            .recv_with_timeout::<Message>(1_000)
+            .await
+            .expect("recv")
+            .expect("one message")
+        {
+            Message::MasterYaraRulesUpdate {
+                version,
+                rules_text,
+                digest_sha256,
+            } => {
+                assert_eq!(version, "mesh-live-v1");
+                assert_eq!(rules_text, rules);
+                assert_eq!(digest_sha256, digest);
+            }
+            other => panic!("unexpected message variant: {}", msg_variant_name(&other)),
+        }
+
+        // Nothing pending: no extra frame is written.
+        assert_eq!(
+            flush_pending_yara_updates(&mut supervisor_ipc, &mut rx).await,
+            0
+        );
     }
 }

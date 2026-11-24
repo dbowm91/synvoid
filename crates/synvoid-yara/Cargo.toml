@@ -28,6 +28,8 @@ async-trait = "0.1"
 # batch) and zip ^9.0.5, satisfying the fork's documented removal condition.
 # No `[patch.crates-io]` entry and no git source remain. The `linkme` feature
 # was removed upstream after 1.15, so only `default-modules` is requested.
+# Corrective Phase 07 (2026-11-20): the lock pins the resolved Wasmtime to
+# 48.0.9 (RUSTSEC-2026-0573); this requirement stays `1.23` / `^48.0.8`.
 yara-x = { version = "1.23", default-features = false, features = ["default-modules"] }
 # yara-x 1.23.0 declares `rsa = ^0.10.0-rc.19` and uses `rsa::Pkcs1v15Sign`,
 # but rsa 0.10.0 final gates that item behind its `pkcs1v15` feature while the

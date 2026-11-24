@@ -55,6 +55,175 @@ impl Drop for MeshControlPlane {
     }
 }
 
+/// Build the supervisor-side mesh YARA rule authority.
+///
+/// The whole authority is created here so the process that owns the workers
+/// has one even though it does not start the standalone mesh control plane:
+/// the same config conversion, node identity, execution-boundary validator
+/// and background tasks as [`init_mesh_control_plane`]. `None` when mesh is
+/// disabled, when `mesh.yara_rules.enabled` is false, or when the external
+/// mesh config cannot be converted.
+#[cfg(feature = "mesh")]
+pub fn build_supervisor_yara_rules_manager(
+    main_config: &MainConfig,
+) -> Option<Arc<YaraRulesManager>> {
+    let mesh_model = main_config.tunnel.mesh.as_ref()?;
+    if !mesh_model.enabled {
+        return None;
+    }
+
+    let mesh_config = match realize_mesh_runtime_config(mesh_model) {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::error!(
+                %error,
+                "Failed to convert mesh configuration; supervisor YARA rule delivery stays inactive"
+            );
+            return None;
+        }
+    };
+
+    let node_id = mesh_config.node_id();
+    build_yara_rules_manager(&mesh_config, &node_id)
+}
+
+/// Construct the rule authority for a realized mesh config.
+///
+/// `node_id` is passed explicitly so callers that already resolved it (the
+/// standalone control plane) and callers that derive it from config (the
+/// supervisor) share one construction path.
+#[cfg(feature = "mesh")]
+fn build_yara_rules_manager(
+    mesh_config: &synvoid_mesh::mesh::config::MeshConfig,
+    node_id: &str,
+) -> Option<Arc<YaraRulesManager>> {
+    if !mesh_config.yara_rules.enabled {
+        tracing::info!(
+            "mesh.yara_rules.enabled = false; mesh-approved YARA rule delivery stays inactive"
+        );
+        return None;
+    }
+
+    let manager = Arc::new(YaraRulesManager::new(
+        mesh_config.yara_rules.clone().into(),
+        node_id.to_string(),
+        mesh_config.role,
+        None, // signer handled inside YaraRulesManager typically
+        None, // feed_mgr
+        None, // data_dir (mirrors the control plane: no shared-directory fallback)
+    ));
+
+    // Phase 26: inject the narrow execution-boundary validator. Mesh itself
+    // never links yara-x; this closure runs in the supervisor composition
+    // root, which owns `synvoid-yara`.
+    struct BoundaryValidator;
+    impl synvoid_mesh::yara_rules::YaraSyntaxValidator for BoundaryValidator {
+        fn validate(&self, rules: &str) -> Result<(), String> {
+            synvoid_yara::validate_rules_syntax(rules).map_err(|e| e.to_string())
+        }
+    }
+    manager.set_syntax_validator(Arc::new(BoundaryValidator));
+    manager.start_background_tasks();
+
+    tracing::info!(
+        node_id = %node_id,
+        role = ?mesh_config.role,
+        "supervisor mesh YARA rule authority initialized"
+    );
+    Some(manager)
+}
+
+/// Listener that forwards an applied generation into a `watch` channel.
+///
+/// `apply_rules` and the mesh announce/sync paths are synchronous, so the
+/// listener must not await: it replaces the single pending value and lets the
+/// pump task perform the async IPC fan-out. The channel keeps only the newest
+/// generation, so an apply storm cannot queue unbounded 2 MiB payloads.
+#[cfg(feature = "mesh")]
+struct YaraRuleDeliveryListener(tokio::sync::watch::Sender<Option<(String, String, String)>>);
+
+#[cfg(feature = "mesh")]
+impl synvoid_mesh::yara_rules::YaraRuleApplyListener for YaraRuleDeliveryListener {
+    fn on_rules_applied(&self, version: &str, source: &str, digest_sha256: &str) {
+        let _ = self.0.send(Some((
+            version.to_string(),
+            source.to_string(),
+            digest_sha256.to_string(),
+        )));
+    }
+}
+
+/// Bind mesh-approved YARA generations to worker IPC delivery.
+///
+/// Every unified-server worker receives `Message::MasterYaraRulesUpdate`
+/// `(version, source text, sha256(source))` and recompiles locally; the CPU
+/// worker is excluded because its executor already sends
+/// `CpuTaskPayload::YaraLoad` through its own path. No shared filesystem and
+/// no compiled bytes are involved.
+///
+/// The already-active generation (e.g. restored from disk) is delivered once
+/// on attach so a control plane created after startup does not wait for the
+/// next apply.
+///
+/// Returns the pump task handle; the caller owns it (the control plane aborts
+/// it on drop).
+#[cfg(feature = "mesh")]
+pub fn attach_yara_rule_delivery(
+    manager: &Arc<YaraRulesManager>,
+    process_manager: Arc<synvoid_ipc::ProcessManager>,
+    live_connections: Option<tokio::sync::broadcast::Sender<synvoid_ipc::Message>>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let (tx, mut rx) = tokio::sync::watch::channel(None::<(String, String, String)>);
+
+    if let Some((version, source, digest)) = manager.current_generation() {
+        let _ = tx.send(Some((version, source, digest)));
+    }
+
+    manager.set_apply_listener(Arc::new(YaraRuleDeliveryListener(tx)));
+
+    Some(tokio::spawn(async move {
+        loop {
+            if rx.changed().await.is_err() {
+                // The manager (and its listener) dropped: nothing left to
+                // deliver.
+                return;
+            }
+
+            let Some((version, source, digest)) = rx.borrow_and_update().clone() else {
+                continue;
+            };
+
+            let delivered = process_manager
+                .broadcast_yara_rules(version.clone(), source.clone(), digest.clone())
+                .await;
+
+            // Live worker connections are async streams owned by the
+            // supervisor's per-connection task, not the ProcessManager's sync
+            // IPC registry, so the same generation is also published here.
+            // Refused (over-bound) generations never reach the channel.
+            if let Some(live_connections) = live_connections.as_ref() {
+                let update = synvoid_ipc::Message::MasterYaraRulesUpdate {
+                    version: version.clone(),
+                    rules_text: source,
+                    digest_sha256: digest,
+                };
+                if update.validate().is_ok() && live_connections.send(update).is_err() {
+                    tracing::debug!(
+                        version = %version,
+                        "no live worker IPC connection is subscribed to mesh YARA generations"
+                    );
+                }
+            }
+
+            tracing::debug!(
+                version = %version,
+                delivered,
+                "mesh YARA generation delivery cycle finished"
+            );
+        }
+    }))
+}
+
 #[cfg(feature = "mesh")]
 pub fn run_mesh_agent_mode(config_path: Option<PathBuf>, _foreground: bool) {
     let agent_panic_log = format!(
@@ -96,7 +265,9 @@ pub fn run_mesh_agent_mode(config_path: Option<PathBuf>, _foreground: bool) {
             main_config.blocklist_limits.clone(),
         ));
 
-        let cp = match init_mesh_control_plane(&main_config, block_store).await {
+        // The standalone mesh agent owns no workers, so it has no IPC fan-out
+        // target for approved rules.
+        let cp = match init_mesh_control_plane(&main_config, block_store, None).await {
             Some(cp) => cp,
             None => {
                 tracing::error!("Mesh is disabled or failed to initialize. Mesh agent exiting.");
@@ -172,6 +343,7 @@ pub fn run_mesh_agent_mode(_config_path: Option<PathBuf>, _foreground: bool) {
 pub async fn init_mesh_control_plane(
     main_config: &MainConfig,
     block_store: Arc<BlockStore>,
+    process_manager: Option<Arc<synvoid_ipc::ProcessManager>>,
 ) -> Option<MeshControlPlane> {
     let mesh_config_external = main_config.tunnel.mesh.as_ref()?;
     let mesh_config = match realize_mesh_runtime_config(mesh_config_external) {
@@ -323,29 +495,7 @@ pub async fn init_mesh_control_plane(
     // threat_intel.set_raft_client(raft_client); // Removed: set_raft_client doesn't exist on ThreatIntelligenceManager
     threat_intel.start_background_tasks();
 
-    let mut yara_rules_out = None;
-    if mesh_config.yara_rules.enabled {
-        let yara_manager = Arc::new(YaraRulesManager::new(
-            mesh_config.yara_rules.clone().into(),
-            node_id.clone(),
-            mesh_config.role,
-            None, // signer handled inside YaraRulesManager typically
-            None, // feed_mgr
-            None, // data_dir
-        ));
-        // Phase 26: inject the narrow execution-boundary validator. Mesh
-        // itself never links yara-x; this closure runs in the supervisor
-        // composition root which owns `synvoid-yara`.
-        struct BoundaryValidator;
-        impl synvoid_mesh::yara_rules::YaraSyntaxValidator for BoundaryValidator {
-            fn validate(&self, rules: &str) -> Result<(), String> {
-                synvoid_yara::validate_rules_syntax(rules).map_err(|e| e.to_string())
-            }
-        }
-        yara_manager.set_syntax_validator(Arc::new(BoundaryValidator));
-        yara_manager.start_background_tasks();
-        yara_rules_out = Some(yara_manager);
-    }
+    let yara_rules_out = build_yara_rules_manager(&mesh_config, node_id.as_str());
 
     #[cfg(feature = "dns")]
     if let Err(e) = crate::mesh::backend::initialize_mesh_transports(
@@ -379,6 +529,22 @@ pub async fn init_mesh_control_plane(
         tracing::warn!("Supervisor Mesh transport initialization failed: {}", e);
     }
 
+    // Deliver approved rule generations to running workers through the
+    // supervisor's ProcessManager. Without a ProcessManager (standalone mesh
+    // agent) the listener is not attached and the manager stays an authority
+    // only.
+    if let Some(process_manager) = process_manager {
+        if let Some(manager) = yara_rules_out.as_ref() {
+            if let Some(handle) = attach_yara_rule_delivery(manager, process_manager, None) {
+                task_handles.push(handle);
+            }
+        } else {
+            tracing::debug!(
+                "mesh YARA rule delivery not attached: rule manager is disabled in configuration"
+            );
+        }
+    }
+
     Some(MeshControlPlane {
         transport_manager,
         threat_intel,
@@ -386,4 +552,235 @@ pub async fn init_mesh_control_plane(
         shutdown_tx,
         task_handles,
     })
+}
+
+#[cfg(all(test, feature = "mesh"))]
+mod yara_delivery_tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    use synvoid_ipc::ipc::{IpcStream, Message};
+    use synvoid_ipc::{ProcessManager, ProcessManagerConfig, WorkerId};
+    use synvoid_mesh::config::MeshNodeRole;
+    use synvoid_mesh::mesh::yara_rules::{
+        YaraRuleSource, YaraRulesManager, YaraRulesManagerConfig,
+    };
+
+    const RULE_ONE: &str = "rule supervisor_delivery_one { condition: true }";
+
+    fn make_manager() -> Arc<YaraRulesManager> {
+        Arc::new(YaraRulesManager::new(
+            YaraRulesManagerConfig::default(),
+            "supervisor-test-node".to_string(),
+            MeshNodeRole::GLOBAL,
+            None,
+            None,
+            None,
+        ))
+    }
+
+    /// Supervisor-side harness: a ProcessManager with one registered unified
+    /// server worker whose IPC is one half of a socket pair.
+    fn pm_with_worker() -> (Arc<ProcessManager>, IpcStream) {
+        let config = ProcessManagerConfig {
+            ipc_session_key: None,
+            ..ProcessManagerConfig::default()
+        };
+        let (pm, _events) = ProcessManager::new(config, None);
+        pm.register_unified_server_worker_record(WorkerId(1), None);
+
+        let (server_side, client_side) = UnixStream::pair().expect("socket pair");
+        pm.set_unified_server_worker_ipc(WorkerId(1), IpcStream::new(server_side));
+
+        (Arc::new(pm), IpcStream::new(client_side))
+    }
+
+    async fn recv_update(mut reader: IpcStream) -> Message {
+        tokio::task::spawn_blocking(move || reader.recv(5_000))
+            .await
+            .expect("reader task")
+            .expect("read result")
+            .expect("one message")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn apply_rules_is_pushed_to_a_running_worker_without_compiled_bytes() {
+        let manager = make_manager();
+        let (pm, reader) = pm_with_worker();
+        let _pump = attach_yara_rule_delivery(&manager, pm, None).expect("pump task");
+
+        manager
+            .apply_rules(
+                RULE_ONE.to_string(),
+                "mesh-v1".to_string(),
+                YaraRuleSource::MeshGlobal,
+            )
+            .expect("apply");
+
+        match recv_update(reader).await {
+            Message::MasterYaraRulesUpdate {
+                version,
+                rules_text,
+                digest_sha256,
+            } => {
+                assert_eq!(version, "mesh-v1");
+                assert_eq!(rules_text, RULE_ONE);
+                let (_, _, expected) = manager.current_generation().expect("generation");
+                assert_eq!(digest_sha256, expected);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+
+    fn supervisor_mode_config(mesh_enabled: bool, yara_enabled: bool) -> MainConfig {
+        let mut main = MainConfig::default();
+        let mut mesh = synvoid_config::mesh::MeshConfig::default();
+        mesh.enabled = mesh_enabled;
+        mesh.node_id = Some("supervisor-mode-test".to_string());
+        mesh.yara_rules.enabled = yara_enabled;
+        main.tunnel.mesh = Some(mesh);
+        main
+    }
+
+    #[test]
+    fn disabled_mesh_or_disabled_yara_builds_no_authority() {
+        assert!(
+            build_supervisor_yara_rules_manager(&supervisor_mode_config(false, true)).is_none()
+        );
+        assert!(
+            build_supervisor_yara_rules_manager(&supervisor_mode_config(true, false)).is_none()
+        );
+        assert!(build_supervisor_yara_rules_manager(&MainConfig::default()).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn supervisor_mode_wiring_pushes_an_approved_generation_to_a_registered_worker() {
+        // Supervisor mode, not the standalone agent: the authority is built
+        // from `main.toml` config and bound to the ProcessManager that owns
+        // the workers.
+        let manager = build_supervisor_yara_rules_manager(&supervisor_mode_config(true, true))
+            .expect("mesh + mesh.yara_rules enabled must build the supervisor authority");
+
+        let (pm, reader) = pm_with_worker();
+        let (live_tx, _live_rx) = tokio::sync::broadcast::channel(4);
+        let _pump =
+            attach_yara_rule_delivery(&manager, pm.clone(), Some(live_tx)).expect("delivery pump");
+
+        manager
+            .apply_rules(
+                RULE_ONE.to_string(),
+                "mesh-supervisor-v1".to_string(),
+                YaraRuleSource::MeshGlobal,
+            )
+            .expect("approved generation");
+
+        match recv_update(reader).await {
+            Message::MasterYaraRulesUpdate {
+                version,
+                rules_text,
+                digest_sha256,
+            } => {
+                assert_eq!(version, "mesh-supervisor-v1");
+                assert_eq!(rules_text, RULE_ONE);
+                let (_, _, expected) = manager.current_generation().expect("generation");
+                assert_eq!(digest_sha256, expected);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+
+        // The same ProcessManager retains the generation for a late worker.
+        assert!(matches!(
+            pm.latest_yara_rules(),
+            Some(Message::MasterYaraRulesUpdate { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn supervisor_mode_delivery_reaches_a_live_worker_connection() {
+        // The supervisor's worker IPC is an async connection owned by the
+        // accept loop, not the ProcessManager's sync registry. Prove the
+        // generation applied on the supervisor-built authority reaches that
+        // connection in the same shape the connection loop writes.
+        let manager = build_supervisor_yara_rules_manager(&supervisor_mode_config(true, true))
+            .expect("supervisor authority");
+        let (pm, _sync_reader) = pm_with_worker();
+        let (live_tx, mut live_rx) = tokio::sync::broadcast::channel(4);
+        let _pump = attach_yara_rule_delivery(&manager, pm, Some(live_tx)).expect("pump");
+
+        let (supervisor_side, worker_side) = tokio::net::UnixStream::pair().expect("socket pair");
+        let mut supervisor_ipc =
+            synvoid_ipc::ipc_transport::IpcStream::from_unix_stream(supervisor_side);
+        let mut worker_ipc = synvoid_ipc::ipc_transport::IpcStream::from_unix_stream(worker_side);
+
+        manager
+            .apply_rules(
+                RULE_ONE.to_string(),
+                "mesh-live-v1".to_string(),
+                YaraRuleSource::MeshGlobal,
+            )
+            .expect("approved generation");
+
+        // Wait until the pump has published, then write through the same helper
+        // the worker connection loop calls each iteration.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while live_rx.is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the apply hook never published the generation"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let written =
+            crate::supervisor::ipc::flush_pending_yara_updates(&mut supervisor_ipc, &mut live_rx)
+                .await;
+        assert_eq!(written, 1, "one generation is written to the connection");
+
+        match worker_ipc
+            .recv_with_timeout::<Message>(1_000)
+            .await
+            .expect("recv")
+            .expect("one message")
+        {
+            Message::MasterYaraRulesUpdate {
+                version,
+                rules_text,
+                digest_sha256,
+            } => {
+                assert_eq!(version, "mesh-live-v1");
+                assert_eq!(rules_text, RULE_ONE);
+                let (_, _, expected) = manager.current_generation().expect("generation");
+                assert_eq!(digest_sha256, expected);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attaching_after_an_apply_delivers_the_already_active_generation() {
+        let manager = make_manager();
+        // Stored before any sink exists (e.g. restored from disk at startup).
+        manager
+            .apply_rules(
+                RULE_ONE.to_string(),
+                "mesh-restored".to_string(),
+                YaraRuleSource::Local,
+            )
+            .expect("apply");
+
+        let (pm, reader) = pm_with_worker();
+        let _pump = attach_yara_rule_delivery(&manager, pm, None).expect("pump task");
+
+        match recv_update(reader).await {
+            Message::MasterYaraRulesUpdate {
+                version,
+                rules_text,
+                ..
+            } => {
+                assert_eq!(version, "mesh-restored");
+                assert_eq!(rules_text, RULE_ONE);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
 }

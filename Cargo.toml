@@ -290,7 +290,8 @@ daemonize2 = "0.6"
 ed25519-dalek = { version = "2" }
 # rsa: Phase 31 removed; 0 `rsa::` uses (verification via synvoid-dns/keystore)
 # rand_core_06: Phase 31 removed with pqc (shim owned by pqc crate)
-hkdf = "0.12"
+# hkdf: Phase 31 removed from root; 0 root `hkdf::` uses (canonical HKDF lives in
+# synvoid-dns, synvoid-mesh and synvoid-tunnel)
 hmac = "0.12"
 socket2 = "0.6"
 # sha1: Phase 31 removed; 0 `sha1::` uses (DS/NSEC3 interop owned by synvoid-dns/keystore)
@@ -351,9 +352,10 @@ proptest-derive = "0.4"
 criterion = { version = "0.5", features = ["html_reports"] }
 # Phase 01/103: direct Wasmtime is the 36 LTS line from crates.io (36.0.14+
 # carries the RUSTSEC-2026-0269 fix; 36.0.20 carries the RUSTSEC-2026-0380 /
-# -0379 / -0363 / -0424 fixes; supported through 2027-08-20). Used by
+# -0379 / -0363 / -0424 fixes; 36.0.21 carries RUSTSEC-2026-0566 / -0569 /
+# -0571; supported through 2027-08-20). Used by
 # benches/bench_wasm.rs; must match synvoid-plugin-runtime's direct version.
-wasmtime = "36.0.20"
+wasmtime = "36.0.21"
 wat = "1"
 # Phase 125: DNS runtime-DTO adapter parity fixtures deserialize the shipped
 # `examples/dns/*.toml` profiles. Already in Cargo.lock via synvoid-dns dev-deps;

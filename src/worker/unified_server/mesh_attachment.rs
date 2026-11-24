@@ -83,6 +83,54 @@ struct OptionalMeshStartOutput {
 
 // ── Phase 1: Pipeline creation ─────────────────────────────────────────────
 
+/// Start the optional (policy-not-required) mesh path.
+///
+/// Extracted from `attach_mesh` so the orchestration wrapper stays thin; the
+/// behaviour is identical to the inline block it replaced.
+#[cfg(feature = "mesh")]
+#[allow(clippy::too_many_arguments)]
+async fn start_optional_mesh(
+    state: &UnifiedServerWorkerState,
+    support_tasks: Option<super::MeshSupportTasks>,
+    mesh_transport: Arc<synvoid_mesh::MeshTransport>,
+    mesh_status: &Arc<tokio::sync::RwLock<crate::worker::mesh_supervision::WorkerMeshStatus>>,
+    event_tx: tokio::sync::mpsc::Sender<crate::worker::mesh_supervision::MeshSupervisionEvent>,
+    decision_rx: tokio::sync::mpsc::Receiver<
+        crate::worker::mesh_supervision::MeshSupervisorDecision,
+    >,
+) -> (
+    Option<crate::worker::task_registry::WorkerShutdownCause>,
+    Option<MeshGenerationSupport>,
+    tokio::sync::mpsc::Receiver<crate::worker::mesh_supervision::MeshSupervisorDecision>,
+) {
+    {
+        let mut s = mesh_status.write().await;
+        s.transition_starting();
+    }
+
+    let mut registry = state.task_registry.lock().await;
+    let support_rx = spawn_optional_support_registration(state, support_tasks, &mut registry);
+
+    let (startup_complete_tx, startup_complete_rx) = tokio::sync::oneshot::channel();
+    spawn_optional_mesh_startup(
+        &mut registry,
+        mesh_transport,
+        mesh_status.clone(),
+        event_tx,
+        support_rx,
+        startup_complete_tx,
+    );
+    drop(registry);
+
+    let (output, decision_rx) =
+        await_optional_mesh_startup(state, mesh_status, startup_complete_rx, decision_rx).await;
+    (
+        output.startup_failure,
+        output.active_mesh_support,
+        decision_rx,
+    )
+}
+
 #[cfg(feature = "mesh")]
 async fn create_mesh_pipeline(
     input: &WorkerMeshAttachmentInput<'_>,
@@ -499,41 +547,15 @@ pub async fn attach_mesh(
                 decision_rx,
             )
         } else {
-            {
-                let mut s = mesh_status.write().await;
-                s.transition_starting();
-            }
-
-            let mut registry = input.state.task_registry.lock().await;
-            let support_rx = spawn_optional_support_registration(
+            start_optional_mesh(
                 input.state,
                 input.support_tasks,
-                &mut registry,
-            );
-
-            let (startup_complete_tx, startup_complete_rx) = tokio::sync::oneshot::channel();
-            spawn_optional_mesh_startup(
-                &mut registry,
                 mesh_transport,
-                mesh_status.clone(),
-                event_tx,
-                support_rx,
-                startup_complete_tx,
-            );
-            drop(registry);
-
-            let (output, decision_rx) = await_optional_mesh_startup(
-                input.state,
                 &mesh_status,
-                startup_complete_rx,
+                event_tx,
                 decision_rx,
             )
-            .await;
-            (
-                output.startup_failure,
-                output.active_mesh_support,
-                decision_rx,
-            )
+            .await
         };
 
     Ok(Some(MeshStartupState {

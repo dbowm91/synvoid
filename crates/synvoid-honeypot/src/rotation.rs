@@ -47,6 +47,17 @@ pub struct PortManager {
     paused: Arc<RwLock<bool>>,
     paused_reason: Arc<RwLock<Option<String>>>,
     last_rotation: Arc<RwLock<Instant>>,
+    /// Wakes the runner when pause/resume changes so an active listener
+    /// cycle closes or re-binds immediately instead of waiting for rotation.
+    pause_notify: Arc<tokio::sync::Notify>,
+}
+
+/// Responder used when the registry has no entry for a requested service.
+///
+/// It returns no data, so the listener's responder path falls back to the
+/// detector banner (with a metric) instead of inventing an HTTP body.
+fn banner_fallback_responder() -> Arc<dyn HoneypotResponder> {
+    Arc::new(crate::responders::StaticResponder::new("banner", "auto"))
 }
 
 impl PortManager {
@@ -64,6 +75,7 @@ impl PortManager {
             paused: Arc::new(RwLock::new(false)),
             paused_reason: Arc::new(RwLock::new(None)),
             last_rotation: Arc::new(RwLock::new(Instant::now())),
+            pause_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -80,9 +92,17 @@ impl PortManager {
                 .stable_ports
                 .iter()
                 .map(|sp| {
+                    // Persisted exact ports carry `service = "auto"`: the
+                    // detector classifies the protocol per connection and the
+                    // `default` responder supplies the body.
+                    let service_key = if sp.service.trim().eq_ignore_ascii_case("auto") {
+                        "default"
+                    } else {
+                        sp.service.as_str()
+                    };
                     let responder = registry
-                        .get_or_default(&sp.service)
-                        .unwrap_or_else(|| Arc::new(crate::responders::StaticResponder::http()));
+                        .get_or_default(service_key)
+                        .unwrap_or_else(banner_fallback_responder);
                     StablePort {
                         port: sp.port,
                         service_name: sp.service.clone(),
@@ -101,13 +121,25 @@ impl PortManager {
     pub fn pause(&self, reason: &str) {
         *self.paused.write() = true;
         *self.paused_reason.write() = Some(reason.to_string());
+        self.pause_notify.notify_waiters();
         tracing::info!("Honeypot ports paused: {}", reason);
     }
 
     pub fn resume(&self) {
         *self.paused.write() = false;
         *self.paused_reason.write() = None;
+        self.pause_notify.notify_waiters();
         tracing::info!("Honeypot ports resumed");
+    }
+
+    /// Wake handle for the runner's pause/resume select branch.
+    pub fn pause_notify(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.pause_notify)
+    }
+
+    /// Drop all tracked active ports (shutdown/rotation).
+    pub fn clear_active_ports(&self) {
+        self.current_ports.write().clear();
     }
 
     pub fn paused_reason(&self) -> Option<String> {
@@ -219,36 +251,28 @@ impl PortManager {
         vec![
             self.responder_registry
                 .get_or_default("ssh")
-                .unwrap_or_else(|| {
-                    Arc::new(crate::responders::VulnerableAppResponder::ubuntu_ssh())
-                }),
+                .unwrap_or_else(banner_fallback_responder),
             self.responder_registry
                 .get_or_default("http")
-                .unwrap_or_else(
-                    || Arc::new(crate::responders::VulnerableAppResponder::wordpress()),
-                ),
+                .unwrap_or_else(banner_fallback_responder),
             self.responder_registry
                 .get_or_default("mysql")
-                .unwrap_or_else(|| Arc::new(crate::responders::VulnerableAppResponder::mysql())),
+                .unwrap_or_else(banner_fallback_responder),
             self.responder_registry
                 .get_or_default("redis")
-                .unwrap_or_else(|| Arc::new(crate::responders::VulnerableAppResponder::redis())),
+                .unwrap_or_else(banner_fallback_responder),
             self.responder_registry
                 .get_or_default("elasticsearch")
-                .unwrap_or_else(|| {
-                    Arc::new(crate::responders::VulnerableAppResponder::elasticsearch())
-                }),
+                .unwrap_or_else(banner_fallback_responder),
             self.responder_registry
                 .get_or_default("docker")
-                .unwrap_or_else(|| {
-                    Arc::new(crate::responders::VulnerableAppResponder::docker_api())
-                }),
+                .unwrap_or_else(banner_fallback_responder),
             self.responder_registry
                 .get_or_default("jenkins")
-                .unwrap_or_else(|| Arc::new(crate::responders::VulnerableAppResponder::jenkins())),
+                .unwrap_or_else(banner_fallback_responder),
             self.responder_registry
                 .get_or_default("tomcat")
-                .unwrap_or_else(|| Arc::new(crate::responders::VulnerableAppResponder::tomcat())),
+                .unwrap_or_else(banner_fallback_responder),
         ]
     }
 
@@ -384,5 +408,76 @@ mod tests {
         registry.register(Arc::new(crate::responders::StaticResponder::ssh()));
 
         assert!(registry.get("ssh_static").is_some());
+    }
+
+    #[test]
+    fn stable_auto_service_resolves_the_default_responder() {
+        let config = Arc::new(PortHoneypotConfig {
+            stable_ports: vec![crate::config::StablePortConfig {
+                port: 2222,
+                service: "auto".to_string(),
+                responder: "default".to_string(),
+            }],
+            ..Default::default()
+        });
+        let registry = HoneypotResponderRegistry::with_builtin_responders();
+        let manager = PortManager::new(config, registry);
+
+        let selections = manager.select_ports();
+        assert_eq!(selections.len(), 1);
+        assert_eq!(selections[0].0, 2222);
+        assert_eq!(selections[0].1.name(), "default");
+    }
+
+    #[test]
+    fn stable_service_key_selects_its_builtin_responder() {
+        let config = Arc::new(PortHoneypotConfig {
+            stable_ports: vec![crate::config::StablePortConfig {
+                port: 2222,
+                service: "ssh".to_string(),
+                responder: "default".to_string(),
+            }],
+            ..Default::default()
+        });
+        let registry = HoneypotResponderRegistry::with_builtin_responders();
+        let manager = PortManager::new(config, registry);
+
+        let selections = manager.select_ports();
+        assert_eq!(selections[0].1.name(), "vulnerable_ubuntu");
+    }
+
+    #[test]
+    fn missing_service_falls_back_to_an_empty_banner_responder() {
+        let config = Arc::new(PortHoneypotConfig {
+            stable_ports: vec![crate::config::StablePortConfig {
+                port: 2222,
+                service: "not-a-service".to_string(),
+                responder: "default".to_string(),
+            }],
+            ..Default::default()
+        });
+        // An empty registry has no `default` entry, so the explicit banner
+        // fallback must be used instead of an invented HTTP body.
+        let manager = PortManager::new(config, HoneypotResponderRegistry::new());
+
+        let selections = manager.select_ports();
+        assert_eq!(selections[0].1.name(), "banner");
+        let response = selections[0].1.respond(
+            b"GET / HTTP/1.1\r\n\r\n",
+            &crate::responses::HoneypotContext {
+                remote_ip: "127.0.0.1".to_string(),
+                remote_port: 40000,
+                local_port: 2222,
+                service: "unknown".to_string(),
+                protocol: "http".to_string(),
+                payload: Vec::new(),
+                payload_hex: String::new(),
+                detected_pattern: None,
+                bytes_received: 0,
+                duration_ms: 0,
+                connection_start: std::time::Instant::now(),
+            },
+        );
+        assert!(response.data.is_empty());
     }
 }

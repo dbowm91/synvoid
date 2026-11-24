@@ -9,6 +9,7 @@ use crate::worker::image_rights;
 use crate::worker::response_builder;
 use synvoid_ipc::{
     CpuTaskErrorCode, CpuTaskKind, CpuTaskPayload, CpuTaskPolicy, CpuTaskResult, Message,
+    YaraMatchDto,
 };
 
 use super::metrics::{
@@ -287,65 +288,135 @@ pub fn process_cpu_task_request_sync(
                 response
             }
         }
+        CpuTaskPayload::YaraLoad {
+            rules_id,
+            digest_sha256_hex,
+            rules_text,
+            version,
+        } => {
+            let Some(registry) = state.yara_registry.as_ref() else {
+                return Message::CpuTaskError {
+                    request_id,
+                    task_kind,
+                    code: CpuTaskErrorCode::InvalidRequest,
+                    message: "YARA registry is not enabled for the static CPU offload worker"
+                        .to_string(),
+                    retryable: false,
+                };
+            };
+            match registry.load(&rules_id, &digest_sha256_hex, &rules_text, version.clone()) {
+                Ok(()) => Message::CpuTaskResponse {
+                    request_id,
+                    task_kind,
+                    result: CpuTaskResult::YaraRulesLoaded {
+                        version: registry.version(&rules_id).or(version),
+                        rules_id,
+                    },
+                },
+                Err(e) => Message::CpuTaskError {
+                    request_id,
+                    task_kind,
+                    code: CpuTaskErrorCode::InvalidRequest,
+                    message: format!("YARA rule load failed: {}", e),
+                    retryable: false,
+                },
+            }
+        }
+        CpuTaskPayload::YaraUnload { rules_id } => {
+            let Some(registry) = state.yara_registry.as_ref() else {
+                return Message::CpuTaskError {
+                    request_id,
+                    task_kind,
+                    code: CpuTaskErrorCode::InvalidRequest,
+                    message: "YARA registry is not enabled for the static CPU offload worker"
+                        .to_string(),
+                    retryable: false,
+                };
+            };
+            if registry.unload(&rules_id) {
+                Message::CpuTaskResponse {
+                    request_id,
+                    task_kind,
+                    result: CpuTaskResult::YaraRulesUnloaded { rules_id },
+                }
+            } else {
+                Message::CpuTaskError {
+                    request_id,
+                    task_kind,
+                    code: CpuTaskErrorCode::InvalidRequest,
+                    message: format!("YARA rule set not loaded: {}", rules_id),
+                    retryable: false,
+                }
+            }
+        }
         CpuTaskPayload::YaraScan {
             site_id: _site_id,
             body,
             excluded_categories,
         } => {
-            let Some(scanner) = state.yara_scanner.as_ref() else {
+            let Some(registry) = state.yara_registry.as_ref() else {
                 return Message::CpuTaskError {
                     request_id,
                     task_kind,
                     code: CpuTaskErrorCode::InvalidRequest,
-                    message: "YARA scanner is not enabled for static CPU offload worker"
+                    message: "YARA registry is not enabled for the static CPU offload worker"
                         .to_string(),
                     retryable: false,
                 };
             };
 
             let excluded_refs: Vec<&str> = excluded_categories.iter().map(|s| s.as_str()).collect();
-            let runtime = tokio::runtime::Builder::new_current_thread()
+            // The worker has one rule set per id; the upload lane uses the
+            // default id. A scan without a loaded set is an explicit error.
+            let rules_id = super::yara::DEFAULT_CPU_YARA_RULES_ID;
+            let scan_result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
-                .build();
-            match runtime {
-                Ok(rt) => match rt.block_on(scanner.scan_bytes(&body, &excluded_refs)) {
-                    Ok(matches) => {
-                        let response = Message::CpuTaskResponse {
-                            request_id,
-                            task_kind,
-                            result: crate::process::CpuTaskResult::YaraScan {
-                                matches: matches.into_iter().map(|m| m.rule_name).collect(),
-                            },
-                        };
-                        if estimate_cpu_task_output_size(&response)
-                            > output_size_limit
-                                .min(state.cpu_task_limiter.limits.max_output_bytes as u64)
-                                as usize
-                        {
-                            Message::CpuTaskError {
-                                request_id,
-                                task_kind,
-                                code: CpuTaskErrorCode::PayloadTooLarge,
-                                message: "CPU task output exceeds configured cap".to_string(),
-                                retryable: false,
-                            }
-                        } else {
-                            response
-                        }
-                    }
-                    Err(e) => Message::CpuTaskError {
+                .build()
+                .map_err(|e| format!("Failed to create YARA scan runtime: {}", e))
+                .and_then(|rt| {
+                    rt.block_on(registry.scan(rules_id, &body, &excluded_refs))
+                        .map_err(|e| e.to_string())
+                });
+            match scan_result {
+                Ok(matches) => {
+                    let response = Message::CpuTaskResponse {
                         request_id,
                         task_kind,
-                        code: CpuTaskErrorCode::InternalError,
-                        message: format!("YARA scan failed: {}", e),
-                        retryable: false,
-                    },
-                },
+                        result: CpuTaskResult::YaraScan {
+                            matches: matches
+                                .into_iter()
+                                .map(|m| YaraMatchDto {
+                                    rule_name: m.rule_name,
+                                    namespace: m.namespace,
+                                    tags: m.tags,
+                                    category: m.category,
+                                    severity: m.severity,
+                                    description: m.description,
+                                })
+                                .collect(),
+                        },
+                    };
+                    if estimate_cpu_task_output_size(&response)
+                        > output_size_limit
+                            .min(state.cpu_task_limiter.limits.max_output_bytes as u64)
+                            as usize
+                    {
+                        Message::CpuTaskError {
+                            request_id,
+                            task_kind,
+                            code: CpuTaskErrorCode::PayloadTooLarge,
+                            message: "CPU task output exceeds configured cap".to_string(),
+                            retryable: false,
+                        }
+                    } else {
+                        response
+                    }
+                }
                 Err(e) => Message::CpuTaskError {
                     request_id,
                     task_kind,
                     code: CpuTaskErrorCode::InternalError,
-                    message: format!("Failed to create YARA scan runtime: {}", e),
+                    message: format!("YARA scan failed: {}", e),
                     retryable: false,
                 },
             }

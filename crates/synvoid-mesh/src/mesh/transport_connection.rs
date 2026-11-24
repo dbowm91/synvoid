@@ -61,6 +61,8 @@ impl MeshTransport {
                     10000,
                 ),
             )),
+            honeypot_control_seen: self.honeypot_control_seen.clone(),
+            honeypot_control_audit: self.honeypot_control_audit.clone(),
             stake_manager: self.stake_manager.clone(),
             mlkem_session_manager: self.mlkem_session_manager.clone(),
             #[cfg(feature = "dns")]

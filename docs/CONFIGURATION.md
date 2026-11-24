@@ -739,8 +739,9 @@ headers = ["Accept-Encoding", "Accept-Language"]
 enabled = true
 max_size = "10MB"        # String size, not `max_size_mb`
 scan_with_yara = true     # Flat bool, not a `[scan_with_yara]` table
+yara_execution = "in_process"  # in_process (default), jail, cpu_offload
 quarantine_dir = "/var/lib/synvoid/quarantine"
-yara_rules_dir = "rules/"
+yara_rules_dir = "rules"  # resolves against the config directory
 
 [defaults.upload.allowed_types]
 mode = "allowlist"
@@ -1062,36 +1063,58 @@ max_chunk_delay_ms = 30              # Max delay between chunks (randomized)
 
 The port honeypot creates fake listening services (SSH, MySQL, Redis, FTP, etc.) on configurable ports to detect unauthorized internal port scanning, lateral movement, and reconnaissance.
 
-The config surface is the **top-level `[honeypot_port]`** section, with exactly **four**
-fields (`synvoid_config_model::honeypot_port::HoneypotPortConfig`, which is what
+The config surface is the **top-level `[honeypot_port]`** section
+(`synvoid_config_model::honeypot_port::HoneypotPortConfig`, which is what
 `MainConfig::honeypot_port` uses):
 
 | Field | Type | Default |
 |---|---|---|
-| `enabled` | bool | **`true`** |
+| `enabled` | bool | `false` (opt-in) |
 | `ports` | `Vec<u16>` | `[8080, 8443, 9090]` |
-| `protocols` | `Vec<String>` | `["tcp", "udp"]` (TCP only; UDP is not served) |
+| `protocols` | `Vec<String>` | `["tcp"]` (only TCP is served; `udp` is rejected) |
 | `site_scope` | String | `"global"` |
+| `storage_path` | `Option<String>` | `None` → `<data_dir>/honeypot.db` |
+| `bind_address` | `Option<String>` | `None` → `0.0.0.0` when enabled |
+| `rotation_interval_secs` | `Option<u64>` | `None` → runtime default; 60..86400 |
+| `mesh_control_enabled` | bool | `false` (opt-in) |
 
-> **The port honeypot is enabled by default.** It selects and rotates among the
-> configured ports. The defaults (`8080`, `8443`, and `9090`) overlap with common
-> HTTP and metrics ports. Occupied ports cannot be bound, while an available port
-> can start an additional listener. Disable the honeypot or choose dedicated ports
-> if you do not want this behavior.
+> **The port honeypot is disabled by default.** Enabling it opens sockets, so
+> it requires an explicit opt-in. `ports` is exact: every listed port is
+> bound simultaneously and exact ports do not rotate. Random mode (with
+> `num_honeypot_ports`) is used only when `ports` is empty. If a requested
+> port is already in use, that listener fails and is reported; the others
+> still start.
 
 ```toml
 [honeypot_port]
-enabled = false                # disable the port deception layer explicitly
-ports = [22, 3306, 6379, 21]   # override the default port list
+enabled = true
+ports = [10022, 13306, 16379]  # exact simultaneous listeners
 protocols = ["tcp"]
 site_scope = "global"
+storage_path = "honeypot.db"    # optional; relative to the config dir
+bind_address = "127.0.0.1"      # optional; default 0.0.0.0
+rotation_interval_secs = 1800   # optional; random mode only
+mesh_control_enabled = false    # optional; peer control stays off unless set
 ```
 
-There is **no** `[honeypot]` section, and none of `bind_address`, `min_port`, `max_port`,
-`num_honeypot_ports`, or `rotation_interval_secs` is a config key. These fields
-were never configurable and are silently ignored. Runtime-only settings such as `[honeypot.storage]`,
-`[honeypot.response_mode]`, `[honeypot.ai]`, and `[honeypot.threat_intel.scoring]` are
-constructed in code, not read from TOML.
+`mesh_control_enabled` is the receiver-side gate for mesh honeypot control: only
+a **signed** command from a registered peer whose role includes `GLOBAL` is
+accepted, only within the replay window, and only when this flag is true. The
+message's own `source_role`/`signer_public_key` fields are advisory and never
+authorize anything; identity comes from the authenticated peer registry. The
+command applies in the worker that handles it (per-worker, not node-wide) and is
+recorded with `source = mesh:<node>` in the honeypot status.
+
+`storage_path` resolves against the configuration directory; the default is
+`<data_dir>/honeypot.db`, where `data_dir` is `[defaults.persistence].data_dir`
+when set, then `$XDG_DATA_HOME/synvoid`, a non-root
+`~/.local/share/synvoid`, then `/var/lib/synvoid`. `XDG_DATA_DIRS` is not used.
+
+There is **no** `[honeypot]` section. Runtime-only settings such as
+`[honeypot.storage]`, `[honeypot.response_mode]`, `[honeypot.ai]`, and
+`[honeypot.threat_intel.scoring]` are constructed in code, not read from TOML.
+`min_port`, `max_port`, and `num_honeypot_ports` remain runtime-only; through
+`main.toml` you set `ports` instead.
 
 The related URL-based honeypot defaults live under `[defaults.honeypot]` and
 `[defaults.honeypot.block]` (values shown are the code defaults):

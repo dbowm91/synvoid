@@ -1,6 +1,12 @@
 # SynVoid dependency policy (Phase 25 baseline; Phases 26-31 landed; Phases 37/40
 # corrected; Phase 103 re-audit; Phase 01 production-readiness refresh;
 # 2026-11-12 Dependabot follow-up).
+# Reviewed: 2026-11-20 (YARA residual corrective Phase 07: the advisory
+#   database moved under the previous lock. wasmtime 48.0.8 -> 48.0.9 clears
+#   RUSTSEC-2026-0573 and the 36 LTS line moved 36.0.20 -> 36.0.21 to clear
+#   RUSTSEC-2026-0566 / -0569 / -0571; chrono is newly flagged unmaintained
+#   (RUSTSEC-2026-0543) with no patched release, recorded as a metadata-bearing
+#   ignore. No version-patched advisory is ignored).
 # Reviewed: 2026-11-12 (utoipa 6.0.0 + utoipa-swagger-ui 10.0.2 removed the
 # build-only zip 3.0.0 edge; benchmark transport lock advanced to rustls
 # 0.23.46 / rustls-webpki 0.103.16).
@@ -18,10 +24,10 @@
 # Phase 26: `yara-x` single owner is `synvoid-yara`; `synvoid-mesh` no longer
 # links it, `synvoid-upload` consumes it only via `synvoid-yara` (guard:
 # yara_execution_boundary.rs). Phase 01: the YARA transitive Wasmtime line is
-# 48.0.8 via official yara-x 1.23.0 (the temporary
+# 48.0.9 via official yara-x 1.23.0 (the temporary
 # `third-party/yara-x-compat` fork was deleted after the official release
 # satisfied its documented removal condition). The direct plugin runtime is
-# 36.0.20 LTS. Both resolved Wasmtime lines are version-patched for the
+# 36.0.21 LTS. Both resolved Wasmtime lines are version-patched for the
 # relevant advisories (see architecture/dependency_security_baseline_phase25.md
 # §4/§6/§11/§12 and §15).
 #
@@ -177,7 +183,7 @@ ignore = [
     "RUSTSEC-2025-0141",
 
     # RUSTSEC-2025-0057: fxhash 0.2.1 is unmaintained.
-    # Dependency path: synvoid-plugin-runtime -> wasmtime 36.0.20 (default
+    # Dependency path: synvoid-plugin-runtime -> wasmtime 36.0.21 (default
     #   `profiling` feature) -> fxprof-processed-profile 0.6.0 -> fxhash 0.2.1.
     # Affected capability: none (informational unmaintained notice); profiler
     #   sample hashing, not security-sensitive.
@@ -215,16 +221,44 @@ ignore = [
     # Remove condition: libcrux/hax moves off proc-macro-error2, or pqc updates
     #   to a release that does.
     "RUSTSEC-2026-0173",
+
+    # RUSTSEC-2026-0543: chrono is unmaintained (all versions affected).
+    # Dependency paths: direct — 15 workspace crates declare `chrono 0.4`
+    #   (synvoid-config/-auth/-admin/-dns/-tls/-geoip/-http/-integrity/-mesh/
+    #   -serverless/-yara/-metrics/-upload/-theme, plus the repo guards'
+    #   security-review clock); transitive — synvoid-mesh -> openraft
+    #   0.10.0-alpha.21 -> display-more 0.2.6 -> chrono-tz 0.8.6 -> chrono
+    #   0.4.45. Resolved version: 0.4.45.
+    # Affected capability: none (informational unmaintained notice). The crate
+    #   supplies civil-date/time types and serde support; no cryptographic or
+    #   authorization decision depends on it.
+    # wasmtime-wasi: not involved — chrono is not a Wasmtime dependency, and
+    #   `wasmtime-wasi` remains absent from Cargo.lock (baseline §3).
+    # Exposure: LOW. Timestamps, durations and date formatting in config,
+    #   admin, metrics, mesh and YARA metadata; no untrusted-parser surface is
+    #   added by the unmaintained status. No patched release exists: the
+    #   advisory applies to all versions, and the maintainer's announced
+    #   alternatives are jiff/time (`cargo update -p chrono` cannot clear it).
+    # Owner: security / release.
+    # Reviewed: 2026-11-20.
+    # Re-audit: 2027-04-10.
+    # Remove condition: SynVoid migrates its date/time usage to `time`/`jiff`
+    #   (a dependency-modernization campaign, out of scope here), or chrono
+    #   resumes maintenance and publishes a release the advisory no longer
+    #   covers.
+    "RUSTSEC-2026-0543",
 ]
 
 # Deny yanked crates (prevents accidental use of withdrawn versions)
 yanked = "deny"
 # Phase 25/Phase 01: scope unmaintained/unsound gating to workspace crates
 # (cargo-deny 0.20 schema: all | workspace | transitive | none). "workspace"
-# keeps teeth where we have agency (our own crates must never go unmaintained or
-# unsound without failing this gate). Transitive unmaintained findings are
+# keeps teeth where we have agency: our own crates and the crates they depend
+# on directly must never go unmaintained or unsound without failing this gate
+# (this is why the direct `chrono` dependency needs the recorded
+# RUSTSEC-2026-0543 entry above). Transitive unmaintained findings are
 # recorded individually above with path/capability/exposure/owner/removal
-# metadata rather than being promoted to a blanket hard error; the six
+# metadata rather than being promoted to a blanket hard error; the
 # `advisory-not-detected` warnings emitted here are the expected consequence of
 # auditing a narrower scope than the ignore list, not a policy failure.
 unmaintained = "workspace"
@@ -236,8 +270,8 @@ multiple-versions = "warn"
 # No workspace manifest uses `*` (verified 2026-09-12); verify-release rejects them too.
 wildcards = "deny"
 
-# Duplicate-version allowlist (narrow): the wasmtime 48.0.8 (YARA transitive,
-# via official yara-x 1.23.0) + 36.0.20 (direct LTS runtime) split is
+# Duplicate-version allowlist (narrow): the wasmtime 48.0.9 (YARA transitive,
+# via official yara-x 1.23.0) + 36.0.21 (direct LTS runtime) split is
 # documented in architecture/dependency_security_baseline_phase25.md
 # §4/§6/§11/§15 and collapses to a single supported line only after a
 # capability-driven migration (the 36 LTS line is supported through
@@ -245,12 +279,12 @@ wildcards = "deny"
 # The skip silences only the multiple-versions warning for the direct runtime pin.
 [[bans.skip]]
 name = "wasmtime"
-version = "=36.0.20"
+version = "=36.0.21"
 
 [sources]
 # Phase 37 + Phase 103: unknown registries are denied (crates.io only). Unknown
 # git sources are denied with NO exceptions: the wasmtime git patch is long
-# removed (direct runtime is 36.0.20 LTS from crates.io), the yara-x path fork
+# removed (direct runtime is 36.0.21 LTS from crates.io), the yara-x path fork
 # was retired in Phase 01, and no other git dependency remains (verified: no
 # `git =` in any manifest, no `git+` source in Cargo.lock). Re-adding any git
 # source requires an allow-git entry plus baseline evidence.

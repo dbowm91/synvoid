@@ -1,70 +1,37 @@
-use std::collections::HashMap;
 use std::io;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use metrics::{counter, gauge};
 use tempfile::{Builder, NamedTempFile};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot};
 
+use synvoid_ipc::cpu_task_pool::{
+    record_cpu_offload_rejection, record_cpu_offload_timeout,
+    CpuTaskConnectionPool as AsyncCpuTaskConnectionPool,
+    CpuTaskDispatchError as AsyncCpuTaskDispatchError, CpuTaskPoolLimits as AsyncCpuPoolLimits,
+    CpuTaskPoolStats as AsyncCpuTaskPoolStats,
+};
+#[cfg(test)]
+use synvoid_ipc::cpu_task_pool::{
+    DEFAULT_CPU_TASK_MAX_IN_FLIGHT_PER_CONNECTION as DEFAULT_ASYNC_CPU_MAX_IN_FLIGHT_PER_CONNECTION,
+    DEFAULT_CPU_TASK_POOL_MAX_CONNECTIONS as DEFAULT_ASYNC_CPU_POOL_MAX_CONNECTIONS,
+};
 use synvoid_ipc::ipc_transport::IpcEndpoint;
 use synvoid_ipc::{IpcStream, Message};
 
+// Phase 03: the async CPU task pool moved to `synvoid-ipc` so the upload YARA
+// lane and this crate share one implementation. These re-exports keep the
+// historical public names stable for existing callers.
+pub use synvoid_ipc::cpu_task_pool::record_cpu_offload_fallback;
+pub use synvoid_ipc::cpu_task_pool::{
+    get_global_cpu_offload_stats as get_global_async_cpu_offload_stats,
+    GlobalCpuOffloadStats as GlobalAsyncCpuOffloadStats,
+};
+
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
-static GLOBAL_ASYNC_CPU_OFFLOAD_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
-static GLOBAL_ASYNC_CPU_OFFLOAD_EVICTIONS: AtomicU64 = AtomicU64::new(0);
-static GLOBAL_ASYNC_CPU_OFFLOAD_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
-static GLOBAL_ASYNC_CPU_OFFLOAD_SUBMISSIONS: AtomicU64 = AtomicU64::new(0);
-static GLOBAL_ASYNC_CPU_OFFLOAD_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
-static GLOBAL_ASYNC_CPU_OFFLOAD_REJECTIONS: AtomicU64 = AtomicU64::new(0);
-static GLOBAL_ASYNC_CPU_OFFLOAD_FALLBACKS: AtomicU64 = AtomicU64::new(0);
-const DEFAULT_ASYNC_CPU_POOL_MAX_CONNECTIONS: usize = 4;
-const DEFAULT_ASYNC_CPU_MAX_IN_FLIGHT_PER_CONNECTION: usize = 1;
-const ASYNC_CPU_POOL_MAX_CONNECTIONS_ENV: &str = "SYNVOID_CPU_TASK_POOL_MAX_CONNECTIONS";
-const ASYNC_CPU_MAX_IN_FLIGHT_PER_CONNECTION_ENV: &str =
-    "SYNVOID_CPU_TASK_MAX_IN_FLIGHT_PER_CONNECTION";
 
-#[derive(Clone, Copy)]
-struct AsyncCpuPoolLimits {
-    max_connections: usize,
-    max_in_flight_per_connection: usize,
-}
-
-impl AsyncCpuPoolLimits {
-    fn from_env_or_default() -> Self {
-        Self::from_values(
-            std::env::var(ASYNC_CPU_POOL_MAX_CONNECTIONS_ENV)
-                .ok()
-                .as_deref(),
-            std::env::var(ASYNC_CPU_MAX_IN_FLIGHT_PER_CONNECTION_ENV)
-                .ok()
-                .as_deref(),
-        )
-    }
-
-    fn from_values(max_connections: Option<&str>, max_in_flight: Option<&str>) -> Self {
-        let max_connections = max_connections
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(DEFAULT_ASYNC_CPU_POOL_MAX_CONNECTIONS)
-            .max(1);
-        let max_in_flight_per_connection = max_in_flight
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(DEFAULT_ASYNC_CPU_MAX_IN_FLIGHT_PER_CONNECTION)
-            .max(1);
-
-        Self {
-            max_connections,
-            max_in_flight_per_connection,
-        }
-    }
-}
-
-#[cfg(unix)]
 fn connect_to_cpu_worker(socket_path: &PathBuf) -> io::Result<IpcStream> {
     use std::os::unix::net::UnixStream;
     let stream = UnixStream::connect(socket_path)?;
@@ -362,456 +329,6 @@ impl std::fmt::Display for MinifierClientError {
 
 impl std::error::Error for MinifierClientError {}
 
-#[derive(Debug, Clone)]
-enum AsyncCpuTaskDispatchError {
-    ConnectionFailed(String),
-    SendFailed(String),
-    ReceiveFailed(String),
-    Timeout,
-}
-
-enum AsyncCpuTaskCommand {
-    Submit {
-        request: Box<Message>,
-        response_tx: oneshot::Sender<Result<Message, AsyncCpuTaskDispatchError>>,
-    },
-    Cancel {
-        request_id: u64,
-        task_kind: synvoid_ipc::CpuTaskKind,
-    },
-}
-
-struct AsyncCpuTaskConnection {
-    command_tx: mpsc::UnboundedSender<AsyncCpuTaskCommand>,
-    closed: Arc<AtomicBool>,
-    in_flight: AtomicUsize,
-}
-
-impl AsyncCpuTaskConnection {
-    async fn connect(socket_path: &std::path::Path) -> Result<Arc<Self>, MinifierClientError> {
-        let socket_name = socket_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("static-worker");
-        let endpoint = IpcEndpoint::new(socket_name);
-        let stream = endpoint
-            .connect()
-            .await
-            .map_err(|e| MinifierClientError::ConnectionFailed(e.to_string()))?;
-        let signer = stream.signer();
-        let transport = stream.into_inner();
-        let (read_half, write_half) = tokio::io::split(transport);
-        let (command_tx, command_rx) = mpsc::unbounded_channel();
-        let closed = Arc::new(AtomicBool::new(false));
-        let connection = Arc::new(Self {
-            command_tx,
-            closed: closed.clone(),
-            in_flight: AtomicUsize::new(0),
-        });
-
-        tokio::spawn(run_async_cpu_task_connection_driver(
-            read_half, write_half, signer, command_rx, closed,
-        ));
-
-        Ok(connection)
-    }
-
-    fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
-    }
-
-    fn submit(
-        &self,
-        request: Message,
-    ) -> Result<
-        oneshot::Receiver<Result<Message, AsyncCpuTaskDispatchError>>,
-        AsyncCpuTaskDispatchError,
-    > {
-        if self.is_closed() {
-            return Err(AsyncCpuTaskDispatchError::ConnectionFailed(
-                "CPU task connection is closed".to_string(),
-            ));
-        }
-
-        let (response_tx, response_rx) = oneshot::channel();
-        self.command_tx
-            .send(AsyncCpuTaskCommand::Submit {
-                request: Box::new(request),
-                response_tx,
-            })
-            .map_err(|_| {
-                self.closed.store(true, Ordering::Release);
-                AsyncCpuTaskDispatchError::ConnectionFailed(
-                    "CPU task connection driver is no longer available".to_string(),
-                )
-            })?;
-        Ok(response_rx)
-    }
-
-    async fn submit_with_timeout(
-        &self,
-        request: Message,
-        request_id: u64,
-        task_kind: synvoid_ipc::CpuTaskKind,
-        timeout_ms: u64,
-    ) -> Result<Message, AsyncCpuTaskDispatchError> {
-        let response_rx = self.submit(request)?;
-
-        match tokio::time::timeout(Duration::from_millis(timeout_ms), response_rx).await {
-            Ok(Ok(Ok(message))) => Ok(message),
-            Ok(Ok(Err(err))) => Err(err),
-            Ok(Err(_)) => Err(AsyncCpuTaskDispatchError::ReceiveFailed(
-                "CPU task response channel closed".to_string(),
-            )),
-            Err(_) => {
-                if !self.cancel(request_id, task_kind) {
-                    self.closed.store(true, Ordering::Release);
-                }
-                Err(AsyncCpuTaskDispatchError::Timeout)
-            }
-        }
-    }
-
-    fn cancel(&self, request_id: u64, task_kind: synvoid_ipc::CpuTaskKind) -> bool {
-        if self.is_closed() {
-            return false;
-        }
-
-        match self.command_tx.send(AsyncCpuTaskCommand::Cancel {
-            request_id,
-            task_kind,
-        }) {
-            Ok(()) => true,
-            Err(_) => {
-                self.closed.store(true, Ordering::Release);
-                false
-            }
-        }
-    }
-}
-
-async fn send_framed_async_cpu_task_message<W>(
-    writer: &mut W,
-    signer: Option<&Arc<synvoid_ipc::IpcSigner>>,
-    message: &Message,
-) -> io::Result<()>
-where
-    W: AsyncWrite + Unpin,
-{
-    if let Some(signer) = signer {
-        let data = synvoid_ipc::SignedIpcMessage::serialize_signed(message, signer)?;
-        writer.write_all(&data).await?;
-        writer.flush().await?;
-        Ok(())
-    } else {
-        synvoid_ipc::ipc_framing::write_message(writer, message).await
-    }
-}
-
-async fn recv_framed_async_cpu_task_message<R>(
-    reader: &mut R,
-    signer: Option<&Arc<synvoid_ipc::IpcSigner>>,
-    buffer: &mut Vec<u8>,
-) -> io::Result<Option<Message>>
-where
-    R: AsyncRead + Unpin,
-{
-    if let Some(signer) = signer {
-        let mut len_buf = [0u8; 4];
-        match reader.read_exact(&mut len_buf).await {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-            Err(e) => return Err(e),
-        }
-
-        let total_len = u32::from_be_bytes(len_buf) as usize;
-        if total_len > synvoid_ipc::ipc_signed::MAX_IPC_MESSAGE_SIZE {
-            synvoid_ipc::ipc_signed::increment_oversized_rejected();
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "signed message too large",
-            ));
-        }
-
-        let mut raw = vec![0u8; total_len];
-        reader
-            .read_exact(&mut raw)
-            .await
-            .map_err(io::Error::other)?;
-        let mut framed = Vec::with_capacity(4 + raw.len());
-        framed.extend_from_slice(&len_buf);
-        framed.extend_from_slice(&raw);
-        synvoid_ipc::SignedIpcMessage::deserialize_signed(&framed, signer).map(Some)
-    } else {
-        synvoid_ipc::ipc_framing::read_message(reader, buffer).await
-    }
-}
-
-fn async_cpu_task_message_request_id(message: &Message) -> Option<u64> {
-    match message {
-        Message::MinifyRequest { request_id, .. }
-        | Message::PoisonImageRequest { request_id, .. }
-        | Message::GetCompressedRequest { request_id, .. }
-        | Message::CpuTaskRequest { request_id, .. }
-        | Message::MinifyResponse { request_id, .. }
-        | Message::MinifyError { request_id, .. }
-        | Message::PoisonImageResponse { request_id, .. }
-        | Message::PoisonImageError { request_id, .. }
-        | Message::GetCompressedResponse { request_id, .. }
-        | Message::CpuTaskResponse { request_id, .. }
-        | Message::CpuTaskError { request_id, .. } => Some(*request_id),
-        _ => None,
-    }
-}
-
-async fn close_and_drain_async_cpu_task_connection(
-    closed: &Arc<AtomicBool>,
-    pending: &std::sync::Mutex<
-        HashMap<u64, oneshot::Sender<Result<Message, AsyncCpuTaskDispatchError>>>,
-    >,
-    error: AsyncCpuTaskDispatchError,
-) {
-    closed.store(true, Ordering::Release);
-    let drained = {
-        let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
-        guard.drain().collect::<Vec<_>>()
-    };
-
-    for (_, sender) in drained {
-        let _ = sender.send(Err(error.clone()));
-    }
-}
-
-async fn handle_async_cpu_task_command<W>(
-    command: AsyncCpuTaskCommand,
-    writer: &mut W,
-    signer: Option<&Arc<synvoid_ipc::IpcSigner>>,
-    pending: &std::sync::Mutex<
-        HashMap<u64, oneshot::Sender<Result<Message, AsyncCpuTaskDispatchError>>>,
-    >,
-) -> io::Result<()>
-where
-    W: AsyncWrite + Unpin,
-{
-    match command {
-        AsyncCpuTaskCommand::Submit {
-            request,
-            response_tx,
-        } => {
-            let Some(request_id) = async_cpu_task_message_request_id(&request) else {
-                let _ = response_tx.send(Err(AsyncCpuTaskDispatchError::SendFailed(
-                    "CPU task request missing request_id".to_string(),
-                )));
-                return Ok(());
-            };
-
-            {
-                let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
-                guard.insert(request_id, response_tx);
-            }
-
-            if let Err(e) = send_framed_async_cpu_task_message(writer, signer, &request).await {
-                if let Some(sender) = pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&request_id)
-                {
-                    let _ = sender.send(Err(AsyncCpuTaskDispatchError::SendFailed(e.to_string())));
-                }
-                return Err(e);
-            }
-            Ok(())
-        }
-        AsyncCpuTaskCommand::Cancel {
-            request_id,
-            task_kind,
-        } => {
-            let _ = pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&request_id);
-
-            let cancel = Message::CpuTaskCancel {
-                request_id,
-                task_kind,
-            };
-            send_framed_async_cpu_task_message(writer, signer, &cancel).await
-        }
-    }
-}
-
-async fn run_async_cpu_task_connection_driver<R, W>(
-    mut read_half: R,
-    mut write_half: W,
-    signer: Option<Arc<synvoid_ipc::IpcSigner>>,
-    mut command_rx: mpsc::UnboundedReceiver<AsyncCpuTaskCommand>,
-    closed: Arc<AtomicBool>,
-) where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let pending: std::sync::Mutex<
-        HashMap<u64, oneshot::Sender<Result<Message, AsyncCpuTaskDispatchError>>>,
-    > = std::sync::Mutex::new(HashMap::new());
-    let mut read_buffer = Vec::with_capacity(64 * 1024);
-    let mut commands_closed = false;
-
-    loop {
-        if closed.load(Ordering::Acquire) {
-            break;
-        }
-
-        let pending_empty = pending.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
-
-        if pending_empty {
-            if commands_closed {
-                break;
-            }
-
-            match command_rx.recv().await {
-                Some(command) => {
-                    if let Err(e) = handle_async_cpu_task_command(
-                        command,
-                        &mut write_half,
-                        signer.as_ref(),
-                        &pending,
-                    )
-                    .await
-                    {
-                        close_and_drain_async_cpu_task_connection(
-                            &closed,
-                            &pending,
-                            AsyncCpuTaskDispatchError::ReceiveFailed(e.to_string()),
-                        )
-                        .await;
-                        break;
-                    }
-                }
-                None => {
-                    commands_closed = true;
-                }
-            }
-            continue;
-        }
-
-        if commands_closed {
-            match recv_framed_async_cpu_task_message(
-                &mut read_half,
-                signer.as_ref(),
-                &mut read_buffer,
-            )
-            .await
-            {
-                Ok(Some(message)) => {
-                    if let Some(request_id) = async_cpu_task_message_request_id(&message) {
-                        if let Some(sender) = pending
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&request_id)
-                        {
-                            let _ = sender.send(Ok(message));
-                        }
-                    }
-                }
-                Ok(None) => {
-                    close_and_drain_async_cpu_task_connection(
-                        &closed,
-                        &pending,
-                        AsyncCpuTaskDispatchError::ReceiveFailed(
-                            "CPU task connection closed".to_string(),
-                        ),
-                    )
-                    .await;
-                    break;
-                }
-                Err(e) => {
-                    close_and_drain_async_cpu_task_connection(
-                        &closed,
-                        &pending,
-                        AsyncCpuTaskDispatchError::ReceiveFailed(e.to_string()),
-                    )
-                    .await;
-                    break;
-                }
-            }
-            continue;
-        }
-
-        tokio::select! {
-            maybe_command = command_rx.recv() => {
-                match maybe_command {
-                    Some(command) => {
-                        if let Err(e) = handle_async_cpu_task_command(
-                            command,
-                            &mut write_half,
-                            signer.as_ref(),
-                            &pending,
-                        ).await {
-                            close_and_drain_async_cpu_task_connection(
-                                &closed,
-                                &pending,
-                                AsyncCpuTaskDispatchError::ReceiveFailed(e.to_string()),
-                            ).await;
-                            break;
-                        }
-                    }
-                    None => {
-                        commands_closed = true;
-                    }
-                }
-            }
-            message = recv_framed_async_cpu_task_message(
-                &mut read_half,
-                signer.as_ref(),
-                &mut read_buffer,
-            ) => {
-                match message {
-                    Ok(Some(message)) => {
-                        if let Some(request_id) = async_cpu_task_message_request_id(&message) {
-                            if let Some(sender) = pending
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .remove(&request_id)
-                            {
-                                let _ = sender.send(Ok(message));
-                            }
-                        }
-                    }
-                    Ok(None) => {
-                        close_and_drain_async_cpu_task_connection(
-                            &closed,
-                            &pending,
-                            AsyncCpuTaskDispatchError::ReceiveFailed(
-                                "CPU task connection closed".to_string(),
-                            ),
-                        ).await;
-                        break;
-                    }
-                    Err(e) => {
-                        close_and_drain_async_cpu_task_connection(
-                            &closed,
-                            &pending,
-                            AsyncCpuTaskDispatchError::ReceiveFailed(e.to_string()),
-                        ).await;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    closed.store(true, Ordering::Release);
-    let drained = {
-        let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
-        guard.drain().collect::<Vec<_>>()
-    };
-    for (_, sender) in drained {
-        let _ = sender.send(Err(AsyncCpuTaskDispatchError::ReceiveFailed(
-            "CPU task connection closed".to_string(),
-        )));
-    }
-}
-
 fn map_async_cpu_task_dispatch_error_for_minifier(
     err: AsyncCpuTaskDispatchError,
 ) -> MinifierClientError {
@@ -820,7 +337,14 @@ fn map_async_cpu_task_dispatch_error_for_minifier(
         AsyncCpuTaskDispatchError::SendFailed(e) => MinifierClientError::SendFailed(e),
         AsyncCpuTaskDispatchError::ReceiveFailed(e) => MinifierClientError::ReceiveFailed(e),
         AsyncCpuTaskDispatchError::Timeout => MinifierClientError::Timeout,
+        AsyncCpuTaskDispatchError::Backpressure(e) => MinifierClientError::Backpressure(e),
     }
+}
+
+/// Bridge a pool-acquire failure into the minifier error surface, then into
+/// each client's own surface (existing helpers below are unchanged).
+fn map_pool_acquire_error(err: AsyncCpuTaskDispatchError) -> MinifierClientError {
+    map_async_cpu_task_dispatch_error_for_minifier(err)
 }
 
 #[derive(Clone)]
@@ -828,66 +352,6 @@ pub struct AsyncMinifierClient {
     socket_path: PathBuf,
     timeout_ms: u64,
     pool: AsyncCpuTaskConnectionPool,
-}
-
-#[derive(Clone)]
-struct AsyncCpuTaskConnectionPool {
-    socket_path: PathBuf,
-    max_connections: usize,
-    max_in_flight_per_connection: usize,
-    connections: Arc<tokio::sync::Mutex<Vec<Arc<AsyncCpuTaskConnection>>>>,
-    total_in_flight: Arc<AtomicUsize>,
-    evictions: Arc<AtomicU64>,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct AsyncCpuTaskPoolStats {
-    pub active_in_flight: usize,
-    pub pooled_connections: usize,
-    pub evictions: u64,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct GlobalAsyncCpuOffloadStats {
-    pub active_in_flight: usize,
-    pub pooled_connections: usize,
-    pub evictions: u64,
-    pub submissions: u64,
-    pub timeouts: u64,
-    pub rejections: u64,
-    pub fallbacks: u64,
-}
-
-pub fn get_global_async_cpu_offload_stats() -> GlobalAsyncCpuOffloadStats {
-    GlobalAsyncCpuOffloadStats {
-        active_in_flight: GLOBAL_ASYNC_CPU_OFFLOAD_IN_FLIGHT.load(Ordering::Acquire),
-        pooled_connections: GLOBAL_ASYNC_CPU_OFFLOAD_CONNECTIONS.load(Ordering::Acquire),
-        evictions: GLOBAL_ASYNC_CPU_OFFLOAD_EVICTIONS.load(Ordering::Acquire),
-        submissions: GLOBAL_ASYNC_CPU_OFFLOAD_SUBMISSIONS.load(Ordering::Acquire),
-        timeouts: GLOBAL_ASYNC_CPU_OFFLOAD_TIMEOUTS.load(Ordering::Acquire),
-        rejections: GLOBAL_ASYNC_CPU_OFFLOAD_REJECTIONS.load(Ordering::Acquire),
-        fallbacks: GLOBAL_ASYNC_CPU_OFFLOAD_FALLBACKS.load(Ordering::Acquire),
-    }
-}
-
-fn record_cpu_offload_submission() {
-    GLOBAL_ASYNC_CPU_OFFLOAD_SUBMISSIONS.fetch_add(1, Ordering::AcqRel);
-    counter!("synvoid.static.cpu_offload.submissions").increment(1);
-}
-
-fn record_cpu_offload_timeout() {
-    GLOBAL_ASYNC_CPU_OFFLOAD_TIMEOUTS.fetch_add(1, Ordering::AcqRel);
-    counter!("synvoid.static.cpu_offload.task_timeouts").increment(1);
-}
-
-fn record_cpu_offload_rejection() {
-    GLOBAL_ASYNC_CPU_OFFLOAD_REJECTIONS.fetch_add(1, Ordering::AcqRel);
-    counter!("synvoid.static.cpu_offload.task_rejections").increment(1);
-}
-
-pub fn record_cpu_offload_fallback() {
-    GLOBAL_ASYNC_CPU_OFFLOAD_FALLBACKS.fetch_add(1, Ordering::AcqRel);
-    counter!("synvoid.static.cpu_offload.fallbacks").increment(1);
 }
 
 fn send_cpu_task_cancel_sync(
@@ -900,168 +364,6 @@ fn send_cpu_task_cancel_sync(
         task_kind,
     }) {
         tracing::warn!("CPU task cancel IPC send failed: {}", e);
-    }
-}
-
-impl AsyncCpuTaskConnectionPool {
-    fn new(
-        socket_path: PathBuf,
-        max_connections: usize,
-        max_in_flight_per_connection: usize,
-    ) -> Self {
-        Self {
-            socket_path,
-            max_connections: max_connections.max(1),
-            max_in_flight_per_connection: max_in_flight_per_connection.max(1),
-            connections: Arc::new(tokio::sync::Mutex::new(Vec::new())),
-            total_in_flight: Arc::new(AtomicUsize::new(0)),
-            evictions: Arc::new(AtomicU64::new(0)),
-        }
-    }
-
-    async fn acquire_for_task_kind(
-        &self,
-        task_kind: synvoid_ipc::CpuTaskKind,
-        acquire_timeout_ms: u64,
-    ) -> Result<Arc<AsyncCpuTaskConnection>, MinifierClientError> {
-        let max_in_flight_for_task = match task_kind {
-            // Keep expensive scans single-flight per connection to avoid
-            // head-of-line blocking for other task types.
-            synvoid_ipc::CpuTaskKind::YaraScan => 1,
-            _ => self.max_in_flight_per_connection,
-        };
-        let start = std::time::Instant::now();
-
-        loop {
-            if start.elapsed().as_millis() as u64 > acquire_timeout_ms {
-                record_cpu_offload_rejection();
-                return Err(MinifierClientError::Backpressure(
-                    "CPU task pool saturated while waiting for an available connection".to_string(),
-                ));
-            }
-
-            if let Some(conn) = self.try_acquire_existing(max_in_flight_for_task).await {
-                record_cpu_offload_submission();
-                return Ok(conn);
-            }
-
-            if let Some(conn) = self.try_connect_new(max_in_flight_for_task).await? {
-                record_cpu_offload_submission();
-                return Ok(conn);
-            }
-
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-    }
-
-    async fn try_acquire_existing(
-        &self,
-        max_in_flight_for_task: usize,
-    ) -> Option<Arc<AsyncCpuTaskConnection>> {
-        let guard = self.connections.lock().await;
-        let mut best_conn: Option<&Arc<AsyncCpuTaskConnection>> = None;
-        let mut best_depth = usize::MAX;
-
-        for conn in guard.iter() {
-            if conn.is_closed() {
-                continue;
-            }
-            let depth = conn.in_flight.load(Ordering::Acquire);
-            if depth < max_in_flight_for_task && depth < best_depth {
-                best_depth = depth;
-                best_conn = Some(conn);
-            }
-        }
-
-        if let Some(conn) = best_conn {
-            conn.in_flight.fetch_add(1, Ordering::AcqRel);
-            let total = self.total_in_flight.fetch_add(1, Ordering::AcqRel) + 1;
-            GLOBAL_ASYNC_CPU_OFFLOAD_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
-            gauge!("synvoid.static.cpu_offload.pool_in_flight").set(total as f64);
-            return Some(conn.clone());
-        }
-        None
-    }
-
-    async fn try_connect_new(
-        &self,
-        max_in_flight_for_task: usize,
-    ) -> Result<Option<Arc<AsyncCpuTaskConnection>>, MinifierClientError> {
-        let can_create = {
-            let guard = self.connections.lock().await;
-            guard.len() < self.max_connections
-        };
-        if !can_create {
-            return Ok(None);
-        }
-        let conn = AsyncCpuTaskConnection::connect(&self.socket_path).await?;
-
-        let mut guard = self.connections.lock().await;
-        if guard.len() < self.max_connections {
-            conn.in_flight.store(1, Ordering::Release);
-            guard.push(conn.clone());
-            GLOBAL_ASYNC_CPU_OFFLOAD_CONNECTIONS.fetch_add(1, Ordering::AcqRel);
-            gauge!("synvoid.static.cpu_offload.pool_connections").set(guard.len() as f64);
-            let total = self.total_in_flight.fetch_add(1, Ordering::AcqRel) + 1;
-            GLOBAL_ASYNC_CPU_OFFLOAD_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
-            gauge!("synvoid.static.cpu_offload.pool_in_flight").set(total as f64);
-            Ok(Some(conn))
-        } else if let Some(existing) = guard.iter().find(|c| {
-            !c.is_closed() && c.in_flight.load(Ordering::Acquire) < max_in_flight_for_task
-        }) {
-            existing.in_flight.fetch_add(1, Ordering::AcqRel);
-            let total = self.total_in_flight.fetch_add(1, Ordering::AcqRel) + 1;
-            GLOBAL_ASYNC_CPU_OFFLOAD_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
-            gauge!("synvoid.static.cpu_offload.pool_in_flight").set(total as f64);
-            Ok(Some(existing.clone()))
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn release(&self, conn: &AsyncCpuTaskConnection) {
-        if conn
-            .in_flight
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
-            .is_ok()
-        {
-            let _ = self
-                .total_in_flight
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1));
-            let _ = GLOBAL_ASYNC_CPU_OFFLOAD_IN_FLIGHT.fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |v| v.checked_sub(1),
-            );
-            gauge!("synvoid.static.cpu_offload.pool_in_flight")
-                .set(self.total_in_flight.load(Ordering::Acquire) as f64);
-        }
-    }
-
-    async fn evict(&self, conn: &Arc<AsyncCpuTaskConnection>) {
-        let mut guard = self.connections.lock().await;
-        let before = guard.len();
-        guard.retain(|candidate| !Arc::ptr_eq(candidate, conn));
-        if guard.len() < before {
-            self.evictions.fetch_add(1, Ordering::AcqRel);
-            GLOBAL_ASYNC_CPU_OFFLOAD_EVICTIONS.fetch_add(1, Ordering::AcqRel);
-            let _ = GLOBAL_ASYNC_CPU_OFFLOAD_CONNECTIONS.fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |v| v.checked_sub(1),
-            );
-            counter!("synvoid.static.cpu_offload.pool_evictions").increment(1);
-        }
-        gauge!("synvoid.static.cpu_offload.pool_connections").set(guard.len() as f64);
-    }
-
-    async fn stats(&self) -> AsyncCpuTaskPoolStats {
-        let guard = self.connections.lock().await;
-        AsyncCpuTaskPoolStats {
-            active_in_flight: self.total_in_flight.load(Ordering::Acquire),
-            pooled_connections: guard.len(),
-            evictions: self.evictions.load(Ordering::Acquire),
-        }
     }
 }
 
@@ -1101,7 +403,8 @@ impl AsyncMinifierClient {
         let connection = self
             .pool
             .acquire_for_task_kind(synvoid_ipc::CpuTaskKind::WasmExecute, self.timeout_ms)
-            .await?;
+            .await
+            .map_err(map_pool_acquire_error)?;
 
         let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         let deadline_unix_ms = synvoid_utils::current_timestamp()
@@ -1174,7 +477,8 @@ impl AsyncMinifierClient {
         let connection = self
             .pool
             .acquire_for_task_kind(synvoid_ipc::CpuTaskKind::Minify, self.timeout_ms)
-            .await?;
+            .await
+            .map_err(map_pool_acquire_error)?;
 
         let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         let deadline_unix_ms = synvoid_utils::current_timestamp()
@@ -1293,7 +597,8 @@ impl AsyncMinifierClient {
         let connection = self
             .pool
             .acquire_for_task_kind(synvoid_ipc::CpuTaskKind::GetCompressed, self.timeout_ms)
-            .await?;
+            .await
+            .map_err(map_pool_acquire_error)?;
 
         let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         let deadline_unix_ms = synvoid_utils::current_timestamp()
@@ -1560,7 +865,7 @@ impl ImageRightsClient {
             .pool
             .acquire_for_task_kind(synvoid_ipc::CpuTaskKind::PoisonImage, self.timeout_ms)
             .await
-            .map_err(map_pool_acquire_error_for_image_rights)?;
+            .map_err(|err| map_pool_acquire_error_for_image_rights(map_pool_acquire_error(err)))?;
 
         let request_id = IMAGE_RIGHTS_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         let deadline_unix_ms = synvoid_utils::current_timestamp()
@@ -1788,17 +1093,21 @@ impl YaraScanClient {
         self
     }
 
+    /// Scan bounded bytes with the CPU worker's loaded rule set.
+    ///
+    /// Phase 03: returns full match metadata (the jail `YaraMatchDto` shape),
+    /// not rule names, so callers cannot observe which lane ran the scan.
     pub async fn scan_bytes(
         &self,
         site_id: &str,
         body: Vec<u8>,
         excluded_categories: Vec<String>,
-    ) -> Result<Vec<String>, YaraScanClientError> {
+    ) -> Result<Vec<synvoid_ipc::jail_protocol::YaraMatchDto>, YaraScanClientError> {
         let connection = self
             .pool
             .acquire_for_task_kind(synvoid_ipc::CpuTaskKind::YaraScan, self.timeout_ms)
             .await
-            .map_err(map_pool_acquire_error_for_yara)?;
+            .map_err(|err| map_pool_acquire_error_for_yara(map_pool_acquire_error(err)))?;
 
         let request_id = YARA_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
         let deadline_unix_ms = synvoid_utils::current_timestamp()
@@ -1932,6 +1241,10 @@ pub type PoisonImageClientError = ImageRightsClientError;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use synvoid_ipc::cpu_task_pool::{
+        recv_framed_cpu_task_message as recv_framed_async_cpu_task_message,
+        send_framed_cpu_task_message as send_framed_async_cpu_task_message,
+    };
 
     #[test]
     fn async_cpu_pool_limits_use_defaults_when_env_missing() {

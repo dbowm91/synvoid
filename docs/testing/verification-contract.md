@@ -739,10 +739,10 @@ them intentionally in the same commit that updates the pins below.
 - Routine invocation count is 9 → 10 Cargo invocations (fmt + deny + 8);
   `verify-full` raw commands are 9 → 10 with `minimal-tests`.
 - Rust 1.98.1 satisfies the `rust-version` requirements of the landed direct
-  runtime (wasmtime 36.0.20 LTS) and the transitive official yara-x 1.23.0
-  line (wasmtime 48.0.8); a future plugin-runtime 36 → 48 move (re-attempted
+  runtime (wasmtime 36.0.21 LTS) and the transitive official yara-x 1.23.0
+  line (wasmtime 48.0.9); a future plugin-runtime 36 → 48 move (re-attempted
   only after the capability review — see the dependency-security baseline
-  §4/§12/§15; Re-audit: 2027-02-10) re-checks this toolchain bound at that
+  §4/§12/§15/§16; Re-audit: 2027-02-10) re-checks this toolchain bound at that
   time. The temporary `third-party/yara-x-compat` fork was retired in Phase 01.
 
 ### Reproducibility vs review-time semantics

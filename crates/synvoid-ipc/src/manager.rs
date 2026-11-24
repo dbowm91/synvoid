@@ -37,6 +37,58 @@ fn checked_restart_backoff(base_cooldown: u64, restart_count: u32, backoff_max: 
     base_cooldown.saturating_mul(multiplier).min(backoff_max)
 }
 
+/// Generations refused because they cannot be carried by one signed IPC frame.
+static YARA_RULES_DELIVERY_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Number of mesh YARA generations refused for exceeding the single-frame
+/// delivery bound ([`crate::ipc::MAX_YARA_RULES_TEXT_BYTES`] / the signed frame
+/// payload limit). Monotonic; never reset.
+pub fn yara_rules_delivery_refused_count() -> u64 {
+    YARA_RULES_DELIVERY_REFUSED.load(Ordering::Relaxed)
+}
+
+fn record_yara_rules_delivery_refused() {
+    YARA_RULES_DELIVERY_REFUSED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Version label of a retained YARA delivery, for logs only.
+fn yara_generation_version(message: &Message) -> &str {
+    match message {
+        Message::MasterYaraRulesUpdate { version, .. } => version,
+        _ => "not-a-yara-update",
+    }
+}
+
+/// True when both messages describe the same delivered generation.
+fn same_yara_generation(a: &Message, b: &Message) -> bool {
+    match (a, b) {
+        (
+            Message::MasterYaraRulesUpdate {
+                version: a_version,
+                digest_sha256: a_digest,
+                ..
+            },
+            Message::MasterYaraRulesUpdate {
+                version: b_version,
+                digest_sha256: b_digest,
+                ..
+            },
+        ) => a_version == b_version && a_digest == b_digest,
+        _ => false,
+    }
+}
+
+/// Log-safe digest prefix: enough to correlate an apply with a worker, never
+/// the full rule text.
+fn digest_prefix(digest_sha256: &str) -> &str {
+    let end = digest_sha256
+        .char_indices()
+        .nth(12)
+        .map(|(idx, _)| idx)
+        .unwrap_or(digest_sha256.len());
+    &digest_sha256[..end]
+}
+
 pub use super::worker::{
     BaseWorkerProcess, CpuWorkerProcess, UnifiedServerWorkerProcess, WorkerProcess,
     WorkerProcessBase,
@@ -288,6 +340,12 @@ pub struct ProcessManager {
     health_monitor_handle: Arc<TokioMutex<Option<JoinHandle<()>>>>,
     cpu_count: usize,
     blocklist_event_log: Arc<PLRwLock<IpcBlocklistEventLog>>,
+    /// Latest mesh-approved YARA generation broadcast to workers.
+    ///
+    /// Retained so a worker that connects after the last apply can be handed
+    /// the current generation by a caller that owns the registration order
+    /// (`latest_yara_rules`). Never a compiled blob: source text only.
+    latest_yara_rules: Arc<PLRwLock<Option<Message>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -403,6 +461,7 @@ impl ProcessManager {
                 health_monitor_handle: Arc::new(TokioMutex::new(None)),
                 cpu_count,
                 blocklist_event_log: Arc::new(PLRwLock::new(IpcBlocklistEventLog::new(1000))),
+                latest_yara_rules: Arc::new(PLRwLock::new(None)),
             },
             event_rx,
         )
@@ -1124,21 +1183,89 @@ impl ProcessManager {
     }
 
     pub fn set_unified_server_worker_ipc(&self, worker_id: WorkerId, ipc: IpcStream) {
-        let mut unified_server_workers = self.unified_server_workers.write();
-        if let Some(worker) = unified_server_workers.get_mut(&worker_id.as_usize()) {
-            worker.ipc = Some(Arc::new(tokio::sync::Mutex::new(ipc)));
-        }
+        self.set_unified_server_worker_ipc_arc(worker_id, Arc::new(tokio::sync::Mutex::new(ipc)));
     }
 
+    /// Attach a worker's IPC and hand it the retained YARA generation.
+    ///
+    /// Registration is the last moment a worker can be brought up to date
+    /// before it serves traffic: a generation applied while the worker was
+    /// absent is not in that worker's socket, so the retained
+    /// [`Message::MasterYaraRulesUpdate`] is replayed here. The replay loop
+    /// re-reads the retained generation after each send, so a generation
+    /// applied concurrently either wins (the broadcast reaches this worker,
+    /// which is already registered) or is replayed next; it converges on the
+    /// newest one and stops.
     pub fn set_unified_server_worker_ipc_arc(
         &self,
         worker_id: WorkerId,
         ipc: Arc<tokio::sync::Mutex<IpcStream>>,
     ) {
-        let mut unified_server_workers = self.unified_server_workers.write();
-        if let Some(worker) = unified_server_workers.get_mut(&worker_id.as_usize()) {
-            worker.ipc = Some(ipc);
+        {
+            let mut unified_server_workers = self.unified_server_workers.write();
+            if let Some(worker) = unified_server_workers.get_mut(&worker_id.as_usize()) {
+                worker.ipc = Some(ipc.clone());
+            } else {
+                return;
+            }
         }
+
+        self.replay_latest_yara_rules(worker_id, ipc);
+    }
+
+    /// Deliver the retained YARA generation to a newly registered worker.
+    fn replay_latest_yara_rules(
+        &self,
+        worker_id: WorkerId,
+        ipc: Arc<tokio::sync::Mutex<IpcStream>>,
+    ) {
+        let Some(pending) = self.latest_yara_rules.read().clone() else {
+            return;
+        };
+
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(
+                worker_id = worker_id.as_usize(),
+                version = yara_generation_version(&pending),
+                "cannot replay the retained YARA generation: registration ran without an async runtime"
+            );
+            return;
+        };
+
+        let latest = self.latest_yara_rules.clone();
+        handle.spawn(async move {
+            let mut pending = pending;
+            loop {
+                let result = {
+                    let mut guard = ipc.lock().await;
+                    guard.send(&pending)
+                };
+
+                if let Err(error) = result {
+                    tracing::warn!(
+                        worker_id = worker_id.as_usize(),
+                        version = yara_generation_version(&pending),
+                        %error,
+                        "failed to replay the retained YARA generation; the worker keeps its startup rules"
+                    );
+                    return;
+                }
+
+                tracing::info!(
+                    worker_id = worker_id.as_usize(),
+                    version = yara_generation_version(&pending),
+                    "replayed the retained YARA generation to a newly registered worker"
+                );
+
+                let Some(newer) = latest.read().clone() else {
+                    return;
+                };
+                if same_yara_generation(&newer, &pending) {
+                    return;
+                }
+                pending = newer;
+            }
+        });
     }
 
     pub fn get_unified_server_worker_ipc(
@@ -1571,6 +1698,128 @@ impl ProcessManager {
                 tracing::debug!("Broadcast threat feed update to unified server worker");
             }
         }
+    }
+
+    /// Push a mesh-approved YARA rule generation to every running unified
+    /// server worker.
+    ///
+    /// Delivery is **source text only**: each worker recompiles locally in its
+    /// selected executor (`in_process` / `jail` / `cpu_offload`). A compiled
+    /// blob never crosses this boundary.
+    ///
+    /// The CPU worker is deliberately not addressed here: it receives rule
+    /// text through the executor's own `CpuTaskPayload::YaraLoad` path, so
+    /// sending it this message too would compile the same generation twice.
+    ///
+    /// Returns the number of workers the message was written to. A generation
+    /// larger than one signed IPC frame can carry is refused before any worker
+    /// sees a partial frame: the refusal names
+    /// [`crate::ipc::MAX_YARA_RULES_TEXT_BYTES`], bumps
+    /// [`yara_rules_delivery_refused_count`], and workers keep their previous
+    /// generation. The rule text is never logged.
+    pub async fn broadcast_yara_rules(
+        &self,
+        version: String,
+        rules_text: String,
+        digest_sha256: String,
+    ) -> usize {
+        if rules_text.len() > crate::ipc::MAX_YARA_RULES_TEXT_BYTES {
+            record_yara_rules_delivery_refused();
+            tracing::error!(
+                version = %version,
+                digest_prefix = %digest_prefix(&digest_sha256),
+                rules_bytes = rules_text.len(),
+                rules_bound = crate::ipc::MAX_YARA_RULES_TEXT_BYTES,
+                "YARA rule generation exceeds the single-frame rule bound; workers keep their previous generation"
+            );
+            return 0;
+        }
+
+        let msg = Message::MasterYaraRulesUpdate {
+            version: version.clone(),
+            rules_text,
+            digest_sha256: digest_sha256.clone(),
+        };
+
+        if let Err(error) = msg.validate() {
+            tracing::error!(
+                version = %version,
+                digest_prefix = %digest_prefix(&digest_sha256),
+                %error,
+                "Refusing to broadcast a malformed YARA rule generation"
+            );
+            return 0;
+        }
+
+        let Message::MasterYaraRulesUpdate { rules_text, .. } = &msg else {
+            return 0;
+        };
+
+        let max_payload =
+            crate::ipc_signed::MAX_IPC_MESSAGE_SIZE - crate::ipc_signed::SIGNED_MESSAGE_OVERHEAD;
+        match synvoid_utils::serialization::serialized_size(&msg) {
+            Ok(size) if size > max_payload => {
+                record_yara_rules_delivery_refused();
+                tracing::error!(
+                    version = %version,
+                    digest_prefix = %digest_prefix(&digest_sha256),
+                    rules_bytes = rules_text.len(),
+                    encoded_bytes = size,
+                    max_payload,
+                    rules_bound = crate::ipc::MAX_YARA_RULES_TEXT_BYTES,
+                    "Encoded YARA rule generation exceeds the signed IPC frame payload; workers keep their previous generation"
+                );
+                return 0;
+            }
+            Err(error) => {
+                tracing::error!(
+                    version = %version,
+                    %error,
+                    "Failed to encode the YARA rule generation; workers keep their previous generation"
+                );
+                return 0;
+            }
+            Ok(_) => {}
+        }
+
+        *self.latest_yara_rules.write() = Some(msg.clone());
+
+        let mut delivered = 0usize;
+        for ipc in self.get_all_unified_server_worker_ipc() {
+            let mut ipc = ipc.lock().await;
+            if let Err(e) = ipc.send(&msg) {
+                tracing::error!(
+                    version = %version,
+                    digest_prefix = %digest_prefix(&digest_sha256),
+                    error = %e,
+                    "Failed to send YARA rule update to unified server worker"
+                );
+            } else {
+                delivered += 1;
+                tracing::info!(
+                    version = %version,
+                    digest_prefix = %digest_prefix(&digest_sha256),
+                    "Broadcast YARA rule generation to unified server worker"
+                );
+            }
+        }
+
+        if delivered == 0 {
+            tracing::debug!(
+                version = %version,
+                "No unified server worker received the YARA rule generation"
+            );
+        }
+
+        delivered
+    }
+
+    /// Latest generation broadcast through [`Self::broadcast_yara_rules`].
+    ///
+    /// Source text only; a caller that owns the worker registration order can
+    /// hand it to a worker that connected after the apply.
+    pub fn latest_yara_rules(&self) -> Option<Message> {
+        self.latest_yara_rules.read().clone()
     }
 
     pub async fn broadcast_config_reload(&self, config_path: PathBuf) {
@@ -2848,5 +3097,191 @@ mod tests {
             .get_all_unified_server_worker_metrics_with_generation()
             .is_empty());
         assert!(pm.get_unified_server_worker_metrics(id).is_none());
+    }
+
+    // -----------------------------------------------------------------
+    // Residual Phase 03: YARA generation broadcast
+    // -----------------------------------------------------------------
+
+    #[cfg(unix)]
+    fn pm_with_worker_socket() -> (ProcessManager, crate::ipc::IpcStream) {
+        use std::os::unix::net::UnixStream;
+
+        let config = ProcessManagerConfig {
+            ipc_session_key: None,
+            ..ProcessManagerConfig::default()
+        };
+        let (pm, _events) = ProcessManager::new(config, None);
+
+        let (server_side, client_side) = UnixStream::pair().expect("unix socket pair");
+        let mut record = UnifiedServerWorkerProcess::new_record(WorkerId(7), None, 1);
+        record.ipc = Some(Arc::new(TokioMutex::new(crate::ipc::IpcStream::new(
+            server_side,
+        ))));
+        pm.unified_server_workers.write().insert(7, record);
+
+        (pm, crate::ipc::IpcStream::new(client_side))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_broadcast_yara_rules_reaches_unified_server_workers_with_source_text() {
+        let (pm, mut reader) = pm_with_worker_socket();
+        let rules = "rule ipc_delivery_probe { condition: true }";
+        let digest = crate::jail_protocol::sha256_hex(rules.as_bytes());
+
+        let delivered = pm
+            .broadcast_yara_rules("mesh-v1".to_string(), rules.to_string(), digest.clone())
+            .await;
+        assert_eq!(delivered, 1, "one registered unified server worker");
+
+        let received = tokio::task::spawn_blocking(move || reader.recv(5_000))
+            .await
+            .expect("reader task")
+            .expect("read result");
+        match received {
+            Some(Message::MasterYaraRulesUpdate {
+                version,
+                rules_text,
+                digest_sha256,
+            }) => {
+                assert_eq!(version, "mesh-v1");
+                assert_eq!(rules_text, rules, "source text crosses, nothing else");
+                assert_eq!(digest_sha256, digest);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+
+        // Retained for a caller that owns worker registration order.
+        match pm.latest_yara_rules() {
+            Some(Message::MasterYaraRulesUpdate { version, .. }) => {
+                assert_eq!(version, "mesh-v1");
+            }
+            other => panic!("latest generation not retained: {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_broadcast_yara_rules_is_a_noop_without_workers() {
+        let config = ProcessManagerConfig {
+            ipc_session_key: None,
+            ..ProcessManagerConfig::default()
+        };
+        let (pm, _events) = ProcessManager::new(config, None);
+        let rules = "rule nobody { condition: true }";
+        let digest = crate::jail_protocol::sha256_hex(rules.as_bytes());
+
+        let delivered = pm
+            .broadcast_yara_rules("mesh-v1".to_string(), rules.to_string(), digest)
+            .await;
+        assert_eq!(delivered, 0, "no worker means no delivery, not an error");
+        assert!(pm.latest_yara_rules().is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_broadcast_yara_rules_refuses_malformed_or_oversized_generations() {
+        let (pm, _reader) = pm_with_worker_socket();
+        let refused_before = yara_rules_delivery_refused_count();
+
+        let delivered = pm
+            .broadcast_yara_rules(
+                "mesh-v1".to_string(),
+                "rule r { condition: true }".to_string(),
+                "NOT-A-DIGEST".to_string(),
+            )
+            .await;
+        assert_eq!(delivered, 0, "a malformed digest must not be sent");
+        assert!(pm.latest_yara_rules().is_none());
+
+        // One byte over the single-frame rule bound: refused at the same bound
+        // the decode layer enforces, with the counter naming the refusal.
+        let oversized = "a".repeat(crate::ipc::MAX_YARA_RULES_TEXT_BYTES + 1);
+        let digest = crate::jail_protocol::sha256_hex(oversized.as_bytes());
+        let delivered = pm
+            .broadcast_yara_rules("mesh-v2".to_string(), oversized, digest)
+            .await;
+        assert_eq!(delivered, 0, "an over-bound generation must be refused");
+        assert!(
+            pm.latest_yara_rules().is_none(),
+            "a refused generation must not become the retained latest"
+        );
+        assert!(
+            yara_rules_delivery_refused_count() > refused_before,
+            "the refusal must be counted"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_worker_registered_after_a_broadcast_receives_the_retained_generation() {
+        use std::os::unix::net::UnixStream;
+
+        let (pm, mut first_reader) = pm_with_worker_socket();
+        let rules = "rule late_join_probe { condition: true }";
+        let digest = crate::jail_protocol::sha256_hex(rules.as_bytes());
+
+        // Generation applied while only worker 7 is registered.
+        let delivered = pm
+            .broadcast_yara_rules("mesh-v1".to_string(), rules.to_string(), digest.clone())
+            .await;
+        assert_eq!(delivered, 1);
+        tokio::task::spawn_blocking(move || first_reader.recv(5_000))
+            .await
+            .expect("reader task")
+            .expect("read result")
+            .expect("worker 7 receives the broadcast");
+
+        // Worker 8 registers afterwards: registration replays the retained
+        // generation to it, with the same source text and digest.
+        pm.register_unified_server_worker_record(WorkerId(8), None);
+        let (server_side, client_side) = UnixStream::pair().expect("unix socket pair");
+        let mut late_reader = crate::ipc::IpcStream::new(client_side);
+        pm.set_unified_server_worker_ipc(WorkerId(8), crate::ipc::IpcStream::new(server_side));
+
+        let received = tokio::task::spawn_blocking(move || late_reader.recv(5_000))
+            .await
+            .expect("reader task")
+            .expect("read result")
+            .expect("late worker receives the retained generation");
+        match received {
+            Message::MasterYaraRulesUpdate {
+                version,
+                rules_text,
+                digest_sha256,
+            } => {
+                assert_eq!(version, "mesh-v1");
+                assert_eq!(rules_text, rules);
+                assert_eq!(digest_sha256, digest);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_worker_registration_without_a_generation_sends_nothing() {
+        use std::os::unix::net::UnixStream;
+
+        let config = ProcessManagerConfig {
+            ipc_session_key: None,
+            ..ProcessManagerConfig::default()
+        };
+        let (pm, _events) = ProcessManager::new(config, None);
+        pm.register_unified_server_worker_record(WorkerId(9), None);
+
+        let (server_side, client_side) = UnixStream::pair().expect("unix socket pair");
+        let mut reader = crate::ipc::IpcStream::new(client_side);
+        pm.set_unified_server_worker_ipc(WorkerId(9), crate::ipc::IpcStream::new(server_side));
+
+        let received = tokio::task::spawn_blocking(move || reader.recv(300))
+            .await
+            .expect("reader task")
+            .expect("read result");
+        assert!(
+            received.is_none(),
+            "no retained generation means no replay, got {received:?}"
+        );
     }
 }

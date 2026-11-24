@@ -48,6 +48,10 @@ pub struct SupervisorProcess {
     running: RunningFlag,
     ipc_listener: Option<IpcListener>,
     supervisor_tasks: SupervisorTaskRegistry,
+    /// Keeps the mesh-approved YARA apply -> worker delivery pump alive for the
+    /// supervisor's lifetime. `None` without mesh or with mesh YARA rules
+    /// disabled; dropping the process detaches the task.
+    _yara_delivery: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl SupervisorProcess {
@@ -55,8 +59,41 @@ impl SupervisorProcess {
         state: SupervisorState,
         pm_config: ProcessManagerConfig,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        // Only the mesh YARA wiring mutates the supervisor state; without mesh
+        // the binding stays immutable so the parameter needs no `mut`.
+        #[cfg(feature = "mesh")]
+        let mut state = state;
         let (process_manager, event_rx) =
             ProcessManager::new(pm_config, Some(state.block_store.clone()));
+        let process_manager = Arc::new(process_manager);
+
+        // The supervisor owns the workers, so the mesh YARA rule authority is
+        // built here (when mesh is enabled) instead of only in the standalone
+        // mesh agent. Its apply hook is bound to this ProcessManager: a
+        // mesh-approved generation is pushed to every running worker, and a
+        // worker that registers later receives the retained generation from
+        // `ProcessManager::latest_yara_rules`.
+        //
+        // The manager starts background tasks, so it must be constructed inside
+        // the runtime (`SupervisorProcess::new` is async).
+        #[cfg(feature = "mesh")]
+        {
+            let manager = {
+                let config_guard = state.config.read().await;
+                super::mesh::build_supervisor_yara_rules_manager(&config_guard.main)
+            };
+            state.yara_rules = manager;
+        }
+        #[cfg(feature = "mesh")]
+        let _yara_delivery = state.yara_rules.as_ref().and_then(|manager| {
+            super::mesh::attach_yara_rule_delivery(
+                manager,
+                process_manager.clone(),
+                Some(state.yara_rule_updates.clone()),
+            )
+        });
+        #[cfg(not(feature = "mesh"))]
+        let _yara_delivery = None;
 
         let drain_manager = Arc::new(DrainManager::new(DRAIN_POLL_INTERVAL_MS));
         let drain_protocol = Arc::new(DrainProtocol::new(drain_manager.clone()));
@@ -67,13 +104,14 @@ impl SupervisorProcess {
 
         Ok(Self {
             state,
-            process_manager: Arc::new(process_manager),
+            process_manager,
             drain_manager,
             drain_protocol,
             event_rx,
             running: RunningFlag::new(),
             ipc_listener: Some(ipc_listener),
             supervisor_tasks: SupervisorTaskRegistry::new(),
+            _yara_delivery,
         })
     }
 

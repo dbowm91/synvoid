@@ -4,6 +4,9 @@
 //! The fixture stops at configuration. Transport assembly is a separate
 //! concern, so nothing here constructs a `MeshTransport` or binds a port.
 
+// Each integration-test binary compiles this module and uses a subset.
+#![allow(dead_code)]
+
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
@@ -93,6 +96,74 @@ pub fn two_node_pair() -> TwoNodePair {
         origin: origin.finish(),
         edge: edge.finish(),
     }
+}
+
+/// A global sender and an edge receiver.
+///
+/// The edge grants the global sender `role = "global"`, which is the only role
+/// accepted for honeypot control. Global-node authentication also requires the
+/// sender's identity key in the receiver's `authorized_global_pubkeys`, which
+/// the transport derives from pinned seed entries: the edge carries one seed
+/// entry pinned to the global key but with the placeholder port, so it is
+/// never dialed (the global dials in).
+pub struct GlobalEdgePair {
+    /// Node A: `MeshNodeRole::GLOBAL`, seeded with the edge's loopback address.
+    pub global: FixtureNode,
+    /// Node B: `MeshNodeRole::EDGE`, seeded with a zero-port pin for the
+    /// global's identity key.
+    pub edge: FixtureNode,
+}
+
+/// Builds a global sender and an edge receiver with mutual authorization.
+pub fn global_edge_pair() -> GlobalEdgePair {
+    let ca = TestCa::generate();
+
+    let global_dir = TempDir::new().expect("global temp dir");
+    let edge_dir = TempDir::new().expect("edge temp dir");
+
+    let mut global = NodeDraft::realize(global_dir, MeshNodeRole::GLOBAL);
+    let mut edge = NodeDraft::realize(edge_dir, MeshNodeRole::EDGE);
+
+    let global_pki = ca.write_pki(global.dir.path(), &global.node_id);
+    let edge_pki = ca.write_pki(edge.dir.path(), &edge.node_id);
+
+    let global_id = global.node_id.clone();
+    let edge_id = edge.node_id.clone();
+    let global_key = encode_public_key(&global.config);
+
+    // The global dials the edge; the edge resolves the global's claimed role
+    // to `GLOBAL` and authorizes its identity key.
+    global.apply(global_pki, &edge_id, "edge");
+    edge.apply(edge_pki, &global_id, "global");
+
+    global.config.seeds.push(MeshSeedNode {
+        address: format!("127.0.0.1:{SEED_PLACEHOLDER_PORT}"),
+        ..MeshSeedNode::default()
+    });
+    edge.config.seeds.push(MeshSeedNode {
+        address: format!("127.0.0.1:{SEED_PLACEHOLDER_PORT}"),
+        node_id: Some(global_id),
+        public_key: Some(global_key),
+        ..MeshSeedNode::default()
+    });
+
+    GlobalEdgePair {
+        global: global.finish(),
+        edge: edge.finish(),
+    }
+}
+
+/// The base64 identity verifying key the global-node auth path expects.
+///
+/// `MeshConfig::signing_public_key` publishes hex; the handshake's
+/// `authorized_global_pubkeys` compares `URL_SAFE_NO_PAD` bytes.
+fn encode_public_key(config: &MeshConfig) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let hex_key = config
+        .signing_public_key()
+        .expect("fixture identity is loaded");
+    let bytes = hex::decode(hex_key).expect("identity public key is hex");
+    URL_SAFE_NO_PAD.encode(bytes)
 }
 
 /// A node directory that has realized its identity but has no PKI or mesh

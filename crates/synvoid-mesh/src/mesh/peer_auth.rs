@@ -992,9 +992,22 @@ fn validate_origin_node(
 
     {
         use subtle::{Choice, ConstantTimeEq};
+        // The advertised key may be hex or base64; compare decoded bytes so a
+        // seed that pins either encoding authorizes the same identity.
+        let attestation_key_bytes = crate::mesh::config::decode_node_public_key(attestation_key)
+            .map_err(|e| {
+                format!(
+                    "Origin node {} global node attestation key has invalid encoding: {}",
+                    peer_node_id, e
+                )
+            })?;
         let mut m = Choice::from(0u8);
         for k in authorized_global_pubkeys.iter() {
-            m |= k.as_bytes().ct_eq(attestation_key.as_bytes());
+            if let Ok(authorized) = crate::mesh::config::decode_node_public_key(k) {
+                m |= authorized
+                    .as_slice()
+                    .ct_eq(attestation_key_bytes.as_slice());
+            }
         }
         if !bool::from(m) {
             return Err(format!(
@@ -1054,27 +1067,22 @@ fn validate_global_node(
         ));
     }
 
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    let pk_bytes = URL_SAFE_NO_PAD.decode(pubkey).map_err(|e| {
+    // The identity key is published as hex; seeds and older peers used
+    // base64. `decode_node_public_key` accepts both and enforces the 32-byte
+    // length, so global-node authentication no longer disagrees with the node
+    // id binding path on encoding.
+    let pk_bytes = crate::mesh::config::decode_node_public_key(pubkey).map_err(|e| {
         format!(
             "Global node {} has invalid public key encoding: {}",
             peer_node_id, e
         )
     })?;
 
-    if pk_bytes.len() != 32 {
-        return Err(format!(
-            "Global node {} public key has invalid length: {} (expected 32)",
-            peer_node_id,
-            pk_bytes.len()
-        ));
-    }
-
     {
         use subtle::{Choice, ConstantTimeEq};
         let mut m = Choice::from(0u8);
         for key in authorized_global_pubkeys.iter() {
-            if let Ok(authorized) = URL_SAFE_NO_PAD.decode(key) {
+            if let Ok(authorized) = crate::mesh::config::decode_node_public_key(key) {
                 m |= authorized.as_slice().ct_eq(pk_bytes.as_slice());
             }
         }
@@ -1132,21 +1140,12 @@ fn verify_signature(
         ));
     }
 
-    let pk_bytes = URL_SAFE_NO_PAD.decode(pubkey).map_err(|e| {
+    let pk_bytes = crate::mesh::config::decode_node_public_key(pubkey).map_err(|e| {
         format!(
             "{} {} has invalid public key encoding: {}",
             node_type, peer_node_id, e
         )
     })?;
-
-    if pk_bytes.len() != 32 {
-        return Err(format!(
-            "{} {} public key has invalid length: {} (expected 32)",
-            node_type,
-            peer_node_id,
-            pk_bytes.len()
-        ));
-    }
 
     let mut pk_array = [0u8; 32];
     pk_array.copy_from_slice(&pk_bytes);

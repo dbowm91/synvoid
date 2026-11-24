@@ -20,12 +20,14 @@
 
 pub mod policy;
 pub mod wasm_service;
+pub mod yara_executor;
 pub mod yara_service;
 
 pub use policy::{headers_to_guest_json, JailClient};
 pub use synvoid_jail_runtime::{
     WasmJailService, YaraJailService, JAIL_PERMIT_NO_SANDBOX_ENV, JAIL_RUNTIME_VERSION,
 };
+pub use yara_executor::{CpuYaraExecutor, JailYaraExecutor};
 
 /// Legacy compat shim: `synvoid --wasm-jail` forwards to the
 /// `synvoid-jail-runtime` WASM child entry. Prefer spawning the dedicated

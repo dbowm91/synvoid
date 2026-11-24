@@ -218,6 +218,11 @@ pub struct PortHoneypotConfig {
     pub ai_config: Option<AiConfig>,
     pub site_scope: String,
     pub threat_intel: ThreatIntelConfig,
+    /// Accept signed honeypot-control commands from a registered global mesh
+    /// node. Default `false`: peer control is opt-in because an accepted
+    /// pause is a deliberate availability trade.
+    #[serde(default)]
+    pub mesh_control_enabled: bool,
 }
 
 impl PortHoneypotConfig {
@@ -358,6 +363,22 @@ pub struct ResponseModeConfig {
     pub responder_type: Option<String>,
 }
 
+impl ResponseModeConfig {
+    /// Detector banner only — the default behavior.
+    pub const MODE_BANNER: &'static str = "banner";
+    /// Ask the per-port responder for the connection body.
+    pub const MODE_RESPONDER: &str = "responder";
+    /// Rotation mode. Responder bytes stay opt-in, so this keeps the banner.
+    pub const MODE_CYCLING: &'static str = "cycling";
+
+    /// Responder bytes are opt-in: only an explicit `responder` mode consults
+    /// the responder registry. Every other value (including the `cycling`
+    /// default and unknown legacy values) keeps the detector banner.
+    pub fn uses_responder(&self) -> bool {
+        self.mode.trim().eq_ignore_ascii_case(Self::MODE_RESPONDER)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AiConfig {
     /// AI responder mode. Default: `Disabled`.
@@ -479,6 +500,7 @@ impl Default for PortHoneypotConfig {
             ai_config: None,
             site_scope: "global".to_string(),
             threat_intel: ThreatIntelConfig::default(),
+            mesh_control_enabled: false,
         }
     }
 }
@@ -612,7 +634,7 @@ fn default_services() -> Vec<ServiceConfig> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AiBudgetConfig, AiConfig, AiResponderMode};
+    use super::{AiBudgetConfig, AiConfig, AiResponderMode, ResponseModeConfig};
 
     #[test]
     fn provider_secrets_are_redacted_from_debug_and_serialization() {
@@ -632,5 +654,32 @@ mod tests {
         assert!(!serialized
             .to_string()
             .contains("test-secret-must-not-appear"));
+    }
+
+    #[test]
+    fn responder_bytes_are_opt_in_only() {
+        for mode in ["banner", "cycling", "Banner", "unknown-legacy"] {
+            let config = ResponseModeConfig {
+                mode: mode.to_string(),
+                responder_type: None,
+            };
+            assert!(
+                !config.uses_responder(),
+                "mode {mode:?} must keep the detector banner"
+            );
+        }
+
+        let config = ResponseModeConfig {
+            mode: "  Responder ".to_string(),
+            responder_type: None,
+        };
+        assert!(config.uses_responder());
+    }
+
+    #[test]
+    fn default_response_mode_is_cycling() {
+        let config = crate::config::PortHoneypotConfig::default();
+        assert_eq!(config.response_mode.mode, ResponseModeConfig::MODE_CYCLING);
+        assert!(!config.response_mode.uses_responder());
     }
 }

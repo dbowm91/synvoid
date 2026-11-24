@@ -130,6 +130,12 @@ pub struct UnifiedServer {
     _dns_addr_v6: Option<SocketAddr>,
     #[cfg(feature = "dns")]
     pub(crate) acme_manager: Arc<StdMutex<Option<Arc<AcmeManager>>>>,
+
+    /// Upload-validator capability report for `/health`, set after WAF init.
+    upload_health: Arc<parking_lot::RwLock<Option<Arc<synvoid_upload::UploadCapabilities>>>>,
+
+    /// Honeypot runtime state for `/health`, set after WAF init.
+    honeypot_runtime: Arc<parking_lot::RwLock<Option<Arc<crate::honeypot_port::HoneypotRuntime>>>>,
 }
 
 impl UnifiedServer {
@@ -218,6 +224,8 @@ impl UnifiedServer {
                     .map(|m| StdMutex::new(Some(m)))
                     .unwrap_or_else(|| StdMutex::new(None)),
             ),
+            upload_health: Arc::new(parking_lot::RwLock::new(None)),
+            honeypot_runtime: Arc::new(parking_lot::RwLock::new(None)),
         })
     }
 
@@ -372,6 +380,29 @@ impl UnifiedServer {
     #[cfg(feature = "dns")]
     pub fn get_dns_server(&self) -> Option<Arc<crate::dns::DnsServer>> {
         self.dns_server.clone()
+    }
+
+    /// Attach the upload-validator capability report for `/health`.
+    pub fn set_upload_health(&self, health: Option<Arc<synvoid_upload::UploadCapabilities>>) {
+        *self.upload_health.write() = health;
+    }
+
+    /// The upload-validator capability report, if WAF init has run.
+    pub fn get_upload_health(&self) -> Option<Arc<synvoid_upload::UploadCapabilities>> {
+        self.upload_health.read().clone()
+    }
+
+    /// Attach the honeypot runtime state for `/health`.
+    pub fn set_honeypot_runtime(
+        &self,
+        runtime: Option<Arc<crate::honeypot_port::HoneypotRuntime>>,
+    ) {
+        *self.honeypot_runtime.write() = runtime;
+    }
+
+    /// The honeypot runtime state, if WAF init has run.
+    pub fn get_honeypot_runtime(&self) -> Option<Arc<crate::honeypot_port::HoneypotRuntime>> {
+        self.honeypot_runtime.read().clone()
     }
 
     pub fn get_waf(&self) -> Arc<crate::waf::WafCore> {
@@ -577,15 +608,14 @@ impl UnifiedServer {
         main_config: crate::config::MainConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // The mesh config is only read (and only exists) when the mesh feature
+        // is enabled; keeping the guard inside the block avoids an unused
+        // config guard in standalone builds.
+        #[cfg(feature = "mesh")]
         let mesh_config = {
             let cfg = state.config.read().await;
-            #[cfg(feature = "mesh")]
-            let mesh_config = cfg.main.tunnel.mesh.clone();
-            #[cfg(not(feature = "mesh"))]
-            let mesh_config: Option<()> = None;
-            mesh_config
+            cfg.main.tunnel.mesh.clone()
         };
-        let _ = &mesh_config;
 
         let mut server = HttpServer::new(
             plan.addr,

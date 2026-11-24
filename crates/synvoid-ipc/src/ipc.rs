@@ -182,11 +182,29 @@ pub enum CpuTaskPayload {
         max_dimension: Option<u32>,
         jpeg_quality: Option<u8>,
     },
+    /// Legacy scan request. Retained unchanged for wire compatibility: a CPU
+    /// worker must have a rule set loaded (`YaraLoad`) before it can serve one.
     YaraScan {
         site_id: String,
         body: Vec<u8>,
         excluded_categories: Vec<String>,
     },
+    /// Load (or replace) a parent-approved rule set in the CPU worker.
+    ///
+    /// Phase 03 wire addition. The child verifies `digest_sha256_hex`, enforces
+    /// the same rule-set/text bounds as the jail (`JAIL_MAX_RULESETS`,
+    /// `JAIL_MAX_RULES_BYTES`), compiles locally, and swaps atomically. A
+    /// compile failure keeps the previous generation.
+    YaraLoad {
+        rules_id: String,
+        /// Lowercase hex SHA-256 of `rules_text`, verified by the worker.
+        digest_sha256_hex: String,
+        rules_text: String,
+        /// Version tag reported back by scans and `/health`.
+        version: Option<String>,
+    },
+    /// Evict a loaded rule set from the CPU worker.
+    YaraUnload { rules_id: String },
     WasmExecute {
         site_id: String,
         plugin_name: String,
@@ -216,7 +234,9 @@ impl CpuTaskPayload {
             CpuTaskPayload::Minify { .. } => CpuTaskKind::Minify,
             CpuTaskPayload::GetCompressed { .. } => CpuTaskKind::GetCompressed,
             CpuTaskPayload::PoisonImage { .. } => CpuTaskKind::PoisonImage,
-            CpuTaskPayload::YaraScan { .. } => CpuTaskKind::YaraScan,
+            CpuTaskPayload::YaraScan { .. }
+            | CpuTaskPayload::YaraLoad { .. }
+            | CpuTaskPayload::YaraUnload { .. } => CpuTaskKind::YaraScan,
             CpuTaskPayload::WasmExecute { .. } => CpuTaskKind::WasmExecute,
             CpuTaskPayload::ServerlessInvoke { .. } => CpuTaskKind::ServerlessInvoke,
             CpuTaskPayload::WasmTransformResponse { .. } => CpuTaskKind::WasmExecute,
@@ -240,8 +260,24 @@ pub enum CpuTaskResult {
     PoisonImage {
         poisoned_body: Vec<u8>,
     },
+    /// Scan result carrying full match metadata.
+    ///
+    /// Phase 03 wire change: the legacy shape was `matches: Vec<String>` (rule
+    /// names only). It now uses the jail `YaraMatchDto` shape so every
+    /// execution mode returns structurally identical metadata; a decoder that
+    /// only understood names sees a type mismatch, so the protocol version
+    /// must move together with this change.
     YaraScan {
-        matches: Vec<String>,
+        matches: Vec<crate::jail_protocol::YaraMatchDto>,
+    },
+    /// Acknowledgement that a rule set was compiled and swapped in.
+    YaraRulesLoaded {
+        rules_id: String,
+        version: Option<String>,
+    },
+    /// Acknowledgement that a rule set was evicted.
+    YaraRulesUnloaded {
+        rules_id: String,
     },
     WasmExecute {
         output: Vec<u8>,
@@ -261,7 +297,9 @@ impl CpuTaskResult {
             CpuTaskResult::Minify { .. } => CpuTaskKind::Minify,
             CpuTaskResult::GetCompressed { .. } => CpuTaskKind::GetCompressed,
             CpuTaskResult::PoisonImage { .. } => CpuTaskKind::PoisonImage,
-            CpuTaskResult::YaraScan { .. } => CpuTaskKind::YaraScan,
+            CpuTaskResult::YaraScan { .. }
+            | CpuTaskResult::YaraRulesLoaded { .. }
+            | CpuTaskResult::YaraRulesUnloaded { .. } => CpuTaskKind::YaraScan,
             CpuTaskResult::WasmExecute { .. } => CpuTaskKind::WasmExecute,
             CpuTaskResult::WasmTransformResponse { .. } => CpuTaskKind::WasmExecute,
             CpuTaskResult::ServerlessInvoke { .. } => CpuTaskKind::ServerlessInvoke,
@@ -499,6 +537,8 @@ pub struct ServerlessHandleResponse {
 /// - **Worker Restart**: RestartWorkerRequest, RestartWorkerResponse
 /// - **Plugin**: PluginStateSync, PluginExecuteRequest, PluginExecuteResponse,
 ///   ServerlessHandleRequest, ServerlessHandleResponse
+/// - **YARA Delivery**: MasterYaraRulesUpdate (supervisor -> worker; source
+///   text only, the worker recompiles locally)
 /// - **Mesh Control**: MeshControlRequest, MeshControlResponse,
 ///   MeshUpdateNotification, CanonicalTrustSnapshotUpdate
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1049,7 +1089,65 @@ pub enum Message {
         id: WorkerId,
         response: String,
     },
+    /// Mesh-approved YARA rule generation pushed by the supervisor.
+    ///
+    /// Carries **source text only**: every worker recompiles locally in its
+    /// selected executor (`in_process` / `jail` / `cpu_offload`). A compiled
+    /// blob never crosses this boundary (Phase 36 / GHSA-2jx3-ff3v-j7jj).
+    /// `digest_sha256` binds `rules_text` so the worker can reject a
+    /// corrupted or mismatched generation before it reaches the compiler.
+    ///
+    /// Appended last so the postcard variant index of every existing
+    /// `Message` variant is unchanged.
+    MasterYaraRulesUpdate {
+        version: String,
+        rules_text: String,
+        /// Lowercase hex SHA-256 of `rules_text`.
+        digest_sha256: String,
+    },
 }
+
+/// Maximum mesh-approved YARA rule-text bytes carried by **one** IPC frame.
+///
+/// The delivery transport is a single signed frame, so the rule text is
+/// bounded by what one frame can carry — `MAX_IPC_MESSAGE_SIZE` (1,048,576)
+/// minus `SIGNED_MESSAGE_OVERHEAD` (60: length + timestamp + nonce + HMAC),
+/// minus the postcard encoding of the other `MasterYaraRulesUpdate` fields (a
+/// version of at most [`MAX_YARA_RULES_VERSION_LEN`], a 64-char digest) and
+/// [`YARA_RULES_MESSAGE_ENCODING_RESERVE`] for their tags and length
+/// prefixes. Splitting a generation across frames is deliberately not done.
+///
+/// This bound is therefore **below** the compiler's jail limit
+/// (`synvoid_jail_protocol::JAIL_MAX_RULES_BYTES`, 2 MiB): a source the
+/// compiler would accept must still fit the transport that carries it to a
+/// running worker. `ProcessManager::broadcast_yara_rules` refuses anything
+/// larger with a log naming this bound and the signed frame payload limit, and
+/// increments its refusal counter — no partial frame is ever written.
+pub const MAX_YARA_RULES_TEXT_BYTES: usize = crate::ipc_signed::MAX_IPC_MESSAGE_SIZE
+    - crate::ipc_signed::SIGNED_MESSAGE_OVERHEAD
+    - MAX_YARA_RULES_VERSION_LEN
+    - 64
+    - YARA_RULES_MESSAGE_ENCODING_RESERVE;
+
+/// Postcard encoding reserve for `MasterYaraRulesUpdate`: the enum tag plus
+/// the three string length prefixes. The final encoded-size check at the
+/// sender is the hard gate; this reserve keeps the decode bound inside it.
+const YARA_RULES_MESSAGE_ENCODING_RESERVE: usize = 32;
+
+// Compile-time proof of the property the bound exists for: one signed frame
+// carries the maximum accepted rule text, and the bound is below the compiler
+// limit (the transport, not the compiler, is the narrower constraint).
+const _: () = assert!(
+    MAX_YARA_RULES_TEXT_BYTES
+        < crate::ipc_signed::MAX_IPC_MESSAGE_SIZE - crate::ipc_signed::SIGNED_MESSAGE_OVERHEAD
+);
+const _: () = assert!(MAX_YARA_RULES_TEXT_BYTES < crate::jail_protocol::JAIL_MAX_RULES_BYTES);
+
+/// Maximum rule-set version identifier length over IPC.
+///
+/// Shares the jail rule-set identifier bound; versions are opaque
+/// operator/mesh-generated ids, never free-form text.
+pub const MAX_YARA_RULES_VERSION_LEN: usize = crate::jail_protocol::JAIL_MAX_ID_LEN;
 
 const MAX_STRING_LENGTH: usize = 64 * 1024;
 const MAX_PATH_LENGTH: usize = 4096;
@@ -1147,6 +1245,41 @@ impl Message {
             Ok(())
         }
 
+        // Helper: YARA rule-set identifiers share the jail bound.
+        fn validate_yara_rules_id(rules_id: &str) -> Result<(), IpcValidationError> {
+            if rules_id.is_empty() {
+                return Err(IpcValidationError {
+                    field: "CpuTaskPayload.YaraLoad.rules_id".into(),
+                    message: "must not be empty".into(),
+                });
+            }
+            check_str(
+                "CpuTaskPayload.YaraLoad.rules_id",
+                rules_id,
+                crate::jail_protocol::JAIL_MAX_ID_LEN,
+            )
+        }
+
+        // Helper: SHA-256 digests crossing IPC are exactly 64 lowercase hex
+        // chars, the same contract the jail enforces.
+        fn check_sha256_hex(field: &'static str, digest: &str) -> Result<(), IpcValidationError> {
+            let valid = digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+            if !valid {
+                return Err(IpcValidationError {
+                    field: field.into(),
+                    message: "expected 64 lowercase hex characters".into(),
+                });
+            }
+            Ok(())
+        }
+
+        fn validate_yara_digest(digest: &str) -> Result<(), IpcValidationError> {
+            check_sha256_hex("CpuTaskPayload.YaraLoad.digest_sha256_hex", digest)
+        }
+
         match self {
             // Variants with no string fields — always valid
             Message::WorkerStarted { .. }
@@ -1231,6 +1364,29 @@ impl Message {
                 config_path,
                 MAX_PATH_LENGTH,
             ),
+            Message::MasterYaraRulesUpdate {
+                version,
+                rules_text,
+                digest_sha256,
+            } => {
+                if version.is_empty() {
+                    return Err(IpcValidationError {
+                        field: "MasterYaraRulesUpdate.version".into(),
+                        message: "must not be empty".into(),
+                    });
+                }
+                check_str(
+                    "MasterYaraRulesUpdate.version",
+                    version,
+                    MAX_YARA_RULES_VERSION_LEN,
+                )?;
+                check_str(
+                    "MasterYaraRulesUpdate.rules_text",
+                    rules_text,
+                    MAX_YARA_RULES_TEXT_BYTES,
+                )?;
+                check_sha256_hex("MasterYaraRulesUpdate.digest_sha256", digest_sha256)
+            }
             Message::CpuWorkerScan { site_id } => {
                 check_str("CpuWorkerScan.site_id", site_id, MAX_STRING_LENGTH)
             }
@@ -1484,6 +1640,31 @@ impl Message {
                             MAX_STRING_LENGTH,
                         )
                     }
+                    CpuTaskPayload::YaraLoad {
+                        rules_id,
+                        digest_sha256_hex,
+                        rules_text,
+                        version,
+                    } => {
+                        validate_yara_rules_id(rules_id)?;
+                        validate_yara_digest(digest_sha256_hex)?;
+                        if rules_text.len() > crate::jail_protocol::JAIL_MAX_RULES_BYTES {
+                            return Err(IpcValidationError {
+                                field: "CpuTaskPayload.YaraLoad.rules_text".into(),
+                                message: format!(
+                                    "{} > {}",
+                                    rules_text.len(),
+                                    crate::jail_protocol::JAIL_MAX_RULES_BYTES
+                                ),
+                            });
+                        }
+                        check_opt_str(
+                            "CpuTaskPayload.YaraLoad.version",
+                            version,
+                            MAX_STRING_LENGTH,
+                        )
+                    }
+                    CpuTaskPayload::YaraUnload { rules_id } => validate_yara_rules_id(rules_id),
                     CpuTaskPayload::WasmExecute {
                         site_id,
                         plugin_name,
@@ -1636,7 +1817,60 @@ impl Message {
                     CpuTaskResult::GetCompressed { .. } => Ok(()),
                     CpuTaskResult::PoisonImage { .. } => Ok(()),
                     CpuTaskResult::YaraScan { matches } => {
-                        check_str_vec("CpuTaskResult.YaraScan.matches", matches, MAX_STRING_LENGTH)
+                        if matches.len() > crate::jail_protocol::JAIL_MAX_MATCHES {
+                            return Err(IpcValidationError {
+                                field: "CpuTaskResult.YaraScan.matches".into(),
+                                message: format!(
+                                    "{} > {}",
+                                    matches.len(),
+                                    crate::jail_protocol::JAIL_MAX_MATCHES
+                                ),
+                            });
+                        }
+                        for m in matches {
+                            check_str(
+                                "CpuTaskResult.YaraScan.matches.rule_name",
+                                &m.rule_name,
+                                MAX_STRING_LENGTH,
+                            )?;
+                            check_str(
+                                "CpuTaskResult.YaraScan.matches.namespace",
+                                &m.namespace,
+                                MAX_STRING_LENGTH,
+                            )?;
+                            check_str(
+                                "CpuTaskResult.YaraScan.matches.category",
+                                &m.category,
+                                MAX_STRING_LENGTH,
+                            )?;
+                            check_str(
+                                "CpuTaskResult.YaraScan.matches.severity",
+                                &m.severity,
+                                MAX_STRING_LENGTH,
+                            )?;
+                            check_str(
+                                "CpuTaskResult.YaraScan.matches.description",
+                                &m.description,
+                                MAX_STRING_LENGTH,
+                            )?;
+                            check_str_vec(
+                                "CpuTaskResult.YaraScan.matches.tags",
+                                &m.tags,
+                                MAX_STRING_LENGTH,
+                            )?;
+                        }
+                        Ok(())
+                    }
+                    CpuTaskResult::YaraRulesLoaded { rules_id, version } => {
+                        validate_yara_rules_id(rules_id)?;
+                        check_opt_str(
+                            "CpuTaskResult.YaraRulesLoaded.version",
+                            version,
+                            MAX_STRING_LENGTH,
+                        )
+                    }
+                    CpuTaskResult::YaraRulesUnloaded { rules_id } => {
+                        validate_yara_rules_id(rules_id)
                     }
                     CpuTaskResult::WasmExecute { output } => {
                         if output.len() > MAX_STRING_LENGTH {
@@ -1925,6 +2159,7 @@ impl Message {
             | Message::MasterHealthCheck { .. }
             | Message::MasterResizeThreadpool { .. }
             | Message::MasterCertReload
+            | Message::MasterYaraRulesUpdate { .. }
             | Message::HealthCheckAck { .. }
             | Message::WorkerResizeAck { .. } => MessageCategory::SupervisorCommand,
 
@@ -3090,12 +3325,129 @@ mod tests {
             request_id: 6,
             task_kind: CpuTaskKind::YaraScan,
             result: CpuTaskResult::YaraScan {
-                matches: vec!["test-rule".to_string()],
+                matches: vec![test_yara_match_dto("test-rule")],
             },
         };
 
         msg.validate()
             .expect("YaraScan response envelope should validate");
+    }
+
+    fn test_yara_match_dto(rule_name: &str) -> crate::jail_protocol::YaraMatchDto {
+        crate::jail_protocol::YaraMatchDto {
+            rule_name: rule_name.to_string(),
+            namespace: "default".to_string(),
+            tags: vec!["malware".to_string()],
+            category: "malware".to_string(),
+            severity: "high".to_string(),
+            description: "test match".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_cpu_task_response_yara_scan_carries_metadata_golden() {
+        // Phase 03 golden: the YARA scan response must carry the full jail
+        // metadata shape, not just rule names. If this serialization changes,
+        // the wire contract changed and needs a protocol bump.
+        let msg = Message::CpuTaskResponse {
+            request_id: 11,
+            task_kind: CpuTaskKind::YaraScan,
+            result: CpuTaskResult::YaraScan {
+                matches: vec![test_yara_match_dto("detect_eicar")],
+            },
+        };
+        let json = serde_json::to_value(&msg).expect("serialize");
+        assert_eq!(
+            json["CpuTaskResponse"]["result"]["YaraScan"]["matches"][0]["rule_name"],
+            serde_json::json!("detect_eicar")
+        );
+        assert_eq!(
+            json["CpuTaskResponse"]["result"]["YaraScan"]["matches"][0]["category"],
+            serde_json::json!("malware")
+        );
+        assert_eq!(
+            json["CpuTaskResponse"]["result"]["YaraScan"]["matches"][0]["severity"],
+            serde_json::json!("high")
+        );
+
+        let decoded: Message = serde_json::from_value(json).expect("round-trip");
+        match decoded {
+            Message::CpuTaskResponse {
+                request_id: 11,
+                task_kind: CpuTaskKind::YaraScan,
+                result: CpuTaskResult::YaraScan { matches },
+            } => {
+                assert_eq!(matches, vec![test_yara_match_dto("detect_eicar")]);
+            }
+            other => panic!("unexpected decoded message: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_cpu_task_request_validate_accepts_yara_load() {
+        let rules = "rule a { condition: false }";
+        let msg = Message::CpuTaskRequest {
+            request_id: 12,
+            task_kind: CpuTaskKind::YaraScan,
+            priority: CpuTaskPriority::Normal,
+            policy: CpuTaskPolicy::FailClosed,
+            deadline_unix_ms: 0,
+            payload_size_limit: 1024 * 1024,
+            output_size_limit: 1024 * 1024,
+            file_payload_path: None,
+            payload: CpuTaskPayload::YaraLoad {
+                rules_id: "upload".to_string(),
+                digest_sha256_hex: crate::jail_protocol::sha256_hex(rules.as_bytes()),
+                rules_text: rules.to_string(),
+                version: Some("v1".to_string()),
+            },
+        };
+
+        msg.validate().expect("YaraLoad request validates");
+
+        // The request envelope maps the load onto the YaraScan task kind so a
+        // worker that only understands YaraScan still routes it correctly.
+        assert_eq!(msg.category(), MessageCategory::CpuWorker);
+    }
+
+    #[test]
+    fn test_cpu_task_request_validate_rejects_bad_yara_load() {
+        let rules = "rule a { condition: false }";
+        let base = |payload: CpuTaskPayload| Message::CpuTaskRequest {
+            request_id: 13,
+            task_kind: CpuTaskKind::YaraScan,
+            priority: CpuTaskPriority::Normal,
+            policy: CpuTaskPolicy::FailClosed,
+            deadline_unix_ms: 0,
+            payload_size_limit: 1024 * 1024,
+            output_size_limit: 1024 * 1024,
+            file_payload_path: None,
+            payload,
+        };
+
+        let bad_digest = base(CpuTaskPayload::YaraLoad {
+            rules_id: "upload".to_string(),
+            digest_sha256_hex: "not-a-digest".to_string(),
+            rules_text: rules.to_string(),
+            version: None,
+        });
+        let err = bad_digest.validate().expect_err("bad digest rejected");
+        assert_eq!(err.field, "CpuTaskPayload.YaraLoad.digest_sha256_hex");
+
+        let oversized = base(CpuTaskPayload::YaraLoad {
+            rules_id: "upload".to_string(),
+            digest_sha256_hex: crate::jail_protocol::sha256_hex(rules.as_bytes()),
+            rules_text: "x".repeat(crate::jail_protocol::JAIL_MAX_RULES_BYTES + 1),
+            version: None,
+        });
+        let err = oversized.validate().expect_err("oversized rules rejected");
+        assert_eq!(err.field, "CpuTaskPayload.YaraLoad.rules_text");
+
+        let empty_id = base(CpuTaskPayload::YaraUnload {
+            rules_id: String::new(),
+        });
+        let err = empty_id.validate().expect_err("empty rules_id rejected");
+        assert_eq!(err.field, "CpuTaskPayload.YaraLoad.rules_id");
     }
 
     #[test]
@@ -3114,5 +3466,134 @@ mod tests {
             task_kind: CpuTaskKind::YaraScan,
         };
         assert_eq!(msg.category(), MessageCategory::CpuWorker);
+    }
+
+    // -----------------------------------------------------------------
+    // Residual Phase 03: MasterYaraRulesUpdate (source-only delivery)
+    // -----------------------------------------------------------------
+
+    fn yara_update(version: &str, rules_text: &str) -> Message {
+        Message::MasterYaraRulesUpdate {
+            version: version.to_string(),
+            rules_text: rules_text.to_string(),
+            digest_sha256: crate::jail_protocol::sha256_hex(rules_text.as_bytes()),
+        }
+    }
+
+    #[test]
+    fn test_master_yara_rules_update_framing_round_trip() {
+        let rules = "rule mesh_delivery_probe { strings: $a = \"probe\" condition: $a }";
+        let msg = yara_update("mesh-2026-11-20", rules);
+        msg.validate().expect("a bounded valid update validates");
+        assert_eq!(msg.category(), MessageCategory::SupervisorCommand);
+
+        let mut framed = Vec::new();
+        crate::ipc_framing::write_message_sync(&mut framed, &msg).expect("bounded update frames");
+        let mut cursor = std::io::Cursor::new(framed);
+        let mut read_buffer = Vec::new();
+        let decoded: Message = crate::ipc_framing::read_message_sync(&mut cursor, &mut read_buffer)
+            .expect("decode")
+            .expect("one message");
+
+        match decoded {
+            Message::MasterYaraRulesUpdate {
+                version,
+                rules_text,
+                digest_sha256,
+            } => {
+                assert_eq!(version, "mesh-2026-11-20");
+                assert_eq!(rules_text, rules);
+                assert_eq!(
+                    digest_sha256,
+                    crate::jail_protocol::sha256_hex(rules.as_bytes())
+                );
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_master_yara_rules_update_rejects_oversized_text() {
+        let oversized = "a".repeat(MAX_YARA_RULES_TEXT_BYTES + 1);
+        let err = yara_update("mesh-v1", &oversized)
+            .validate()
+            .expect_err("oversized rule text must be rejected");
+        assert_eq!(err.field, "MasterYaraRulesUpdate.rules_text");
+    }
+
+    #[test]
+    fn test_master_yara_rules_update_bound_is_frame_safe() {
+        // Exactly the bound validates *and* is carried by one signed frame:
+        // the decode bound must never accept a generation the transport then
+        // refuses. Only > MAX is rejected.
+        let at_bound = "a".repeat(MAX_YARA_RULES_TEXT_BYTES);
+        let msg = yara_update("mesh-v1", &at_bound);
+        msg.validate().expect("the documented bound is inclusive");
+
+        let mut framed = Vec::new();
+        crate::ipc_framing::write_message_sync(&mut framed, &msg)
+            .expect("a generation at the documented bound must fit one IPC frame");
+
+        let mut cursor = std::io::Cursor::new(framed);
+        let mut read_buffer = Vec::new();
+        match crate::ipc_framing::read_message_sync::<_, Message>(&mut cursor, &mut read_buffer)
+            .expect("decode")
+            .expect("one message")
+        {
+            Message::MasterYaraRulesUpdate { rules_text, .. } => {
+                assert_eq!(rules_text.len(), MAX_YARA_RULES_TEXT_BYTES);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_master_yara_rules_update_rejects_bad_versions() {
+        let empty = yara_update("", "rule r { condition: true }")
+            .validate()
+            .expect_err("empty version");
+        assert_eq!(empty.field, "MasterYaraRulesUpdate.version");
+
+        let too_long = "v".repeat(MAX_YARA_RULES_VERSION_LEN + 1);
+        let err = yara_update(&too_long, "rule r { condition: true }")
+            .validate()
+            .expect_err("oversized version");
+        assert_eq!(err.field, "MasterYaraRulesUpdate.version");
+    }
+
+    #[test]
+    fn test_master_yara_rules_update_rejects_malformed_digests() {
+        for bad in [
+            String::new(),
+            "abc".to_string(),
+            "A".repeat(64),
+            "g".repeat(64),
+            "0".repeat(63),
+        ] {
+            let message = Message::MasterYaraRulesUpdate {
+                version: "mesh-v1".to_string(),
+                rules_text: "rule r { condition: true }".to_string(),
+                digest_sha256: bad.clone(),
+            };
+            let err = message
+                .validate()
+                .expect_err("malformed digest must be rejected");
+            assert_eq!(err.field, "MasterYaraRulesUpdate.digest_sha256", "{bad}");
+        }
+    }
+
+    #[test]
+    fn test_master_yara_rules_update_bound_is_the_signed_frame_budget() {
+        // The bound is the single signed frame budget minus the other fields,
+        // not the compiler's 2 MiB limit: the transport is the narrower
+        // constraint. A framing change must revisit this number and its docs.
+        let bound = MAX_YARA_RULES_TEXT_BYTES;
+        let frame_payload =
+            crate::ipc_signed::MAX_IPC_MESSAGE_SIZE - crate::ipc_signed::SIGNED_MESSAGE_OVERHEAD;
+        let reserved = MAX_YARA_RULES_VERSION_LEN + 64 + YARA_RULES_MESSAGE_ENCODING_RESERVE;
+
+        assert_eq!(bound, frame_payload - reserved);
+        assert_eq!(bound, 1_048_292);
+        assert!(bound < crate::jail_protocol::JAIL_MAX_RULES_BYTES);
     }
 }

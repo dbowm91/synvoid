@@ -96,8 +96,8 @@ pub use tunnel::{
     TunnelVpnConfig, VpnAccessLevel, WireGuardPeerConfig,
 };
 pub use upgrade::UpgradeConfig;
-pub use upload::{UploadAllowedTypesDefaults, UploadDefaults};
-pub use validation::{parse_size_string, ConfigValidationError};
+pub use upload::{UploadAllowedTypesDefaults, UploadDefaults, YARA_EXECUTION_MODES};
+pub use validation::{parse_size_string, validate_honeypot_port, ConfigValidationError};
 
 pub use mesh::{
     MeshCompressionConfig, MeshConfig, MeshImageProtectionConfig, MeshLocalUpstream,

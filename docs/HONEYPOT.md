@@ -49,78 +49,119 @@ The honeypot is **disabled by default**. No ports are opened, no resources consu
 
 ```toml
 [honeypot_port]
-enabled = false            # default: false
-ports = [10022, 103306]    # explicit port list (see below)
-protocols = ["tcp"]
-site_scope = "global"      # default: "global"
+enabled = false                  # default: false (opt-in)
+ports = [10022, 10080, 13306]    # exact simultaneous listeners
+protocols = ["tcp"]              # only TCP is served
+site_scope = "global"
+# storage_path = "honeypot.db"   # default: <data_dir>/honeypot.db
+# bind_address = "0.0.0.0"       # default when enabled
+# rotation_interval_secs = 1800  # random mode only (60..86400)
+# mesh_control_enabled = false   # opt-in peer control (signed GLOBAL peers only)
 ```
 
-When `enabled = false` (the default), the entire honeypot subsystem is skipped during startup. No storage database is created, no listeners are bound, and no background tasks are spawned (`src/worker/unified_server/init_waf.rs:97` returns `None` before any runner is built).
+When `enabled = false` (the default), startup builds a disabled runtime handle
+and binds no sockets. `/health` still reports `honeypot.capabilities`, so a
+disabled honeypot and a configured-but-failed one are distinguishable.
 
-### What `[honeypot_port]` actually exposes
+### What `[honeypot_port]` exposes
 
-`MainConfig::honeypot_port` is `HoneypotPortConfig` (`crates/synvoid-config-model/src/honeypot_port.rs`), which has exactly **four** fields:
+`MainConfig::honeypot_port` is `HoneypotPortConfig`
+(`crates/synvoid-config-model/src/honeypot_port.rs`), which has eight fields:
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `enabled` | bool | `true` in the struct default | Enable the honeypot |
-| `ports` | `Vec<u16>` | `[8080, 8443, 9090]` | Explicit honeypot ports |
-| `protocols` | `Vec<String>` | `["tcp", "udp"]` | Requested transports; the runtime serves **TCP only** |
+| `enabled` | bool | `false` | Opt-in deception service |
+| `ports` | `Vec<u16>` | `[8080, 8443, 9090]` | Exact simultaneous listeners; mapped to `PortManager` stable mode |
+| `protocols` | `Vec<String>` | `["tcp"]` | Only `tcp` is served; validation rejects `udp` with an explicit message |
 | `site_scope` | String | `"global"` | Site scope for mesh propagation |
+| `storage_path` | `Option<String>` | `None` | SQLite path; relative paths resolve against the configuration directory; default `<data_dir>/honeypot.db` |
+| `bind_address` | `Option<String>` | `None` | Parsed IP; runtime default `0.0.0.0` when enabled |
+| `rotation_interval_secs` | `Option<u64>` | `None` | 60..86400; used only when `ports` is empty (random mode) |
+| `mesh_control_enabled` | bool | `false` | Opt-in receiver gate for signed mesh honeypot control; see section 6a |
 
-Every other setting in this guide — `bind_address`, `min_port`, `max_port`, `num_honeypot_ports`, rotation intervals, timeouts, payload size, connection limits, `stable_ports`, `services`, `response_mode`, `storage`, `ai_config`, and `threat_intel` — lives on the **runtime** struct `PortHoneypotConfig` (`crates/synvoid-honeypot/src/config.rs`) and is **not reachable from `main.toml`**. `runtime_config_from_persisted` (`src/honeypot_port/mod.rs:12`) starts from `PortHoneypotConfig::default()` and copies only the four persisted fields, mapping `ports` onto the runtime range as `min_port = min(ports)`, `max_port = max(ports)`, `num_honeypot_ports = ports.len()`.
+Every other setting — `min_port`, `max_port`, `num_honeypot_ports`, timeouts,
+payload size, connection limits, `stable_ports`, `services`, `response_mode`,
+`storage.writer`, `ai_config`, and `threat_intel` — lives on the runtime
+struct `PortHoneypotConfig` and remains runtime-only.
 
-> **Note:** `HoneypotPortConfig::default()` sets `enabled: true`, and the shipped `config/main.toml` contains no `[honeypot_port]` section, so a default install **does** load the honeypot as enabled on ports `[8080, 8443, 9090]`. Set `enabled = false` explicitly to turn it off. The values in the tables below are `PortHoneypotConfig` defaults that apply only if the runtime struct is built directly (tests, or the admin `PUT /api/honeypot/config` path re-running the same 4-field translation).
+`runtime_config_from_persisted` maps the eight fields onto the runtime struct:
+`ports` becomes `PortManager` stable ports, `storage_path` resolves against
+the config directory (or `<data_dir>/honeypot.db`), `bind_address` is parsed,
+and `rotation_interval_secs` sets the min/max/current interval.
+
+The default data directory is, in order: `[defaults.persistence].data_dir`,
+`$XDG_DATA_HOME/synvoid`, a non-root `~/.local/share/synvoid`, then
+`/var/lib/synvoid`. `XDG_DATA_DIRS` is deliberately not used (it is a
+colon-separated search path, not a single directory).
 
 ### Bind address
 
-The runtime default is `bind_address = 0.0.0.0` (`IpAddr::from([0, 0, 0, 0])`). It is not operator-configurable through `main.toml` or the admin honeypot config endpoint.
+`bind_address` is now configurable. The runtime default is `0.0.0.0` when the
+honeypot is enabled, because the feature exists to attract external scanners;
+set `bind_address = "127.0.0.1"` for local-only deception. Binding
+`0.0.0.0` exposes the honeypot on all interfaces.
 
-Binding to `0.0.0.0` exposes the honeypot on all network interfaces. For internal-only deception, bind to a specific interface or `127.0.0.1`.
-
-> **Note:** Honeypot ports are completely separate from production service ports. The honeypot will never bind to a port already in use by another service.
+> **Note:** Honeypot ports are separate from production service ports. If a
+> requested port is already in use, that listener fails to bind and is
+> reported (metric + `last_error`); the other ports still start. The runtime
+> never substitutes a different port.
 
 ---
 
 ## 3. Port Configuration
 
-The honeypot uses a range-based port selection system with configurable rotation to make port enumeration harder for attackers.
+`ports` is exact: every entry is bound simultaneously and exact ports do not
+rotate. Random mode is used only when `ports` is empty; then
+`num_honeypot_ports` distinct ports are selected from `[min_port, max_port]`
+and rotated.
 
 ### Port range and count
 
 | Setting | Runtime default | Description |
 |---------|------------------|-------------|
-| `min_port` | `10000` | Start of the port range |
-| `max_port` | `60000` | End of the port range |
-| `num_honeypot_ports` | `3` | Number of simultaneous fake ports |
+| `min_port` | `10000` | Start of the random-mode range |
+| `max_port` | `60000` | End of the random-mode range |
+| `num_honeypot_ports` | `3` | Simultaneous ports in random mode |
 
-Ports are selected randomly from within the range `[min_port, max_port]`. The number of simultaneously active ports is controlled by `num_honeypot_ports`. Through `main.toml` you set `ports = [...]` instead; the runtime derives min/max/count from that list.
+With exact `ports`, the list length is the simultaneous count; the range and
+`num_honeypot_ports` are ignored. `PortManager` is the single port source, so
+the admin controller and the mesh facade see the same active set and pause
+state.
 
 ### Port rotation
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `min_rotation_interval_secs` | `600` (10 min) | Minimum time before rotating ports |
-| `max_rotation_interval_secs` | `3600` (1 hour) | Maximum time before rotating ports |
-| `rotation_interval_secs` | `1800` (30 min) | Fixed rotation interval (if used) |
+| `rotation_interval_secs` | `1800` | Rotation interval in random mode |
+| `min_rotation_interval_secs` | `600` | Runtime-only lower bound |
+| `max_rotation_interval_secs` | `3600` | Runtime-only upper bound |
 
-The actual rotation interval is randomized between `min_rotation_interval_secs` and `max_rotation_interval_secs` on each rotation cycle. This prevents attackers from predicting when a port will change.
+Rotation applies to random mode only. Exact `ports` are stable for the
+lifetime of the runner.
 
 ### Stable ports
 
-You can pin specific ports to specific services using `stable_ports`:
+Persisted `ports` map to `PortManager` stable mode with the service label
+`"auto"`; the protocol detector still chooses the per-connection banner. The
+runtime `stable_ports` field is the programmatic equivalent for embedders.
 
-```rust
-// runtime struct only — not settable from main.toml
-config.stable_ports = vec![
-    StablePortConfig { port: 10022, service: "ssh".into(), responder: "vulnerable".into() },
-    StablePortConfig { port: 3306,  service: "mysql".into(), responder: "template".into() },
-];
-```
+### Admission, rate limiting, and health
 
-Stable ports are **not rotated** and always serve the specified service. Use this for predictable deception on known scanner targets.
-
-(The `103306` value in the earlier revision of this guide was not a valid port number; `StablePortConfig.port` is a `u16`.)
+- Each listener shares the global semaphore and per-IP connection map, so N
+  ports do not multiply `max_concurrent_connections` or
+  `max_connections_per_ip`.
+- `RateLimitedPortHoneypot` installs a `HoneypotRateLimiter` on the live
+  listener; an over-limit source is dropped before a handler task is spawned.
+- `/health` reports `honeypot.capabilities` with `config_requested`
+  (`enabled`, `ports`, `protocols`, `bind_address`, `storage_path`,
+  `rotation_interval_secs`, `site_scope`) and `realized` (`running`, `paused`,
+  `pause_reason`, `active_ports`, `listener_count`), plus `last_error`.
+- `POST /api/honeypot/control` is runtime-only. `disable` stops and drains the
+  runner; `enable` constructs a new runner (a runner instance is one
+  terminal lifecycle); `pause` closes listeners without stopping storage and
+  `resume` re-binds; `duration_secs` auto-resumes. `PUT
+  /api/honeypot/config` persists and applies the new config by restarting the
+  runner.
 
 ### Default services (11)
 
@@ -225,10 +266,55 @@ After detection, the protocol identifier is mapped to a service banner via a sta
 ## 6. Response Modes
 
 The honeypot supports multiple response strategies, selected via the `response_mode` config.
+Responder bytes are **opt-in**: the detector banner is the default body for every
+connection, and only the explicit `responder` mode asks a responder for bytes.
 
-### Mode: `cycling` (default)
+### Mode: `responder`
 
-Rotates through available responders on each connection. This provides variety and makes fingerprinting the honeypot harder.
+Asks the per-port responder selected for the connection (by configured service,
+or the protocol-aware `default` for `service = "auto"`) for the response body.
+
+- A non-empty response body is written to the peer.
+- `close_connection` closes after the response; otherwise reading continues, so
+  responders that expect follow-up input keep working.
+- An empty response, a responder error, or a timeout falls back to the detector
+  banner and increments `honeypot_responder_empty_fallback_total` /
+  `honeypot_responder_error_total`.
+- An open AI circuit writes the configured `fallback_response` instead of calling
+  the model.
+
+### Modes: `banner` and `cycling` (default)
+
+Both send only the protocol detector banner. `cycling` keeps the banner rather
+than rotating responder bytes because responder bodies do not yet have
+byte-equivalence fixtures against the banner; flipping that default is a
+separate, test-backed change. Any unknown `mode` value also keeps the banner.
+
+### Mesh control (opt-in)
+
+A mesh node can pause, resume, enable or disable another node's honeypot, but
+only under all of these conditions:
+
+- the receiver sets `[honeypot_port] mesh_control_enabled = true` (default
+  `false`);
+- the sender is a **registered** peer whose authenticated role includes
+  `MeshNodeRole::GLOBAL`;
+- the message carries a valid signature by that peer's **registered** key over
+  the domain-separated, length-prefixed control payload;
+- the timestamp is inside the replay window and the `request_id` has not been
+  seen before.
+
+The message's `source_role` and `signer_public_key` fields are advisory and
+never authorize anything. The command applies in the worker that handles it
+(per-worker semantics, not a node-wide coordinator) and is recorded with
+`source = mesh:<node>` in the controller's last-command record, so
+`GET /honeypot/status` shows who acted. Rejections are audited with a distinct
+reason (`unknown_peer`, `unauthorized_role`, `source_mismatch`, `unsigned`,
+`invalid_signature`, `timestamp_out_of_window`, `duplicate_request_id`,
+`invalid_command`, `mesh_control_disabled`, `unavailable`).
+
+A disabled or failed honeypot returns `Unavailable` rather than a false
+success.
 
 ### Responder types
 
@@ -618,6 +704,17 @@ Only the **payload hash** (SHA-256) is propagated to the mesh, never raw payload
 
 Mesh indicators expire after `mesh_ttl_secs` (default 24 hours). This prevents indefinite propagation of stale indicators.
 
+### Mesh control facade
+
+`HoneypotMeshController` is constructed when a honeypot runner exists and
+shares the **same** `PortManager` as the admin controller. A pause or resume
+issued through the facade is visible in the admin status and closes/re-binds
+the live listeners; the shared port model also survives an admin-driven
+enable/disable restart. The facade is a local control seam: this release has
+no peer-to-peer honeypot command in the mesh protocol, so mesh builds still
+exchange threat indicators (above) but do not command another node's
+honeypot. The admin endpoints remain the control plane.
+
 ---
 
 ## 13. Metrics Reference
@@ -651,6 +748,17 @@ All metrics use the `honeypot_` prefix and are emitted via the `metrics` crate.
 | `honeypot_ai_responses_success` | counter | AI provider returned a successful response |
 | `honeypot_ai_responses_fallback` | counter | AI provider error, fallback response sent |
 
+### Responder metrics
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `honeypot_responder_selected_total{kind}` | counter | Responder bytes selected for a connection (`kind` = `static`, `vulnerable_app`, `ai_generated`, `dynamic`, `ai_circuit_fallback`) |
+| `honeypot_responder_empty_fallback_total` | counter | Empty/absent responder body; the detector banner was sent instead |
+| `honeypot_responder_error_total{kind}` | counter | Responder failed or timed out (`kind` = `timeout`); the banner was sent instead |
+
+These counters only move in `response_mode.mode = "responder"`; the banner
+modes never consult a responder.
+
 ### Monitoring recommendations
 
 - **`honeypot_storage_drops`**: Alert if non-zero. Indicates the storage writer cannot keep up with connection volume. Consider increasing `queue_capacity` or investigating storage I/O.
@@ -661,131 +769,38 @@ All metrics use the `honeypot_` prefix and are emitted via the `metrics` crate.
 
 ## 14. Configuration Reference
 
-Full TOML example with all fields and their defaults:
+Only the eight fields in section 2 are read from `main.toml`. The settings
+below are runtime-only: they are constructed in code, are **not** TOML keys,
+and placing them under `[honeypot_port]` has no effect.
 
-```toml
-# =============================================================================
-# PORT HONEYPOT
-# =============================================================================
+| Runtime setting | Default | Notes |
+|---|---|---|
+| `min_port` / `max_port` | `10000` / `60000` | Random mode only |
+| `num_honeypot_ports` | `3` | Random mode only |
+| `min_rotation_interval_secs` / `max_rotation_interval_secs` | `600` / `3600` | Random mode only |
+| `max_concurrent_connections` | `256` | Shared across all listeners |
+| `max_connections_per_ip` | `10` | Shared across all listeners |
+| `connection_timeout_ms` / `read_timeout_ms` | `5000` / `10000` | Per connection |
+| `max_payload_size` | `8192` | Per connection |
+| `stable_ports` | empty | Programmatic exact ports; the persisted `ports` list is mapped onto this |
+| `storage.writer.*` | bounded defaults | Queue/batch/retention limits; see `PERSISTENCE.md` |
+| `response_mode` | `mode = "cycling"`, `responder_type = "vulnerable"` | `mode = "responder"` opts into responder bytes; `banner`/`cycling`/unknown keep the detector banner |
+| `ai_config` | disabled | Requires an embedding application transport |
+| `threat_intel` | enabled, mesh off | Scoring and advisory publication |
 
-[honeypot_port]
-# Enable the honeypot (default: false)
-enabled = false
-
-# Bind address for honeypot listeners (default: "0.0.0.0")
-bind_address = "0.0.0.0"
-
-# Port range for random selection (default: 10000-60000)
-min_port = 10000
-max_port = 60000
-
-# Number of simultaneous honeypot ports (default: 3)
-num_honeypot_ports = 3
-
-# Port rotation intervals (default: 600-3600 seconds)
-min_rotation_interval_secs = 600
-max_rotation_interval_secs = 3600
-rotation_interval_secs = 1800
-
-# Connection limits (defaults: 256 global, 10 per-IP)
-max_concurrent_connections = 256
-max_connections_per_ip = 10
-
-# Timeouts (defaults: 5000ms initial, 10000ms read)
-connection_timeout_ms = 5000
-read_timeout_ms = 10000
-
-# Maximum payload captured per connection (default: 8192 bytes)
-max_payload_size = 8192
-
-# Site scope for mesh propagation (default: "global")
-site_scope = "global"
-
-# Stable ports — pin specific ports to specific services
-# [[honeypot_port.stable_ports]]
-# port = 10022
-# service = "ssh"
-# responder = "vulnerable"
-
-# Response mode (default: cycling with vulnerable responder)
-[honeypot_port.response_mode]
-mode = "cycling"
-responder_type = "vulnerable"
-
-# Storage configuration
-[honeypot_port.storage]
-database_path = "/var/lib/synvoid/honeypot.db"
-max_records = 1000000
-retention_days = 90
-flush_interval_secs = 60
-
-# Async writer pipeline
-[honeypot_port.storage.writer]
-queue_capacity = 4096
-batch_size = 64
-flush_interval_ms = 1000
-write_timeout_ms = 500
-payload_retention_mode = "truncated"  # None, HashOnly, Truncated, Full
-max_stored_payload_bytes = 256
-max_stored_payload_hex_bytes = 512
-
-# AI responder (experimental, disabled by default)
-# [[honeypot_port.ai_config]]
-# mode = "disabled"              # Disabled, TemplateOnly, LocalModelOnly, ExternalProvider
-# provider = "ollama"            # ollama, openai, anthropic
-# endpoint = "http://localhost:11434"
-# api_key = ""
-# model = "llama3"
-# timeout_secs = 30
-# system_prompt = ""
-
-# AI budget limits
-# [honeypot_port.ai_config.budget]
-# max_prompt_bytes = 4096
-# max_response_bytes = 2048
-# max_generation_duration_secs = 10
-# max_turns_per_connection = 5
-# max_concurrent_requests = 4
-# max_provider_failures = 3
-
-# Threat intelligence
-[honeypot_port.threat_intel]
-enabled = true
-mesh_enabled = false
-
-# Scoring configuration
-[honeypot_port.threat_intel.scoring]
-base_score_protocol_probe = 0.1
-base_score_attack_pattern = 0.5
-base_score_exploit_payload = 0.7
-base_score_credential_attempt = 0.6
-base_score_scanner_fingerprint = 0.3
-repeat_bonus_factor = 0.1
-repeat_max_bonus = 0.3
-distinct_port_bonus = 0.05
-distinct_port_max_bonus = 0.2
-attack_pattern_bonus = 0.1
-attack_pattern_max_bonus = 0.3
-truncation_penalty = 0.2
-decay_half_life_secs = 3600
-threshold_rate_limit = 0.3
-threshold_local_block = 0.6
-threshold_mesh_share = 0.75
-threshold_mesh_block = 0.9
-min_events_for_mesh = 3
-min_confidence_for_mesh = "medium"
-mesh_ttl_secs = 86400
-```
-
----
+`storage.database_path` is the one runtime path operators control, via the
+persisted `storage_path` field (see section 2).
 
 ## 15. Security Considerations
 
 ### Port isolation
 
 - Honeypot ports are **completely separate** from production services.
-- The honeypot will never bind to a port already in use.
-- Honeypot ports do not appear in service discovery or health checks.
+- A requested port that is already in use fails to bind and is reported; the
+  runtime never substitutes a different port.
+- `/health` reports realized capability (running, paused, active ports,
+  listener count, storage path, last error) so a configured-but-failed
+  honeypot is visible.
 
 ### AI containment
 

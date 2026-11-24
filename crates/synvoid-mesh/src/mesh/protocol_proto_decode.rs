@@ -1417,6 +1417,18 @@ impl TryFrom<proto::MeshMessage> for MeshMessage {
                 accepted: r.accepted,
                 reason: r.reason.into(),
             }),
+            proto::mesh_message::Payload::HoneypotControl(r) => Ok(MeshMessage::HoneypotControl {
+                request_id: r.request_id.into(),
+                command: crate::honeypot_control::HoneypotControlCommand::from_wire(r.command)
+                    .ok_or(ProtocolError::InvalidValue("HoneypotControlCommand"))?,
+                reason: r.reason.map(Into::into),
+                duration_secs: r.duration_secs,
+                timestamp: r.timestamp,
+                source_node_id: r.source_node_id.into(),
+                source_role: MeshNodeRole::from_u8(r.source_role as u8),
+                signature: r.signature,
+                signer_public_key: r.signer_public_key.map(Into::into),
+            }),
             proto::mesh_message::Payload::WasmModuleAnnounce(r) => {
                 Ok(MeshMessage::WasmModuleAnnounce {
                     request_id: r.request_id.into(),

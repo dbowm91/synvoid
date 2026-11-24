@@ -496,8 +496,9 @@ curl -X POST \
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/honeypot/status` | GET | Get honeypot status |
-| `/api/honeypot/control` | POST | Control honeypot (enable/disable/pause/resume) |
+| `/api/honeypot/status` | GET | Configured vs realized honeypot state |
+| `/api/honeypot/control` | POST | `enable`, `disable`, `pause`, `resume` (runtime-only) |
+| `/api/honeypot/config` | GET/PUT | Read or replace `[honeypot_port]`; PUT validates, applies, then persists |
 
 ### Get Honeypot Status
 
@@ -505,6 +506,18 @@ curl -X POST \
 curl -H "Authorization: Bearer your-admin-token" \
   http://127.0.0.1:8081/api/honeypot/status
 ```
+
+The response distinguishes what was configured from what is running:
+`enabled`/`realized_running`, `configured_enabled`, `paused`,
+`pause_reason`, `active_ports`, `total_connections`, `storage_path`,
+`last_error`, and the last applied control: `last_control_command`
+(`enable`, `disable`, `pause`, `resume`), `last_control_source`
+(`admin` for this surface, `mesh:<node>` for a signed peer command), and
+`last_control_time` (unix seconds). While a mesh-applied pause is active,
+`pause_reason` reports the reason carried by the peer command (or
+`mesh_control` when the command supplied none). A disabled honeypot and a
+failed start are no longer the same answer, and a mesh-applied pause is
+distinguishable from a local one.
 
 ### Control Honeypot
 
@@ -520,7 +533,29 @@ curl -X POST \
   http://127.0.0.1:8081/api/honeypot/control
 ```
 
-Commands: `enable`, `disable`, `pause`, `resume`
+Commands: `enable`, `disable`, `pause`, `resume`.
+
+- `disable` stops and drains the runner; `enable` constructs a new runner, so
+  an enable/disable cycle requires no worker restart.
+- `pause` closes listeners while keeping storage and the runner alive;
+  `resume` re-binds. `duration_secs` (1..86400) auto-resumes.
+- Commands are runtime-only and worker-local; they do not rewrite
+  `main.toml`. Use `PUT /api/honeypot/config` to persist a change.
+- The same four commands can arrive over the mesh from a registered `GLOBAL`
+  peer when the receiver sets `[honeypot_port] mesh_control_enabled = true`.
+  Those are signed, replay-checked, and recorded with `source = mesh:<node>`;
+  see `docs/HONEYPOT.md` section 6a.
+- The response is `Applied` only when the command changed runtime state;
+  otherwise it is `Failed` with the error. Unknown commands are
+  `InvalidRejected`.
+
+### Update Honeypot Config
+
+`PUT /api/honeypot/config` validates the section, applies it by restarting the
+runner with a newly constructed instance (the previous runner is kept until
+the new one is ready), persists `main.toml`, and returns the new active ports.
+Invalid values return `400`; a construction failure returns `Failed` and
+leaves the previous runner running.
 
 ---
 

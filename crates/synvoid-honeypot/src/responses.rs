@@ -102,6 +102,125 @@ pub trait AiResponder: Send + Sync {
     fn clone_box(&self) -> Box<dyn AiResponder>;
 }
 
+/// Protocol-aware responder used for `service = "auto"` ports.
+///
+/// The protocol detector still classifies the payload first; this responder
+/// only supplies a protocol-appropriate body for the detected protocol, so an
+/// exact port configured as `auto` has a sensible body without a fixed service
+/// label. Unknown protocols return no data, which makes the listener fall back
+/// to the detector banner.
+pub struct DefaultResponder {
+    name: String,
+}
+
+impl DefaultResponder {
+    pub fn new() -> Self {
+        Self {
+            name: "default".to_string(),
+        }
+    }
+}
+
+impl Default for DefaultResponder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Protocol-appropriate body for the `default` responder, or empty data when
+/// the detected protocol has no bounded template.
+fn default_body_for_protocol(protocol: &str) -> Vec<u8> {
+    match protocol {
+        "ssh" => crate::ai_budget::fallback_response("ssh"),
+        "http" => crate::ai_budget::fallback_response("http"),
+        "mysql" => crate::ai_budget::fallback_response("mysql"),
+        "redis" => crate::ai_budget::fallback_response("redis"),
+        "ftp" => crate::ai_budget::fallback_response("ftp"),
+        "smtp" => crate::ai_budget::fallback_response("smtp"),
+        // The detector names PostgreSQL "postgres"; the budget helper uses the
+        // full service name.
+        "postgres" | "postgresql" => crate::ai_budget::fallback_response("postgresql"),
+        "smb" => crate::ai_budget::fallback_response("smb"),
+        "rdp" => crate::ai_budget::fallback_response("rdp"),
+        "vnc" => crate::ai_budget::fallback_response("vnc"),
+        _ => Vec::new(),
+    }
+}
+
+#[async_trait::async_trait]
+impl HoneypotResponder for DefaultResponder {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn service_type(&self) -> &str {
+        "auto"
+    }
+
+    fn respond(&self, _payload: &[u8], context: &HoneypotContext) -> HoneypotResponse {
+        HoneypotResponse::with_options(
+            default_body_for_protocol(&context.protocol),
+            ResponseType::Static,
+            false,
+            false,
+        )
+    }
+
+    fn clone_box(&self) -> Box<dyn HoneypotResponder> {
+        Box::new(Self::new())
+    }
+}
+
+/// Stable service keys for the built-in vulnerable-app responders. These are
+/// the same set `PortManager::get_cycle_services` cycles through, and they are
+/// the keys `stable_ports[].service` can name.
+fn builtin_responders() -> Vec<(&'static str, std::sync::Arc<dyn HoneypotResponder>)> {
+    use crate::responders::{StaticResponder, VulnerableAppResponder};
+
+    vec![
+        (
+            "ssh",
+            std::sync::Arc::new(VulnerableAppResponder::ubuntu_ssh()),
+        ),
+        (
+            "http",
+            std::sync::Arc::new(VulnerableAppResponder::wordpress()),
+        ),
+        (
+            "mysql",
+            std::sync::Arc::new(VulnerableAppResponder::mysql()),
+        ),
+        (
+            "redis",
+            std::sync::Arc::new(VulnerableAppResponder::redis()),
+        ),
+        (
+            "elasticsearch",
+            std::sync::Arc::new(VulnerableAppResponder::elasticsearch()),
+        ),
+        (
+            "docker",
+            std::sync::Arc::new(VulnerableAppResponder::docker_api()),
+        ),
+        (
+            "jenkins",
+            std::sync::Arc::new(VulnerableAppResponder::jenkins()),
+        ),
+        (
+            "tomcat",
+            std::sync::Arc::new(VulnerableAppResponder::tomcat()),
+        ),
+        (
+            "static",
+            std::sync::Arc::new(StaticResponder::http()) as std::sync::Arc<dyn HoneypotResponder>,
+        ),
+        (
+            "default",
+            std::sync::Arc::new(DefaultResponder::new()) as std::sync::Arc<dyn HoneypotResponder>,
+        ),
+    ]
+}
+
 pub struct HoneypotResponderRegistry {
     pub responders: std::collections::HashMap<String, std::sync::Arc<dyn HoneypotResponder>>,
     pub ai_responders: std::collections::HashMap<String, std::sync::Arc<dyn AiResponder>>,
@@ -115,9 +234,35 @@ impl HoneypotResponderRegistry {
         }
     }
 
+    /// A registry with the crate's built-in responder set: the vulnerable-app
+    /// responders for the documented service keys, a `static` responder, and
+    /// the protocol-aware `default` responder.
+    pub fn with_builtin_responders() -> Self {
+        let mut registry = Self::new();
+        registry.ensure_builtin_responders();
+        registry
+    }
+
+    /// Insert the built-in responders under any key the caller has not already
+    /// provided. Explicit registrations always win.
+    pub fn ensure_builtin_responders(&mut self) {
+        for (name, responder) in builtin_responders() {
+            self.responders.entry(name.to_string()).or_insert(responder);
+        }
+    }
+
     pub fn register(&mut self, responder: std::sync::Arc<dyn HoneypotResponder>) {
-        self.responders
-            .insert(responder.name().to_string(), responder);
+        let name = responder.name().to_string();
+        self.register_named(&name, responder);
+    }
+
+    /// Register a responder under an explicit lookup key.
+    ///
+    /// Built-in responders carry descriptive `name()` values (for example
+    /// `vulnerable_ubuntu`) that differ from the service keys used by
+    /// configuration (`ssh`), so the registry needs an explicit key.
+    pub fn register_named(&mut self, name: &str, responder: std::sync::Arc<dyn HoneypotResponder>) {
+        self.responders.insert(name.to_string(), responder);
     }
 
     pub fn register_ai(&mut self, name: String, responder: std::sync::Arc<dyn AiResponder>) {

@@ -205,7 +205,8 @@ fn internal_ip_rules_have_exactly_one_definition() {
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
-        // `server/mod.rs` holds the live, config-driven definition.
+        // `firewall.rs` (`DnsFirewall::from_runtime`) holds the live,
+        // config-driven definition; `mod.rs` files are the composition layer.
         if name == "mod.rs" {
             continue;
         }
@@ -215,7 +216,7 @@ fn internal_ip_rules_have_exactly_one_definition() {
                 violations.push(format!(
                     "P-2 regression: `{name}` names `{builder}`. The live internal-IP rules \
                      are config-driven and built only in \
-                     `crates/synvoid-dns/src/server/mod.rs`. A second builder is either a \
+                     `crates/synvoid-dns/src/firewall.rs`. A second builder is either a \
                      divergent duplicate that misleads a reader, or a copy that must be \
                      synchronised by hand forever."
                 ));
@@ -230,7 +231,11 @@ fn internal_ip_rules_have_exactly_one_definition() {
     // variant, so a `contains` check passes on `block_loopback_removed`. That was
     // not hypothetical — it is how mutation M5 slipped past the first version of
     // this gate.
-    let live = code_only(&read(&dns_src.join("server/mod.rs")));
+    // The live rule set moved from `server/mod.rs` to `DnsFirewall::from_runtime`
+    // in `firewall.rs` (the single definition both listeners install). The gate
+    // reads the file that actually holds it; a change back must update this line
+    // and the doc together.
+    let live = code_only(&read(&dns_src.join("firewall.rs")));
     for id in [
         "block_internal_ips",
         "block_loopback",

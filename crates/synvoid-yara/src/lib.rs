@@ -31,7 +31,10 @@ pub use artifact::{
 pub use engine::{
     compute_sha256, validate_rules_syntax, verify_content_digest, WindowedScanResult,
     YaraDirectoryConfig, YaraError, YaraMatch, YaraRuleManifest, YaraRuleProvenance,
-    YaraRuleSourceType, YaraRulesSource, YaraScanner, DEFAULT_MALWARE_RULES,
+    YaraRuleSourceType, YaraRulesSource, YaraScanLimits, YaraScanner, DEFAULT_MALWARE_RULES,
     NO_EXCLUDED_CATEGORIES,
 };
-pub use executor::{InProcessYaraExecutor, YaraExecutor, YaraMatchMetadata};
+pub use executor::{
+    effective_rules_version, InProcessYaraExecutor, YaraExecutionMode, YaraExecutor,
+    YaraMatchMetadata, DEFAULT_RULES_ID,
+};

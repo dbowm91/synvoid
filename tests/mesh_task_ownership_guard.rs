@@ -2590,7 +2590,8 @@ fn iter78_complete_request_forwarded_not_headers_only() {
         "must forward the complete request to handle_http_proxy_stream"
     );
     assert!(
-        src.contains("write_all(&head.header_bytes)"),
+        src.contains("write_all(&upstream_head)")
+            && src.contains("rebuild_upstream_head(&head.header_bytes"),
         "the backend write must include the request header"
     );
     assert!(

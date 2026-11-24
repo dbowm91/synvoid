@@ -5,6 +5,7 @@ use ed25519_dalek::Verifier;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -375,6 +376,67 @@ pub struct YaraRuleGeneration {
     pub provenance: YaraRuleProvenance,
 }
 
+/// Bounded scan-execution limits shared by every scanner construction path.
+///
+/// These are YARA-generic bounds (per-scan timeout, concurrency admission,
+/// queue depth) — upload archive policy is not part of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct YaraScanLimits {
+    pub timeout_ms: u64,
+    pub max_concurrent_scans: u32,
+    pub max_queued_scans: u32,
+    pub queue_timeout_ms: u64,
+}
+
+impl Default for YaraScanLimits {
+    fn default() -> Self {
+        Self {
+            timeout_ms: 30000,
+            max_concurrent_scans: 4,
+            max_queued_scans: 64,
+            queue_timeout_ms: 1000,
+        }
+    }
+}
+
+/// Compile one rule generation from canonical source text.
+///
+/// `version = None` derives the stable `init-<hash16>` tag that
+/// [`YaraScanner::with_timeout`] has always produced, so digest-bound inline
+/// loads keep the historical version semantics.
+fn build_generation(
+    rules_content: &str,
+    version: Option<String>,
+    source_type: YaraRuleSourceType,
+) -> Result<Arc<YaraRuleGeneration>, YaraError> {
+    let rules =
+        yara_x::compile(rules_content).map_err(|e| YaraError::CompilationError(e.to_string()))?;
+
+    let hash = compute_sha256(rules_content.as_bytes());
+    let version = version.or_else(|| Some(format!("init-{}", &hash[..16])));
+    let loaded_at = Utc::now();
+
+    let provenance = YaraRuleProvenance {
+        source_type,
+        version: version.clone(),
+        content_sha256: hash.clone(),
+        manifest_sha256: None,
+        signer: None,
+        verified: false,
+        loaded_at,
+        source_count: 1,
+        source_bytes: rules_content.len() as u64,
+    };
+
+    Ok(Arc::new(YaraRuleGeneration {
+        rules,
+        version,
+        hash,
+        loaded_at,
+        provenance,
+    }))
+}
+
 pub struct YaraScanner {
     generation: ArcSwap<YaraRuleGeneration>,
     rules_source: YaraRulesSource,
@@ -386,6 +448,10 @@ pub struct YaraScanner {
     timeout_ms: u64,
     directory_config: YaraDirectoryConfig,
     last_reload_error: Arc<parking_lot::RwLock<Option<String>>>,
+    /// Test-only seam: a delay applied inside the blocking scan task so the
+    /// timeout/permit interaction can be tested deterministically. Always 0 in
+    /// production; no production setter exists.
+    scan_delay_ms: Arc<AtomicU64>,
 }
 
 impl Clone for YaraScanner {
@@ -401,6 +467,7 @@ impl Clone for YaraScanner {
             timeout_ms: self.timeout_ms,
             directory_config: self.directory_config.clone(),
             last_reload_error: Arc::clone(&self.last_reload_error),
+            scan_delay_ms: Arc::clone(&self.scan_delay_ms),
         }
     }
 }
@@ -409,7 +476,6 @@ impl YaraScanner {
     pub fn new(rules_source: YaraRulesSource) -> Result<Self, YaraError> {
         Self::with_timeout(rules_source, 30000, 4, 64, 1000)
     }
-
     /// Create a new scanner with configurable timeout and executor parameters.
     ///
     /// * `timeout_ms` — per-scan timeout in milliseconds.
@@ -430,52 +496,70 @@ impl YaraScanner {
         queue_timeout_ms: u64,
     ) -> Result<Self, YaraError> {
         let dir_config = YaraDirectoryConfig::default();
-        let (rules_content, source_type) = Self::compile_rules(&rules_source, &dir_config)?;
+        let (rules_content, source_type) = Self::load_source_text(&rules_source, &dir_config)?;
+        let generation = build_generation(&rules_content, None, source_type)?;
 
-        let rules = yara_x::compile(rules_content.as_str())
-            .map_err(|e| YaraError::CompilationError(e.to_string()))?;
+        Ok(Self::from_generation(
+            generation,
+            rules_source,
+            dir_config,
+            YaraScanLimits {
+                timeout_ms,
+                max_concurrent_scans,
+                max_queued_scans,
+                queue_timeout_ms,
+            },
+        ))
+    }
 
-        let mut hasher = Sha256::new();
-        hasher.update(rules_content.as_bytes());
-        let hash = format!("{:x}", hasher.finalize());
-        let version = Some(format!("init-{}", &hash[..16]));
-        let loaded_at = Utc::now();
+    /// Compile already-resolved inline source text in a single pass.
+    ///
+    /// This is the executor seam used by digest-bound loads
+    /// (`YaraExecutor::load`): the caller supplies the exact source text and
+    /// optional version, so no second compile is needed for version binding.
+    /// `version = None` produces the same `init-<hash16>` tag as
+    /// [`YaraScanner::with_timeout`], keeping the in-process executor
+    /// behaviorally identical to the historical scanner construction.
+    pub fn compile_inline(
+        rules_content: &str,
+        version: Option<String>,
+        limits: YaraScanLimits,
+    ) -> Result<Self, YaraError> {
+        let generation = build_generation(rules_content, version, YaraRuleSourceType::Inline)?;
+        Ok(Self::from_generation(
+            generation,
+            YaraRulesSource::Inline(rules_content.to_string()),
+            YaraDirectoryConfig::default(),
+            limits,
+        ))
+    }
 
-        let provenance = YaraRuleProvenance {
-            source_type,
-            version: version.clone(),
-            content_sha256: hash.clone(),
-            manifest_sha256: None,
-            signer: None,
-            verified: false,
-            loaded_at,
-            source_count: 1,
-            source_bytes: rules_content.len() as u64,
-        };
+    fn from_generation(
+        generation: Arc<YaraRuleGeneration>,
+        rules_source: YaraRulesSource,
+        directory_config: YaraDirectoryConfig,
+        limits: YaraScanLimits,
+    ) -> Self {
+        let scan_semaphore = Arc::new(tokio::sync::Semaphore::new(
+            limits.max_concurrent_scans as usize,
+        ));
+        let queue_semaphore = Arc::new(tokio::sync::Semaphore::new(
+            limits.max_queued_scans as usize,
+        ));
 
-        let generation = Arc::new(YaraRuleGeneration {
-            rules,
-            version,
-            hash,
-            loaded_at,
-            provenance,
-        });
-
-        let scan_semaphore = Arc::new(tokio::sync::Semaphore::new(max_concurrent_scans as usize));
-        let queue_semaphore = Arc::new(tokio::sync::Semaphore::new(max_queued_scans as usize));
-
-        Ok(Self {
+        Self {
             generation: ArcSwap::from(generation),
             rules_source,
             scan_semaphore,
             queue_semaphore,
-            max_concurrent_scans: max_concurrent_scans as usize,
-            max_queued_scans: max_queued_scans as usize,
-            queue_timeout: Duration::from_millis(queue_timeout_ms),
-            timeout_ms,
-            directory_config: dir_config,
+            max_concurrent_scans: limits.max_concurrent_scans as usize,
+            max_queued_scans: limits.max_queued_scans as usize,
+            queue_timeout: Duration::from_millis(limits.queue_timeout_ms),
+            timeout_ms: limits.timeout_ms,
+            directory_config,
             last_reload_error: Arc::new(parking_lot::RwLock::new(None)),
-        })
+            scan_delay_ms: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     /// Maximum number of concurrent scans this executor permits.
@@ -483,12 +567,32 @@ impl YaraScanner {
         self.max_concurrent_scans
     }
 
+    /// Test-only seam: delay the blocking scan so a caller timeout can be
+    /// exercised deterministically. Production never calls this.
+    #[cfg(test)]
+    pub(crate) fn set_test_scan_delay_ms(&self, ms: u64) {
+        self.scan_delay_ms.store(ms, Ordering::Relaxed);
+    }
+
+    /// Test-only: permits currently available on the scan semaphore.
+    #[cfg(test)]
+    pub(crate) fn available_permits(&self) -> usize {
+        self.scan_semaphore.available_permits()
+    }
+
     /// Queue timeout duration.
     pub fn queue_timeout(&self) -> Duration {
         self.queue_timeout
     }
 
-    fn compile_rules(
+    /// Resolve a rules source to its canonical source text.
+    ///
+    /// Directory sources are read with the bounded loader; a
+    /// [`YaraRulesSource::DirectoryWithFallback`] degrades to the bundled text
+    /// exactly like the historical scanner construction did. Composition that
+    /// must fail closed should pass [`YaraRulesSource::Directory`] and treat
+    /// the error (which names the resolved path) as fatal.
+    pub fn load_source_text(
         source: &YaraRulesSource,
         dir_config: &YaraDirectoryConfig,
     ) -> Result<(String, YaraRuleSourceType), YaraError> {
@@ -499,7 +603,16 @@ impl YaraScanner {
                     dir_config.max_rule_files,
                     dir_config.max_source_bytes,
                     dir_config.allow_symlinks,
-                )?;
+                )
+                .map_err(|e| {
+                    // Always name the resolved absolute path so a misconfigured
+                    // `yara_rules_dir` is diagnosable from the startup error.
+                    YaraError::CompilationError(format!(
+                        "failed to load YARA rules from {}: {}",
+                        path.display(),
+                        e
+                    ))
+                })?;
                 Ok((combined, YaraRuleSourceType::Directory))
             }
             YaraRulesSource::Bundled => Ok((
@@ -536,7 +649,7 @@ impl YaraScanner {
     /// Compiles new rules off-path, then atomically swaps the active generation.
     /// On failure, the previous generation is retained (last-known-good).
     pub fn reload(&self) -> Result<(), YaraError> {
-        match Self::compile_rules(&self.rules_source, &self.directory_config) {
+        match Self::load_source_text(&self.rules_source, &self.directory_config) {
             Ok((rules_content, _source_type)) => self.reload_from_source(&rules_content, None),
             Err(e) => {
                 self.set_last_reload_error(e.to_string());
@@ -776,9 +889,10 @@ impl YaraScanner {
         data: &[u8],
         excluded_categories: &[&str],
     ) -> Result<Vec<YaraMatch>, YaraError> {
-        let _permit = self.acquire_scan_permit().await?;
+        let permit = self.acquire_scan_permit().await?;
 
         let timeout_ms = self.timeout_ms;
+        let scan_delay_ms = self.scan_delay_ms.load(Ordering::Relaxed);
         let generation = self.generation.load_full();
         let data = data.to_vec();
         let excluded: Vec<String> = excluded_categories
@@ -790,6 +904,13 @@ impl YaraScanner {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         runtime.spawn_blocking(move || {
+            // Hold the permit for the actual scan, not the caller's wait. A
+            // timeout returns to the caller while this task keeps its slot, so
+            // the semaphore remains a hard bound on running scans.
+            let _permit = permit;
+            if scan_delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(scan_delay_ms));
+            }
             let mut scanner = Scanner::new(&generation.rules);
 
             let result = match scanner.scan(&data) {
@@ -880,9 +1001,10 @@ impl YaraScanner {
     ) -> Result<WindowedScanResult, YaraError> {
         use std::io::{Read, Seek, SeekFrom};
 
-        let _permit = self.acquire_scan_permit().await?;
+        let permit = self.acquire_scan_permit().await?;
 
         let timeout_ms = self.timeout_ms;
+        let scan_delay_ms = self.scan_delay_ms.load(Ordering::Relaxed);
         let generation = self.generation.load_full();
         let excluded: Vec<String> = excluded_categories
             .iter()
@@ -895,6 +1017,10 @@ impl YaraScanner {
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         runtime.spawn_blocking(move || {
+            let _permit = permit;
+            if scan_delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(scan_delay_ms));
+            }
             let mut all_matches: Vec<YaraMatch> = Vec::new();
             let mut seen_rules: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
@@ -2032,30 +2158,50 @@ mod tests {
     // ── Bounded scan executor & reload stress tests ──────────────────
 
     #[tokio::test]
-    async fn test_scan_timeout_returns_error() {
-        // This test verifies the timeout mechanism is wired: scan_bytes
-        // wraps spawn_blocking in tokio::time::timeout(timeout_ms, rx).
-        // On fast hardware the scan may complete before the 1ms deadline,
-        // so we verify the code path compiles and does not panic, and
-        // that either timeout or clean result is returned.
+    async fn test_scan_timeout_holds_permit_until_blocking_task_exits() {
+        // A caller timeout must not release the scan slot: the blocking scan
+        // keeps running and holds its permit, so `max_concurrent_scans` stays
+        // a hard bound on running scans. The delay seam makes this
+        // deterministic (no "timeout or clean" ambiguity).
         let scanner = YaraScanner::with_timeout(
             YaraRulesSource::Inline("rule noop { condition: false }".to_string()),
-            1, // 1ms scan timeout
+            1, // 1ms caller timeout
+            1, // one concurrent scan
             4,
-            64,
             1000,
         )
         .expect("should compile");
 
-        let data = vec![0xAA; 64 * 1024]; // 64 KB
+        scanner.set_test_scan_delay_ms(200);
+        assert_eq!(scanner.available_permits(), 1);
+
+        let data = vec![0xAA; 1024];
         let result = scanner.scan_bytes(&data, &[]).await;
-        // The scan may complete before the 1ms deadline on fast hardware,
-        // or it may timeout. Both are valid outcomes.
         assert!(
-            matches!(result, Err(YaraError::Timeout) | Ok(_)),
-            "scan returned unexpected error: {:?}",
-            result,
+            matches!(result, Err(YaraError::Timeout)),
+            "expected timeout, got {result:?}"
         );
+
+        // The caller returned, but the blocking task still owns the permit.
+        assert_eq!(
+            scanner.available_permits(),
+            0,
+            "a timed-out scan must keep its concurrency slot"
+        );
+
+        // Once the task exits, the permit returns.
+        for _ in 0..100 {
+            if scanner.available_permits() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(scanner.available_permits(), 1);
+
+        // The slot is usable again.
+        scanner.set_test_scan_delay_ms(0);
+        let matches = scanner.scan_bytes(&data, &[]).await.expect("scan");
+        assert!(matches.is_empty());
     }
 
     #[tokio::test]

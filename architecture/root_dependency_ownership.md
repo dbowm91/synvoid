@@ -49,7 +49,7 @@ reference fails the guard until the row is reclassified with a reason.
 | tracing-appender | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
 | stegoeggo | worker | composition_runtime | default | Steganography detection in worker image-rights admission (src/worker/image_rights.rs), not WAF | keep | worker |
 | regex | waf, logging, admin | composition_runtime | default | Pattern matching for WAF rules and log parsing | keep | admin, honeypot_port |
-| parking_lot | throughout | composition_runtime | default | Fast mutex and RwLock implementations | keep | admin, honeypot_port, http, log_controller, process, serverless, supervisor, tarpit, tcp, tls, udp, waf, worker |
+| parking_lot | throughout | composition_runtime | default | Fast mutex and RwLock implementations | keep | admin, honeypot_port, http, log_controller, process, sandbox, server, serverless, supervisor, tarpit, tcp, tls, udp, waf, worker |
 | dashmap | http_client, mesh | composition_runtime | default | Concurrent hash map for connection pools | keep | mesh, process, udp, waf, worker |
 | arc-swap | config, http_client | composition_runtime | default | Atomic Arc pointer swapping for hot config | keep | admin, waf |
 | moka | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
@@ -66,7 +66,7 @@ reference fails the guard until the row is reclassified with a reason.
 | futures | http_client, proxy | composition_runtime | default | Async stream and future utilities | keep | admin, http, tarpit, waf, worker |
 | sysinfo | admin, startup | composition_runtime | default | System resource monitoring | keep | admin, process, worker |
 | nix | tls, worker | composition_runtime | default | Unix system calls (signals, sockets, process) | keep | tls, worker |
-| chrono | config, logging | composition_runtime | default | Date/time handling with serde support | keep | admin, http, serverless, waf |
+| chrono | config, logging | composition_runtime | default | Date/time handling with serde support | keep | admin, http, sandbox, serverless, waf, worker |
 | notify | — | remove_candidate | — | Phase 31: removed from root (0 `notify::` uses; watcher owned by synvoid-tls + synvoid-plugin-runtime) | removed Phase 31 | — |
 | aho-corasick | — | remove_candidate | — | Phase 31: removed from root (0 src uses; canonical WAF use in synvoid-waf) | removed Phase 31 | — |
 | unicode-normalization | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
@@ -77,8 +77,8 @@ reference fails the guard until the row is reclassified with a reason.
 | synvoid-dns | dns, geo, server, tls, worker | composition_runtime | dns | DNS server with DNSSEC validation; six required SynVoid siblings and optional mesh remain (Phase 109 extraction DEFER); `server` consumes DNS-owned runtime DTOs when composing `DnsServer` (Phase 126); `tls` holds the composition-owned adapters implementing the DNS encrypted-transport capabilities over `synvoid-tls` (Phase 134); `geo` holds the adapter presenting `synvoid-geoip` as the DNS-owned `CountryLookup` capability (Phase 135); `worker` holds the adapter presenting `synvoid-mesh`'s `RecordStoreManager`/`DhtRoutingManager` as the DNS-owned `DhtRecordStore`/`DhtGlobalLocator` capabilities (Phase 139) — it lives beside the mesh handles it wraps, in a `keep_app_root` composition root, not in the request path | keep | dns, geo, server, tls, worker |
 | synvoid-icmp-filter | icmp_filter | composition_runtime | icmp-filter | ICMP filtering | keep | icmp_filter |
 | synvoid-honeypot | honeypot_port, worker | composition_runtime | default | Honeypot runtime with injected transport and publisher; persisted-config and mesh adapter remain root-owned (Phases 106–107; extraction DEFER) | keep | honeypot_port, worker |
-| synvoid-upload | http, waf, worker | composition_runtime | default | File upload handling in synvoid_upload; root upload/ removed Phase 03 | keep | http, waf, worker |
-| synvoid-yara | worker, supervisor | composition_runtime | default | Canonical YARA engine for CPU worker + mesh validator injection (Phase 26 single yara-x owner; Phase 29 jail service lives in synvoid-jail-runtime) | keep | supervisor, worker |
+| synvoid-upload | admin, http, server, waf, worker | composition_runtime | default | File upload handling in synvoid_upload; root upload/ removed Phase 03 | keep | admin, http, server, waf, worker |
+| synvoid-yara | worker, supervisor, sandbox | composition_runtime | default | Canonical YARA engine for CPU worker + mesh validator injection and the `YaraExecutor` seam adapters (Phase 26 single yara-x owner; Phase 29 jail service lives in synvoid-jail-runtime; residual Phase 03 adds src/sandbox/yara_executor.rs) | keep | sandbox, supervisor, worker |
 | synvoid-ipc | process | composition_runtime | default | IPC transport abstractions | keep | http, process, sandbox, supervisor, worker |
 | synvoid-http-client | http_client | composition_runtime | default | HTTP client pool and QUIC dispatch | keep | http, http_client, tls |
 | synvoid-platform | platform facade + http, server, startup, supervisor, tls, worker | composition_runtime | default | Platform detection and OS abstractions (Phase 32: single owner; root internals import the crate directly) | keep | http, platform, server, startup, supervisor, tls, worker |
@@ -130,7 +130,7 @@ reference fails the guard until the row is reclassified with a reason.
 | synvoid-serverless | serverless | composition_runtime | default | Serverless WASM function runtime | keep | serverless, worker |
 | synvoid-geoip | geoip | composition_runtime | default | GeoIP database lookups; `geo` holds the adapter that presents the provider as the DNS-owned `CountryLookup` capability (Phase 135). **Phase 138: composition builds the `GeoIpManager` from `[geoip]`** via `crate::geo::country_lookup_from_config`, so the capability is wired end-to-end | keep | admin, geo, lib |
 | synvoid-integrity | — | migration_blocker | default | No direct root consumer in src/ (measured 2026-09-12); retained for origin_key_exchange feature-surface wiring (synvoid-integrity/origin_key_exchange) | Phase 31 removal audit | — |
-| synvoid-mesh | mesh | composition_runtime | mesh | Mesh networking, DHT, transport, Raft; Phase 110 retained internally because no one-way application-service-free seam qualified | keep | admin, http, mesh, supervisor, worker |
+| synvoid-mesh | mesh, honeypot_port (control sink) | composition_runtime | mesh | Mesh networking, DHT, transport, Raft; Phase 110 retained internally because no one-way application-service-free seam qualified. Residual Phase 02 adds the late-bound honeypot control sink in `src/honeypot_port/mod.rs` | keep | admin, honeypot_port, http, mesh, supervisor, worker |
 | synvoid-mesh-protocol | waf | composition_runtime | mesh | Low-capability wire/identity verification vocabulary (Phase 27); feed signature + threat value types without DHT/Raft/SQLite/YARA | keep | waf |
 | synvoid-app-handlers | fastcgi, mime | composition_runtime | default | Application protocol handlers; root cgi/ + php/ removed Phase 03 (canonical synvoid_app_handlers::cgi/php); root facades remain for fastcgi/mime | keep | fastcgi, mime |
 | synvoid-metrics | metrics | composition_runtime | default | Metrics collection and export | keep | admin, http, metrics, supervisor, tls, worker |
@@ -152,20 +152,20 @@ reference fails the guard until the row is reclassified with a reason.
 | ahash | http_client, mesh | composition_runtime | default | Fast hashing for concurrent maps | keep | utils |
 | smallvec | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
 | aes-gcm | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
-| async-trait | throughout | composition_runtime | default | Async trait support | keep | honeypot_port, http, mesh, waf, worker |
+| async-trait | throughout | composition_runtime | default | Async trait support | keep | honeypot_port, http, mesh, sandbox, waf, worker |
 | daemonize2 | startup | composition_runtime | default | Process daemonization | keep | startup |
 | digest | — | remove_candidate | — | Phase 31: removed from root (0 `digest::` uses) | removed Phase 31 | — |
 | ed25519-dalek | supervisor, waf | composition_runtime | default | Ed25519 signatures | keep | supervisor, waf |
 | rsa | — | remove_candidate | — | Phase 31: removed from root (0 `rsa::` uses; verification owned by synvoid-dns/keystore) | removed Phase 31 | — |
 | rand_core_06 | — | remove_candidate | — | Phase 31: removed from root with pqc (shim owned by pqc crate) | removed Phase 31 | — |
-| hkdf | supervisor, worker | composition_runtime | default | HKDF key derivation | keep | supervisor, worker |
+| hkdf | — | remove_candidate | — | Residual corrective Phase 07: removed from root (0 root `hkdf::` uses; canonical HKDF is owned by synvoid-dns, synvoid-mesh and synvoid-tunnel) | removed 2026-11-20 | — |
 | hmac | process, waf | composition_runtime | default | HMAC message authentication | keep | process, waf |
 | socket2 | tcp, udp | composition_runtime | default | Low-level socket options | keep | tcp, udp |
 | sha1 | — | remove_candidate | — | Phase 31: removed from root (0 `sha1::` uses; DS/NSEC3 interop owned by synvoid-dns/keystore) | removed Phase 31 | — |
 | sha3 | — | remove_candidate | — | Phase 31: removed from root (0 `sha3::` uses) | removed Phase 31 | — |
 | x25519-dalek | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
 | base32 | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
-| libc | tcp | composition_runtime | default | Raw libc bindings for Unix syscalls | keep | tcp |
+| libc | tcp, honeypot_port | composition_runtime | default | Raw libc bindings for Unix syscalls | keep | honeypot_port, tcp |
 | windows-sys | — | remove_candidate | — | Phase 32: removed from root (0 src uses; Windows API bindings owned by synvoid-platform and other domain crates, `#[cfg(windows)]`) | removed Phase 32 | — |
 | tonic | admin | composition_runtime | default | gRPC framework for supervisor control | keep | supervisor |
 | tonic-reflection | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |

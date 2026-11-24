@@ -165,6 +165,17 @@ pub struct MeshTransport {
     pub(crate) stake_manager: Option<Arc<crate::dht::StakeManager>>,
     pub(crate) mlkem_session_manager: Option<Arc<SessionManager<MlKem768>>>,
     pub(crate) application: MeshApplicationCapabilities,
+    /// Bounded per-receiver `(peer, request_id)` dedupe for signed honeypot
+    /// control commands. Separate from `seen_messages` so the control handler
+    /// owns its at-most-once decision and its rejection is auditable.
+    pub(crate) honeypot_control_seen:
+        Arc<parking_lot::Mutex<lru_time_cache::LruCache<String, Instant>>>,
+    /// Bounded audit log of accepted/rejected honeypot control commands.
+    pub(crate) honeypot_control_audit: Arc<
+        parking_lot::Mutex<
+            std::collections::VecDeque<crate::honeypot_control::HoneypotControlAuditRecord>,
+        >,
+    >,
     #[cfg(feature = "dns")]
     pub(crate) dns_resolver: Option<Arc<dyn synvoid_dns::resolver::DnsResolver>>,
     #[cfg(feature = "dns")]
@@ -217,6 +228,12 @@ pub(crate) struct MeshApplicationCapabilities {
     pub(crate) backend_pool: Option<Arc<crate::backend::MeshBackendPool>>,
     pub(crate) serverless_manager:
         Arc<RwLock<Option<Arc<synvoid_serverless::manager::ServerlessManager>>>>,
+    /// Residual Phase 02: late-bound peer honeypot control. A slot (rather
+    /// than a bare `Option`) because the honeypot runtime is composed after
+    /// the transport is shared as an `Arc`; the same pattern as
+    /// `serverless_manager`. Empty means a truthful `Unavailable`.
+    pub(crate) honeypot_control:
+        Arc<RwLock<Option<Arc<dyn crate::honeypot_control::HoneypotControlSink>>>>,
 }
 
 /// Lifecycle and task ownership shared by the transport and its registered
@@ -510,6 +527,8 @@ impl Clone for MeshTransport {
                     500000,
                 ),
             )),
+            honeypot_control_seen: self.honeypot_control_seen.clone(),
+            honeypot_control_audit: self.honeypot_control_audit.clone(),
             stake_manager: self.stake_manager.clone(),
             mlkem_session_manager: self.mlkem_session_manager.clone(),
             #[cfg(feature = "dns")]
@@ -1081,8 +1100,11 @@ impl MeshTransport {
                 yara_rules: None,
                 backend_pool,
                 serverless_manager: Arc::new(RwLock::new(None)),
+                honeypot_control: crate::honeypot_control::new_honeypot_control_slot(),
             },
             seen_messages: Arc::new(RwLock::new(seen_messages)),
+            honeypot_control_seen: crate::honeypot_control::new_honeypot_control_replay_cache(),
+            honeypot_control_audit: crate::honeypot_control::new_honeypot_control_audit_log(),
             stake_manager,
             mlkem_session_manager,
             #[cfg(feature = "dns")]

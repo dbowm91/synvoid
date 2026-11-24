@@ -153,6 +153,11 @@ impl MeshMessage {
             | Self::MeshLoadUpdate { .. }
             | Self::JoinRequest { .. }
             | Self::JoinResponse { .. } => MessageCategory::System,
+            // Residual Phase 02: a control-plane command. `MessageCategory` in
+            // `synvoid-mesh-protocol` has no `Control` variant (that crate is
+            // outside this phase's ownership), so it shares the `Config`
+            // control-plane category.
+            Self::HoneypotControl { .. } => MessageCategory::Config,
             Self::HotThreatGossip { .. }
             | Self::BlocklistEventGossip { .. }
             | Self::BlocklistCatchupRequest { .. }
@@ -219,6 +224,7 @@ impl MeshMessage {
             Self::AiBotListUpdate { source_node_id, .. } => Some(source_node_id.as_str().into()),
             Self::SiteConfigSync { request_id, .. } => Some(request_id.as_str().into()),
             Self::SiteConfigAck { request_id, .. } => Some(request_id.as_str().into()),
+            Self::HoneypotControl { request_id, .. } => Some(request_id.as_str().into()),
             Self::WasmModuleAnnounce { request_id, .. } => Some(request_id.as_str().into()),
             Self::WasmModuleSyncRequest { request_id, .. } => Some(request_id.as_str().into()),
             Self::UpstreamBlocked {

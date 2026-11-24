@@ -12,8 +12,29 @@ use tokio::time;
 use crate::config::PortHoneypotConfig;
 use crate::protocol::{Confidence, ProtocolDetector};
 use crate::responders::AiResponderBudget;
+use crate::responses::{HoneypotContext, HoneypotResponder, HoneypotResponse, ResponseType};
 use crate::storage::HoneypotRecord;
 use crate::storage_writer::HoneypotWriter;
+
+/// One port to bind and the responder selected for it, if any.
+///
+/// The responder is carried with the accepted socket so `handle_connection`
+/// can consult it without a second port-manager lookup.
+pub type PortResponderBinding = (u16, Option<Arc<dyn HoneypotResponder>>);
+
+/// A successfully bound socket together with its port binding.
+type BoundPort = (u16, Option<Arc<dyn HoneypotResponder>>, TcpListener);
+
+/// Stable metric label for a responder response kind.
+fn response_kind_label(response_type: &ResponseType) -> &'static str {
+    match response_type {
+        ResponseType::Static => "static",
+        ResponseType::Dynamic => "dynamic",
+        ResponseType::AiGenerated => "ai_generated",
+        ResponseType::VulnerableApp => "vulnerable_app",
+        ResponseType::Error => "error",
+    }
+}
 
 /// RAII guard that decrements per-IP connection count on drop.
 /// When the count reaches zero, the entry is removed from the map.
@@ -45,11 +66,14 @@ pub struct PortHoneypotListener {
     writer: Arc<HoneypotWriter>,
     detector: Arc<ProtocolDetector>,
     current_port: Arc<RwLock<u16>>,
+    active_ports: Arc<RwLock<Vec<u16>>>,
     active_connections: Arc<AtomicUsize>,
     shutdown_tx: broadcast::Sender<()>,
     ip_connection_counts: Arc<RwLock<HashMap<IpAddr, usize>>>,
     global_semaphore: Arc<Semaphore>,
     ai_budget: Option<Arc<AiResponderBudget>>,
+    rate_limiter: Arc<RwLock<Option<Arc<dyn crate::runner::HoneypotRateLimiter + Send + Sync>>>>,
+    last_bind_error: Arc<RwLock<Option<String>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -79,16 +103,50 @@ impl PortHoneypotListener {
             writer: Arc::new(writer),
             detector: Arc::new(ProtocolDetector::new()),
             current_port: Arc::new(RwLock::new(0)),
+            active_ports: Arc::new(RwLock::new(Vec::new())),
             active_connections: Arc::new(AtomicUsize::new(0)),
             shutdown_tx,
             ip_connection_counts: Arc::new(RwLock::new(HashMap::new())),
             global_semaphore: Arc::new(Semaphore::new(max_concurrent)),
             ai_budget,
+            rate_limiter: Arc::new(RwLock::new(None)),
+            last_bind_error: Arc::new(RwLock::new(None)),
         }))
     }
 
     pub fn current_port(&self) -> u16 {
         *self.current_port.read()
+    }
+
+    /// Build a listener and its storage writer from a runtime config.
+    ///
+    /// Convenience for embedding applications that manage the listener
+    /// directly; the runner constructs one long-lived writer and uses `new`.
+    pub fn from_config(
+        config: PortHoneypotConfig,
+        ai_budget: Option<Arc<AiResponderBudget>>,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        let storage = crate::storage::HoneypotStorage::new(&config.storage)?;
+        let writer = HoneypotWriter::new(storage, config.storage.writer.clone());
+        Ok(Self::new(config, writer, ai_budget)?)
+    }
+
+    /// Every port currently bound by this listener.
+    pub fn active_ports(&self) -> Vec<u16> {
+        self.active_ports.read().clone()
+    }
+
+    /// The last partial-bind error, if a requested port was unavailable.
+    pub fn last_bind_error(&self) -> Option<String> {
+        self.last_bind_error.read().clone()
+    }
+
+    /// Install the per-IP admission limiter used before a handler is spawned.
+    pub fn set_rate_limiter(
+        &self,
+        limiter: Arc<dyn crate::runner::HoneypotRateLimiter + Send + Sync>,
+    ) {
+        *self.rate_limiter.write() = Some(limiter);
     }
 
     pub fn active_connections(&self) -> usize {
@@ -123,118 +181,197 @@ impl PortHoneypotListener {
         None
     }
 
-    pub async fn start_on_port(&self, port: u16) -> Result<(), std::io::Error> {
-        let addr = SocketAddr::new(self.config.bind_address, port);
+    pub async fn start_on_port(self: &Arc<Self>, port: u16) -> Result<(), std::io::Error> {
+        self.start_on_ports(&[(port, None)]).await.map(|_| ())
+    }
 
-        let listener = match TcpListener::bind(addr).await {
-            Ok(l) => l,
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AddrInUse,
-                    format!("Port {} is already in use", port),
-                ));
-            }
-            Err(e) => return Err(e),
-        };
+    /// Bind every requested port and run one accept loop per socket.
+    ///
+    /// Each binding carries the responder selected for that port (if any); the
+    /// responder is handed to every accepted connection so `responder` mode
+    /// can answer with its bytes. All listeners share the same global
+    /// semaphore, per-IP map, and connection counter, so N ports do not
+    /// multiply the configured caps.
+    /// Binding is best-effort per port: a shortfall is reported through the
+    /// returned list and a metric, never by substituting a different port.
+    pub async fn start_on_ports(
+        self: &Arc<Self>,
+        ports: &[PortResponderBinding],
+    ) -> Result<Vec<u16>, std::io::Error> {
+        let mut bound: Vec<BoundPort> = Vec::with_capacity(ports.len());
+        let mut first_error: Option<std::io::Error> = None;
+        *self.last_bind_error.write() = None;
 
-        *self.current_port.write() = port;
-
-        tracing::info!("Port honeypot listening on {}", addr);
-
-        let mut shutdown_rx = self.shutdown_tx.subscribe();
-
-        loop {
-            tokio::select! {
-                result = listener.accept() => {
-                    match result {
-                        Ok((stream, remote_addr)) => {
-                            let ip_key = remote_addr.ip();
-
-                            // Try to acquire a global semaphore permit
-                            let global_permit = match Arc::clone(&self.global_semaphore).try_acquire_owned() {
-                                Ok(p) => p,
-                                Err(_) => {
-                                    metrics::counter!("honeypot_connections_rejected_global_limit").increment(1);
-                                    tracing::debug!(
-                                        remote_ip = %remote_addr.ip(),
-                                        "Honeypot connection rejected: global limit reached"
-                                    );
-                                    drop(stream);
-                                    continue;
-                                }
-                            };
-
-                            // Check per-IP connection limit and increment atomically
-                            // under a single write lock to prevent TOCTOU bypass.
-                            let admitted = {
-                                let mut counts = self.ip_connection_counts.write();
-                                let count = counts.entry(ip_key).or_insert(0);
-                                if *count >= self.config.max_connections_per_ip {
-                                    false
-                                } else {
-                                    *count += 1;
-                                    true
-                                }
-                            };
-
-                            if !admitted {
-                                metrics::counter!("honeypot_connections_rejected_per_ip_limit").increment(1);
-                                tracing::debug!(
-                                    remote_ip = %remote_addr.ip(),
-                                    max = self.config.max_connections_per_ip,
-                                    "Honeypot connection rejected: per-IP limit reached"
-                                );
-                                drop(global_permit);
-                                drop(stream);
-                                continue;
-                            }
-
-                            let ip_guard = IpConnGuard::new(
-                                Arc::clone(&self.ip_connection_counts),
-                                ip_key,
-                            );
-
-                            let config = self.config.clone();
-                            let writer = self.writer.clone();
-                            let detector = self.detector.clone();
-                            let active = self.active_connections.clone();
-                            let ai_budget = self.ai_budget.clone();
-
-                            metrics::counter!("honeypot_connections_accepted").increment(1);
-
-                            tokio::spawn(async move {
-                                active.fetch_add(1, Ordering::Relaxed);
-                                handle_connection(
-                                    stream,
-                                    remote_addr,
-                                    port,
-                                    &config,
-                                    &writer,
-                                    &detector,
-                                    global_permit,
-                                    ip_guard,
-                                    ai_budget.as_ref(),
-                                )
-                                .await;
-                                active.fetch_sub(1, Ordering::Relaxed);
-                            });
-                        }
-                        Err(e) => {
-                            tracing::error!("Accept error: {}", e);
-                        }
+        for (port, responder) in ports {
+            let addr = SocketAddr::new(self.config.bind_address, *port);
+            match TcpListener::bind(addr).await {
+                Ok(listener) => bound.push((*port, responder.clone(), listener)),
+                Err(e) => {
+                    metrics::counter!("honeypot_listener_bind_failures_total").increment(1);
+                    tracing::warn!("Failed to bind honeypot port {}: {}", port, e);
+                    *self.last_bind_error.write() =
+                        Some(format!("port {port} could not bind: {e}"));
+                    if first_error.is_none() {
+                        first_error = Some(e);
                     }
-                }
-                _ = shutdown_rx.recv() => {
-                    break;
                 }
             }
         }
 
-        Ok(())
+        if bound.is_empty() {
+            return Err(first_error.unwrap_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::AddrNotAvailable,
+                    "no honeypot ports could be bound",
+                )
+            }));
+        }
+
+        let bound_ports: Vec<u16> = bound.iter().map(|(port, _, _)| *port).collect();
+        *self.active_ports.write() = bound_ports.clone();
+        *self.current_port.write() = bound_ports[0];
+        metrics::gauge!("honeypot_running").set(1.0);
+        tracing::info!(ports = ?bound_ports, "Port honeypot listening");
+
+        let mut join_set = tokio::task::JoinSet::new();
+        for (port, responder, listener) in bound {
+            let listener_owner = Arc::clone(self);
+            let mut shutdown_rx = self.shutdown_tx.subscribe();
+            join_set.spawn(async move {
+                loop {
+                    tokio::select! {
+                        result = listener.accept() => {
+                            match result {
+                                Ok((stream, remote_addr)) => {
+                                    listener_owner
+                                        .admit_and_spawn(
+                                            stream,
+                                            remote_addr,
+                                            port,
+                                            responder.as_ref(),
+                                        )
+                                        .await;
+                                }
+                                Err(e) => {
+                                    tracing::error!("Accept error on port {}: {}", port, e);
+                                }
+                            }
+                        }
+                        _ = shutdown_rx.recv() => break,
+                    }
+                }
+            });
+        }
+
+        while join_set.join_next().await.is_some() {}
+        self.active_ports.write().clear();
+        *self.current_port.write() = 0;
+        metrics::gauge!("honeypot_running").set(0.0);
+        Ok(bound_ports)
+    }
+
+    /// Apply the shared admission budget to one accepted connection.
+    ///
+    /// The global permit and the per-IP count are acquired before a handler
+    /// task is spawned, so the caps bound both queued and active handlers.
+    async fn admit_and_spawn(
+        self: &Arc<Self>,
+        stream: TcpStream,
+        remote_addr: SocketAddr,
+        local_port: u16,
+        responder: Option<&Arc<dyn HoneypotResponder>>,
+    ) {
+        let ip_key = remote_addr.ip();
+
+        // Cheapest rejection first: an over-limit source must not consume a
+        // global or per-IP permit or spawn a handler task.
+        let limiter = self.rate_limiter.read().clone();
+        if let Some(limiter) = limiter {
+            let decision = limiter.check_rate_limit(&ip_key.to_string()).await;
+            if !decision.allowed {
+                metrics::counter!("honeypot_connections_rejected_rate_limit").increment(1);
+                tracing::debug!(
+                    remote_ip = %ip_key,
+                    "Honeypot connection rejected: rate limit"
+                );
+                drop(stream);
+                return;
+            }
+        }
+
+        let global_permit = match Arc::clone(&self.global_semaphore).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                metrics::counter!("honeypot_connections_rejected_global_limit").increment(1);
+                tracing::debug!(
+                    remote_ip = %remote_addr.ip(),
+                    "Honeypot connection rejected: global limit reached"
+                );
+                drop(stream);
+                return;
+            }
+        };
+
+        let admitted = {
+            let mut counts = self.ip_connection_counts.write();
+            let count = counts.entry(ip_key).or_insert(0);
+            if *count >= self.config.max_connections_per_ip {
+                false
+            } else {
+                *count += 1;
+                true
+            }
+        };
+
+        if !admitted {
+            metrics::counter!("honeypot_connections_rejected_per_ip_limit").increment(1);
+            tracing::debug!(
+                remote_ip = %remote_addr.ip(),
+                max = self.config.max_connections_per_ip,
+                "Honeypot connection rejected: per-IP limit reached"
+            );
+            drop(global_permit);
+            drop(stream);
+            return;
+        }
+
+        let ip_guard = IpConnGuard::new(Arc::clone(&self.ip_connection_counts), ip_key);
+        let config = self.config.clone();
+        let writer = self.writer.clone();
+        let detector = self.detector.clone();
+        let active = self.active_connections.clone();
+        let ai_budget = self.ai_budget.clone();
+        let responder = responder.cloned();
+
+        metrics::counter!("honeypot_connections_accepted").increment(1);
+
+        tokio::spawn(async move {
+            active.fetch_add(1, Ordering::Relaxed);
+            handle_connection(
+                stream,
+                remote_addr,
+                local_port,
+                &config,
+                &writer,
+                &detector,
+                responder.as_ref(),
+                global_permit,
+                ip_guard,
+                ai_budget.as_ref(),
+            )
+            .await;
+            active.fetch_sub(1, Ordering::Relaxed);
+        });
     }
 
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(());
+        // A cancelled `start_on_ports` future never reaches its own cleanup,
+        // so clear the published state here. The accept tasks exit on the
+        // broadcast and their sockets drop with the task.
+        self.active_ports.write().clear();
+        *self.current_port.write() = 0;
+        metrics::gauge!("honeypot_running").set(0.0);
     }
 }
 
@@ -246,6 +383,7 @@ pub(crate) async fn handle_connection(
     config: &PortHoneypotConfig,
     writer: &HoneypotWriter,
     detector: &ProtocolDetector,
+    responder: Option<&Arc<dyn HoneypotResponder>>,
     _global_permit: OwnedSemaphorePermit,
     _ip_guard: IpConnGuard,
     ai_budget: Option<&Arc<AiResponderBudget>>,
@@ -300,14 +438,95 @@ pub(crate) async fn handle_connection(
         .map(|d| (d.protocol.clone(), d.service.clone()))
         .unwrap_or_else(|| ("unknown".to_string(), "unknown".to_string()));
 
-    // Banner lookup uses normalized protocol (lowercase)
-    let banner = detector.get_banner_for_service(&protocol, local_port);
+    let payload_hex = hex::encode(&payload);
 
-    // When AI budget is active, check circuit breaker before sending banner.
-    // If circuit is open (too many failures), use fallback_response to avoid
-    // wasting AI resources on a potentially unproductive connection.
-    let effective_banner = if let Some(budget) = ai_budget {
-        if budget.circuit_breaker.is_open() {
+    // When the AI budget's circuit is open (too many provider failures), use
+    // the configured protocol fallback instead of the detector banner or an AI
+    // call — in both banner and responder modes.
+    let circuit_open = ai_budget
+        .map(|budget| budget.circuit_breaker.is_open())
+        .unwrap_or(false);
+
+    // Responder bytes are opt-in: only `response_mode.mode == "responder"`
+    // consults the per-port responder. `banner`/`cycling` never do.
+    let mut responder_response: Option<HoneypotResponse> = None;
+    if config.response_mode.uses_responder() {
+        if circuit_open {
+            metrics::counter!(
+                "honeypot_responder_selected_total",
+                "kind" => "ai_circuit_fallback"
+            )
+            .increment(1);
+            responder_response = Some(HoneypotResponse::with_options(
+                crate::ai_budget::fallback_response(&protocol),
+                ResponseType::Static,
+                false,
+                false,
+            ));
+        } else if let Some(responder) = responder {
+            let context = HoneypotContext {
+                remote_ip: remote_addr.ip().to_string(),
+                remote_port: remote_addr.port(),
+                local_port,
+                service: service.clone(),
+                protocol: protocol.clone(),
+                payload: payload.clone(),
+                payload_hex: payload_hex.clone(),
+                detected_pattern: detection.as_ref().map(|d| d.evidence.clone()),
+                bytes_received: total_bytes_received as u32,
+                duration_ms: start.elapsed().as_millis() as u32,
+                connection_start: start,
+            };
+
+            // A slow or AI-backed responder must not outlive the connection's
+            // read budget: bound the call, never log the payload it saw.
+            let deadline = Duration::from_millis(config.read_timeout_ms.max(1));
+            match time::timeout(deadline, responder.respond_async(&payload, &context)).await {
+                Ok(response) if !response.data.is_empty() => {
+                    metrics::counter!(
+                        "honeypot_responder_selected_total",
+                        "kind" => response_kind_label(&response.response_type)
+                    )
+                    .increment(1);
+                    responder_response = Some(response);
+                }
+                Ok(_) => {
+                    metrics::counter!("honeypot_responder_empty_fallback_total").increment(1);
+                }
+                Err(_) => {
+                    metrics::counter!("honeypot_responder_error_total", "kind" => "timeout")
+                        .increment(1);
+                    metrics::counter!("honeypot_responder_empty_fallback_total").increment(1);
+                }
+            }
+        } else {
+            metrics::counter!("honeypot_responder_empty_fallback_total").increment(1);
+        }
+    }
+
+    let write_timeout = Duration::from_millis(config.connection_timeout_ms);
+    let mut close_after_response = false;
+
+    // Write the responder's bytes when it produced any; otherwise fall through
+    // to the detector banner, which stays byte-identical to the pre-responder
+    // behavior.
+    let responder_wrote_bytes = match responder_response {
+        Some(response) => {
+            close_after_response = response.close_connection;
+            total_bytes_sent += response.data.len();
+            if let Err(e) = time::timeout(write_timeout, stream.write_all(&response.data)).await {
+                tracing::debug!(remote_ip = %remote_addr.ip(), error = %e, "Honeypot write error");
+            }
+            true
+        }
+        None => false,
+    };
+
+    if !responder_wrote_bytes {
+        // Banner lookup uses normalized protocol (lowercase)
+        let banner = detector.get_banner_for_service(&protocol, local_port);
+
+        let effective_banner = if circuit_open {
             let fallback = crate::ai_budget::fallback_response(&protocol);
             Some(crate::protocol::ServiceBanner {
                 service: service.clone(),
@@ -316,59 +535,63 @@ pub(crate) async fn handle_connection(
             })
         } else {
             banner
-        }
-    } else {
-        banner
-    };
+        };
 
-    // Send banner + response_for_payload
-    if let Some(ref banner_data) = effective_banner {
-        let mut write_buf = banner_data.banner.clone();
+        // Send banner + response_for_payload
+        if let Some(ref banner_data) = effective_banner {
+            let mut write_buf = banner_data.banner.clone();
 
-        if !payload.is_empty() {
-            if let Some(response) = &banner_data.response_for_payload {
-                write_buf.extend_from_slice(response);
+            if !payload.is_empty() {
+                if let Some(response) = &banner_data.response_for_payload {
+                    write_buf.extend_from_slice(response);
+                }
             }
-        }
 
-        let write_timeout = Duration::from_millis(config.connection_timeout_ms);
-        total_bytes_sent += write_buf.len();
+            total_bytes_sent += write_buf.len();
 
-        if let Err(e) = time::timeout(write_timeout, stream.write_all(&write_buf)).await {
-            tracing::debug!(remote_ip = %remote_addr.ip(), error = %e, "Honeypot write error");
+            if let Err(e) = time::timeout(write_timeout, stream.write_all(&write_buf)).await {
+                tracing::debug!(remote_ip = %remote_addr.ip(), error = %e, "Honeypot write error");
+            }
         }
     }
 
-    // Phase 2: Subsequent reads with read timeout
-    let read_timeout = Duration::from_millis(config.read_timeout_ms);
-    loop {
-        if payload.len() >= max_payload {
-            payload_truncated = true;
-            break;
-        }
+    // `close_connection` stops further reads; any other outcome keeps reading
+    // (today's behavior), so `follow_up_expected` responders can continue the
+    // conversation.
+    if close_after_response {
+        let _ = time::timeout(write_timeout, stream.shutdown()).await;
+    } else {
+        // Phase 2: Subsequent reads with read timeout
+        let read_timeout = Duration::from_millis(config.read_timeout_ms);
+        loop {
+            if payload.len() >= max_payload {
+                payload_truncated = true;
+                break;
+            }
 
-        match time::timeout(read_timeout, stream.read(&mut buf)).await {
-            Ok(Ok(0)) => break, // EOF
-            Ok(Ok(n)) => {
-                total_bytes_received += n;
-                let remaining = max_payload.saturating_sub(payload.len());
-                let take = n.min(remaining);
-                if take > 0 {
-                    payload.extend_from_slice(&buf[..take]);
+            match time::timeout(read_timeout, stream.read(&mut buf)).await {
+                Ok(Ok(0)) => break, // EOF
+                Ok(Ok(n)) => {
+                    total_bytes_received += n;
+                    let remaining = max_payload.saturating_sub(payload.len());
+                    let take = n.min(remaining);
+                    if take > 0 {
+                        payload.extend_from_slice(&buf[..take]);
+                    }
+                    if n > remaining {
+                        payload_truncated = true;
+                    }
                 }
-                if n > remaining {
-                    payload_truncated = true;
+                Ok(Err(e)) => {
+                    tracing::debug!(remote_ip = %remote_addr.ip(), error = %e, "Honeypot read error");
+                    metrics::counter!("honeypot_handler_errors").increment(1);
+                    break;
                 }
-            }
-            Ok(Err(e)) => {
-                tracing::debug!(remote_ip = %remote_addr.ip(), error = %e, "Honeypot read error");
-                metrics::counter!("honeypot_handler_errors").increment(1);
-                break;
-            }
-            Err(_) => {
-                metrics::counter!("honeypot_connections_timed_out_read").increment(1);
-                tracing::debug!(remote_ip = %remote_addr.ip(), "Honeypot connection timed out (read)");
-                break;
+                Err(_) => {
+                    metrics::counter!("honeypot_connections_timed_out_read").increment(1);
+                    tracing::debug!(remote_ip = %remote_addr.ip(), "Honeypot connection timed out (read)");
+                    break;
+                }
             }
         }
     }
@@ -392,7 +615,7 @@ pub(crate) async fn handle_connection(
             .map(|d| d.confidence)
             .unwrap_or(Confidence::Low),
         payload: payload.clone(),
-        payload_hex: hex::encode(&payload),
+        payload_hex,
         detected_pattern: Some(
             detection
                 .as_ref()

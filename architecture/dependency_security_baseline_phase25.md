@@ -1,7 +1,12 @@
 # Dependency Security Baseline — Phase 25 Evidence (current through Phase 01)
 
 Status: binding evidence for Track 4 Phase 25 (`plans/phase_25_dependency_security_baseline_and_entitlement.md`).
-Owner: security / release. Reviewed: 2026-11-10 (Phase 01 production-readiness
+Owner: security / release. Reviewed: 2026-11-20 (YARA/honeypot residual
+corrective Phase 07: wasmtime 48.0.8 → 48.0.9 clears RUSTSEC-2026-0573; the
+direct 36 LTS line 36.0.20 → 36.0.21 clears RUSTSEC-2026-0566 / -0569 / -0571;
+`chrono` became unmaintained (RUSTSEC-2026-0543) with no patched release and is
+recorded as a metadata-bearing ignore — see §16).
+Reviewed: 2026-11-10 (Phase 01 production-readiness
 dependency refresh: rustls 0.23.46, rustls-webpki 0.103.16, webpki-roots /
 webpki-root-certs 1.0.11, quinn-proto 0.11.19, rusqlite 0.41.1 /
 libsqlite3-sys 0.39.1, Wasmtime 36.0.20 + 48.0.8, zip 9.5.0, zstd 0.13.4 /
@@ -26,13 +31,13 @@ Tool versions frozen by this phase (see `docs/testing/verification-contract.md`)
 | cargo-audit | 0.22.2 | CI `taiki-e/install-action` `tool: cargo-audit@0.22.2` |
 | GitHub Actions | SHAs in `.github/workflows/ci.yml` | immutable commit + tag comment |
 
-Evidence commands (run 2026-10-01 for the Phase 103 closeout, advisory DB current at run time):
+Evidence commands (run 2026-11-20 for corrective Phase 07; advisory DB current at run time):
 
 ```bash
-cargo tree -i wasmtime@36.0.20 --workspace
-cargo tree -e features -i wasmtime@36.0.20 --workspace
-cargo tree -i wasmtime@48.0.8 --workspace
-cargo tree -e features -i wasmtime@48.0.8 --workspace
+cargo tree -i wasmtime@36.0.21 --workspace
+cargo tree -e features -i wasmtime@36.0.21 --workspace
+cargo tree -i wasmtime@48.0.9 --workspace
+cargo tree -e features -i wasmtime@48.0.9 --workspace
 cargo tree -i yara-x --workspace
 cargo tree -i wasmtime-wasi --workspace        # expect: no match
 cargo tree -i wasi-filesystem --workspace      # expect: no match
@@ -42,20 +47,22 @@ cargo deny check
 
 ## 1. Direct Wasmtime path (plugin runtime)
 
-<!-- guard-anchor: wasmtime-direct-version = "36.0.20" -->
-<!-- guard-anchor: wasmtime-transitive-version = "48.0.8" -->
+<!-- guard-anchor: wasmtime-direct-version = "36.0.21" -->
+<!-- guard-anchor: wasmtime-transitive-version = "48.0.9" -->
 <!-- guard-anchor: wasmtime-wasi-absent-from-lock = true -->
 
-- Version: **36.0.20** (Wasmtime 36 LTS line, supported through 2027-08-20),
-  from crates.io. Phase 103 moved 36.0.15 to 36.0.16; Phase 01 moves to
+- Version: **36.0.21** (Wasmtime 36 LTS line, supported through 2027-08-20),
+  from crates.io. Phase 103 moved 36.0.15 to 36.0.16; Phase 01 moved to
   36.0.20 for RUSTSEC-2026-0380 / -0379 / -0363 / -0424 (advisory minimum
-  36.0.20). No `[patch.crates-io]` entry, no git source (Phase 37 removed the
+  36.0.20); corrective Phase 07 moves to 36.0.21 for RUSTSEC-2026-0566 /
+  -0569 / -0571 (advisory minimum 36.0.21). No `[patch.crates-io]` entry, no
+  git source (Phase 37 removed the
   42.0.2 git patch; `Cargo.lock` contains no `git+` source).
 - Requested features (`crates/synvoid-plugin-runtime/Cargo.toml`): `component-model` only
   (default features still enabled; minimization evaluated and deferred — see §8).
-- Consumers (`cargo tree -i wasmtime@36.0.20`, verified 2026-11-10): exactly
+- Consumers (`cargo tree -i wasmtime@36.0.21`, verified 2026-11-20): exactly
   `synvoid-plugin-runtime` (plus the root dev-dependency used by
-  `benches/bench_wasm.rs`, pinned to the same 36.0.20).
+  `benches/bench_wasm.rs`, pinned to the same 36.0.21).
 - Reachable capability: core WASM compilation/execution + component model.
   **WASI filesystem is absent**: `synvoid-plugin-runtime` does not depend on
   `wasmtime-wasi`, no `wasmtime_wasi::` import exists in `crates/synvoid-plugin-runtime/src/`
@@ -67,13 +74,15 @@ cargo deny check
 
 ## 2. Transitive Wasmtime path (YARA compilation)
 
-- Version: **48.0.8** from crates.io, via **official yara-x 1.23.0**
+- Version: **48.0.9** from crates.io, via **official yara-x 1.23.0**
   (released 2026-11-05). Phase 01 deleted the temporary
   `third-party/yara-x-compat/` fork after the official release resolved
   Wasmtime `^48.0.8` and zip `^9.0.5`, which satisfies the fork's documented
-  removal condition. Wasmtime 40.x and 47.x are absent from the graph. No
+  removal condition. Corrective Phase 07 pins the lock to 48.0.9 (the patched
+  release for RUSTSEC-2026-0573) without changing the yara-x requirement.
+  Wasmtime 40.x and 47.x are absent from the graph. No
   source divergence remains because no vendored source is used.
-- Consumers (`cargo tree -i wasmtime@48.0.8`, verified 2026-11-10): `synvoid-yara`
+- Consumers (`cargo tree -i wasmtime@48.0.9`, verified 2026-11-20): `synvoid-yara`
   (single owner since Phase 26) → `synvoid-upload`, `synvoid-jail-runtime`, root.
   `synvoid-mesh` no longer links `yara-x`.
 - Enabled features (via yara-x `default-modules`; the upstream-removed `linkme`
@@ -705,3 +714,65 @@ evidence of how the graph reached this point.
   (11), `synvoid-honeypot` (220), `synvoid-mesh` (912 + 14 + 18 + 77 + 55 +
   6 + 11), `synvoid-dns`, `synvoid-yara` (54 unit + 8 boundary),
   `synvoid-plugin-runtime` (351 + 7 + 6).
+
+## 16. YARA/honeypot residual corrective Phase 07 (2026-11-20): advisory refresh
+
+Present state; earlier sections are retained as history. Closeout evidence for
+`plans/residual_phase_07_dependency_policy.md`.
+
+- Lock movement (verified from `Cargo.lock`, 2026-11-20):
+  - transitive YARA line: `wasmtime 48.0.8 → 48.0.9` via official
+    `yara-x 1.23.0` (its `^48.0.8` requirement is unchanged), with
+    `pulley 48.0.8 → 48.0.9`, `wasmtime-environ`/`wasmtime-internal-*`
+    `48.0.8 → 48.0.9`, and cranelift `0.135.8 → 0.135.9/0.135.10` in
+    lockstep;
+  - direct LTS line: `wasmtime 36.0.20 → 36.0.21`, with
+    `pulley 36.0.20 → 36.0.21`, the `wasmtime-internal-*` 36.x family, and
+    cranelift `0.123.20 → 0.123.21/0.123.23` (`cranelift-entity`
+    `0.123.20 → 0.123.23`).
+  - No package was added or removed, no `git+` source exists, and the
+    two-line direct/transitive ownership split is unchanged
+    (`synvoid-plugin-runtime` owns 36.0.21; `synvoid-yara` owns 48.0.9).
+- Version-remediated, **no ignore added**:
+  `RUSTSEC-2026-0573` (48.0.8 → 48.0.9) and
+  `RUSTSEC-2026-0566` / `-0569` / `-0571` (36.0.20 → 36.0.21).
+- Why the LTS line moved: `plans/residual_phase_07_dependency_policy.md`
+  forbids touching 36.x "unless `cargo deny` flags it". The advisory database
+  snapshot in use on 2026-11-20 flags 36.0.20 for three advisories whose
+  solution range starts at 36.0.21, so the same minimal-patch rule applies.
+- New documented exception — `RUSTSEC-2026-0543` (`chrono 0.4.45`
+  unmaintained, all versions affected; no patched release, so
+  `cargo update -p chrono` cannot clear it). Dependency paths: direct in 15
+  workspace crates (`synvoid-config`, `-auth`, `-admin`, `-dns`, `-tls`,
+  `-geoip`, `-http`, `-integrity`, `-mesh`, `-serverless`, `-yara`,
+  `-metrics`, `-upload`, `-theme`, plus the repo guards' security-review
+  clock) and transitive via `synvoid-mesh -> openraft 0.10.0-alpha.21 ->
+  display-more 0.2.6 -> chrono-tz 0.8.6`. Affected capability: none
+  (civil-date/time types and serde support; no cryptographic or
+  authorization decision). `wasmtime-wasi` is not involved and remains absent
+  from `Cargo.lock`. Exposure: LOW — timestamps, durations and date
+  formatting; the unmaintained status adds no parser surface. Owner:
+  security / release. Reviewed: 2026-11-20. Re-audit: 2027-04-10. Remove
+  condition: migration to `time`/`jiff` (dependency modernization, out of
+  scope here) or a maintained chrono release outside the advisory. This is an
+  unmaintained notice with no fixed version — not a version-patched
+  vulnerability; every patched advisory in this batch is fixed by upgrade.
+- Stated separately, as required: the direct 36.0.21 LTS line is patched for
+  the current Wasmtime advisory set, and the transitive 48.0.9 line is patched
+  for the same set. `wasmtime-wasi` remains absent from
+  `Cargo.lock`, so the filesystem-preopen class remains capability-absent.
+- Evidence (2026-11-20): `cargo deny check` exits 0 —
+  `advisories ok, bans ok, licenses ok, sources ok` — with six
+  `advisory-not-detected` warnings (the expected consequence of the narrower
+  `unmaintained = "workspace"` scope plus one stale-ignore warning per
+  retired path, not a failing advisory). `cargo audit` exits 0 with twelve
+  allowed warnings (chrono-tz/-build unmaintained, heapless and rustix
+  unsound; all transitive, none a vulnerability).
+- Files kept in lockstep by this change: `Cargo.lock`, `deny.toml`
+  (review line, YARA/LTS prose, `RUSTSEC-2026-0543` block, `[[bans.skip]]`
+  `=36.0.21`), `.cargo/audit.toml` (mirrored ignore),
+  `crates/synvoid-plugin-runtime/Cargo.toml`, the root
+  `[dev-dependencies]` pin, this baseline (§1/§2 anchors, evidence
+  commands, §16), and
+  `tools/synvoid-repo-guards/tests/dependency_security.rs` (patched-line
+  assertions moved to 36.0.21 / 48.0.9).

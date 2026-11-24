@@ -23,6 +23,8 @@ pub struct HoneypotStatus {
     pub pause_timestamp: Option<u64>,
     pub active_ports: Vec<u16>,
     pub last_control_command: Option<HoneypotControlCommand>,
+    /// Who requested the last command: `admin` or `mesh:<node>`.
+    pub last_control_source: Option<String>,
     pub last_control_time: Option<u64>,
 }
 
@@ -42,6 +44,7 @@ impl HoneypotMeshController {
                 pause_timestamp: None,
                 active_ports: Vec::new(),
                 last_control_command: None,
+                last_control_source: None,
                 last_control_time: None,
             })),
         }

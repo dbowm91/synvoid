@@ -162,6 +162,9 @@ pub fn cpu_task_site_id(payload: &CpuTaskPayload) -> Option<String> {
         | CpuTaskPayload::WasmExecute { site_id, .. }
         | CpuTaskPayload::ServerlessInvoke { site_id, .. }
         | CpuTaskPayload::WasmTransformResponse { site_id, .. } => Some(site_id.clone()),
+        // Phase 03 rule-lifecycle payloads are not site-scoped: they mutate
+        // worker-global rule state, so per-site admission does not apply.
+        CpuTaskPayload::YaraLoad { .. } | CpuTaskPayload::YaraUnload { .. } => None,
     }
 }
 
@@ -201,6 +204,18 @@ pub fn estimate_cpu_task_payload_size(payload: &CpuTaskPayload) -> usize {
                     .map(std::string::String::len)
                     .sum::<usize>()
         }
+        CpuTaskPayload::YaraLoad {
+            rules_id,
+            digest_sha256_hex,
+            rules_text,
+            version,
+        } => {
+            rules_id.len()
+                + digest_sha256_hex.len()
+                + rules_text.len()
+                + version.as_ref().map_or(0, |v| v.len())
+        }
+        CpuTaskPayload::YaraUnload { rules_id } => rules_id.len(),
         CpuTaskPayload::WasmExecute {
             site_id,
             plugin_name,
@@ -250,9 +265,21 @@ pub fn estimate_cpu_task_output_size(message: &Message) -> usize {
             }
             crate::process::CpuTaskResult::GetCompressed { content } => content.len(),
             crate::process::CpuTaskResult::PoisonImage { poisoned_body } => poisoned_body.len(),
-            crate::process::CpuTaskResult::YaraScan { matches } => {
-                matches.iter().map(std::string::String::len).sum::<usize>()
+            crate::process::CpuTaskResult::YaraScan { matches } => matches
+                .iter()
+                .map(|m| {
+                    m.rule_name.len()
+                        + m.namespace.len()
+                        + m.category.len()
+                        + m.severity.len()
+                        + m.description.len()
+                        + m.tags.iter().map(std::string::String::len).sum::<usize>()
+                })
+                .sum::<usize>(),
+            crate::process::CpuTaskResult::YaraRulesLoaded { rules_id, version } => {
+                rules_id.len() + version.as_ref().map_or(0, |v| v.len())
             }
+            crate::process::CpuTaskResult::YaraRulesUnloaded { rules_id } => rules_id.len(),
             crate::process::CpuTaskResult::WasmExecute { output }
             | crate::process::CpuTaskResult::ServerlessInvoke { output } => output.len(),
             crate::process::CpuTaskResult::WasmTransformResponse { body, .. } => body.len(),

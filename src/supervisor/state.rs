@@ -10,6 +10,7 @@ use crate::waf::{
 use crate::waf::YaraRulesManager;
 use synvoid_block_store::BlockStore;
 use synvoid_config::ConfigManager;
+use synvoid_ipc::Message;
 #[cfg(feature = "mesh")]
 use synvoid_mesh::threat_intel::ThreatIntelligenceManager;
 
@@ -27,6 +28,14 @@ pub struct SupervisorState {
     pub threat_intel_manager: Option<Arc<ThreatIntelligenceManager>>,
     #[cfg(feature = "mesh")]
     pub yara_rules: Option<Arc<YaraRulesManager>>,
+    /// Mesh-approved YARA generations pushed to live worker IPC connections.
+    ///
+    /// `ProcessManager` retains the latest generation and fans out to any
+    /// registered *sync* IPC handle; a live worker connection is an async
+    /// stream owned by `supervisor::ipc`, which drains this channel per
+    /// connection. Subscribing is per connection, so a worker that reconnects
+    /// gets the retained generation from the startup handshake instead.
+    pub yara_rule_updates: broadcast::Sender<Message>,
     pub block_store: Arc<BlockStore>,
     #[cfg(feature = "mesh")]
     pub mesh_transport_manager: Option<Arc<crate::mesh::transports::MeshTransportManager>>,
@@ -56,6 +65,9 @@ impl SupervisorState {
         block_store: Arc<BlockStore>,
     ) -> Self {
         let (shutdown_tx, _) = broadcast::channel(1);
+        // Small capacity: a lagging connection is sent the newest generation,
+        // never a backlog (the full source text is bounded by one IPC frame).
+        let (yara_rule_updates, _) = broadcast::channel(4);
 
         Self {
             config,
@@ -70,6 +82,7 @@ impl SupervisorState {
             threat_intel_manager: trackers.threat_intel_manager,
             #[cfg(feature = "mesh")]
             yara_rules: trackers.yara_rules,
+            yara_rule_updates,
             block_store,
             #[cfg(feature = "mesh")]
             mesh_transport_manager: trackers.mesh_transport_manager,

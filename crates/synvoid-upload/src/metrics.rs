@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use synvoid_yara::YaraExecutionMode;
+
 pub static UPLOAD_RATE_LIMIT_EXCEEDED: AtomicU64 = AtomicU64::new(0);
 pub static UPLOAD_SIGNATURE_MISMATCH: AtomicU64 = AtomicU64::new(0);
 pub static UPLOAD_MALWARE_DETECTED: AtomicU64 = AtomicU64::new(0);
@@ -224,4 +226,37 @@ pub fn get_archive_limit_violations() -> u64 {
 
 pub fn get_archive_malformed() -> u64 {
     ARCHIVE_MALFORMED.load(Ordering::Relaxed)
+}
+
+// ---------------------------------------------------------------------------
+// Lane input bounds (Phase 05 residual corrective)
+//
+// Canonical counters live in `synvoid-yara`; these wrappers keep upload call
+// sites on one path. Operator-facing families:
+// `yara_full_mode_lane_windowed_total{lane}`,
+// `yara_lane_input_rejected_total{lane}`, `yara_window_clamped_total`.
+// ---------------------------------------------------------------------------
+
+pub fn increment_full_mode_lane_windowed(lane: YaraExecutionMode) {
+    synvoid_yara::metrics::increment_full_mode_lane_windowed(lane);
+}
+
+pub fn increment_lane_input_rejected(lane: YaraExecutionMode) {
+    synvoid_yara::metrics::increment_lane_input_rejected(lane);
+}
+
+pub fn increment_window_clamped() {
+    synvoid_yara::metrics::increment_window_clamped();
+}
+
+pub fn get_full_mode_lane_windowed(lane: YaraExecutionMode) -> u64 {
+    synvoid_yara::metrics::get_full_mode_lane_windowed(lane)
+}
+
+pub fn get_lane_input_rejected(lane: YaraExecutionMode) -> u64 {
+    synvoid_yara::metrics::get_lane_input_rejected(lane)
+}
+
+pub fn get_window_clamped() -> u64 {
+    synvoid_yara::metrics::get_window_clamped()
 }

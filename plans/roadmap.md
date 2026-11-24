@@ -2869,3 +2869,137 @@ admin-ui 50.
 01 and 02 independent of each other. Out of scope: panel internal styling,
 custom `themes_dir` override (deferred follow-up), per-site themes,
 admin-panel `::selection` (separate from block-page `::selection`).
+
+## YARA and Honeypot Operational Truthfulness — Complete
+
+Status: **COMPLETE** (2026-11-21). Phases 01–07 are implemented; the
+standalone/mesh parity suite and the terminal closeout were delivered by the
+follow-up residual corrective (Phases 06 and 08), which owns the campaign
+closeout `architecture/yara_honeypot_residual_corrective_closeout.md`.
+Baseline: `81aad073`.
+
+Roadmap: `plans/yara_honeypot_operational_truthfulness_roadmap.md`.
+Phase plans:
+
+- `plans/yara_upload_policy_phase_01_http_disposition.md`
+- `plans/yara_upload_policy_phase_02_startup_and_bounds.md`
+- `plans/yara_upload_policy_phase_03_executor_wiring.md`
+- `plans/honeypot_runtime_phase_04_config_and_storage.md`
+- `plans/honeypot_runtime_phase_05_startup_truth_and_health.md`
+- `plans/honeypot_runtime_phase_06_port_model_and_admission.md`
+- `plans/honeypot_runtime_phase_07_control_plane.md`
+- `plans/honeypot_runtime_phase_08_standalone_mesh_parity.md`
+- `plans/honeypot_runtime_phase_09_docs_and_gate.md`
+
+A read-only review of the two security features found that the engines work
+and the operational surfaces do not:
+
+- the upload validator applies `yara_failure_policy` and returns `Ok` for
+  `fail_open`, but the HTTP dispatch re-decides with `is_clean()` and denies
+  the upload as malware (`upload_validation_dispatch.rs:49` vs
+  `synvoid-upload/src/lib.rs:164-170`);
+- a validator that cannot be built is a `warn!` and silently disables all
+  upload validation (`init_waf.rs:83-86`);
+- a timed-out YARA scan releases its concurrency permit while the blocking
+  scan continues (`engine.rs:779-858`);
+- the YARA jail, CPU-offload, and FileManager lanes are implemented and tested
+  but have no production caller; the CPU worker still compiles rules for an
+  unused task kind;
+- the honeypot storage path is hard-coded to `/var/lib/synvoid/honeypot.db`,
+  is not configurable, and fails with EACCES for a non-root account; the
+  failure is a `warn!` with no `/health` signal;
+- configured honeypot `ports` are collapsed to a min/max range and only one
+  listener runs at a time; `num_honeypot_ports` is not realized;
+- the honeypot admin controller is never constructed, so status always reports
+  disabled, control returns 404, config PUT never applies, and
+  `enable`/`pause`/`resume` are no-ops that report success.
+
+Exit criteria are in the roadmap: `fail_open` allows and default policies
+deny; startup failures are visible or fail fast; timed-out scans hold their
+permit; `/health` separates `config_requested` from `realized` for both
+features; exact honeypot ports are honored; control commands change runtime
+state and report it truthfully; docs and repo guards match the runtime.
+
+Decisions resolved 2026-11-20: the honeypot default is `enabled = false`; the
+three `[honeypot_port]` fields (`storage_path`, `bind_address`,
+`rotation_interval_secs`) are added; a validator/executor that cannot be built
+fails worker startup; and the currently unreachable components (`PortManager`,
+`HoneypotMeshController`, `RateLimitedPortHoneypot`, the responder registry,
+and the CPU YARA lane) are wired rather than retired. Phase 08 adds the
+standalone/mesh feature-matrix proof; Phase 09 is the documentation and gate
+closeout.
+
+Residuals left open by this campaign (peer honeypot control, responder byte
+selection, mesh YARA delivery to workers, initial-runner ownership, large-upload
+lane bounds, parity/guard suite, the wasmtime advisory blocking the gate, and
+runtime upload health) were tracked in
+`plans/yara_honeypot_residual_corrective_roadmap.md` and are now closed there.
+
+## YARA and Honeypot Residual Corrective — Complete
+
+Status: **COMPLETE** (2026-11-21). All eight residuals (R1–R8) are closed;
+the dependency gate is green; `/health` reports live upload health; and the
+campaign closeout is
+`architecture/yara_honeypot_residual_corrective_closeout.md`.
+Baseline: `81aad073`; implementation remains uncommitted by instruction.
+
+Roadmap: `plans/yara_honeypot_residual_corrective_roadmap.md`.
+Phase plans:
+
+- `plans/residual_phase_01_responder_responses.md`
+- `plans/residual_phase_02_mesh_honeypot_control.md`
+- `plans/residual_phase_03_mesh_yara_delivery.md`
+- `plans/residual_phase_04_honeypot_task_ownership.md`
+- `plans/residual_phase_05_large_upload_bounds.md`
+- `plans/residual_phase_06_parity_and_guards.md`
+- `plans/residual_phase_07_dependency_policy.md`
+- `plans/residual_phase_08_health_and_closeout.md`
+
+A read-only trace of the mesh, worker, executor, and shutdown paths found eight
+limits that the first campaign left open. Two of them block the advertised mesh
+story, one can drop the final honeypot storage batch at shutdown, and one blocks
+the routine verification gate entirely. Recorded at the 2026-11-20 audit
+baseline (all are now closed):
+
+- `PortManager` returns `Arc<dyn HoneypotResponder>` per port but the runner
+  discards it; `handle_connection` still writes only the detector banner, so
+  `response_mode` config is inert (`rotation.rs:144-190`, `listener.rs:296-340`);
+- the mesh proto has no honeypot command variant and no application sink, so
+  `HoneypotMeshController` controls only its own process; peer control needs a
+  signed, authorized, replay-checked message plus a default-disabled gate;
+- mesh-approved rules stay in the supervisor's `YaraRulesManager`; the worker's
+  `waf::set_yara_rules` is a no-op and `get_yara_rules()` returns `None`
+  (`src/waf/mod.rs:1392-1407`), so a running executor never sees them;
+- the initial runner is a `legacy_handles` entry that
+  `shutdown_executor.rs:355-366` **aborts**, and the controller's task field is
+  `None` for it, so `stop()` cannot await the storage drain;
+- `Full`-mode scans above the lane cap (jail 4 MiB, CPU 64 MiB) fail closed even
+  though `scan_bytes_windowed` already exists;
+- standalone/mesh parity, repo guards, admin handler tests, and the closeout are
+  evidence rather than a suite;
+- `cargo xtask verify` stops at `dependency-policy` on `RUSTSEC-2026-0573`
+  (wasmtime 48.0.8 via yara-x 1.23.0, fixed by ≥48.0.9);
+- `/health` `upload.capabilities.last_error` is a startup snapshot.
+
+Phase order executed: 07 (dependency lock, unblocks the gate) first, then
+01/03/05 in parallel by file ownership, then 02 and 04 (shared controller
+lifecycle) in sequence, then 06 (parity/guards), then 08 (live upload health
+and closeout).
+
+| Phase | Closes | Status |
+|---|---|---|
+| 01 | R1 responder response selection | Implemented |
+| 02 | R2 signed peer honeypot control | Implemented |
+| 03 | R3 mesh YARA delivery to running workers | Implemented (supervisor-side live wiring + late-join replay) |
+| 04 | R4 honeypot task ownership and drain | Implemented |
+| 05 | R5 large-upload lane bounds | Implemented |
+| 06 | R6 parity suite, guards, handler tests | Implemented |
+| 07 | R7 dependency-policy unblock | Implemented |
+| 08 | R8 live upload health + closeout | Implemented (2026-11-21) |
+
+Decisions signed off 2026-11-20 and implemented as recorded in
+`plans/yara_honeypot_residual_corrective_roadmap.md`: responder bytes opt-in
+with banner fallback; mesh control global-node-only, signed and replay-deduped
+behind a default-disabled gate; mesh YARA delivery by bounded IPC push with
+local recompilation; large-upload auto-window with truthful coverage; and the
+minimal wasmtime lock patch (no `deny.toml` ignore for a patched advisory).

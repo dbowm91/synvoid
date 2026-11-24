@@ -9,6 +9,15 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::RwLock as TokioRwLock;
 
+// Phase 03 disposition: this FileManager module is **unmounted** —
+// `create_file_manager_router` has no caller — so it is not a live YARA lane.
+// Its upload backend intentionally stays on the in-process executor through
+// the `MalwareScanner::with_yara` compatibility constructor (bundled rules).
+// If the router is ever mounted, the backend must take the same
+// `YaraExecutor` seam as the upload path (`UploadValidator::new_with_executor`)
+// instead of building its own scanner, or the operator-selected
+// `defaults.upload.yara_execution` would be silently ignored here.
+
 use crate::admin::verify_admin_token_async;
 use crate::config::ConfigManager;
 use synvoid_static_files::file_manager::{FileManager, FileManagerSecurityBackend};

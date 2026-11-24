@@ -171,3 +171,26 @@ transport benchmark lock:
   `rustls-webpki` to 0.103.16, `webpki-roots` to 1.0.12 and tokio to 1.54.1.
 - `cargo audit` and `cargo deny check` pass. `cargo audit` in the benchmark
   harness exits 0 with only the recorded `rustls-pemfile` unmaintained notice.
+
+## Advisory-database refresh (2026-11-20, residual corrective Phase 07)
+
+The advisory database moved under the Phase 01 lock. Two minimal lock patches
+cleared three new vulnerability advisories, and one new unmaintained notice was
+recorded rather than suppressed:
+
+- `wasmtime 48.0.8 → 48.0.9` (YARA transitive, via official yara-x 1.23.0)
+  clears `RUSTSEC-2026-0573`; the cranelift 0.135.x / pulley 48.0.x family moved
+  in lockstep.
+- `wasmtime 36.0.20 → 36.0.21` (direct plugin runtime) clears
+  `RUSTSEC-2026-0566`, `-0569` and `-0571`. The phase plan's rule ("do not touch
+  36.x unless `cargo deny` flags it") is what authorized this second move.
+- `RUSTSEC-2026-0543` (`chrono 0.4.45` unmaintained, all versions affected, no
+  patched release) is recorded with full metadata in `deny.toml` + `.cargo/audit.toml`.
+  `chrono` is a direct dependency of 15 workspace crates and arrives
+  transitively via `openraft → display-more → chrono-tz`; exposure is LOW
+  (date/time types and serde only). Removing it means migrating to
+  `time`/`jiff` — a dependency-modernization campaign, out of scope here.
+- Evidence: `cargo deny check` exits 0 (`advisories ok, bans ok, licenses ok,
+  sources ok`) and `cargo audit` exits 0 with twelve allowed warnings (all
+  transitive unmaintained/unsound notices). Full detail:
+  `architecture/dependency_security_baseline_phase25.md` §16.

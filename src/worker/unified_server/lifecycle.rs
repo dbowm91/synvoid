@@ -863,6 +863,41 @@ pub fn spawn_ipc_loop(
                     request_lifecycle_transition(&lifecycle_tx, event).await?;
                     return Ok(());
                 }
+                Some(Message::MasterYaraRulesUpdate {
+                    version,
+                    rules_text,
+                    digest_sha256,
+                }) => {
+                    // The helper bounds, verifies the digest, compiles in the
+                    // selected executor, and stores the generation only on
+                    // success. A failure leaves the previous generation active.
+                    match crate::worker::common::apply_mesh_yara_rules_update(
+                        &version,
+                        &rules_text,
+                        &digest_sha256,
+                    ) {
+                        Ok(()) => tracing::debug!(
+                            worker_id = state.worker_id.0,
+                            version = %version,
+                            "Supervisor YARA rule generation is active in this worker"
+                        ),
+                        Err(error) => tracing::warn!(
+                            worker_id = state.worker_id.0,
+                            version = %version,
+                            error = %error,
+                            "Supervisor YARA rule generation was not applied; previous generation retained"
+                        ),
+                    }
+
+                    // Publish the refreshed capability report so `/health`
+                    // reports the real source/version and the last reload
+                    // error instead of the startup snapshot.
+                    if let Some(validator) = crate::waf::get_upload_validator() {
+                        state
+                            .unified_server
+                            .set_upload_health(Some(Arc::new(validator.capabilities())));
+                    }
+                }
                 Some(_) | None => {}
             }
         }
@@ -970,7 +1005,39 @@ pub async fn request_initial_blocklist(
                 break;
             }
             Ok(Some(msg)) => {
-                tracing::debug!("Received non-blocklist message during startup: {:?}", msg);
+                match &msg {
+                    // A mesh-approved generation can race the startup blocklist
+                    // sync. The upload validator exists by this phase, so apply
+                    // it here instead of dropping it (the generic arm below
+                    // still discards unrelated traffic).
+                    Message::MasterYaraRulesUpdate {
+                        version,
+                        rules_text,
+                        digest_sha256,
+                    } => {
+                        match crate::worker::common::apply_mesh_yara_rules_update(
+                            version,
+                            rules_text,
+                            digest_sha256,
+                        ) {
+                            Ok(()) => tracing::info!(
+                                version = %version,
+                                "Applied supervisor YARA rule generation during startup blocklist sync"
+                            ),
+                            Err(error) => tracing::warn!(
+                                version = %version,
+                                error = %error,
+                                "Startup YARA rule generation was not applied; previous generation retained"
+                            ),
+                        }
+                    }
+                    other => {
+                        tracing::debug!(
+                            "Received non-blocklist message during startup: {:?}",
+                            other
+                        )
+                    }
+                }
             }
             Ok(None) => {
                 tokio::time::sleep(Duration::from_millis(10)).await;

@@ -246,7 +246,7 @@ let error = scanner.get_last_reload_error();
 - Documented rationale, exposure, owner, Reviewed/Re-audit dates, and remove
   conditions for all ignored advisories (guard-enforced by `deny_ignore_metadata_guard`)
 - Duplicate-version allowlist narrowed to the documented wasmtime split
-  (transitive 48.0.8 via official yara-x 1.23.0 + direct 36.0.20 LTS)
+  (transitive 48.0.9 via official yara-x 1.23.0 + direct 36.0.21 LTS)
 
 `cargo audit` runs as a blocking gate with the same narrow exceptions mirrored
 in `.cargo/audit.toml` (cargo-audit does not read `deny.toml`).
@@ -274,9 +274,36 @@ request and build paths. All were cleared by version upgrade:
 exceptions are `RUSTSEC-2023-0071` (direct `rsa 0.9.10`; verify/sign/key-parse
 only), `RUSTSEC-2026-0235` (rkyv 0.7 via minify-html), the four `zip 3.0.0`
 advisories (a build-only `utoipa-swagger-ui` edge that never calls `extract`),
-and six unmaintained-only notices with no patched release. Each carries full
+and the unmaintained-only notices with no patched release. Each carries full
 path/capability/exposure/owner/removal metadata in `deny.toml`; see
 `architecture/dependency_security_baseline_phase25.md` §15.
+
+### Residual corrective Phase 07 dependency refresh (2026-11-20)
+
+The advisory database moved again under the Phase 01 lock. The wraparound
+packages were upgraded with the same minimal-patch rule; no version-patched
+advisory is ignored:
+
+| Crate | From → to | Advisory cleared |
+|---|---|---|
+| `wasmtime` (YARA transitive, via yara-x 1.23.0) | 48.0.8 → **48.0.9** | RUSTSEC-2026-0573 |
+| `wasmtime` (direct plugin runtime, 36 LTS) | 36.0.20 → **36.0.21** | RUSTSEC-2026-0566, -0569, -0571 |
+
+One new unmaintained notice has no patched release: **`RUSTSEC-2026-0543`**
+(`chrono` 0.4.45; all versions affected — `cargo update -p chrono` cannot
+clear it). `chrono` is a direct dependency of 15 workspace crates and arrives
+transitively through `openraft → display-more → chrono-tz`; it supplies
+civil-date/time types and serde support only, with no cryptographic or
+authorization decision and no untrusted parser surface (LOW exposure). It is
+recorded as a metadata-bearing ignore (Owner: security / release; Reviewed:
+2026-11-20; Re-audit: 2027-04-10; removal condition: migration to `time`/`jiff`
+or a maintained chrono release outside the advisory).
+
+Evidence: `cargo deny check` exits 0 (`advisories ok, bans ok, licenses ok,
+sources ok`; six `advisory-not-detected` warnings from the narrow
+`unmaintained = "workspace"` scope) and `cargo audit` exits 0 with 12 allowed
+warnings (transitive unmaintained/unsound notices, no vulnerability). See
+`architecture/dependency_security_baseline_phase25.md` §16.
 
 ---
 
@@ -322,8 +349,15 @@ path/capability/exposure/owner/removal metadata in `deny.toml`; see
 - **Issue**: Further wasmtime advisories published against the YARA transitive line after the Phase 103 move to 48.0.3.
 - **Severity**: All remediated by version advance; no direct-runtime exposure.
 - **Disposition**: Official yara-x 1.23.0 pins **48.0.8**, clearing RUSTSEC-2026-0353…-0364, -0378, -0379, -0422, -0423 and -0424. The direct runtime moved to **36.0.20** for -0363/-0379/-0380/-0424. **No ignore added.**
-- **Guard**: `architecture/dependency_security_baseline_phase25.md` carries `guard-anchor: wasmtime-transitive-version = "48.0.8"`; `wasmtime_transitive_matches_baseline` fails if the lock drifts.
+- **Guard**: `architecture/dependency_security_baseline_phase25.md` carries `guard-anchor: wasmtime-transitive-version = "48.0.8"` at the time of that batch (now `48.0.9`); `wasmtime_transitive_matches_baseline` fails if the lock drifts.
 - **Reference**: `architecture/dependency_security_baseline_phase25.md` §12 and §15.
+
+### wasmtime (RUSTSEC-2026-0573 / -0566 / -0569 / -0571 — residual corrective Phase 07)
+- **Issue**: The advisory database published a further Wasmtime batch after the Phase 01 lock: an unbounded host-memory growth via empty writes to `AsyncWriteStream`, a `Caller::get_module_export` panic outside a Wasm call, and an HTTP/2 empty-body heap-growth issue.
+- **Severity**: High on the affected capability; none reachable from SynVoid's configuration (no WASI stream or HTTP/2 host capability is linked; `wasmtime-wasi` remains absent from `Cargo.lock`).
+- **Disposition**: Version-remediated, **no ignore added**. The YARA transitive line moved `48.0.8 → 48.0.9` (RUSTSEC-2026-0573) and the direct 36 LTS runtime moved `36.0.20 → 36.0.21` (RUSTSEC-2026-0566 / -0569 / -0571). The `plans/residual_phase_07_dependency_policy.md` rule that the LTS line stays untouched "unless `cargo deny` flags it" is what authorized the second move.
+- **Guard**: `guard-anchor: wasmtime-transitive-version = "48.0.9"` and `guard-anchor: wasmtime-direct-version = "36.0.21"`; the lockfile/ownership guards and the baseline patched-line assertions moved with them.
+- **Reference**: `architecture/dependency_security_baseline_phase25.md` §16.
 
 ### rustls-pemfile Removal
 - **Issue**: Unmaintained (RUSTSEC-2025-0134)
@@ -373,10 +407,10 @@ path/capability/exposure/owner/removal metadata in `deny.toml`; see
   - SynVoid uses **ed25519-dalek** for YARA rule feed signature verification (not RSA).
 - **Recommendation**: No action required unless you introduce a SynVoid code path that calls `rsa::RsaPrivateKey::decrypt(...)` (such a path MUST be rejected at code review and immediately reopens this exception).
 
-### yara-x/wasmtime Transitive Line (remediated Phase 40; official release Phase 01)
+### yara-x/wasmtime Transitive Line (remediated Phase 40; official release Phase 01; repatched Phase 07)
 - **Prior issue**: yara-x 1.15 pulled wasmtime 40.0.4 which had multiple vulnerabilities
-- **Your direct version**: wasmtime 36.0.20 LTS from crates.io (patched for the 2026 advisories; no git patch)
-- **Current path**: official **yara-x 1.23.0** (crates.io, 2026-11-05) → **wasmtime 48.0.8** (patched for the October 2026 batch and RUSTSEC-2026-0315/-0316; transitive)
+- **Your direct version**: wasmtime 36.0.21 LTS from crates.io (patched for the 2026 advisories including RUSTSEC-2026-0566/-0569/-0571; no git patch)
+- **Current path**: official **yara-x 1.23.0** (crates.io, 2026-11-05) → **wasmtime 48.0.9** (patched for RUSTSEC-2026-0315/-0316 and RUSTSEC-2026-0573; transitive)
 - **Mitigation**: single `synvoid-yara` owner for yara-x; version-patched transitive line; the temporary `third-party/yara-x-compat` fork was retired once the official release satisfied its removal condition, and `yara_fork_is_retired_after_official_upgrade` fails closed if it reappears
 - **Recommendation**: none — the official release supersedes the fork; keep yara-x on a Wasmtime line with no open advisory
 
@@ -451,7 +485,7 @@ The following security measures are enabled by default in production builds:
 
 - **eBPF features require root** and Linux kernel 5.8+ with BTF support; falls back to nftables when unavailable
 - **Post-quantum features are experimental** — functional but limited real-world validation
-- **YARA compilation uses wasmtime** (48.0.8 via official yara-x 1.23.0, version-patched for the October 2026 advisories and RUSTSEC-2026-0315 / -0316; direct runtime is 36.0.20 LTS; `wasmtime-wasi` unreachable); the temporary compat fork is retired and `yara_fork_is_retired_after_official_upgrade` fails closed if it reappears
+- **YARA compilation uses wasmtime** (48.0.9 via official yara-x 1.23.0, version-patched for RUSTSEC-2026-0573 plus the earlier October 2026 batch and RUSTSEC-2026-0315 / -0316; direct runtime is 36.0.21 LTS; `wasmtime-wasi` unreachable); the temporary compat fork is retired and `yara_fork_is_retired_after_official_upgrade` fails closed if it reappears
 - **External DNSSEC tooling deferred** — zone signing is internal but external key management tooling is not yet shipped
 - **KyberSlash closed (Phase 44)** — wasm-pow migrated from draft-Kyber `pqc_kyber_edit` to maintained final ML-KEM (`ml-kem` 0.3); RUSTSEC-2023-0079 no longer applies to the graph (guard `pqc_backend_is_maintained_ml_kem`)
 - **Archive inspection is ZIP-only and non-recursive** — TAR/GZIP/BZIP2/7z are detected by MIME but not opened; nested archives are counted but not recursively scanned

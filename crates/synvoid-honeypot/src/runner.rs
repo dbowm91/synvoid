@@ -1,13 +1,14 @@
 use parking_lot::{Mutex, RwLock};
-use rand::Rng;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time;
 
-use crate::config::PortHoneypotConfig;
-use crate::listener::PortHoneypotListener;
-use crate::responders::AiResponderBudget;
+use crate::config::{AiResponderMode, PortHoneypotConfig};
+use crate::listener::{PortHoneypotListener, PortResponderBinding};
+use crate::responders::{AiHoneypotResponder, AiResponderBudget};
+use crate::responses::{AiResponder, HoneypotResponderRegistry};
+use crate::rotation::PortManager;
 use crate::storage::HoneypotStorage;
 use crate::storage_writer::HoneypotWriter;
 #[cfg(feature = "mesh")]
@@ -39,6 +40,11 @@ pub struct PortHoneypotRunner {
     storage: Arc<HoneypotStorage>,
     writer: Arc<HoneypotWriter>,
     listener: Arc<PortHoneypotListener>,
+    /// Single port/rotation/pause model. The admin controller and the mesh
+    /// facade share this instance (Phase 07), so pause state cannot diverge.
+    port_manager: Arc<PortManager>,
+    /// Last bind/selection error, surfaced by `/health`.
+    last_error: Arc<RwLock<Option<String>>>,
     lifecycle: Arc<Mutex<RunnerLifecycle>>,
     shutdown_tx: watch::Sender<bool>,
     /// Phase 57 test-only teardown barrier. Production code never sets this;
@@ -50,7 +56,116 @@ pub struct PortHoneypotRunner {
 }
 
 impl PortHoneypotRunner {
-    pub fn new(config: PortHoneypotConfig) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
+    pub fn new(
+        config: PortHoneypotConfig,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        Self::new_with_optional_ai_responder(config, None)
+    }
+
+    /// Construct a runner with an embedding-supplied AI responder.
+    ///
+    /// AI responders are registered only when `config.ai_config` enables AI
+    /// generation and the embedding application supplies the provider; the
+    /// crate never constructs one itself and stays application-neutral.
+    pub fn new_with_ai_responder(
+        config: PortHoneypotConfig,
+        ai_responder: Arc<dyn AiResponder>,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        Self::new_with_optional_ai_responder(config, Some(ai_responder))
+    }
+
+    fn new_with_optional_ai_responder(
+        config: PortHoneypotConfig,
+        ai_responder: Option<Arc<dyn AiResponder>>,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        let registry = Self::build_responder_registry(&config, ai_responder);
+        let port_manager = Arc::new(PortManager::new(Arc::new(config.clone()), registry));
+        Self::new_with_port_manager(config, port_manager)
+    }
+
+    /// Built-in responder set for the configured services, plus AI responders
+    /// when the configuration enables them and one was supplied.
+    fn build_responder_registry(
+        config: &PortHoneypotConfig,
+        ai_responder: Option<Arc<dyn AiResponder>>,
+    ) -> HoneypotResponderRegistry {
+        let mut registry = HoneypotResponderRegistry::with_builtin_responders();
+
+        let ai_config = match config.ai_config.as_ref() {
+            Some(ai_config) if ai_config.mode != AiResponderMode::Disabled => ai_config,
+            _ => return registry,
+        };
+
+        let Some(ai_responder) = ai_responder else {
+            tracing::debug!(
+                "AI responder mode is enabled but no AI responder was supplied; \
+                 built-in responders only"
+            );
+            return registry;
+        };
+
+        let budget = ai_config.budget.clone();
+        let responders = [
+            (
+                "ai_ssh",
+                AiHoneypotResponder::ssh(ai_responder.clone_box(), budget.clone()),
+            ),
+            (
+                "ai_http",
+                AiHoneypotResponder::http(ai_responder.clone_box(), budget.clone()),
+            ),
+            (
+                "ai_mysql",
+                AiHoneypotResponder::mysql(ai_responder.clone_box(), budget.clone()),
+            ),
+            (
+                "ai_redis",
+                AiHoneypotResponder::redis(ai_responder.clone_box(), budget.clone()),
+            ),
+            (
+                "ai_postgresql",
+                AiHoneypotResponder::postgresql(ai_responder.clone_box(), budget.clone()),
+            ),
+            (
+                "ai_smb",
+                AiHoneypotResponder::smb(ai_responder.clone_box(), budget.clone()),
+            ),
+            (
+                "ai_rdp",
+                AiHoneypotResponder::rdp(ai_responder.clone_box(), budget.clone()),
+            ),
+            (
+                "ai_vnc",
+                AiHoneypotResponder::vnc(ai_responder.clone_box(), budget.clone()),
+            ),
+            (
+                "ai_smtp",
+                AiHoneypotResponder::smtp(ai_responder.clone_box(), budget),
+            ),
+        ];
+
+        for (service, responder) in responders {
+            match responder {
+                Ok(responder) => registry.register_named(service, Arc::new(responder)),
+                Err(error) => tracing::warn!(
+                    service,
+                    %error,
+                    "AI responder could not be registered"
+                ),
+            }
+        }
+
+        registry
+    }
+
+    /// Construct a runner over an existing port model.
+    ///
+    /// The controller reuses one `PortManager` for every runner it creates, so
+    /// a mesh facade or pause state survives an admin-driven restart.
+    pub(crate) fn new_with_port_manager(
+        config: PortHoneypotConfig,
+        port_manager: Arc<PortManager>,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
         config.validate_resource_limits()?;
         if !config
             .transport_protocols
@@ -87,6 +202,8 @@ impl PortHoneypotRunner {
             storage: Arc::new(storage),
             writer: Arc::new(writer),
             listener,
+            port_manager,
+            last_error: Arc::new(RwLock::new(None)),
             lifecycle: Arc::new(Mutex::new(RunnerLifecycle::Idle)),
             shutdown_tx,
             #[cfg(test)]
@@ -269,6 +386,7 @@ impl PortHoneypotRunner {
         // `stop()` racing acquisition is observed via `borrow()`/`wait_for`.
         let maintenance_shutdown_rx = self.shutdown_tx.subscribe();
         let main_shutdown_rx = self.shutdown_tx.subscribe();
+        let pause_notify = self.port_manager.pause_notify();
 
         {
             let mut guard = self.lifecycle.lock();
@@ -298,17 +416,39 @@ impl PortHoneypotRunner {
             if *main_shutdown_rx.borrow() {
                 break;
             }
-            let port = self.select_random_port();
 
-            tracing::info!("Starting port honeypot on port {}", port);
+            if self.port_manager.is_paused() {
+                let mut pause_wait = main_shutdown_rx.clone();
+                tokio::select! {
+                    biased;
+                    _ = Self::shutdown_requested(&mut pause_wait) => break,
+                    _ = time::sleep(Duration::from_millis(200)) => continue,
+                }
+            }
+
+            let selections = self.port_manager.select_ports();
+            let ports: Vec<u16> = selections.iter().map(|(port, _)| *port).collect();
+            // The responder travels with the socket: the listener hands it to
+            // `handle_connection`, which consults it only in `responder` mode.
+            let bindings: Vec<PortResponderBinding> = selections
+                .iter()
+                .map(|(port, responder)| (*port, Some(responder.clone())))
+                .collect();
+
+            if ports.is_empty() {
+                self.set_last_error(Some("no honeypot ports selected".to_string()));
+                metrics::counter!("honeypot_listener_start_failures_total").increment(1);
+                time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+
+            tracing::info!(ports = ?ports, "Starting port honeypot listeners");
 
             let listener = self.listener.clone();
-
-            let rotation_interval = self.rotation_interval();
+            let rotate = self.port_manager.should_rotate();
+            let rotation_interval = Duration::from_secs(self.config.rotation_interval_secs.max(1));
             tracing::debug!("Next rotation in {} seconds", rotation_interval.as_secs());
 
-            let listener_for_shutdown = self.listener.clone();
-            let listener_for_rotation = self.listener.clone();
             // Clone for the wait branch; `borrow()` on `main_shutdown_rx`
             // must not overlap a mutable wait borrow in one `select!`.
             let mut shutdown_wait = main_shutdown_rx.clone();
@@ -316,32 +456,50 @@ impl PortHoneypotRunner {
             let shutdown_received = tokio::select! {
                 biased;
                 _ = Self::shutdown_requested(&mut shutdown_wait) => {
-                    listener_for_shutdown.shutdown();
+                    listener.shutdown();
+                    self.port_manager.clear_active_ports();
                     tracing::info!("Port honeypot shutting down");
                     true
                 }
-                _ = async {
-                    listener.start_on_port(port).await
-                } => {
-                    if *main_shutdown_rx.borrow() {
-                        listener_for_shutdown.shutdown();
-                        tracing::info!("Port honeypot shutting down");
-                        true
-                    } else {
-                        tracing::debug!("Listener finished, switching ports");
-                        false
+                _ = pause_notify.notified() => {
+                    if self.port_manager.is_paused() {
+                        listener.shutdown();
+                        self.port_manager.clear_active_ports();
+                        tracing::debug!("Honeypot paused; listeners closed");
                     }
+                    false
                 }
-                _ = time::sleep(rotation_interval) => {
-                    if *main_shutdown_rx.borrow() {
-                        listener_for_shutdown.shutdown();
-                        tracing::info!("Port honeypot shutting down");
-                        true
-                    } else {
-                        listener_for_rotation.shutdown();
-                        tracing::debug!("Rotation interval reached, switching ports");
-                        false
+                result = listener.start_on_ports(&bindings) => {
+                    match result {
+                        Ok(bound) => {
+                            self.port_manager.clear_active_ports();
+                            for (port, responder) in &bindings {
+                                if let Some(responder) = responder {
+                                    if bound.contains(port) {
+                                        self.port_manager.record_port_active(
+                                            *port,
+                                            "auto".to_string(),
+                                            responder.clone(),
+                                        );
+                                    }
+                                }
+                            }
+                            self.set_last_error(self.listener.last_bind_error());
+                            tracing::debug!(ports = ?bound, "Listener cycle finished");
+                        }
+                        Err(e) => {
+                            self.set_last_error(Some(e.to_string()));
+                            metrics::counter!("honeypot_listener_start_failures_total").increment(1);
+                            tracing::warn!("Honeypot listener failed: {}", e);
+                        }
                     }
+                    *main_shutdown_rx.borrow()
+                }
+                _ = time::sleep(rotation_interval), if rotate => {
+                    listener.shutdown();
+                    self.port_manager.clear_active_ports();
+                    tracing::debug!("Rotation interval reached, switching ports");
+                    false
                 }
             };
 
@@ -559,17 +717,39 @@ impl PortHoneypotRunner {
         });
     }
 
-    fn select_random_port(&self) -> u16 {
-        let mut rng = rand::rng();
-        let range = self.config.max_port - self.config.min_port;
-        self.config.min_port + rng.random_range(0..=range)
+    /// The shared port/rotation/pause model (Phase 07's controller uses it).
+    pub fn port_manager(&self) -> &Arc<PortManager> {
+        &self.port_manager
     }
 
-    fn rotation_interval(&self) -> Duration {
-        let mut rng = rand::rng();
-        let range = self.config.max_rotation_interval_secs - self.config.min_rotation_interval_secs;
-        let secs = self.config.min_rotation_interval_secs + rng.random_range(0..=range);
-        Duration::from_secs(secs)
+    /// Install the per-IP rate limiter on the live listener.
+    pub fn set_rate_limiter(&self, limiter: Arc<dyn HoneypotRateLimiter + Send + Sync>) {
+        self.listener.set_rate_limiter(limiter);
+    }
+
+    /// Pause new connections and wake an active listener cycle so it closes
+    /// its sockets instead of waiting for rotation.
+    pub fn pause(&self, reason: &str) {
+        self.port_manager.pause(reason);
+    }
+
+    /// Resume after a pause; the run loop re-binds its listeners.
+    pub fn resume(&self) {
+        self.port_manager.resume();
+    }
+
+    /// Every port currently listening.
+    pub fn active_ports(&self) -> Vec<u16> {
+        self.listener.active_ports()
+    }
+
+    /// Last bind/selection error, surfaced by `/health`.
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.read().clone()
+    }
+
+    fn set_last_error(&self, error: Option<String>) {
+        *self.last_error.write() = error;
     }
 }
 
@@ -596,6 +776,10 @@ impl RateLimitedPortHoneypot {
         runner: Arc<PortHoneypotRunner>,
         rate_limiter: Option<Arc<dyn HoneypotRateLimiter + Send + Sync>>,
     ) -> Self {
+        // The wrapper and the accept path must enforce the same limiter.
+        if let Some(ref limiter) = rate_limiter {
+            runner.set_rate_limiter(limiter.clone());
+        }
         Self {
             runner,
             rate_limiter,

@@ -2246,6 +2246,34 @@ impl From<&MeshMessage> for proto::MeshMessage {
                     },
                 )),
             },
+            MeshMessage::HoneypotControl {
+                request_id,
+                command,
+                reason,
+                duration_secs,
+                timestamp,
+                source_node_id,
+                source_role,
+                signature,
+                signer_public_key,
+            } => proto::MeshMessage {
+                message_type: 184,
+                payload: Some(proto::mesh_message::Payload::HoneypotControl(
+                    proto::HoneypotControl {
+                        request_id: request_id.to_string(),
+                        command: command.as_wire(),
+                        reason: reason.as_ref().map(|value| value.to_string()),
+                        duration_secs: *duration_secs,
+                        timestamp: *timestamp,
+                        source_node_id: source_node_id.to_string(),
+                        source_role: source_role.bits() as u32,
+                        signature: signature.clone(),
+                        signer_public_key: signer_public_key
+                            .as_ref()
+                            .map(|value| value.to_string()),
+                    },
+                )),
+            },
             MeshMessage::WasmModuleAnnounce {
                 request_id,
                 module_name,
