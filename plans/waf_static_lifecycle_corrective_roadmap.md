@@ -61,33 +61,31 @@ shutdown.
 | F14 | Low | Minify | Cold cache misses are not counted (`entries.get(key)?` returns before the counter), so the reported hit rate is inflated. (`minifier.rs:204-213`) | 03 |
 | F15 | Unverified | Minify | The worker always uses `locations.first()` as its source root while the handler sends a location-relative path. Whether a multi-location site can actually mismatch is not established. (`src/worker/response_builder.rs:36`) | 03 |
 
-## Decision gates
+## Resolved decisions
 
-These are operator-visible policy choices. Each phase that needs a gate is
-blocked on it; phases 02, 03, 04, 05 and 07 have recommended defaults recorded
-in their own documents and can proceed on those defaults if no answer is
-given. No gate has been answered as of 2026-11-24.
+Signed off 2026-11-24. These are binding for the phase plans and replace the
+open gates in the roadmap's first draft.
 
-| Gate | Question | Recommendation | Phase |
-|---|---|---|---|
-| D1 | On reload, rebuild the serving WAF, or refuse WAF-affecting changes and report restart-required? | Rebuild atomically, carry stateful components across the swap (rate-limit counters, IP feed, threat level) so a reload cannot clear enforcement state; keep listener changes restart-required. | 01 |
-| D2 | Representation validators: one strong ETag per variant, or a weak validator plus `Vary`? | Strong ETag computed over the served bytes, per representation, with `Vary: Accept-Encoding` whenever more than one variant exists. Weak validators keep 304 correct but make range and cache behaviour coarser. | 02 |
-| D3 | Keep the worker's disk-cache writes, or delete them? | Delete the worker-side disk writes unless a reader is added in the same phase. The in-memory cache is the one actually consulted; dead files are a disk-growth bug with no benefit. | 03 |
-| D4 | Multi-location sites: pass an explicit location identity to the CPU task, or document first-location-only? | Pass the identity. Documenting a wrong-file behaviour in a static server is not a defensible limit. | 03 |
-| D5 | ASN scraping: wire it into the pipeline, or remove the config surface? | Wire it, consistent with the 2026-11-20 "wire dead components" decision. Fail-open with an explicit `no_geoip` health state when no provider exists, never a silent allow. | 06 |
-| D6 | Honeypot shutdown: bounded wait for in-flight handlers, or accept the loss with a truthful drop reason? | Bounded wait inside the existing shutdown budget, then a distinct drop reason and counter. Losing a security-telemetry row silently is the one outcome to avoid. | 07 |
+| Gate | Decision | Phase |
+|---|---|---|
+| D1 | Reload atomically: rebuild the serving WAF from the reloaded configuration and swap it, carrying stateful components (rate-limit counters, IP feed, threat level) across the swap so a reload cannot clear enforcement state. Listener changes stay restart-required. | 01 |
+| D2 | Strong ETag per representation, computed over the served bytes, with `Vary: Accept-Encoding` whenever more than one variant exists. No weak-validator fallback. | 02 |
+| D3 | Delete the worker's on-disk minified-cache writes. The in-memory, generation-aware cache is the only cache the worker consults; the handler's sidecar read path is unchanged. | 03 |
+| D4 | Pass an explicit location identity to the CPU task and resolve the source root by that identity; reject an unknown identity. First-location-only is not an acceptable limit. | 03 |
+| D5 | Wire ASN scraping into the request pipeline. Fail open only with an explicit `no_geoip` health state and a counter, never a silent allow. | 06 |
+| D6 | Bound the wait for in-flight honeypot handlers inside the existing shutdown budget, then record a distinct drop reason and counter. | 07 |
 
 ## Phase table
 
 | Phase | Plan | Closes | Depends on | Status |
 |---|---|---|---|---|
-| 01 | `waf_static_lifecycle_phase_01_waf_policy_reload.md` | F1, D1 | — | Planned |
-| 02 | `waf_static_lifecycle_phase_02_static_representations.md` | F2, D2 | — | Planned |
-| 03 | `waf_static_lifecycle_phase_03_minifier_cache_identity.md` | F3, F7, F11, F14, F15, D3, D4 | 02 (same response path) | Planned |
+| 01 | `waf_static_lifecycle_phase_01_waf_policy_reload.md` | F1 | — | Planned |
+| 02 | `waf_static_lifecycle_phase_02_static_representations.md` | F2 | — | Planned |
+| 03 | `waf_static_lifecycle_phase_03_minifier_cache_identity.md` | F3, F7, F11, F14, F15 | 02 (same response path) | Planned |
 | 04 | `waf_static_lifecycle_phase_04_worker_path_containment.md` | F12 | 03 (same worker files) | Planned |
 | 05 | `waf_static_lifecycle_phase_05_rule_feed_truth.md` | F8, F9, F10 | — | Planned |
-| 06 | `waf_static_lifecycle_phase_06_asn_enforcement.md` | F4, D5 | — | Planned |
-| 07 | `waf_static_lifecycle_phase_07_worker_lifecycle.md` | F5, F6, F13, D6 | — | Planned |
+| 06 | `waf_static_lifecycle_phase_06_asn_enforcement.md` | F4 | — | Planned |
+| 07 | `waf_static_lifecycle_phase_07_worker_lifecycle.md` | F5, F6, F13 | — | Planned |
 | 08 | `waf_static_lifecycle_phase_08_guards_docs_closeout.md` | All; closeout | 01–07 | Planned |
 
 Phase 01 and Phase 02 are the High findings and should run first. They touch
@@ -109,8 +107,9 @@ independent of the static path and of each other, and can run in parallel with
   representation.
 - A source edit invalidates every cached encoding of that source, not only the
   identity entry.
-- The worker's on-disk cache, if retained, is written and read through one
-  directory convention, and writes are atomic.
+- The worker writes no on-disk minified cache; the in-memory cache is the only
+  one it consults, stale double-nested files are removed and counted, and the
+  handler's sidecar read path still works.
 - The CPU task lane rejects a path that resolves outside the configured source
   root, for both reads and writes.
 - The admin rule-feed endpoints report the version actually applied and whether

@@ -6,8 +6,8 @@ Audit: finding **F1** (High) of
 Registered in: `plans/roadmap.md`.
 Campaign: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Predecessor: none.
-Depends on: decision gate **D1** (recommendation recorded below; the phase can
-proceed on it if no answer is given).
+Depends on: nothing. Decision **D1** (reload atomically, carrying enforcement
+state) was signed off 2026-11-24.
 
 ## The finding
 
@@ -42,6 +42,11 @@ preserved by the fix:
   `Warning` message rather than an admin-visible refusal.
 
 ## Design
+
+**D1 (signed off 2026-11-24): rebuild atomically.** The design below is the
+binding shape: build a new core from the reloaded policy, carry state handles
+across the swap, and store it. There is no "restart required for WAF settings"
+fallback.
 
 ### A. Make the served WAF swappable
 

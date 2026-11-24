@@ -3006,8 +3006,9 @@ minimal wasmtime lock patch (no `deny.toml` ignore for a patched advisory).
 
 ## WAF, Static Serving, and Worker Lifecycle Corrective — Planned
 
-Status: **PLANNED** (2026-11-24). No code written; eight phase plans registered
-from a read-only review. Baseline: `260eacc6`.
+Status: **PLANNED** (2026-11-24; decisions D1–D6 resolved the same day). No
+code written; eight phase plans registered from a read-only review. Baseline:
+`260eacc6`.
 
 Roadmap: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Phase plans:
@@ -3054,10 +3055,12 @@ surfaces that claim to work:
 None of these come from the campaign closed immediately above; F5 and F6 narrow
 one of its claims (the drain guarantee covers queued rows, not in-flight ones).
 
-Decision gates D1–D6 are recorded in the roadmap with recommendations and no
-answers: WAF reload semantics, representation validators, minifier disk-cache
-fate, multi-location source roots, ASN wire-or-retire, and honeypot shutdown
-grace. Phases 02–05 and 07 can proceed on the recorded defaults.
+Decisions D1–D6 were signed off 2026-11-24 and are binding: reload the WAF
+atomically while carrying enforcement state; strong per-representation ETags
+over the served bytes; delete the worker's on-disk minified cache; pass the
+location identity to the CPU task; wire ASN scraping into the pipeline; and
+bound the honeypot shutdown wait with a distinct drop reason. No phase is
+blocked on a decision.
 
 Order: Phase 01 and 02 first (the High findings, disjoint files), then 03, then
 04 (same worker files), with 05, 06 and 07 in parallel by file ownership, and

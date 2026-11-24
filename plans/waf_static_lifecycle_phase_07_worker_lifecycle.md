@@ -7,7 +7,8 @@ Registered in: `plans/roadmap.md`.
 Campaign: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Predecessor: `plans/residual_phase_04_honeypot_task_ownership.md` (that phase
 made the runner owned and drainable; this one closes the two gaps it left).
-Depends on: decision gate **D6** (recommendation: bounded wait).
+Depends on: nothing. Decision **D6** (bounded wait, then a distinct drop
+reason) was signed off 2026-11-24.
 
 ## The findings
 
@@ -44,6 +45,10 @@ with no signal.
 ## Design
 
 ### A. Track handlers, and stop admitting before waiting
+
+Decision D6 (signed off 2026-11-24): wait for in-flight handlers within the
+existing shutdown budget, then count and report what was abandoned. Do not trade
+the wait for a silent loss.
 
 - Move the `active_connections` increment **before** the `tokio::spawn`
   (`listener.rs:348-349`); today it happens inside the task, so a handler that

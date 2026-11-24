@@ -6,7 +6,7 @@ Audit: finding **F12** (Medium) of
 Registered in: `plans/roadmap.md`.
 Campaign: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Predecessor: Phase 03 (same file, `src/worker/response_builder.rs`).
-Depends on: nothing beyond Phase 03's file ownership; no decision gate.
+Depends on: nothing beyond Phase 03's file ownership; no decision needed.
 
 ## The finding
 

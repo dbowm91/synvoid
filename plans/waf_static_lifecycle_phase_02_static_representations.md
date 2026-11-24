@@ -6,7 +6,8 @@ Audit: finding **F2** (High) of
 Registered in: `plans/roadmap.md`.
 Campaign: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Predecessor: none.
-Depends on: decision gate **D2** (recommendation recorded below).
+Depends on: nothing. Decision **D2** (strong per-representation ETag over the
+served bytes) was signed off 2026-11-24.
 
 ## The finding
 
@@ -54,11 +55,19 @@ early `Content-Length`/`ETag` pushes at `:541-542`; keep `Content-Type` and
 
 ### B. Validators
 
-Per **D2**, use a strong ETag per representation: `ETag` = hash of the served
-bytes (the crate already has a hash dependency; reuse it rather than adding
-one), or a deterministic composition of `source_etag` + encoding + minify
-generation if hashing every response is too costly for large files. Add
-`Vary: Accept-Encoding` to **every** response from a handler that can serve
+Per **D2** (signed off 2026-11-24), the validator is a **strong** ETag over the
+served bytes: `ETag` = digest of `representation.body`. There is no
+weak-validator fallback, and the validator must not be composed from source
+metadata alone — two different bodies must not share an ETag.
+
+To keep this affordable, compute the digest once per representation generation
+and store it with the cached entry. Phase 03 puts the source version in the
+cache key, so the digest is reused for every request served from that
+generation: the cold path pays one hash per regenerated representation, and the
+steady-state path reads the stored digest. `sha2` is already a dependency of
+`synvoid-static-files`, so no crate is added.
+
+Add `Vary: Accept-Encoding` to **every** response from a handler that can serve
 more than one encoding, including the identity path.
 
 Conditional handling (`if-none-match`, `if-modified-since`) must evaluate the
@@ -123,9 +132,10 @@ the phase a regression proof. Do not "fix" the header without this baseline.
 
 ## Risks
 
-- Hashing large bodies to build a strong ETag costs CPU per response; prefer
-  composing the validator from source metadata + variant identity, and reserve
-  hashing for `HEAD`/small assets. Decide with a measurement, not by assumption.
+- Hashing large bodies costs CPU on the cold path. The digest is stored with
+  the cached representation (Phase 03), so it is paid once per generation
+  rather than once per request; measure the cold path for large assets and
+  record the number instead of assuming it is acceptable.
 - Clients that cached under the old (source) `ETag` will revalidate once; that
   is a normal consequence of correcting a validator, and must be noted in
   `docs/RELEASE.md` if this ships in a release with cache expectations.

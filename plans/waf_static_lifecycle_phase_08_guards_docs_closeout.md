@@ -48,9 +48,9 @@ construct, watch the guard fail, restore):
   minified returns share one representation type.
 - `minifier_cache_key_guard.rs` — `CacheKey` carries a source-version field and
   every `CacheKey` literal in the worker supplies it.
-- `asn_enforcement_guard.rs` — `check_request_full` calls `check_asn` (or, if
-  D5 retires the feature, the config surface is absent and a startup warning
-  exists).
+- `asn_enforcement_guard.rs` — `check_request_full` calls `check_asn`. D5 was
+  decided as wire, so the retirement branch is not guarded; a future retirement
+  must delete this guard together with the config surface.
 - `honeypot_handler_ownership_guard.rs` — `admit_and_spawn` does not contain a
   bare `tokio::spawn`; the handler path is wrapped by the tracker.
 - `rule_feed_apply_guard.rs` — `apply_rules`/`apply_pending` writes

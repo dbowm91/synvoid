@@ -6,8 +6,8 @@ Audit: finding **F4** (Medium) of
 Registered in: `plans/roadmap.md`.
 Campaign: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Predecessor: none.
-Depends on: decision gate **D5** (recommendation: wire it). If D5 chooses
-retirement, see §E; the phase still exists, with the opposite deliverable.
+Depends on: nothing. Decision **D5** (wire it) was signed off 2026-11-24; the
+retirement branch is closed.
 
 ## The finding
 
@@ -82,13 +82,13 @@ with the worker. Expose the tracked ASN count as a gauge.
 7. **Guard**: a repo guard that fails if `check_request_full` stops calling
    `check_asn` (mutation-tested).
 
-### E. If D5 chooses retirement
+### E. Decision history
 
-Remove `asn_scraping` from the config model, `AsnTracker` and its assembly,
-the `WafCore` field, and the docs; add a startup warning that the removed
-option is ignored (so an existing config fails loudly rather than silently
-doing nothing); keep the guard test asserting the config surface is gone. The
-retirement path must not leave a documented knob with no effect.
+D5 was signed off 2026-11-24 as **wire it**, so the retirement branch (remove
+the config surface, warn on an ignored option) is closed and must not be
+implemented. The Phase 08 guard asserts that the pipeline calls `check_asn`; if
+a future change retires the feature, it must delete the config surface and the
+guard together rather than leaving a documented knob with no effect.
 
 ## Acceptance criteria
 

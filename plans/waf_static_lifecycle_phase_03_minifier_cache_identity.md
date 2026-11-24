@@ -7,7 +7,9 @@ Registered in: `plans/roadmap.md`.
 Campaign: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Predecessor: Phase 02 (same representation selection in
 `crates/synvoid-static-files/src/lib.rs`).
-Depends on: decision gates **D3** and **D4** (recommendations recorded below).
+Depends on: Phase 02 (same response path). Decisions **D3** (delete the
+worker's disk cache) and **D4** (pass the location identity) were signed off
+2026-11-24.
 
 ## The findings
 
@@ -69,24 +71,27 @@ If mtime granularity proves too coarse on a filesystem (same-second rewrites),
 use the file size in the version too, or hash the source for files under a
 threshold; state which in the code comment.
 
-### B. One directory convention, atomic writes
+### B. Delete the worker's disk cache (D3)
 
-Per **D3**, the recommended outcome is to keep the in-memory cache as the only
-cache actually consulted and to delete the worker's disk writes, because no
-reader consumes them. If the disk cache is retained instead:
+Decision D3: the worker writes no on-disk minified cache. Every write call sits
+in `src/worker/response_builder.rs` — `:62`, `:97`, `:127`, `:357`, `:409`,
+`:462`, `:650`, `:661` — so the change is bounded:
 
-- define `minified_dir` as the site directory and never join `site_id` again
-  (`write_to_disk`, `write_compressed_to_disk`, `get_minified_path`,
-  `get_compressed_path` all change together);
-- add a test asserting `get_minified_path(site, path)` equals the path
-  `write_to_disk` returns, and that the handler's reader builds the same path;
-- write via `temp file in the same directory + rename`, never `fs::write`
-  directly (`:470`, `:507`), so a reader cannot observe a partial file;
-- migrate or delete existing `…/<site>/<site>/…` files on startup, with a log
-  line naming the count.
-
-Either way, the writer must not create directories for a site that does not
-exist in the current config.
+- remove those eight call sites; the in-memory, generation-aware cache is the
+  only cache the worker consults;
+- delete `MinifierCache::write_to_disk` and `write_compressed_to_disk`
+  (`crates/synvoid-static-files/src/minifier.rs:447-475`, `:477-573`); the
+  compiler proves there is no other caller;
+- keep the handler's sidecar read path (`lib.rs:593-598`) unchanged. It serves
+  operator-provided `<cache>/minified/<site>/<rel>.{br,gz}` files, which the
+  worker never produced at that path anyway;
+- on startup, remove any existing `…/minified/<site>/<site>/…` tree left by the
+  old writer, logging the number of files removed. This is one bounded sweep of
+  a known directory, not a recursive scan of the cache root;
+- `check_and_invalidate` and `delete_minified_files` exist only to delete
+  legacy files. Either retain them as legacy cleanup with a comment, or delete
+  them and let the sweep own the path; pick one and record it in the closeout.
+  Do not keep them as a writer path in disguise.
 
 ### C. Reconcile caches on reload
 
@@ -119,17 +124,23 @@ Add `cache_max_bytes` to `MinifierConfig` (default 256 MiB) and track
 - keep `cache_hit_rate` semantics but document it as hits / (hits + misses)
   including cold misses.
 
-### F. Settle the multi-location question (F15)
+### F. Pass the location identity (D4)
 
-First, add a test that builds a site with two locations containing the same
-relative path and records what the handler sends and what the worker reads. If
-the shapes cannot diverge, record that in the plan and document
-first-location-only in `docs/`; do not change the protocol for a hypothetical.
+Decision D4: the task must not guess. Extend `CpuTaskPayload::Minify` (and any
+other static task variant that carries a path) with a location identity chosen
+by the handler — the location index within the site's `locations`, which is
+stable for a given configuration and cheap to validate — and resolve the source
+root by that identity instead of `locations.first()`
+(`src/worker/response_builder.rs:36`).
 
-If they can diverge, per **D4** extend `CpuTaskPayload::Minify` with a location
-identity (index or `fs_root`) chosen by the handler, and have the worker resolve
-the root by that identity instead of `locations.first()`. Reject an unknown
-identity as a task error rather than falling back to the first location.
+- The worker validates the index against the current site configuration; an
+  unknown index is a typed task error, never a fallback to the first location.
+- The handler sends the index of the location it actually matched
+  (`lib.rs:636-644` already derives `relative_path` against `location.fs_root`).
+- Still write the two-location fixture first and assert what the handler sends
+  versus what the worker reads. Before the change it records the mismatch;
+  afterwards the same fixture asserts the correct file. That closes F15 by
+  construction and leaves a regression test rather than a documented limit.
 
 ## Test plan
 
@@ -139,9 +150,10 @@ identity as a task error rather than falling back to the first location.
 2. **Stale source, br**: same for Brotli.
 3. **Same-second rewrite**: write, rewrite within the same second with a
    different size, assert the key changes.
-4. **Disk round-trip** (if retained): writer path == reader path; a partial
-   write is never visible (write to temp then rename asserted by inspection of
-   the returned path).
+4. **No worker disk writes**: after a minify request, the cache tree contains no
+   file for that path (this fails today); a pre-existing
+   `…/minified/<site>/<site>/…` file is removed by the startup sweep and the
+   removed count is logged.
 5. **Reload**: change `gzip_level`/`enable_brotli` for a site, reload, assert the
    new cache is used; remove a site, assert its cache is dropped.
 6. **Byte budget**: insert entries totalling above the budget; assert eviction
@@ -153,8 +165,8 @@ identity as a task error rather than falling back to the first location.
 
 - No lookup can return an encoding derived from a different source revision
   than the one in the request.
-- Writer and reader agree on one minified-cache directory (or the writer no
-  longer exists, per D3).
+- The worker performs no disk-cache writes, legacy double-nested files are
+  removed and counted, and the handler's sidecar read path still works.
 - Reload applies minify/compression config changes and drops removed sites.
 - The cache is bounded in bytes as well as entries, and eviction is observable.
 - The hit-rate metric counts cold misses.

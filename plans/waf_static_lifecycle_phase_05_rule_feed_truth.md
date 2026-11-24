@@ -6,7 +6,7 @@ Audit: findings **F8**, **F9**, **F10** (Medium) of
 Registered in: `plans/roadmap.md`.
 Campaign: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Predecessor: none.
-Depends on: nothing; no decision gate.
+Depends on: nothing; no decision needed.
 
 ## The findings
 
