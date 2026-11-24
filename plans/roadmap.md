@@ -3003,3 +3003,62 @@ with banner fallback; mesh control global-node-only, signed and replay-deduped
 behind a default-disabled gate; mesh YARA delivery by bounded IPC push with
 local recompilation; large-upload auto-window with truthful coverage; and the
 minimal wasmtime lock patch (no `deny.toml` ignore for a patched advisory).
+
+## WAF, Static Serving, and Worker Lifecycle Corrective — Planned
+
+Status: **PLANNED** (2026-11-24). No code written; eight phase plans registered
+from a read-only review. Baseline: `260eacc6`.
+
+Roadmap: `plans/waf_static_lifecycle_corrective_roadmap.md`.
+Phase plans:
+
+- `plans/waf_static_lifecycle_phase_01_waf_policy_reload.md`
+- `plans/waf_static_lifecycle_phase_02_static_representations.md`
+- `plans/waf_static_lifecycle_phase_03_minifier_cache_identity.md`
+- `plans/waf_static_lifecycle_phase_04_worker_path_containment.md`
+- `plans/waf_static_lifecycle_phase_05_rule_feed_truth.md`
+- `plans/waf_static_lifecycle_phase_06_asn_enforcement.md`
+- `plans/waf_static_lifecycle_phase_07_worker_lifecycle.md`
+- `plans/waf_static_lifecycle_phase_08_guards_docs_closeout.md`
+
+The review asked whether the concurrency model, the minification worker, and
+the WAF were trustworthy. The engines are mostly sound; the defects are in the
+surfaces that claim to work:
+
+- `UnifiedServer` keeps the startup `Arc<WafCore>` while the reload path swaps
+  only `ConfigManager` and logs success, so edited WAF policy is accepted and
+  not enforced (`src/server/mod.rs:98`, `:808-822`;
+  `src/worker/unified_server/lifecycle.rs:382-389`);
+- static responses compute `Content-Length`/`ETag` from the source file and
+  return minified or `.br`/`.gz` bytes with those headers; dispatch copies them
+  verbatim and compression is enabled by default
+  (`crates/synvoid-static-files/src/lib.rs:541-542`, `:565-576`, `:659-663`;
+  `crates/synvoid-http/src/static_backend_dispatch.rs:51-56`);
+- gzip/Brotli cache entries are reused without a source-version check while
+  identity entries are mtime-checked (`src/worker/response_builder.rs:57` vs
+  `:86-88`, `:116-117`);
+- the ASN tracker is assembled, stored, and never consulted by the request
+  pipeline (`src/waf/mod.rs:248`, `:451-520`);
+- honeypot connection handlers are detached, so rows still in flight when writer
+  intake closes are dropped, and a timed-out controller stop detaches the runner
+  and skips its cleanup (`crates/synvoid-honeypot/src/listener.rs:266`, `:348`;
+  `crates/synvoid-honeypot/src/controller.rs:253-270`);
+- the worker writes its minified disk cache one directory deeper than the
+  handler reads, the compression queue is uncapped, and the cache hit-rate
+  metric excludes cold misses
+  (`crates/synvoid-static-files/src/minifier.rs:151` vs
+  `crates/synvoid-static-files/src/lib.rs:593-598`;
+  `src/worker/cpu_task/state.rs:34`;
+  `crates/synvoid-static-files/src/minifier.rs:204-213`).
+
+None of these come from the campaign closed immediately above; F5 and F6 narrow
+one of its claims (the drain guarantee covers queued rows, not in-flight ones).
+
+Decision gates D1–D6 are recorded in the roadmap with recommendations and no
+answers: WAF reload semantics, representation validators, minifier disk-cache
+fate, multi-location source roots, ASN wire-or-retire, and honeypot shutdown
+grace. Phases 02–05 and 07 can proceed on the recorded defaults.
+
+Order: Phase 01 and 02 first (the High findings, disjoint files), then 03, then
+04 (same worker files), with 05, 06 and 07 in parallel by file ownership, and
+Phase 08 as the guards/docs/closeout terminal phase.
