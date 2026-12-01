@@ -136,6 +136,7 @@ mod tests {
             client_auth: InternalClientAuthConfig {
                 enabled: true,
                 ca_cert_path: None,
+                require: true,
             },
             prefer_post_quantum: false,
             tls_1_3_only: true,

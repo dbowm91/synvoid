@@ -28,8 +28,13 @@ pub struct InternalTlsConfig {
     pub prefer_post_quantum: bool,
     pub tls_1_3_only: bool,
     pub enable_tls_12_fallback: bool,
+    /// TLS 1.2 suite names allowed when [`Self::enable_tls_12_fallback`] is
+    /// on (S6b). Empty means the config-crate defaults.
+    pub tls12_ciphers: Vec<String>,
     pub ocsp_stapling_enabled: bool,
     pub ocsp_response_path: Option<PathBuf>,
+    /// Fail startup when no OCSP staple can be loaded (S4).
+    pub ocsp_required: bool,
     pub port: u16,
     pub acme: InternalAcmeConfig,
     pub client_auth: InternalClientAuthConfig,
@@ -53,10 +58,23 @@ pub enum InternalAcmeChallengeType {
     Dns01,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct InternalClientAuthConfig {
     pub enabled: bool,
     pub ca_cert_path: Option<PathBuf>,
+    /// `true` refuses a handshake with no client certificate; `false` requests
+    /// one and accepts an anonymous client (M3 design B).
+    pub require: bool,
+}
+
+impl Default for InternalClientAuthConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ca_cert_path: None,
+            require: true,
+        }
+    }
 }
 
 impl Default for InternalTlsConfig {
@@ -69,8 +87,10 @@ impl Default for InternalTlsConfig {
             prefer_post_quantum: true,
             tls_1_3_only: true,
             enable_tls_12_fallback: false,
+            tls12_ciphers: Vec::new(),
             ocsp_stapling_enabled: true,
             ocsp_response_path: None,
+            ocsp_required: false,
             port: 443,
             acme: InternalAcmeConfig::default(),
             client_auth: InternalClientAuthConfig::default(),
@@ -88,8 +108,10 @@ impl From<synvoid_config::TlsConfig> for InternalTlsConfig {
             prefer_post_quantum: config.prefer_post_quantum,
             tls_1_3_only: config.tls_1_3_only,
             enable_tls_12_fallback: config.enable_tls_12_fallback,
+            tls12_ciphers: config.tls12_ciphers,
             ocsp_stapling_enabled: config.ocsp_stapling_enabled,
             ocsp_response_path: config.ocsp_response_path.map(PathBuf::from),
+            ocsp_required: config.ocsp_required,
             port: config.port,
             acme: InternalAcmeConfig::from(config.acme),
             client_auth: InternalClientAuthConfig::from(config.client_auth),
@@ -107,10 +129,12 @@ impl From<InternalTlsConfig> for synvoid_config::TlsConfig {
             prefer_post_quantum: config.prefer_post_quantum,
             tls_1_3_only: config.tls_1_3_only,
             enable_tls_12_fallback: config.enable_tls_12_fallback,
+            tls12_ciphers: config.tls12_ciphers,
             ocsp_stapling_enabled: config.ocsp_stapling_enabled,
             ocsp_response_path: config
                 .ocsp_response_path
                 .map(|p| p.to_string_lossy().into_owned()),
+            ocsp_required: config.ocsp_required,
             port: config.port,
             acme: synvoid_config::AcmeConfig::from(config.acme),
             client_auth: synvoid_config::ClientAuthConfig::from(config.client_auth),
@@ -143,6 +167,7 @@ impl From<InternalClientAuthConfig> for synvoid_config::ClientAuthConfig {
             ca_cert_path: config
                 .ca_cert_path
                 .map(|p| p.to_string_lossy().into_owned()),
+            require: config.require,
         }
     }
 }
@@ -152,6 +177,7 @@ impl From<synvoid_config::ClientAuthConfig> for InternalClientAuthConfig {
         Self {
             enabled: config.enabled,
             ca_cert_path: config.ca_cert_path.map(PathBuf::from),
+            require: config.require,
         }
     }
 }

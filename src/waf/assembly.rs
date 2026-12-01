@@ -8,11 +8,13 @@
 
 use std::collections::HashSet;
 use std::net::IpAddr;
+use std::net::ToSocketAddrs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::config::defaults::{
-    AsnScrapingConfig, BlockedDefaults, BotDefaults, ErrorPagesDefaults,
+    AsnScrapingConfig, BlockedDefaults, BotDefaults, CssChallengeDefaults, ErrorPagesDefaults,
+    PowChallengeDefaults,
 };
 use crate::config::limits::RateLimitMemoryConfig;
 use crate::config::traffic::{BandwidthConfig, TrafficShapingConfig};
@@ -29,7 +31,12 @@ use crate::waf::traffic_shaper::{ConnectionLimiter, GlobalTrafficShaper};
 use crate::waf::violation_tracker::ViolationTracker;
 use crate::waf::{RateLimitConfigStore, RateLimiterManager};
 use synvoid_auth::AuthManager;
-use synvoid_challenge::{ChallengeConfig, ChallengeManager};
+use synvoid_challenge::{ChallengeConfig, ChallengeManager, ChallengePriority};
+use synvoid_config::defaults::CrawlerVerificationMode;
+use synvoid_waf::crawler_verify::{
+    CachedCrawlerVerifier, CrawlerResolver, CrawlerVerificationSettings, CrawlerVerifier,
+    ReverseLookup, ReverseRecord,
+};
 
 /// Detector/policy setup: bot detector + endpoint managers + attack detector.
 pub(crate) struct DetectorBundle {
@@ -225,18 +232,275 @@ pub(crate) fn assemble_traffic_controls(
     }
 }
 
+/// Project the operator's `[defaults.bot]`, `[defaults.pow_challenge]` and
+/// `[defaults.css_challenge]` into the process-global challenge engine.
+///
+/// The mapping is field-for-field: every value the operator can set is a value
+/// the engine reads. Per-site configuration selects which assembled mechanism
+/// a request is shown; it never builds a second manager.
+pub(crate) fn challenge_config_from(
+    bot: &BotDefaults,
+    pow: &PowChallengeDefaults,
+    css: &CssChallengeDefaults,
+    theme: &crate::theme::ThemeConfig,
+) -> ChallengeConfig {
+    let challenge_priority = match (pow.enabled, css.enabled) {
+        (true, true) => ChallengePriority::PowThenCss,
+        (true, false) => ChallengePriority::PowOnly,
+        (false, true) => ChallengePriority::CssOnly,
+        // Neither mechanism is assembled. Keep the default ordering so the
+        // manager renders its explicit no-challenge page rather than
+        // pretending a mechanism exists.
+        (false, false) => ChallengePriority::PowThenCss,
+    };
+
+    ChallengeConfig {
+        cookie_name: bot.challenge_cookie_name.clone(),
+        pow_enabled: pow.enabled,
+        pow_difficulty: pow.difficulty,
+        pow_adaptive_difficulty: pow.adaptive_difficulty,
+        pow_max_difficulty: pow.max_difficulty,
+        pow_window_secs: pow.window_secs,
+        pow_timeout_secs: pow.timeout_secs,
+        css_enabled: css.enabled,
+        css_window_secs: css.challenge_window_secs,
+        css_invalid_min: css.invalid_count_min,
+        css_invalid_max: css.invalid_count_max,
+        css_valid_count: css.valid_count,
+        css_asset_path: css.asset_path.clone(),
+        css_verification_window_secs: css.verification_window_secs,
+        honeypot_enabled: bot.enable_css_honeypot,
+        honeypot_paths_per_ip: 5,
+        honeypot_ttl_secs: 3600,
+        theme: theme.clone(),
+        challenge_max_attempts: bot.challenge_max_attempts,
+        challenge_rate_limit_window_secs: bot.challenge_rate_limit_window_secs,
+        challenge_priority,
+        mesh_pow_enabled: false,
+        mesh_pow_key_exchange_enabled: false,
+        mesh_pow_auditing_enabled: false,
+        mesh_id: None,
+        mesh_global_node_url: None,
+        mesh_audit_urls: Vec::new(),
+    }
+}
+
+/// Composition-owned crawler identity resolver: PTR, then forward
+/// confirmation.
+///
+/// Runs only on the verifier's background consumer (bounded concurrency,
+/// 2 s ceiling, spawn_blocking), never on the request path.
+struct DnsCrawlerResolver;
+
+impl CrawlerResolver for DnsCrawlerResolver {
+    fn resolve(&self, ip: IpAddr) -> ReverseLookup {
+        // Loopback, private, link-local and documentation addresses have no
+        // public crawler namespace. Reporting "no answer" keeps internal
+        // health checks and test fixtures on today's allow path.
+        if !is_public_address(ip) {
+            return ReverseLookup::Failed;
+        }
+
+        let name = match reverse_name(ip) {
+            Ok(name) => name,
+            Err(outcome) => return outcome,
+        };
+        let name = name.trim_end_matches('.').to_string();
+        if name.is_empty() {
+            return ReverseLookup::NotFound;
+        }
+
+        // Port 0 is only a `ToSocketAddrs` carrier; nothing is connected.
+        match (name.as_str(), 0).to_socket_addrs() {
+            Ok(addresses) => {
+                let forward: Vec<IpAddr> = addresses.map(|address| address.ip()).collect();
+                if forward.is_empty() {
+                    ReverseLookup::NotFound
+                } else {
+                    ReverseLookup::Found(ReverseRecord::new(name, forward))
+                }
+            }
+            Err(_) => ReverseLookup::Failed,
+        }
+    }
+}
+
+/// `2001:db8::/32` (TEST-NET-6).
+///
+/// Written by hand because `Ipv6Addr::is_documentation` is still unstable.
+fn is_documentation_v6(address: std::net::Ipv6Addr) -> bool {
+    let segments = address.segments();
+    segments[0] == 0x2001 && segments[1] == 0x0db8
+}
+
+/// Public (forward-resolvable) address test for the crawler resolver.
+fn is_public_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast())
+        }
+        IpAddr::V6(v6) => {
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.is_multicast()
+                || is_documentation_v6(v6))
+        }
+    }
+}
+
+/// Classify a failed PTR lookup.
+///
+/// glibc and musl share these `getnameinfo` EAI codes (EAI_AGAIN = -3,
+/// EAI_FAIL = -4). Temporary and server failures are "no answer"; every
+/// other code means the address publishes no name, which is a definite
+/// negative and must not become a free pass for a spoofed UA.
+fn classify_ptr_error(code: i32) -> ReverseLookup {
+    // EAI_NONAME/EAI_NODATA are the only codes that mean "this address
+    // publishes no name". Every other code (temporary failure, overflow,
+    // memory, a local system error) is a failure to answer, and a failure to
+    // answer must not become a definite negative: `NotFound` challenges the
+    // client, so an unanswerable lookup stays `Failed` -> Unknown -> allow.
+    const EAI_NONAME: i32 = -2;
+    const EAI_NODATA: i32 = -5;
+    match code {
+        EAI_NONAME | EAI_NODATA => ReverseLookup::NotFound,
+        _ => ReverseLookup::Failed,
+    }
+}
+
+/// Reverse-resolve an address to a host name.
+///
+/// `std::net::lookup_addr` is still unstable, so this performs the
+/// `getnameinfo` call std would make on the caller's behalf.
+/// `NI_NAMEREQD` turns "this address publishes no name" into an error
+/// instead of a numeric string, which is the distinction the caller needs.
+#[cfg(unix)]
+fn reverse_name(ip: IpAddr) -> Result<String, ReverseLookup> {
+    use std::ffi::CStr;
+
+    let mut host = [0 as libc::c_char; libc::NI_MAXHOST as usize];
+    // SAFETY: each branch writes one fully initialised socket address into
+    // `storage` and reports its true length; `getnameinfo` only reads it.
+    let (storage, length) = unsafe {
+        let mut storage: libc::sockaddr_storage = std::mem::zeroed();
+        let length = match ip {
+            IpAddr::V4(v4) => {
+                let address = libc::sockaddr_in {
+                    sin_family: libc::AF_INET as libc::sa_family_t,
+                    sin_port: 0,
+                    sin_addr: libc::in_addr {
+                        s_addr: u32::from_ne_bytes(v4.octets()),
+                    },
+                    ..std::mem::zeroed()
+                };
+                std::ptr::write(&mut storage as *mut _ as *mut libc::sockaddr_in, address);
+                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t
+            }
+            IpAddr::V6(v6) => {
+                let address = libc::sockaddr_in6 {
+                    sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                    sin6_port: 0,
+                    sin6_flowinfo: 0,
+                    sin6_addr: libc::in6_addr {
+                        s6_addr: v6.octets(),
+                    },
+                    sin6_scope_id: 0,
+                };
+                std::ptr::write(&mut storage as *mut _ as *mut libc::sockaddr_in6, address);
+                std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t
+            }
+        };
+        (storage, length)
+    };
+
+    // SAFETY: `storage`/`length` describe one initialised socket address, the
+    // host buffer is `NI_MAXHOST` bytes, and both out-pointers stay valid for
+    // the duration of the call.
+    let status = unsafe {
+        libc::getnameinfo(
+            &storage as *const _ as *const libc::sockaddr,
+            length,
+            host.as_mut_ptr(),
+            host.len() as libc::socklen_t,
+            std::ptr::null_mut(),
+            0,
+            libc::NI_NAMEREQD,
+        )
+    };
+    if status != 0 {
+        return Err(classify_ptr_error(status));
+    }
+
+    // SAFETY: `getnameinfo` succeeded, so it wrote a NUL-terminated name.
+    let name = unsafe { CStr::from_ptr(host.as_ptr()) }
+        .to_string_lossy()
+        .into_owned();
+    Ok(name)
+}
+
+/// Platforms without a stable reverse-resolution path report "no answer".
+///
+/// Returning `NotFound` would turn every declared crawler into a challenge
+/// on such a platform; `Failed` (unknown) keeps today's allow instead.
+#[cfg(not(unix))]
+fn reverse_name(_ip: IpAddr) -> Result<String, ReverseLookup> {
+    Err(ReverseLookup::Failed)
+}
+
+/// Build the crawler identity verifier from `[defaults.bot]`.
+///
+/// `crawler_verification = "allow"` builds nothing: the check is skipped
+/// entirely (the documented rollback). The background consumer is started
+/// here when a Tokio runtime already exists; `CrawlerVerifier::verify`
+/// retries lazily otherwise, so a core assembled before the runtime still
+/// starts it on the first request.
+pub(crate) fn assemble_crawler_verifier(
+    bot_config: &BotDefaults,
+) -> Option<Arc<dyn CrawlerVerifier>> {
+    if bot_config.crawler_verification == CrawlerVerificationMode::Allow {
+        return None;
+    }
+    let settings = CrawlerVerificationSettings::from_secs(
+        bot_config.crawler_cache_secs,
+        bot_config.crawler_negative_cache_secs,
+    );
+    let verifier = CachedCrawlerVerifier::new(Arc::new(DnsCrawlerResolver), settings);
+    if !verifier.start_consumer() {
+        tracing::debug!(
+            "crawler identity verifier has no runtime yet; it will start on the first request"
+        );
+    }
+    Some(Arc::new(verifier))
+}
+
 pub(crate) fn assemble_detectors(
     bot_config: &BotDefaults,
     endpoint_config: &BlockedDefaults,
     attack_detection_config: Option<AttackDetectionConfig>,
     error_pages: &ErrorPagesDefaults,
     error_page_theme: crate::theme::ThemeConfig,
+    challenge_config: ChallengeConfig,
 ) -> DetectorBundle {
+    // Scraper tarpitting stays on globally (historical behaviour); a site can
+    // disable it through `[site.bot] block_scrapers = false`.
     let bot_detector = BotDetector::new(
         bot_config.known_bots_allow.clone(),
         bot_config.ai_crawlers_block.clone(),
         bot_config.scraper_patterns.clone(),
         bot_config.block_ai_crawlers,
+    )
+    .with_isbot_detection(bot_config.enable_isbot_detection)
+    .with_crawler_verification(
+        bot_config.crawler_verification,
+        assemble_crawler_verifier(bot_config),
     );
 
     let endpoint_blocker = EndpointBlockerManager::new(
@@ -261,35 +525,7 @@ pub(crate) fn assemble_detectors(
             error_page_theme,
         ))),
     );
-    let challenge_manager = ChallengeManager::new(ChallengeConfig {
-        cookie_name: bot_config.challenge_cookie_name.clone(),
-        pow_enabled: false,
-        pow_difficulty: 1,
-        pow_adaptive_difficulty: false,
-        pow_max_difficulty: 10,
-        pow_window_secs: 300,
-        pow_timeout_secs: 60,
-        css_enabled: false,
-        css_window_secs: 300,
-        css_invalid_min: 1,
-        css_invalid_max: 3,
-        css_valid_count: 5,
-        css_asset_path: "".to_string(),
-        css_verification_window_secs: 60,
-        honeypot_enabled: true,
-        honeypot_paths_per_ip: 5,
-        honeypot_ttl_secs: 3600,
-        theme: crate::theme::ThemeConfig::default(),
-        challenge_max_attempts: bot_config.challenge_max_attempts,
-        challenge_rate_limit_window_secs: bot_config.challenge_rate_limit_window_secs,
-        challenge_priority: synvoid_challenge::ChallengePriority::default(),
-        mesh_pow_enabled: false,
-        mesh_pow_key_exchange_enabled: false,
-        mesh_pow_auditing_enabled: false,
-        mesh_id: None,
-        mesh_global_node_url: None,
-        mesh_audit_urls: Vec::new(),
-    });
+    let challenge_manager = ChallengeManager::new(challenge_config);
 
     let attack_detector =
         attack_detection_config.map(|config| Arc::new(AttackDetector::new(config)));
@@ -350,11 +586,119 @@ pub(crate) fn generate_trust_token_key() -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::defaults::{BlockedDefaults, BotDefaults};
+    use crate::config::defaults::{
+        BlockedDefaults, BotDefaults, CssChallengeDefaults, PowChallengeDefaults,
+    };
     use crate::config::limits::RateLimitMemoryConfig;
 
     fn empty_probe() -> Option<crate::config::HoneypotProbingDefaults> {
         None
+    }
+
+    fn default_challenge_config() -> ChallengeConfig {
+        challenge_config_from(
+            &BotDefaults::default(),
+            &PowChallengeDefaults::default(),
+            &CssChallengeDefaults::default(),
+            &crate::theme::ThemeConfig::default(),
+        )
+    }
+
+    #[test]
+    fn challenge_config_from_defaults_maps_every_field() {
+        let bot = BotDefaults {
+            challenge_cookie_name: "sv_challenge".to_string(),
+            challenge_max_attempts: 3,
+            challenge_rate_limit_window_secs: 77,
+            enable_css_honeypot: false,
+            ..BotDefaults::default()
+        };
+        let pow = PowChallengeDefaults {
+            enabled: false,
+            difficulty: 9,
+            adaptive_difficulty: false,
+            max_difficulty: 11,
+            timeout_secs: 7,
+            window_secs: 99,
+            ..PowChallengeDefaults::default()
+        };
+        let css = CssChallengeDefaults {
+            enabled: false,
+            invalid_count_min: 5,
+            invalid_count_max: 9,
+            valid_count: 2,
+            asset_path: "/assets".to_string(),
+            challenge_window_secs: 42,
+            verification_window_secs: 13,
+            ..CssChallengeDefaults::default()
+        };
+
+        let config = challenge_config_from(&bot, &pow, &css, &crate::theme::ThemeConfig::default());
+
+        assert_eq!(config.cookie_name, "sv_challenge");
+        assert_eq!(config.challenge_max_attempts, 3);
+        assert_eq!(config.challenge_rate_limit_window_secs, 77);
+        // The trap flag is the bot knob, not the CSS mechanism.
+        assert!(!config.honeypot_enabled);
+        assert!(!config.pow_enabled);
+        assert_eq!(config.pow_difficulty, 9);
+        assert!(!config.pow_adaptive_difficulty);
+        assert_eq!(config.pow_max_difficulty, 11);
+        assert_eq!(config.pow_timeout_secs, 7);
+        assert_eq!(config.pow_window_secs, 99);
+        assert!(!config.css_enabled);
+        assert_eq!(config.css_invalid_min, 5);
+        assert_eq!(config.css_invalid_max, 9);
+        assert_eq!(config.css_valid_count, 2);
+        assert_eq!(config.css_asset_path, "/assets");
+        assert_eq!(config.css_window_secs, 42);
+        assert_eq!(config.css_verification_window_secs, 13);
+        // Both mechanisms disabled: no priority can invent one.
+        assert_eq!(config.challenge_priority, ChallengePriority::PowThenCss);
+    }
+
+    #[test]
+    fn challenge_config_priority_follows_enablement() {
+        let bot = BotDefaults::default();
+        let both = challenge_config_from(
+            &bot,
+            &PowChallengeDefaults {
+                enabled: true,
+                ..Default::default()
+            },
+            &CssChallengeDefaults {
+                enabled: true,
+                ..Default::default()
+            },
+            &crate::theme::ThemeConfig::default(),
+        );
+        assert_eq!(both.challenge_priority, ChallengePriority::PowThenCss);
+        let pow_only = challenge_config_from(
+            &bot,
+            &PowChallengeDefaults {
+                enabled: true,
+                ..Default::default()
+            },
+            &CssChallengeDefaults {
+                enabled: false,
+                ..Default::default()
+            },
+            &crate::theme::ThemeConfig::default(),
+        );
+        assert_eq!(pow_only.challenge_priority, ChallengePriority::PowOnly);
+        let css_only = challenge_config_from(
+            &bot,
+            &PowChallengeDefaults {
+                enabled: false,
+                ..Default::default()
+            },
+            &CssChallengeDefaults {
+                enabled: true,
+                ..Default::default()
+            },
+            &crate::theme::ThemeConfig::default(),
+        );
+        assert_eq!(css_only.challenge_priority, ChallengePriority::CssOnly);
     }
 
     #[test]
@@ -430,6 +774,7 @@ mod tests {
             None,
             &ErrorPagesDefaults::default(),
             crate::theme::ThemeConfig::default(),
+            default_challenge_config(),
         );
         assert!(bundle.attack_detector.is_none());
         let _ = bundle.bot_detector;
@@ -443,6 +788,7 @@ mod tests {
             Some(AttackDetectionConfig::default()),
             &ErrorPagesDefaults::default(),
             crate::theme::ThemeConfig::default(),
+            default_challenge_config(),
         );
         assert!(bundle.attack_detector.is_some());
     }

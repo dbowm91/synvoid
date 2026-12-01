@@ -25,7 +25,7 @@ fn bench_runtime() -> tokio::runtime::Runtime {
 
 fn detector_with(anomaly: bool, strict: bool) -> Arc<AttackDetector> {
     let mut anomaly_scoring = AttackDetectionConfig::default().anomaly_scoring;
-    anomaly_scoring.enabled = anomaly;
+    anomaly_scoring.enabled = Some(anomaly);
     let config = AttackDetectionConfig {
         anomaly_scoring,
         strict_normalization: strict,

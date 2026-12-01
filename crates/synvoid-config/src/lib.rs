@@ -362,6 +362,56 @@ impl ConfigManager {
 /// through `PUT /theme`), and the `[defaults.pow_challenge]` /
 /// `[defaults.css_challenge]` machinery, of which only live attempt state
 /// survives a reload.
+/// Per-site TLS client-auth and minimum-version changes that require a
+/// restart, each entry naming the site (audit finding M3, design B).
+///
+/// [`restart_required_diff`] returns `Vec<&'static str>` — a shape fixed by the
+/// reload outcome type in the root crate — so it cannot carry a runtime site
+/// name. This companion carries the names, and `restart_required_diff` pushes a
+/// single static entry whenever this returns anything.
+pub fn tls_client_auth_restart_changes(
+    before: &ConfigManager,
+    after: &ConfigManager,
+) -> Vec<String> {
+    fn snapshot<T: serde::Serialize>(value: &T) -> Option<toml::Value> {
+        toml::Value::try_from(value).ok()
+    }
+
+    let mut changes = Vec::new();
+    for (site_id, site) in &after.sites {
+        match before.sites.get(site_id) {
+            Some(previous) => {
+                if snapshot(&previous.tls.client_auth) != snapshot(&site.tls.client_auth) {
+                    changes.push(format!(
+                        "site `{site_id}`: [tls.client_auth] changed; restart the worker to apply it"
+                    ));
+                }
+                if snapshot(&previous.tls.min_version) != snapshot(&site.tls.min_version) {
+                    changes.push(format!(
+                        "site `{site_id}`: [tls.min_version] changed; restart the worker to apply it"
+                    ));
+                }
+            }
+            // A site added by this reload gets its policy at the next startup;
+            // only a site that actually asks for client auth is worth naming.
+            None if site.tls.client_auth.enabled || site.tls.min_version.is_some() => {
+                changes.push(format!(
+                    "site `{site_id}`: [tls] added with a handshake policy; restart the worker to apply it"
+                ));
+            }
+            None => {}
+        }
+    }
+    for (site_id, site) in &before.sites {
+        if !after.sites.contains_key(site_id) && site.tls.client_auth.enabled {
+            changes.push(format!(
+                "site `{site_id}`: removed while [tls.client_auth] was enabled; restart the worker to drop its listener policy"
+            ));
+        }
+    }
+    changes
+}
+
 pub fn restart_required_diff(before: &ConfigManager, after: &ConfigManager) -> Vec<&'static str> {
     fn snapshot<T: serde::Serialize>(value: &T) -> Option<toml::Value> {
         toml::Value::try_from(value).ok()
@@ -399,6 +449,14 @@ pub fn restart_required_diff(before: &ConfigManager, after: &ConfigManager) -> V
     if snapshot(&before.main.defaults.css_challenge) != snapshot(&after.main.defaults.css_challenge)
     {
         required.push("[defaults.css_challenge] changed; restart the worker to apply it");
+    }
+    // M3 designs B and C: the client verifier and protocol floor are fields of
+    // the `ServerConfig` a listener builds at startup, so a change here needs a
+    // restart rather than appearing applied.
+    if !tls_client_auth_restart_changes(before, after).is_empty() {
+        required.push(
+            "per-site TLS client authentication or minimum version changed; restart the worker to apply it (the affected site names are logged)",
+        );
     }
     required
 }
@@ -774,6 +832,157 @@ default = "http://localhost:3000"
         assert!(
             names.is_empty(),
             "a live rate limit must not be restart-required: {names:?}"
+        );
+    }
+    /// M3 designs B and C: a handshake policy is baked into the `ServerConfig`
+    /// built at startup, so changing it is restart-required — and the site name
+    /// has to travel with the report rather than being lost in a static string.
+    #[test]
+    fn client_auth_change_is_named_restart_required() {
+        let dir = tempfile::TempDir::new().unwrap();
+        write_main_toml(dir.path());
+        let sites_dir = dir.path().join("sites");
+        std::fs::create_dir_all(&sites_dir).unwrap();
+        std::fs::write(sites_dir.join("example.com.toml"), VALID_SITE_TOML).unwrap();
+
+        let mut manager = ConfigManager::new(dir.path().to_path_buf());
+        manager.reload_from_disk().expect("valid main.toml");
+        let before = manager.clone();
+        assert!(before.sites.contains_key("example.com"));
+
+        let mut secured = before.clone();
+        let site = secured
+            .sites
+            .get_mut("example.com")
+            .expect("the fixture site is loaded");
+        site.tls.client_auth.enabled = true;
+        site.tls.client_auth.ca_cert_path = Some("/etc/synvoid/client-ca.pem".to_string());
+
+        let changes = tls_client_auth_restart_changes(&before, &secured);
+        assert_eq!(
+            changes.len(),
+            1,
+            "one changed policy, one entry: {changes:?}"
+        );
+        assert!(
+            changes[0].contains("site `example.com`"),
+            "the report must name the site: {changes:?}"
+        );
+        assert!(
+            changes[0].contains("[tls.client_auth]"),
+            "the report must name the section: {changes:?}"
+        );
+        assert!(
+            changes[0].contains("restart the worker"),
+            "the report must say what to do: {changes:?}"
+        );
+        let names = restart_required_diff(&before, &secured);
+        assert!(
+            names
+                .iter()
+                .any(|name| name.contains("client authentication")),
+            "client auth is startup-only and must be restart-required: {names:?}"
+        );
+
+        // The protocol floor is a separate startup-only knob with its own entry.
+        let mut floored = before.clone();
+        floored
+            .sites
+            .get_mut("example.com")
+            .expect("the fixture site is loaded")
+            .tls
+            .min_version = Some("tls13".to_string());
+        let changes = tls_client_auth_restart_changes(&before, &floored);
+        assert_eq!(changes.len(), 1, "one changed knob, one entry: {changes:?}");
+        assert!(
+            changes[0].contains("[tls.min_version]"),
+            "the floor must be reported under its own section: {changes:?}"
+        );
+
+        // Dropping a site that demanded mTLS leaves a listener policy behind,
+        // so the removal is restart-required too rather than silently ignored.
+        let mut dropped = secured.clone();
+        dropped.sites.remove("example.com");
+        let changes = tls_client_auth_restart_changes(&secured, &dropped);
+        assert_eq!(changes.len(), 1, "one removed site, one entry: {changes:?}");
+        assert!(
+            changes[0].contains("site `example.com`") && changes[0].contains("removed"),
+            "the removal must name the site: {changes:?}"
+        );
+
+        // A live knob must stay live: nothing here is startup-only.
+        let mut live = before.clone();
+        live.main.defaults.ratelimit.ip.per_second =
+            live.main.defaults.ratelimit.ip.per_second.saturating_add(1);
+        assert!(
+            tls_client_auth_restart_changes(&before, &live).is_empty(),
+            "an unchanged handshake policy must not be reported"
+        );
+    }
+
+    /// M3 designs B and C: the new `[tls]` surface parses from TOML, and
+    /// `client_auth.require` defaults to refusing an anonymous client so that
+    /// adding the key does not weaken an existing mTLS deployment.
+    #[test]
+    fn site_tls_handshake_policy_parses_from_toml() {
+        let parsed = SiteConfig::from_toml_str(
+            r#"
+[site]
+domains = ["example.com"]
+
+[site.upstream]
+default = "http://localhost:3000"
+
+[tls]
+min_version = "tls13"
+
+[tls.client_auth]
+enabled = true
+ca_cert_path = "/etc/synvoid/client-ca.pem"
+"#,
+        )
+        .expect("the handshake policy section must parse");
+
+        assert!(parsed.tls.client_auth.enabled);
+        assert_eq!(
+            parsed.tls.client_auth.ca_cert_path.as_deref(),
+            Some("/etc/synvoid/client-ca.pem")
+        );
+        assert!(
+            parsed.tls.client_auth.require,
+            "an omitted require must keep refusing anonymous clients"
+        );
+        assert_eq!(parsed.tls.min_version.as_deref(), Some("tls13"));
+
+        // The default site, which has no `[tls]` section, must inherit the
+        // process policy rather than pinning one of its own.
+        let plain = SiteConfig::from_toml_str(VALID_SITE_TOML).expect("the base fixture parses");
+        assert!(
+            plain.tls.is_inherited(),
+            "a site with no [tls] section must inherit the global policy"
+        );
+
+        // `[site]` is only the domain/upstream table and unknown keys there are
+        // ignored, so the design note is a prose spelling, not a TOML path.
+        // Pin it: an operator who copies `[site.tls]` verbatim must not believe
+        // mTLS is on when the handshake never asks for a certificate.
+        let nested = SiteConfig::from_toml_str(
+            r#"
+[site]
+domains = ["example.com"]
+
+[site.upstream]
+default = "http://localhost:3000"
+
+[site.tls.client_auth]
+enabled = true
+ca_cert_path = "/etc/synvoid/client-ca.pem"
+"#,
+        )
+        .expect("an unknown key under [site] is ignored, not rejected");
+        assert!(
+            nested.tls.is_inherited(),
+            "[site.tls] is not a TOML path; the policy table is root-level [tls]"
         );
     }
 

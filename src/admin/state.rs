@@ -309,6 +309,14 @@ pub struct AdminState {
     /// Live honeypot controller attached by composition. The admin control
     /// endpoints read this, never the `HoneypotState` defaults.
     honeypot_controller: Arc<RwLock<Option<Arc<crate::honeypot_port::PortHoneypotController>>>>,
+
+    /// Per-site access-log sinks (audit finding M3, design A).
+    ///
+    /// `emit` routes a record here first; a site that declares no
+    /// `[logging] path` is absent from the registry and keeps the
+    /// process-wide behaviour. The reload path reconciles this same handle,
+    /// so a reload swaps the files behind it without re-installing a sink.
+    site_logs: Arc<crate::log_controller::SiteLogRegistry>,
 }
 
 #[derive(Clone)]
@@ -432,6 +440,7 @@ impl AdminState {
             upload_health: Arc::new(RwLock::new(None)),
             honeypot_runtime: Arc::new(RwLock::new(None)),
             honeypot_controller: Arc::new(RwLock::new(None)),
+            site_logs: crate::log_controller::global_site_log_registry(),
         }
     }
 
@@ -495,6 +504,14 @@ impl AdminState {
     /// The live honeypot controller, if startup ran.
     pub fn honeypot_controller(&self) -> Option<Arc<crate::honeypot_port::PortHoneypotController>> {
         self.honeypot_controller.read().clone()
+    }
+
+    /// The process-wide per-site access-log registry.
+    ///
+    /// Composition and the reload path share this handle, so the sinks a
+    /// request writes through are exactly the ones a reload reconciled.
+    pub fn site_log_sink(&self) -> Arc<crate::log_controller::SiteLogRegistry> {
+        self.site_logs.clone()
     }
 
     pub fn with_secure_cookie(mut self, secure: bool) -> Self {
@@ -1040,8 +1057,40 @@ impl RequestLogSink for AdminState {
             "path": entry.path,
             "status": entry.status,
         });
-        self.metrics.logs_broadcaster.broadcast(line.to_string());
+        let payload = line.to_string();
+        // M3 design A: a site that declares `[logging] path` writes its own
+        // access-log line before `add_request_log` consumes the record. A
+        // site with no sink is absent from the registry, so it pays one
+        // lookup and keeps today's single process-wide behaviour.
+        if let Some(sink) = self.site_logs.sink(&entry.site_id) {
+            let site_line = site_access_log_line(&sink.spec().format, &entry, &payload);
+            self.site_logs.dispatch(&entry.site_id, &site_line);
+        }
+        self.metrics.logs_broadcaster.broadcast(payload);
         self.add_request_log(entry);
+    }
+}
+
+/// One access-log line for a site that owns its file (M3 design A).
+///
+/// `combined` uses the NCSA shape with `-` for the two fields the
+/// `synvoid_http::RequestLogRecord` does not carry (bytes and referer). Every
+/// other declared format gets the same JSON object the admin broadcast
+/// publishes, so a site log and the UI cannot describe one request
+/// differently.
+fn site_access_log_line(format: &str, entry: &RequestLogEntry, payload: &str) -> String {
+    if format.eq_ignore_ascii_case("combined") {
+        format!(
+            "{} - - [{}] \"{} {} HTTP/1.1\" {} - \"-\" \"{}\"",
+            entry.client_ip,
+            entry.timestamp.to_rfc3339(),
+            entry.method,
+            entry.path,
+            entry.status,
+            entry.user_agent.as_deref().unwrap_or("-"),
+        )
+    } else {
+        payload.to_string()
     }
 }
 
@@ -1365,6 +1414,53 @@ mod tests {
             config_dir,
         )));
         AdminState::new(config, "test_admin_token".to_string())
+    }
+
+    /// M3 design A hook: a record whose site owns a `[logging] path` reaches
+    /// that file through `AdminState::emit`, and the registry the reload path
+    /// reconciles is the same one the request path writes through.
+    #[tokio::test]
+    async fn emit_routes_a_site_record_to_its_own_file() {
+        let state = create_test_state();
+        let registry = state.site_log_sink();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("blog.access.log");
+        registry.reconcile(&HashMap::from([(
+            "blog".to_string(),
+            crate::log_controller::SiteLogSpec {
+                path: path.clone(),
+                rotation: crate::config::site::SiteLogRotation::None,
+                max_size_bytes: 256 * 1024 * 1024,
+                keep: 7,
+                format: "combined".to_string(),
+            },
+        )]));
+
+        state.emit(RequestLogRecord {
+            client_ip: std::net::IpAddr::from([127, 0, 0, 1]),
+            method: "GET",
+            path: "/hello",
+            status: 200,
+            latency_ms: 4,
+            site_id: "blog",
+            user_agent: Some("probe/1.0"),
+            is_internal: false,
+        });
+
+        let mut seen = String::new();
+        for _ in 0..400 {
+            seen = std::fs::read_to_string(&path).unwrap_or_default();
+            if seen.contains("GET /hello") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // Leave the shared registry empty for the rest of the test binary.
+        registry.reconcile(&HashMap::new());
+
+        assert!(seen.contains("GET /hello"), "{seen:?}");
+        assert!(seen.contains("probe/1.0"), "{seen:?}");
+        assert!(seen.contains(" 200 "), "{seen:?}");
     }
 
     #[test]

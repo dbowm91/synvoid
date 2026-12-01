@@ -18,7 +18,7 @@ fn detector() -> AttackDetector {
 
 fn detector_no_anomaly() -> AttackDetector {
     let mut config = AttackDetectionConfig::default();
-    config.anomaly_scoring.enabled = false;
+    config.anomaly_scoring.enabled = Some(false);
     AttackDetector::new(config)
 }
 

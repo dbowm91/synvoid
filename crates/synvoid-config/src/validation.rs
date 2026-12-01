@@ -119,6 +119,45 @@ pub fn validate_honeypot_port(
     Ok(())
 }
 
+/// Validate the upstream TLS trust policy shared by
+/// `[site.proxy.upstream.tls]` and `[site.security.upstream.tls]` (audit
+/// finding S3).
+///
+/// `skip_verify = true` bypasses hostname verification, so it must carry an
+/// explicit operator justification and must not be combined with the legacy
+/// `verify = false` knob — two switches with one meaning is an ambiguous
+/// policy, not a stronger one.
+pub fn validate_upstream_tls_policy(
+    field: &str,
+    verify: Option<bool>,
+    skip_verify: Option<bool>,
+    skip_verify_reason: Option<&str>,
+) -> Result<(), ConfigValidationError> {
+    if skip_verify != Some(true) {
+        return Ok(());
+    }
+
+    if skip_verify_reason.map(str::trim).unwrap_or("").is_empty() {
+        return Err(ConfigValidationError {
+            field: format!("{field}.skip_verify_reason"),
+            message: "skip_verify = true requires a non-empty skip_verify_reason \
+                      explaining why upstream hostname verification is bypassed"
+                .to_string(),
+        });
+    }
+
+    if verify == Some(false) {
+        return Err(ConfigValidationError {
+            field: format!("{field}.verify"),
+            message: "verify = false and skip_verify = true are two knobs for one meaning; \
+                      set only one of them"
+                .to_string(),
+        });
+    }
+
+    Ok(())
+}
+
 pub fn parse_size_string(s: &str) -> Result<usize, String> {
     let s = s.trim().to_uppercase();
     let (multiplier, num_str) = if s.ends_with("GB") {
@@ -234,6 +273,52 @@ mod tests {
         config.storage_path = Some("honeypot.db".into());
         config.rotation_interval_secs = Some(900);
         validate_honeypot_port(&config).expect("valid explicit config");
+    }
+
+    #[test]
+    fn skip_verify_without_reason_is_a_config_error() {
+        let error =
+            validate_upstream_tls_policy("security.upstream.tls", Some(true), Some(true), None)
+                .expect_err("skip_verify without a reason must be rejected");
+        assert_eq!(error.field, "security.upstream.tls.skip_verify_reason");
+        assert!(
+            error.message.contains("skip_verify_reason"),
+            "{}",
+            error.message
+        );
+
+        let blank =
+            validate_upstream_tls_policy("proxy.upstream.tls", Some(true), Some(true), Some("   "))
+                .expect_err("a whitespace-only reason is not a reason");
+        assert_eq!(blank.field, "proxy.upstream.tls.skip_verify_reason");
+    }
+
+    #[test]
+    fn skip_verify_with_reason_is_accepted() {
+        validate_upstream_tls_policy(
+            "proxy.upstream.tls",
+            Some(true),
+            Some(true),
+            Some("self-signed staging origin"),
+        )
+        .expect("a justified skip_verify is allowed");
+        // Not skipping at all is always valid, reason or not.
+        validate_upstream_tls_policy("proxy.upstream.tls", Some(true), None, None)
+            .expect("default policy is valid");
+        validate_upstream_tls_policy("proxy.upstream.tls", Some(true), Some(false), None)
+            .expect("skip_verify = false needs no reason");
+    }
+
+    #[test]
+    fn verify_false_with_skip_verify_true_is_a_config_error() {
+        let error = validate_upstream_tls_policy(
+            "security.upstream.tls",
+            Some(false),
+            Some(true),
+            Some("documented"),
+        )
+        .expect_err("verify = false plus skip_verify = true must be rejected");
+        assert_eq!(error.field, "security.upstream.tls.verify");
     }
 
     #[test]

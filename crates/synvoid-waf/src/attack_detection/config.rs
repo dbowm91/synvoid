@@ -31,10 +31,62 @@ impl Default for SimpleDetectorConfig {
     }
 }
 
+/// What anomaly scoring does to a request verdict.
+///
+/// The three modes differ in scanning strategy *and* in whether the
+/// accumulated score decides anything; the historical boolean could only
+/// express the first two behaviours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnomalyMode {
+    /// No score accumulation: the scan stops at the first hit and that hit
+    /// wins. The reported score is always zero.
+    Off,
+    /// Full scan with `attack_priority` selection so the most specific hit is
+    /// reported. The accumulated score is telemetry only: it is never compared
+    /// with `threshold` and never changes the verdict.
+    #[default]
+    Telemetry,
+    /// Full scan, then enforce: a hit blocks when the accumulated score is at
+    /// least `threshold`, and a `High`-confidence hit blocks regardless of the
+    /// score. A below-threshold, non-`High` hit is not escalated.
+    Enforce,
+}
+
+impl AnomalyMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Telemetry => "telemetry",
+            Self::Enforce => "enforce",
+        }
+    }
+
+    /// Stable value for the `synvoid_waf_anomaly_mode` gauge (0/1/2).
+    pub const fn gauge_value(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Telemetry => 1,
+            Self::Enforce => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct AnomalyScoringConfig {
+    /// Compatibility alias for [`Self::mode`]: `true` maps to
+    /// [`AnomalyMode::Telemetry`], `false` to [`AnomalyMode::Off`].
+    ///
+    /// Modelled as `Option` so [`Self::validate`] can tell "absent" from
+    /// `false` and reject a config that sets both this and `mode`. New
+    /// configuration should use `mode`.
     #[serde(default)]
-    pub enabled: bool,
+    pub enabled: Option<bool>,
+    /// Explicit mode. When unset, `enabled` decides, and an unset `enabled`
+    /// means [`AnomalyMode::Telemetry`] (the historical default).
+    #[serde(default)]
+    pub mode: Option<AnomalyMode>,
+    /// Score at which [`AnomalyMode::Enforce`] blocks. Only read in that mode.
     #[serde(default = "default_anomaly_threshold")]
     pub threshold: u32,
 }
@@ -46,9 +98,39 @@ fn default_anomaly_threshold() -> u32 {
 impl Default for AnomalyScoringConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: None,
+            mode: None,
             threshold: default_anomaly_threshold(),
         }
+    }
+}
+
+impl AnomalyScoringConfig {
+    /// The mode that is actually applied.
+    ///
+    /// `mode` wins when present, otherwise the `enabled` alias is honoured,
+    /// otherwise the default `Telemetry` applies. A config that sets both is
+    /// rejected by [`Self::validate`]; this accessor never panics, it resolves.
+    pub fn resolved_mode(&self) -> AnomalyMode {
+        self.mode.unwrap_or(match self.enabled {
+            Some(false) => AnomalyMode::Off,
+            Some(true) | None => AnomalyMode::Telemetry,
+        })
+    }
+
+    /// Reject a config that sets both the `enabled` alias and `mode`.
+    ///
+    /// Two knobs that can disagree (`enabled = true, mode = "off"`) are an
+    /// operator error, not something to resolve silently.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.enabled.is_some() && self.mode.is_some() {
+            return Err(
+                "[attack_detection.anomaly_scoring] sets both `enabled` and `mode`; \
+                 keep `mode` (`off`/`telemetry`/`enforce`) and remove `enabled`"
+                    .to_string(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -79,6 +161,15 @@ pub struct AttackDetectionConfig {
     pub max_header_size: usize,
     #[serde(default = "default_max_headers")]
     pub max_headers: usize,
+    /// Standalone/test body-inspection cap — **not** the request-body limit.
+    ///
+    /// Phase 03 (W5c): the pipeline (`collect_and_scan_request_body`) is the
+    /// single owner of the "too large" answer and the only producer of a 413.
+    /// `AttackDetector::detect` no longer reports `body_size`, so this field
+    /// only bounds the standalone seams (`check_body_fragments`,
+    /// `check_body_only_via_normalized`) and gives tests a knob. Production
+    /// startup sets it to `None`; the streaming scanner takes its limit as an
+    /// explicit argument instead of reading this field.
     #[serde(default = "default_max_body_size")]
     pub max_request_body_size: Option<usize>,
     #[serde(default)]
@@ -130,11 +221,13 @@ fn default_max_headers() -> usize {
 }
 
 fn default_max_body_size() -> Option<usize> {
-    // A standalone detector keeps its historical 10 MiB inspection cap. The
-    // application WAF overrides this with `None` because the request pipeline
-    // owns the body policy (`[http] max_streaming_body_size` plus an optional
-    // `[site.proxy] max_request_body_size`), and the streaming scanner receives
-    // the resolved cap explicitly.
+    // A standalone detector keeps its historical 10 MiB inspection cap for the
+    // standalone seams and tests. The application WAF overrides this with
+    // `None` because the request pipeline owns the body policy
+    // (`[http] max_streaming_body_size` plus an optional
+    // `[site.proxy] max_request_body_size`) and is the only producer of a 413;
+    // the streaming scanner receives the resolved cap explicitly
+    // (`max_body_scan_bytes`).
     Some(10485760)
 }
 
@@ -164,6 +257,21 @@ impl Default for AttackDetectionConfig {
             xpath_injection: DetectorConfig::default(),
             open_redirect: DetectorConfig::default(),
         }
+    }
+}
+
+impl AttackDetectionConfig {
+    /// Validate the combinations `Deserialize` cannot express.
+    ///
+    /// The application does not load this type from operator TOML today: the
+    /// WAF projection builds it from startup defaults
+    /// (`startup_attack_detection_config`), so there is no in-tree call site to
+    /// hook. Callers that do deserialize a whole `AttackDetectionConfig` (tests,
+    /// embedders, fuzz targets) must call this after deserialization; an
+    /// invalid anomaly-scoring combination is otherwise resolved rather than
+    /// rejected (`mode` wins over the `enabled` alias).
+    pub fn validate(&self) -> Result<(), String> {
+        self.anomaly_scoring.validate()
     }
 }
 
@@ -519,5 +627,76 @@ mod confidence_tests {
         assert_eq!(InputLocation::Header("x-custom".into()).class(), "header");
         assert_eq!(InputLocation::Cookie("session".into()).class(), "cookie");
         assert_eq!(InputLocation::QueryString.class(), "query_string");
+    }
+}
+
+#[cfg(test)]
+mod anomaly_mode_tests {
+    use super::*;
+
+    fn parse(json: &str) -> AnomalyScoringConfig {
+        serde_json::from_str(json).expect("anomaly scoring config parses")
+    }
+
+    #[test]
+    fn default_is_telemetry_with_the_historical_threshold() {
+        let config = AnomalyScoringConfig::default();
+        assert_eq!(config.resolved_mode(), AnomalyMode::Telemetry);
+        assert_eq!(config.threshold, 100);
+        assert_eq!(
+            AttackDetectionConfig::default()
+                .anomaly_scoring
+                .resolved_mode(),
+            AnomalyMode::Telemetry
+        );
+    }
+
+    #[test]
+    fn anomaly_enabled_true_maps_to_telemetry() {
+        let config = parse(r#"{"enabled": true}"#);
+        assert_eq!(config.enabled, Some(true));
+        assert_eq!(config.mode, None);
+        assert_eq!(config.resolved_mode(), AnomalyMode::Telemetry);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn anomaly_enabled_false_maps_to_off() {
+        let config = parse(r#"{"enabled": false}"#);
+        assert_eq!(config.enabled, Some(false));
+        assert_eq!(config.resolved_mode(), AnomalyMode::Off);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn explicit_mode_parses_and_wins_over_the_default() {
+        for (raw, expected) in [
+            (r#"{"mode": "off"}"#, AnomalyMode::Off),
+            (r#"{"mode": "telemetry"}"#, AnomalyMode::Telemetry),
+            (r#"{"mode": "enforce"}"#, AnomalyMode::Enforce),
+        ] {
+            let config = parse(raw);
+            assert_eq!(config.resolved_mode(), expected, "{raw}");
+            assert!(config.validate().is_ok(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn set_both_enabled_and_mode_is_a_config_error() {
+        let scoring = parse(r#"{"enabled": true, "mode": "off"}"#);
+        assert!(scoring.validate().is_err());
+
+        let whole: AttackDetectionConfig =
+            serde_json::from_str(r#"{"anomaly_scoring": {"enabled": false, "mode": "telemetry"}}"#)
+                .expect("attack detection config parses");
+        assert!(whole.validate().is_err());
+    }
+
+    #[test]
+    fn mode_gauge_values_are_stable() {
+        assert_eq!(AnomalyMode::Off.gauge_value(), 0);
+        assert_eq!(AnomalyMode::Telemetry.gauge_value(), 1);
+        assert_eq!(AnomalyMode::Enforce.gauge_value(), 2);
+        assert_eq!(AnomalyMode::Enforce.as_str(), "enforce");
     }
 }

@@ -501,6 +501,25 @@ impl UnifiedServer {
             _http_runtime_context: http_runtime_context,
         });
 
+        // M3 design A: open one access-log file per site that declares a
+        // `path` before any listener can serve a request, so the first line
+        // already lands in its own file. A site without a path is absent
+        // from the desired map and keeps writing through the global sink.
+        {
+            let cfg = config.read().await;
+            let desired = crate::log_controller::desired_site_log_specs(&cfg.sites);
+            drop(cfg);
+            let outcome = crate::log_controller::global_site_log_registry().reconcile(&desired);
+            if !outcome.opened.is_empty() || !outcome.closed.is_empty() {
+                tracing::info!(
+                    opened = outcome.opened.len(),
+                    closed = outcome.closed.len(),
+                    kept = outcome.kept,
+                    "Per-site access logs reconciled"
+                );
+            }
+        }
+
         // Bridge the stop-accepting signal into the server shutdown path.
         // This turns the previously dropped-receiver channel into a real
         // subscriber: listeners close before connection drain begins.
@@ -705,6 +724,30 @@ impl UnifiedServer {
         } else {
             None
         };
+        // M3 designs B and C: materialize one `ServerConfig` per distinct
+        // per-site handshake policy and key it by canonical SNI, so a site
+        // that declares `[tls] client_auth` / `min_version` is served by that
+        // policy instead of the process-wide default. The ALPN list matches
+        // the one `HttpsServer::serve` uses for the same listener. An
+        // unreadable CA fails startup naming the site (design B forbids
+        // silently downgrading to "no client auth").
+        let alpn: &[&[u8]] = if plan.http2 {
+            &[b"h2", b"http/1.1"]
+        } else {
+            &[b"http/1.1"]
+        };
+        let tenant_plan = {
+            let cfg = state.config.read().await;
+            crate::tls::tenancy::tenant_config_plan(&tls_config, &cfg.sites)
+        };
+        let tenant_configs =
+            synvoid_tls::TenantServerConfigs::build(cert_resolver.as_ref(), alpn, &tenant_plan)
+                .map_err(|error| {
+                    Box::new(std::io::Error::other(format!(
+                        "per-site TLS handshake policy: {error}"
+                    ))) as Box<dyn std::error::Error + Send + Sync>
+                })?;
+
         let mut server = HttpsServer::new(
             plan.addr,
             tls_config,
@@ -716,7 +759,8 @@ impl UnifiedServer {
             shutdown_rx,
         )
         .with_tcp_listener(std_listener)
-        .with_listener_plan(plan);
+        .with_listener_plan(plan)
+        .with_tenant_server_configs(Arc::new(tenant_configs));
 
         if let Some(alt_svc) = alt_svc {
             server = server.with_alt_svc(alt_svc);
@@ -897,12 +941,27 @@ pub async fn reload_waf_policy(
         );
     }
 
+    // M3 design A: the same reload replaces the per-site access-log sinks.
+    // The specs are paths only, so they are built under the guard and applied
+    // below once the write lock is released (opening a file is I/O).
+    let desired_site_logs = crate::log_controller::desired_site_log_specs(&cfg.sites);
+
     // Take an owned snapshot and release the config write lock before policy
     // construction. Projection may read the GeoIP database (once per reload),
     // and a reload must not block config readers while that happens.
     let main = cfg.main.clone();
     let mimes_config = main.mimes.clone();
     drop(cfg);
+
+    let site_logs = crate::log_controller::global_site_log_registry().reconcile(&desired_site_logs);
+    if !site_logs.opened.is_empty() || !site_logs.closed.is_empty() {
+        tracing::info!(
+            opened = ?site_logs.opened,
+            closed = ?site_logs.closed,
+            kept = site_logs.kept,
+            "Per-site access logs reconciled after reload"
+        );
+    }
 
     // Startup scales each worker's local limits by the worker count; the reload
     // path must use the same scaling or a reload would silently change every

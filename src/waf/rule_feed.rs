@@ -94,6 +94,14 @@ fn decode_b64_compat(input: &str) -> Result<Vec<u8>, base64::DecodeError> {
 
 use dashmap::DashMap;
 
+/// Serializes tests that mutate the process-global pattern store.
+///
+/// The store is a process static shared by every test in this binary, so a
+/// test that clears it can erase another test's fixture between its write and
+/// its assertion. Every mutating test takes this lock.
+#[cfg(test)]
+pub(crate) static TEST_FEED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 static RULE_PATTERN_STORE: LazyLock<DashMap<String, GlobalRulePatterns>> =
     LazyLock::new(DashMap::new);
 
@@ -1515,6 +1523,9 @@ mod tests {
 
     #[test]
     fn test_update_and_get_custom_patterns() {
+        let _guard = TEST_FEED_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         clear_global_patterns();
 
         update_patterns_for_category("sqli", vec!["custom1".to_string()]);

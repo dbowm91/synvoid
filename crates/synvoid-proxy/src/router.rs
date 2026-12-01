@@ -7,17 +7,20 @@
 //! backend targets (upstream pools, FastCGI, static files, QUIC tunnels) and
 //! integrates with the static file handler and minifier.
 
-use matchit::Router as MatchRouter;
 use std::any::Any;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+pub use synvoid_config::listener::WildcardKind;
+use synvoid_config::listener::{canonical_domain_keys, canonical_host_name};
 use synvoid_config::site::BackendConfig;
 use synvoid_config::site::PhpLocationConfig;
 use synvoid_config::theme::ThemeConfig;
-use synvoid_config::{ListenerId, MainConfig, SiteConfig};
+use synvoid_config::{MainConfig, SiteConfig};
 #[cfg(feature = "mesh")]
 use synvoid_config::{MeshCompressionConfig, MeshImageProtectionConfig, MeshMinificationConfig};
 use synvoid_platform::fs::PlatformPaths;
@@ -29,38 +32,48 @@ use synvoid_static_files::{
 
 use crate::location_matcher::LocationMatcher;
 
+/// Canonical domain keys one site claims (Phase 02 §B).
+#[derive(Debug, Clone, Default)]
+struct SiteDomainKeys {
+    /// Exact keys, `www.`-expanded so apex and `www` stay equivalent.
+    exact: Vec<Arc<str>>,
+    /// Wildcard suffix keys with their kind.
+    wildcards: Vec<(Arc<str>, WildcardKind)>,
+}
+
 #[derive(Clone)]
 pub struct ListenerRoutingTable {
     exact: HashMap<Arc<str>, Arc<SiteConfig>>,
-    wildcard: Arc<MatchRouter<Arc<SiteConfig>>>,
+    wildcard: HashMap<Arc<str>, (Arc<SiteConfig>, WildcardKind)>,
     default_site: Option<Arc<SiteConfig>>,
 }
 
 #[derive(Clone)]
 pub struct Router {
     domain_map: HashMap<Arc<str>, Arc<SiteConfig>>,
-    wildcard_domain_router: Arc<MatchRouter<Arc<SiteConfig>>>,
+    wildcard_domains: HashMap<Arc<str>, (Arc<SiteConfig>, WildcardKind)>,
     fallback_mode: String,
     fallback_upstream: Option<String>,
     static_handlers: HashMap<String, Arc<StaticFileHandler>>,
-    minifier_client: Option<MinifierClient>,
     async_minifier_client: Option<AsyncMinifierClient>,
     plugin_manager: Option<Arc<dyn Any + Send + Sync>>,
-    cleaned_site_domains: HashMap<String, Vec<Arc<str>>>,
-    cleaned_site_domain_suffixes: HashMap<String, Vec<Arc<str>>>,
+    site_domains: HashMap<String, SiteDomainKeys>,
     location_matchers: HashMap<String, LocationMatcher>,
-    site_map: HashMap<String, Arc<SiteConfig>>,
-    listener_tables: HashMap<ListenerId, ListenerRoutingTable>,
+    listener_tables: HashMap<String, ListenerRoutingTable>,
+    /// Routing generation: incremented every time the tables are rebuilt so a
+    /// per-connection memo cannot serve a target from a previous table.
+    epoch: u64,
 }
 
-type SiteMaps = (
-    HashMap<Arc<str>, Arc<SiteConfig>>,
-    Arc<MatchRouter<Arc<SiteConfig>>>,
-    HashMap<String, Vec<Arc<str>>>,
-    HashMap<String, Vec<Arc<str>>>,
-    HashMap<String, Arc<StaticFileHandler>>,
-    HashMap<String, Arc<SiteConfig>>,
-);
+/// Tables built once from the site set; the router and its reload path share
+/// the same construction.
+struct SiteIndex {
+    domain_map: HashMap<Arc<str>, Arc<SiteConfig>>,
+    wildcard_domains: HashMap<Arc<str>, (Arc<SiteConfig>, WildcardKind)>,
+    site_domains: HashMap<String, SiteDomainKeys>,
+    static_handlers: HashMap<String, Arc<StaticFileHandler>>,
+    site_map: HashMap<String, Arc<SiteConfig>>,
+}
 
 #[derive(Debug, Clone)]
 pub enum BackendType {
@@ -123,6 +136,16 @@ impl std::fmt::Debug for RouteResult {
     }
 }
 
+/// Process-wide routing generation counter.
+///
+/// A monotonic sequence, not a per-instance value, so a memo captured under a
+/// replaced `Router` is invalid against its successor too.
+static ROUTER_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn next_epoch() -> u64 {
+    ROUTER_EPOCH.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 impl Router {
     pub fn new(main_config: &MainConfig, sites: HashMap<String, SiteConfig>) -> Self {
         let sites_clone = sites.clone();
@@ -134,15 +157,7 @@ impl Router {
 
         let location_matchers = Self::build_location_matchers(&sites_clone);
 
-        let (
-            domain_map,
-            wildcard_domain_router,
-            cleaned_site_domains,
-            cleaned_site_domain_suffixes,
-            static_handlers,
-            site_map,
-        ) = Self::build_all_maps(
-            main_config,
+        let index = Self::build_all_maps(
             sites,
             &minifier_client,
             &async_minifier_client,
@@ -150,30 +165,36 @@ impl Router {
         );
 
         let listener_tables =
-            Self::build_listener_tables(main_config, &sites_for_listeners, &site_map);
+            Self::build_listener_tables(main_config, &sites_for_listeners, &index.site_map);
 
         Router {
-            domain_map,
-            wildcard_domain_router,
+            domain_map: index.domain_map,
+            wildcard_domains: index.wildcard_domains,
             fallback_mode: main_config.fallback.mode.clone(),
             fallback_upstream: main_config.fallback.upstream.clone(),
-            static_handlers,
-            minifier_client: Some(minifier_client),
+            static_handlers: index.static_handlers,
             async_minifier_client: Some(async_minifier_client),
             plugin_manager: None,
-            cleaned_site_domains,
-            cleaned_site_domain_suffixes,
+            site_domains: index.site_domains,
             location_matchers,
-            site_map,
             listener_tables,
+            epoch: next_epoch(),
         }
+    }
+
+    /// Current routing generation.
+    ///
+    /// A per-connection route memo stores this value with its target; an
+    /// epoch change (rebuild or reload) invalidates the memo.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     fn build_listener_tables(
         main_config: &MainConfig,
         sites: &HashMap<String, SiteConfig>,
         site_map: &HashMap<String, Arc<SiteConfig>>,
-    ) -> HashMap<ListenerId, ListenerRoutingTable> {
+    ) -> HashMap<String, ListenerRoutingTable> {
         let plans = match synvoid_config::normalize_http_listeners(main_config, sites) {
             Ok(plans) => plans,
             Err(error) => {
@@ -189,30 +210,22 @@ impl Router {
         let mut tables = HashMap::new();
         for plan in plans {
             let mut exact = HashMap::new();
-            let mut wildcard = MatchRouter::new();
-            let mut cleaned = HashMap::new();
-            let mut suffixes = HashMap::new();
+            let mut wildcard = HashMap::new();
             for site_id in &plan.site_ids {
                 let Some(site) = site_map.get(site_id) else {
                     continue;
                 };
-                Self::build_domain_map_entry(
-                    site,
-                    &mut exact,
-                    &mut wildcard,
-                    &mut cleaned,
-                    &mut suffixes,
-                );
+                Self::insert_site_keys(site, &mut exact, &mut wildcard);
             }
             let default_site = plan
                 .default_site
                 .as_ref()
                 .and_then(|site_id| site_map.get(site_id).cloned());
             tables.insert(
-                plan.id.clone(),
+                plan.id.as_str().to_string(),
                 ListenerRoutingTable {
                     exact,
-                    wildcard: Arc::new(wildcard),
+                    wildcard,
                     default_site,
                 },
             );
@@ -235,102 +248,122 @@ impl Router {
     }
 
     fn build_all_maps(
-        _main_config: &MainConfig,
         sites: HashMap<String, SiteConfig>,
         minifier_client: &MinifierClient,
         async_minifier_client: &AsyncMinifierClient,
         default_theme_config: &ThemeConfig,
-    ) -> SiteMaps {
-        let mut domain_map = HashMap::new();
-        let mut wildcard_domain_router = MatchRouter::new();
-        let mut static_handlers = HashMap::new();
-        let mut cleaned_site_domains: HashMap<String, Vec<Arc<str>>> = HashMap::new();
-        let mut cleaned_site_domain_suffixes: HashMap<String, Vec<Arc<str>>> = HashMap::new();
-        let mut site_map: HashMap<String, Arc<SiteConfig>> = HashMap::new();
+    ) -> SiteIndex {
+        let mut index = SiteIndex {
+            domain_map: HashMap::new(),
+            wildcard_domains: HashMap::new(),
+            site_domains: HashMap::new(),
+            static_handlers: HashMap::new(),
+            site_map: HashMap::new(),
+        };
 
         for (_site_id, config) in sites {
             let config_arc = Arc::new(config);
             let site_id = config_arc.site_id();
 
-            site_map.insert(site_id.clone(), config_arc.clone());
+            index.site_map.insert(site_id.clone(), config_arc.clone());
 
-            Self::build_domain_map_entry(
+            let keys = Self::insert_site_keys(
                 &config_arc,
-                &mut domain_map,
-                &mut wildcard_domain_router,
-                &mut cleaned_site_domains,
-                &mut cleaned_site_domain_suffixes,
+                &mut index.domain_map,
+                &mut index.wildcard_domains,
             );
+            index.site_domains.insert(site_id, keys);
 
             if config_arc.r#static.enabled.unwrap_or(false) {
                 Self::initialize_static_handler(
                     &config_arc,
-                    minifier_client,
-                    async_minifier_client,
+                    Some(minifier_client),
+                    Some(async_minifier_client),
                     default_theme_config,
-                    &mut static_handlers,
+                    &mut index.static_handlers,
                 );
             }
         }
 
-        (
-            domain_map,
-            Arc::new(wildcard_domain_router),
-            cleaned_site_domains,
-            cleaned_site_domain_suffixes,
-            static_handlers,
-            site_map,
-        )
+        index
     }
 
-    fn build_domain_map_entry(
-        config_arc: &Arc<SiteConfig>,
-        domain_map: &mut HashMap<Arc<str>, Arc<SiteConfig>>,
-        wildcard_domain_router: &mut MatchRouter<Arc<SiteConfig>>,
-        cleaned_site_domains: &mut HashMap<String, Vec<Arc<str>>>,
-        cleaned_site_domain_suffixes: &mut HashMap<String, Vec<Arc<str>>>,
-    ) {
-        let site_id = config_arc.site_id();
-        let cleaned: Vec<Arc<str>> = config_arc
-            .site
-            .domains
-            .iter()
-            .map(|d| Arc::from(Self::clean_domain(d).as_str()))
-            .collect();
+    /// Canonical keys for one site, `Arc`-backed for the lookup tables.
+    ///
+    /// The rules live in `synvoid_config::listener` so build-time registration
+    /// and config validation cannot drift (Phase 02 §B).
+    fn canonical_site_domains(site: &SiteConfig) -> SiteDomainKeys {
+        let keys = canonical_domain_keys(&site.site.domains);
+        SiteDomainKeys {
+            exact: keys
+                .exact
+                .iter()
+                .map(|key| Arc::from(key.as_str()))
+                .collect(),
+            wildcards: keys
+                .wildcards
+                .iter()
+                .map(|(suffix, kind)| (Arc::from(suffix.as_str()), *kind))
+                .collect(),
+        }
+    }
 
-        let mut suffixes: Vec<Arc<str>> = Vec::new();
-        for clean_domain in &cleaned {
-            if clean_domain.starts_with('.') || clean_domain.contains('*') {
-                let mut pattern = clean_domain.trim_start_matches('.').to_string();
-                if let Some(stripped) = pattern.strip_prefix("*.") {
-                    pattern = stripped.to_string();
-                }
+    /// Register one site's canonical keys and return them (Phase 02 §B).
+    ///
+    /// A duplicate key is a config error caught by validation; here the first
+    /// site keeps it so a router built from an unvalidated config still routes
+    /// deterministically instead of depending on map insertion order.
+    fn insert_site_keys(
+        site: &Arc<SiteConfig>,
+        exact: &mut HashMap<Arc<str>, Arc<SiteConfig>>,
+        wildcard: &mut HashMap<Arc<str>, (Arc<SiteConfig>, WildcardKind)>,
+    ) -> SiteDomainKeys {
+        let keys = Self::canonical_site_domains(site);
+        let owner = site.site_id();
 
-                let reversed = Self::reverse_domain_for_router(&pattern);
-                if let Err(e) = wildcard_domain_router.insert(reversed.clone(), config_arc.clone())
-                {
-                    tracing::error!("Failed to insert wildcard route for {}: {}", pattern, e);
+        for key in &keys.exact {
+            match exact.entry(key.clone()) {
+                Entry::Occupied(existing) => {
+                    if existing.get().site_id() != owner {
+                        Self::warn_duplicate_key(existing.get(), site, key);
+                    }
                 }
-                if let Err(e) = wildcard_domain_router
-                    .insert(format!("{}/{}", reversed, "*sub"), config_arc.clone())
-                {
-                    tracing::error!("Failed to insert wildcard sub route for {}: {}", pattern, e);
+                Entry::Vacant(slot) => {
+                    slot.insert(site.clone());
                 }
-
-                suffixes.push(clean_domain.clone());
-            } else {
-                domain_map.insert(clean_domain.clone(), config_arc.clone());
             }
         }
 
-        cleaned_site_domains.insert(site_id.clone(), cleaned);
-        cleaned_site_domain_suffixes.insert(site_id, suffixes);
+        for (suffix, kind) in &keys.wildcards {
+            match wildcard.entry(suffix.clone()) {
+                Entry::Occupied(existing) => {
+                    let claimed = &existing.get().0;
+                    if claimed.site_id() != owner {
+                        Self::warn_duplicate_key(claimed, site, suffix);
+                    }
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert((site.clone(), *kind));
+                }
+            }
+        }
+
+        keys
+    }
+
+    fn warn_duplicate_key(existing: &Arc<SiteConfig>, challenger: &Arc<SiteConfig>, key: &str) {
+        tracing::warn!(
+            key = %key,
+            claimed_by = %challenger.site_id(),
+            already_claimed_by = %existing.site_id(),
+            "Two sites claim one canonical vhost key; the first keeps it (config validation rejects this)"
+        );
     }
 
     fn initialize_static_handler(
         config_arc: &Arc<SiteConfig>,
-        minifier_client: &MinifierClient,
-        async_minifier_client: &AsyncMinifierClient,
+        minifier_client: Option<&MinifierClient>,
+        async_minifier_client: Option<&AsyncMinifierClient>,
         default_theme_config: &ThemeConfig,
         static_handlers: &mut HashMap<String, Arc<StaticFileHandler>>,
     ) {
@@ -343,13 +376,13 @@ impl Router {
         };
 
         let client = if config_arc.r#static.enable_minification.unwrap_or(true) {
-            Some(minifier_client.clone())
+            minifier_client.cloned()
         } else {
             None
         };
 
         let async_client = if config_arc.r#static.enable_minification.unwrap_or(true) {
-            Some(async_minifier_client.clone())
+            async_minifier_client.cloned()
         } else {
             None
         };
@@ -405,9 +438,62 @@ impl Router {
         location_matchers
     }
 
-    #[inline]
-    fn clean_domain(domain: &str) -> String {
-        domain.trim_start_matches("www.").to_lowercase()
+    /// Canonicalize a host supplied by a compatibility caller.
+    ///
+    /// Production requests arrive canonical from `synvoid-http`; this only
+    /// keeps raw-host callers (admin probes, tests) working.
+    fn canonical_or_lowercase(host: &str) -> String {
+        canonical_host_name(host).unwrap_or_else(|| host.trim().to_ascii_lowercase())
+    }
+
+    /// Does a wildcard key claim `host`? (Phase 02 §D, finding S6c)
+    ///
+    /// `*.example.com` claims exactly one leading label and never the apex;
+    /// `.example.com` claims the apex and any depth beneath it.
+    fn wildcard_claims(kind: WildcardKind, host: &str, suffix: &str) -> bool {
+        let Some(prefix) = host.strip_suffix(suffix) else {
+            return false;
+        };
+        match kind {
+            WildcardKind::OneLabel => {
+                prefix.len() > 1
+                    && prefix.ends_with('.')
+                    && !prefix[..prefix.len() - 1].contains('.')
+            }
+            WildcardKind::AnyDepth => prefix.is_empty() || prefix.ends_with('.'),
+        }
+    }
+
+    /// Exact-then-wildcard lookup over canonical keys; allocates nothing.
+    fn lookup<'a>(
+        exact: &'a HashMap<Arc<str>, Arc<SiteConfig>>,
+        wildcard: &'a HashMap<Arc<str>, (Arc<SiteConfig>, WildcardKind)>,
+        host: &str,
+    ) -> Option<&'a Arc<SiteConfig>> {
+        if let Some(site) = exact.get(host) {
+            return Some(site);
+        }
+        // Longest suffix first, so `a.b.example.com` prefers a wildcard that
+        // names `b.example.com` over one that only names `example.com`.
+        if let Some((site, kind)) = wildcard.get(host) {
+            if Self::wildcard_claims(*kind, host, host) {
+                return Some(site);
+            }
+        }
+        let mut start = 0;
+        while let Some(offset) = host[start..].find('.') {
+            start += offset + 1;
+            let suffix = &host[start..];
+            if suffix.is_empty() {
+                break;
+            }
+            if let Some((site, kind)) = wildcard.get(suffix) {
+                if Self::wildcard_claims(*kind, host, suffix) {
+                    return Some(site);
+                }
+            }
+        }
+        None
     }
 
     pub fn with_plugin_manager(mut self, plugin_manager: Arc<dyn Any + Send + Sync>) -> Self {
@@ -423,27 +509,22 @@ impl Router {
         self.async_minifier_client.as_ref()
     }
 
+    /// `reject_unknown_hosts`: is `canonical_host` one this site claims?
+    ///
+    /// Uses the same canonical keys and the same wildcard predicate as
+    /// routing, so a host that routes to the site is never then rejected as
+    /// unknown (and vice versa).
     #[inline]
-    fn is_host_valid_for_site(&self, clean_host: &str, site_config: &Arc<SiteConfig>) -> bool {
-        if let Some(suffixes) = self
-            .cleaned_site_domain_suffixes
-            .get(&site_config.site_id())
-        {
-            for suffix in suffixes {
-                if clean_host.ends_with(suffix.as_ref()) {
-                    return true;
-                }
-            }
+    fn is_host_valid_for_site(&self, canonical_host: &str, site_config: &Arc<SiteConfig>) -> bool {
+        let Some(keys) = self.site_domains.get(&site_config.site_id()) else {
+            return false;
+        };
+        if keys.exact.iter().any(|key| key.as_ref() == canonical_host) {
+            return true;
         }
-        if let Some(cleaned) = self.cleaned_site_domains.get(&site_config.site_id()) {
-            for clean_domain in cleaned {
-                if clean_host == clean_domain.as_ref() {
-                    return true;
-                }
-            }
-        }
-
-        false
+        keys.wildcards
+            .iter()
+            .any(|(suffix, kind)| Self::wildcard_claims(*kind, canonical_host, suffix))
     }
 
     #[inline]
@@ -773,7 +854,7 @@ impl Router {
         &self,
         site_config: &Arc<SiteConfig>,
         path: &str,
-        clean_host: &str,
+        canonical_host: &str,
         listener_id: Option<&str>,
     ) -> RouteResult {
         // Only mesh backends consume the listener override; keep the parameter
@@ -782,7 +863,7 @@ impl Router {
         let site_id = site_config.site_id();
 
         if site_config.security.reject_unknown_hosts.unwrap_or(false)
-            && !self.is_host_valid_for_site(clean_host, site_config)
+            && !self.is_host_valid_for_site(canonical_host, site_config)
         {
             return RouteResult::NotFound("Host not allowed".to_string());
         }
@@ -1078,28 +1159,71 @@ impl Router {
 
     /// Route a request through the table for the listener that accepted it.
     ///
-    /// `None` keeps the combined compatibility table used by internal callers
-    /// and tests. Production requests always pass the listener id.
+    /// The host is canonicalized here so raw callers keep working; the
+    /// production path is [`Self::route_canonical`].
     pub fn route_with_listener_id(
         &self,
         host: &str,
         path: &str,
         listener_id: Option<&str>,
     ) -> RouteResult {
-        let Some(listener_id) = listener_id else {
-            return self.route_with_local_addr(host, path, None);
-        };
-        let Some(table) = self.listener_tables.get(&ListenerId::new(listener_id)) else {
-            return RouteResult::NotFound(format!("No routing table for listener: {listener_id}"));
-        };
-        self.route_with_table(
-            host,
-            path,
-            &table.exact,
-            &table.wildcard,
-            table.default_site.as_ref(),
-            Some(listener_id),
-        )
+        let canonical = Self::canonical_or_lowercase(host);
+        self.route_canonical(&canonical, path, listener_id)
+    }
+
+    /// Route a request whose host is already canonical (Phase 02 §D, O5/O6).
+    ///
+    /// The exact-match path borrows the host and the wildcard walk reslices it,
+    /// so a canonical host costs no allocation here. Callers that did not
+    /// canonicalize at parse time must use [`Self::route_with_listener_id`].
+    pub fn route_canonical(
+        &self,
+        host: &str,
+        path: &str,
+        listener_id: Option<&str>,
+    ) -> RouteResult {
+        match listener_id {
+            Some(listener_id) => {
+                // Keyed by `String` so this borrows the request's listener
+                // name: `ListenerId::new` would allocate per request.
+                let Some(table) = self.listener_tables.get(listener_id) else {
+                    return RouteResult::NotFound(format!(
+                        "No routing table for listener: {listener_id}"
+                    ));
+                };
+                self.route_with_table(
+                    host,
+                    path,
+                    &table.exact,
+                    &table.wildcard,
+                    table.default_site.as_ref(),
+                    Some(listener_id),
+                )
+            }
+            None => self.route_with_table(
+                host,
+                path,
+                &self.domain_map,
+                &self.wildcard_domains,
+                None,
+                None,
+            ),
+        }
+    }
+
+    /// Resolve through a per-connection memo first (Phase 02 §E).
+    ///
+    /// A memo hit skips the table walk; an epoch change, or a different
+    /// `(host, path, listener)` key, falls through to
+    /// [`Self::route_canonical`].
+    pub fn route_with_memo(
+        &self,
+        memo: &mut RouteMemo,
+        host: &str,
+        path: &str,
+        listener_id: Option<&str>,
+    ) -> RouteResult {
+        memo.route(self, host, path, listener_id)
     }
 
     fn route_with_table(
@@ -1107,24 +1231,16 @@ impl Router {
         host: &str,
         path: &str,
         exact: &HashMap<Arc<str>, Arc<SiteConfig>>,
-        wildcard: &MatchRouter<Arc<SiteConfig>>,
+        wildcard: &HashMap<Arc<str>, (Arc<SiteConfig>, WildcardKind)>,
         default_site: Option<&Arc<SiteConfig>>,
         listener_id: Option<&str>,
     ) -> RouteResult {
-        let clean_host = Self::clean_domain(host);
-        let clean_host_arc: Arc<str> = Arc::from(clean_host.as_str());
-
-        if let Some(site_config) = exact.get(clean_host_arc.as_ref()) {
-            return self.route_to_target(site_config, path, &clean_host, listener_id);
-        }
-
-        let reversed = Self::reverse_domain_for_router(&clean_host);
-        if let Ok(m) = wildcard.at(&reversed) {
-            return self.route_to_target(m.value, path, &clean_host, listener_id);
+        if let Some(site_config) = Self::lookup(exact, wildcard, host) {
+            return self.route_to_target(site_config, path, host, listener_id);
         }
 
         if let Some(site_config) = default_site {
-            return self.route_to_target(site_config, path, &clean_host, listener_id);
+            return self.route_to_target(site_config, path, host, listener_id);
         }
 
         self.fallback_route(host)
@@ -1174,134 +1290,22 @@ impl Router {
         path: &str,
         _local_addr: Option<SocketAddr>,
     ) -> RouteResult {
-        let clean_host = Self::clean_domain(host);
-        let clean_host_arc: Arc<str> = Arc::from(clean_host.as_str());
-
-        if let Some(site_config) = self.domain_map.get(clean_host_arc.as_ref()) {
-            return self.route_to_target(site_config, path, &clean_host, None);
-        }
-
-        let reversed = Self::reverse_domain_for_router(&clean_host);
-        if let Ok(m) = self.wildcard_domain_router.at(&reversed) {
-            return self.route_to_target(m.value, path, &clean_host, None);
-        }
-
-        self.fallback_route(host)
+        let canonical = Self::canonical_or_lowercase(host);
+        self.route_with_table(
+            &canonical,
+            path,
+            &self.domain_map,
+            &self.wildcard_domains,
+            None,
+            None,
+        )
     }
 
-    pub fn update_sites(&mut self, sites: HashMap<String, SiteConfig>, _server_port: u16) {
-        self.domain_map.clear();
-        let mut wildcard_domain_router = MatchRouter::new();
-        self.static_handlers.clear();
-        self.cleaned_site_domains.clear();
-        self.cleaned_site_domain_suffixes.clear();
-        self.site_map.clear();
-        // Listener definitions are startup state; a live site update must not
-        // silently keep serving an old per-listener table. Runtime reload is
-        // restart-required for listener membership changes.
-        self.listener_tables.clear();
-
-        for (_site_id, config) in sites {
-            let config_arc = Arc::new(config);
-            let site_id_str = config_arc.site_id();
-
-            self.site_map
-                .insert(site_id_str.clone(), config_arc.clone());
-
-            let cleaned: Vec<Arc<str>> = config_arc
-                .site
-                .domains
-                .iter()
-                .map(|d| Arc::from(Self::clean_domain(d).as_str()))
-                .collect();
-
-            let mut suffixes: Vec<Arc<str>> = Vec::new();
-            for clean_domain in &cleaned {
-                if clean_domain.starts_with('.') || clean_domain.contains('*') {
-                    let mut pattern = clean_domain.trim_start_matches('.').to_string();
-                    if let Some(stripped) = pattern.strip_prefix("*.") {
-                        pattern = stripped.to_string();
-                    }
-
-                    let reversed = Self::reverse_domain_for_router(&pattern);
-                    if let Err(e) =
-                        wildcard_domain_router.insert(reversed.clone(), config_arc.clone())
-                    {
-                        tracing::error!("Failed to insert wildcard route for {}: {}", pattern, e);
-                    }
-                    if let Err(e) = wildcard_domain_router
-                        .insert(format!("{}/{}", reversed, "*sub"), config_arc.clone())
-                    {
-                        tracing::error!(
-                            "Failed to insert wildcard sub route for {}: {}",
-                            pattern,
-                            e
-                        );
-                    }
-
-                    suffixes.push(clean_domain.clone());
-                } else {
-                    self.domain_map
-                        .insert(clean_domain.clone(), config_arc.clone());
-                }
-            }
-
-            self.cleaned_site_domains
-                .insert(site_id_str.clone(), cleaned.clone());
-            self.cleaned_site_domain_suffixes
-                .insert(site_id_str.clone(), suffixes);
-
-            if config_arc.r#static.enabled.unwrap_or(false) {
-                let minifier_cache = if config_arc.r#static.enable_minification.unwrap_or(true) {
-                    let min_config =
-                        MinifierCache::config_from_site(&site_id_str, &config_arc.r#static);
-                    Some(Arc::new(MinifierCache::new(min_config)))
-                } else {
-                    None
-                };
-
-                let client = if config_arc.r#static.enable_minification.unwrap_or(true) {
-                    self.minifier_client.clone()
-                } else {
-                    None
-                };
-
-                match StaticFileHandler::new_with_minifier(
-                    config_arc.r#static.clone(),
-                    site_id_str.clone(),
-                    minifier_cache,
-                    client,
-                    self.async_minifier_client.clone(),
-                    None,
-                    None,
-                    None,
-                    ThemeConfig::default(),
-                ) {
-                    Ok(handler) => {
-                        if handler.is_enabled() {
-                            self.static_handlers
-                                .insert(site_id_str.clone(), Arc::new(handler));
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "Failed to create static handler for site {}: {}",
-                            site_id_str,
-                            e
-                        );
-                    }
-                }
-            }
-        }
-
-        self.wildcard_domain_router = Arc::new(wildcard_domain_router);
-    }
-
-    fn reverse_domain_for_router(domain: &str) -> String {
-        let mut parts: Vec<_> = domain.split('.').filter(|s| !s.is_empty()).collect();
-        parts.reverse();
-        format!("/{}", parts.join("/"))
-    }
+    // Phase 02 deleted the `update_sites` entry point rather than fixing it: it
+    // rebuilt the global tables but could not rebuild the per-listener ones, so
+    // a caller with listener-scoped routing would have served the previous
+    // site's upstream. A reload builds a replacement `Router`, whose new epoch
+    // invalidates every memo and whose constructor rebuilds every table together.
 
     #[cfg(feature = "mesh")]
     pub fn update_static_handler_mesh_config(
@@ -1321,22 +1325,288 @@ impl Router {
     }
 }
 
+/// Single-entry per-connection route memo (Phase 02 §E, finding O6).
+///
+/// `RouteTarget` is path-dependent (location backends, `site.upstream`
+/// selection), so the memo key is `(host, path, listener)` and a stored target
+/// is only reused for an identical key. The router epoch is part of the key: a
+/// rebuild, a reload, or a replaced `Router` invalidates every memo without a
+/// shared cache or any extra notification.
+#[derive(Debug, Clone, Default)]
+pub struct RouteMemo {
+    epoch: u64,
+    host: String,
+    path: String,
+    listener: Option<String>,
+    target: Option<Arc<RouteTarget>>,
+}
+
+impl RouteMemo {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drop the stored target; the next lookup goes back to the tables.
+    pub fn invalidate(&mut self) {
+        self.target = None;
+    }
+
+    /// The target this memo holds for `(router, host, path, listener)`, if any.
+    pub fn get(
+        &self,
+        router: &Router,
+        host: &str,
+        path: &str,
+        listener_id: Option<&str>,
+    ) -> Option<Arc<RouteTarget>> {
+        if self.epoch != router.epoch
+            || self.host != host
+            || self.path != path
+            || self.listener.as_deref() != listener_id
+        {
+            return None;
+        }
+        self.target.clone()
+    }
+
+    /// Resolve `host` (already canonical) and remember the outcome.
+    ///
+    /// Only a successful route is memoized: a `NotFound` may depend on state
+    /// the key does not capture, and caching it would turn a transient miss
+    /// into a sticky one.
+    pub fn route(
+        &mut self,
+        router: &Router,
+        host: &str,
+        path: &str,
+        listener_id: Option<&str>,
+    ) -> RouteResult {
+        if let Some(target) = self.get(router, host, path, listener_id) {
+            return RouteResult::Found((*target).clone());
+        }
+
+        match router.route_canonical(host, path, listener_id) {
+            RouteResult::Found(target) => {
+                let target = Arc::new(target);
+                self.store(router, host, path, listener_id, Arc::clone(&target));
+                RouteResult::Found((*target).clone())
+            }
+            other => {
+                self.invalidate();
+                other
+            }
+        }
+    }
+
+    fn store(
+        &mut self,
+        router: &Router,
+        host: &str,
+        path: &str,
+        listener_id: Option<&str>,
+        target: Arc<RouteTarget>,
+    ) {
+        self.epoch = router.epoch;
+        Self::assign(&mut self.host, host);
+        Self::assign(&mut self.path, path);
+        match listener_id {
+            Some(listener) => {
+                let stored = self.listener.get_or_insert_with(String::new);
+                stored.clear();
+                stored.push_str(listener);
+            }
+            None => self.listener = None,
+        }
+        self.target = Some(target);
+    }
+
+    /// Replace a string's contents, reusing its capacity after the first use.
+    fn assign(stored: &mut String, value: &str) {
+        stored.clear();
+        stored.push_str(value);
+    }
+}
+
 impl Default for Router {
     fn default() -> Self {
         Router {
             domain_map: HashMap::new(),
-            wildcard_domain_router: Arc::new(MatchRouter::new()),
+            wildcard_domains: HashMap::new(),
             fallback_mode: "return_404".to_string(),
             fallback_upstream: None,
             static_handlers: HashMap::new(),
-            minifier_client: None,
             async_minifier_client: None,
             plugin_manager: None,
-            cleaned_site_domains: HashMap::new(),
-            cleaned_site_domain_suffixes: HashMap::new(),
+            site_domains: HashMap::new(),
             location_matchers: HashMap::new(),
-            site_map: HashMap::new(),
             listener_tables: HashMap::new(),
+            // Epoch 0 means "never built", so no memo captured earlier can
+            // match this instance.
+            epoch: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site(domains: &[&str], upstream: &str) -> SiteConfig {
+        let mut site = SiteConfig::default();
+        site.site.domains = domains.iter().map(|domain| domain.to_string()).collect();
+        site.site.upstream.default = upstream.to_string();
+        site
+    }
+
+    fn router(sites: Vec<SiteConfig>) -> Router {
+        let mut main = MainConfig::default_config();
+        main.server.host = "127.0.0.1".to_string();
+        main.server.port = 18080;
+        main.admin.enabled = false;
+        main.metrics.enabled = false;
+        let sites = sites
+            .into_iter()
+            .map(|site| (site.site_id(), site))
+            .collect::<HashMap<_, _>>();
+        Router::new(&main, sites)
+    }
+
+    fn site_of(result: RouteResult) -> String {
+        match result {
+            RouteResult::Found(target) => target.site_id.to_string(),
+            other => panic!("expected a route, got {other:?}"),
+        }
+    }
+
+    fn upstream_of(result: RouteResult) -> String {
+        match result {
+            RouteResult::Found(target) => target.upstream.to_string(),
+            other => panic!("expected a route, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn route_matches_host_with_port() {
+        let router = router(vec![site(&["example.com"], "http://127.0.0.1:9001")]);
+        for host in ["example.com", "example.com:8443", "example.com:80"] {
+            assert_eq!(
+                site_of(router.route(host, "/")),
+                "example.com",
+                "host {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn route_matches_ipv6_literal_with_port() {
+        let router = router(vec![site(&["::1"], "http://127.0.0.1:9001")]);
+        for host in ["[::1]:8443", "[::1]"] {
+            assert_eq!(site_of(router.route(host, "/")), "::1", "host {host}");
+        }
+    }
+
+    #[test]
+    fn route_ignores_trailing_dot_and_case() {
+        let router = router(vec![site(&["example.com"], "http://127.0.0.1:9001")]);
+        for host in ["example.com.", "EXAMPLE.com", "Example.Com.:8080"] {
+            assert_eq!(
+                site_of(router.route(host, "/")),
+                "example.com",
+                "host {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn route_keeps_www_equivalence() {
+        let plain = router(vec![site(&["example.com"], "http://127.0.0.1:9001")]);
+        assert_eq!(site_of(plain.route("www.example.com", "/")), "example.com");
+
+        let www = router(vec![site(&["www.example.com"], "http://127.0.0.1:9002")]);
+        assert_eq!(site_of(www.route("example.com", "/")), "www.example.com");
+    }
+
+    #[test]
+    fn wildcard_matches_one_label_and_suffix_matches_many() {
+        let one_label = router(vec![site(&["*.example.com"], "http://127.0.0.1:9001")]);
+        assert_eq!(
+            site_of(one_label.route("api.example.com", "/")),
+            "*.example.com"
+        );
+        assert!(
+            matches!(
+                one_label.route("deep.api.example.com", "/"),
+                RouteResult::NotFound(_)
+            ),
+            "`*.example.com` claims exactly one label"
+        );
+        assert!(
+            matches!(
+                one_label.route("example.com", "/"),
+                RouteResult::NotFound(_)
+            ),
+            "`*.example.com` does not claim the apex"
+        );
+
+        let any_depth = router(vec![site(&[".example.com"], "http://127.0.0.1:9002")]);
+        for host in ["api.example.com", "deep.api.example.com", "example.com"] {
+            assert_eq!(
+                site_of(any_depth.route(host, "/")),
+                ".example.com",
+                "host {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn route_memo_is_invalidated_by_reload() {
+        let first = router(vec![site(&["example.com"], "http://127.0.0.1:9001")]);
+        let mut memo = RouteMemo::new();
+
+        assert_eq!(
+            site_of(first.route_with_memo(&mut memo, "example.com", "/", None)),
+            "example.com"
+        );
+        let epoch_before = first.epoch();
+        assert!(memo.get(&first, "example.com", "/", None).is_some());
+
+        // A reload builds a replacement router; the memo must not serve the
+        // previous target even though `(host, path, listener)` is identical.
+        let replacement = router(vec![site(&["example.com"], "http://127.0.0.1:9002")]);
+
+        assert!(
+            replacement.epoch() > epoch_before,
+            "reload must bump the epoch"
+        );
+        assert!(
+            memo.get(&replacement, "example.com", "/", None).is_none(),
+            "a memo from the previous epoch must not be served"
+        );
+        let after = replacement.route_with_memo(&mut memo, "example.com", "/", None);
+        assert_eq!(site_of(after), "example.com");
+        assert_eq!(
+            upstream_of(replacement.route_with_memo(&mut memo, "example.com", "/", None)),
+            "http://127.0.0.1:9002"
+        );
+    }
+
+    #[test]
+    fn route_memo_is_keyed_by_path() {
+        let mut site = site(&["example.com"], "http://127.0.0.1:9001");
+        site.site
+            .upstream
+            .routes
+            .insert("/api".to_string(), "http://127.0.0.1:9002".to_string());
+        let router = router(vec![site]);
+        let mut memo = RouteMemo::new();
+
+        assert_eq!(
+            upstream_of(router.route_with_memo(&mut memo, "example.com", "/", None)),
+            "http://127.0.0.1:9001"
+        );
+        assert_eq!(
+            upstream_of(router.route_with_memo(&mut memo, "example.com", "/api/items", None)),
+            "http://127.0.0.1:9002"
+        );
     }
 }

@@ -20,6 +20,28 @@ pub enum BodyPolicyError {
 }
 
 impl BodyPolicyError {
+    /// HTTP status rendered for a body-policy rejection.
+    ///
+    /// Phase 03 (W5c): this is the single mapping for the request-body cap, so
+    /// "too large" has exactly one owner and the 413 literal is not repeated at
+    /// the render site.
+    pub const fn status(self) -> u16 {
+        match self {
+            Self::BlockedByWaf => 403,
+            Self::BodyTooLarge => 413,
+            Self::BodyReadFailed => 400,
+        }
+    }
+
+    /// Operator-facing message paired with [BodyPolicyError::status].
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::BlockedByWaf => "Request blocked by WAF",
+            Self::BodyTooLarge => "Request body too large",
+            Self::BodyReadFailed => "Request body could not be read",
+        }
+    }
+
     /// Project a body-policy failure onto the canonical enforcement contract.
     ///
     /// Both variants deny the request (fail closed): `BlockedByWaf` renders
@@ -240,6 +262,44 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error, BodyPolicyError::BodyTooLarge);
+    }
+
+    /// W5c: the pipeline is the only owner of the request-body cap. It renders
+    /// 413 from its own error mapping and never hands an oversize body to the
+    /// attack scanners, so "too large" can never also be counted as an attack.
+    #[tokio::test]
+    async fn oversize_body_is_413_from_the_pipeline_and_is_not_counted_as_an_attack() {
+        struct PanicIfScannedWaf;
+        impl RequestBodyWaf for PanicIfScannedWaf {
+            fn streaming(&self) -> Option<Box<dyn crate::shared_handler::StreamingWafScanner>> {
+                None
+            }
+            fn check_request_body(
+                &self,
+                _chunk: &[u8],
+            ) -> (bool, Option<synvoid_waf::WafDecision>) {
+                panic!("an oversize body must be rejected before any attack scan");
+            }
+        }
+
+        let body = crate::inbound::InboundBody::from_bytes(Bytes::from_static(b"hello"));
+        let error = collect_and_scan_request_body(
+            body,
+            &PanicIfScannedWaf,
+            IpAddr::from([127, 0, 0, 1]),
+            Some(5),
+            4,
+            "/",
+            None,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error, BodyPolicyError::BodyTooLarge);
+        assert_eq!(error.status(), 413, "the pipeline renders exactly one 413");
+        assert_eq!(error.message(), "Request body too large");
+        assert_eq!(error.candidate().reason.as_str(), "body_too_large");
+        assert_eq!(error.candidate().class, EnforcementClass::Block);
     }
 
     #[test]

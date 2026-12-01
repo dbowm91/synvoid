@@ -98,6 +98,31 @@ retention_days = 5
 - `access_log_dir` must exist on disk. The shipped `/var/log/synvoid` normally does
   not, and its absence is a hard `--configtest` failure.
 
+#### Per-site access logs
+
+A site can write its own file instead of the global sink:
+
+```toml
+[site.logging]
+enabled = true
+format = "json"              # or "combined"
+path = "/var/log/synvoid/blog.access.log"
+rotate = "daily"             # "none" (default) | "daily" | "size"
+max_size_mb = 256            # only for rotate = "size"
+keep = 7                     # rotated files retained
+```
+
+- A site without `path` keeps exactly the global behaviour; nothing new is
+  allocated for it.
+- One file descriptor per site **with** a path. That is the cost of the
+  feature: raise `ulimit -n` before running hundreds of per-site logs.
+- Lines are handed to a bounded channel and written by a dedicated writer; a
+  full channel drops the line and increments `synvoid_log_dropped_total{site}`
+  rather than blocking a response.
+- `SIGHUP` and rotation reopen the file through a temp-file + fsync + rename,
+  so a reader never sees a half-written log.
+- A reload opens new sinks first, then swaps, then closes removed ones.
+
 ### Metrics
 
 ```toml
@@ -474,6 +499,14 @@ js_difficulty = 3
 - `enable_js_challenge = false` is conservative. JS challenges may affect crawlers and legitimate users; enable them only when needed.
 - `js_difficulty = 3` (medium) provides reasonable protection without excessive CPU usage on the WAF
 
+> The challenge *engine* (`[defaults.pow_challenge]`, `[defaults.css_challenge]`
+> and `[defaults.bot] enable_css_honeypot`) is assembled at startup and owns
+> process-global state; changing it is restart-required and a reload only
+> carries that state forward. Per-site selection through
+> `[site.bot] challenge_type` (`"pow"`, `"css"`, `"mesh_pow"`, `"none"`) is
+> live. See `docs/BOT_PROTECTION.md` for the selection table and the
+> verification-cookie rules.
+
 ## Site Configuration (`config/sites/example.com.toml`)
 
 ```toml
@@ -768,11 +801,39 @@ staging = false  # Use Let's Encrypt staging for testing
 
 ### TLS Client Authentication (mTLS)
 
+Process-wide default:
+
 ```toml
 [tls.client_auth]
 enabled = false
 ca_cert_path = "/etc/synvoid/certs/ca.crt"
+require = true               # false = request a certificate, do not require one
 ```
+
+Per site and per listener overrides:
+
+```toml
+# config/sites/internal.example.com.toml
+[site.tls.client_auth]
+enabled = true
+ca_cert_path = "/etc/synvoid/tenant-ca.pem"
+require = true
+
+# config/main.toml
+[[http.listeners]]
+name = "internal"
+tls.client_auth = { enabled = true, ca_cert_path = "/etc/synvoid/tenant-ca.pem", require = true }
+```
+
+Resolution order is listener override, then site override for the SNI, then
+the global default. Each distinct policy gets its own deduplicated
+`ServerConfig` at startup, so sites sharing a policy share the handshake state;
+`/health` reports the resulting `tenancy.server_configs` count. A listener or
+site that declares neither keeps the global pointer and allocates nothing.
+
+A missing or unreadable `ca_cert_path` **fails startup** naming the site and
+the path; it never downgrades to "no client auth". Client-auth changes are
+restart-required and are reported with the site name by the reload diff.
 
 ## Traffic Shaping
 

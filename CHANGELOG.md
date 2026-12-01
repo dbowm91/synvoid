@@ -4,6 +4,90 @@ All notable changes to SynVoid will be documented in this file.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+WAF, bot-protection and multi-service audit follow-up (`plans/waf_security_multiservice_audit_followup_roadmap.md`).
+
+- **Challenges can now be passed (W1).** `ChallengeManager` is built from
+  `[defaults.bot]`, `[defaults.pow_challenge]` and `[defaults.css_challenge]`
+  instead of a hardcoded `pow_enabled: false` / `css_enabled: false`; the PoW
+  routes the generated page posts to (`/_waf_pow_verify`, `/_waf_pow.js`,
+  `/_waf_pow_nojs.js`, `/_waf_pow_fallback.js`, `/_waf_pow.wasm`) exist and
+  404 when PoW is disabled; and the verification cookie is consulted before a
+  client is challenged again. A verified cookie suppresses only the challenge
+  class — AI crawlers and scrapers are still blocked or tarpitted. Per-site
+  `challenge_type` selects an assembled mechanism (`pow`, `css`, `mesh_pow`,
+  `none`) without building a second engine; the engine itself stays
+  startup-assembled and restart-required.
+- **`Host` ports no longer break vhost routing (M1).** A request host is
+  canonicalized once (lowercase, no port, no IPv6 brackets, no trailing dot)
+  before the exact-match lookup, so `Host: example.com:8443` reaches a site
+  that declares only `example.com`. `www.`/apex equivalence is preserved by
+  registering both keys, duplicate canonical keys (including an apex/`www`
+  collision across sites) now fail `configtest` instead of silently losing a
+  site, the reversed `matchit` wildcard path and its per-request allocations
+  are gone, and a per-connection route memo is invalidated by the router
+  epoch.
+- **Detection is truthful about itself (W2/W3/W5a).** `anomaly_scoring` is a
+  mode (`off`/`telemetry`/`enforce`) instead of a boolean whose threshold was
+  never read; `enabled` remains as an alias. The HTTP/2 smuggling call no
+  longer claims an empty pseudo-header slice, so the unreachable
+  pseudo-header branch is documented as unavailable at this layer instead of
+  pretending to run. Libinjection honours `[attack_detection.header_scan]`
+  like every other detector.
+- **Bot identity is more than a `User-Agent` string (B1–B4).** An allowlisted
+  crawler UA is confirmed with forward DNS: PTR must end with the family's
+  domain and a forward lookup must return the address. Lookups run on a
+  bounded background pool with positive/negative caching, so the request path
+  never waits and a resolver failure keeps today's allow behaviour.
+  `crawler_verification = "challenge" | "block" | "allow"` chooses the
+  action for an unconfirmed name (`allow` disables the check). The shipped AI
+  list gained Perplexity-User, YouBot, Diffbot, ImagesiftBot, Timpibot,
+  Omgili, webzio and cohere-ai; `[site.bot]` gained `block_scrapers`,
+  per-site AI/scraper lists, `exempt_paths` and `exempt_methods`, and
+  `enable_isbot_detection` is a real switch. Exemptions discharge only the
+  challenge and tarpit classes — a confirmed AI crawler still gets 403.
+- **Control-plane and response hardening (S1–S6).** The YARA rate limiter now
+  sits inside client-IP extraction (a `synvoid_admin_yara_missing_client_ip`
+  counter alarms on regression) so its per-IP budget is real; CORS validates
+  the request `Origin`, echoes only a match and always sends `Vary: Origin`;
+  `skip_verify` requires a non-empty reason; `[tls] ocsp_required` fails
+  startup instead of silently serving unstapled, and `/health` reports
+  `off`/`active`/`configured_but_inactive`; per-site `security_headers.enabled`
+  is authoritative for redirects and errors too; opt-in
+  `rewrite_upstream_cookies` adds `Secure`/`HttpOnly`/`SameSite` and drops a
+  foreign `Domain`; and `[tls] tls12_ciphers` is a validated allowlist applied
+  only with the TLS 1.2 fallback.
+- **Encoded request bodies are refused instead of scanned as noise (W4).** A
+  request whose `Content-Encoding` is anything but absent/`identity` (including
+  a comma list) is rejected **415** before body streaming, so a compressed
+  upload can no longer reach an inflating upstream uninspected. Request
+  decompression remains a non-goal. The body pass also stops lying about
+  binary input: invalid UTF-8 sets `INVALID_UTF8` and the byte-safe detectors
+  (SQLi, XSS, command injection, path traversal, RFI, SSRF, XXE) scan the raw
+  bytes, `Content-Type` never disables a scan, and the pipeline is the single
+  owner of the 413 body cap.
+- **WAF hot path (O2–O4, O7, O10 part).** Header classes no detector scans are
+  no longer normalized or name-interned, the fast-path value walk allocates no
+  vectors, behavioral extraction computes entropy without building a URL and
+  matches header names on their already-lowercase canonical form, per-IP
+  behavioral statistics are sharded across 64 locks instead of one write lock
+  per request, and the automation user-agent check is ASCII-case-insensitive
+  without allocating. Borrowing the request body (O1) and reusing the site
+  detector cache across a reload (O9) are deferred and recorded in the plan.
+- **Multi-tenant operations (M3).** `[logging] path` gives a site its own
+  access-log file with `rotate = "none"|"daily"|"size"`, `max_size_mb` and
+  `keep`; lines travel through a bounded channel and are written by a
+  dedicated writer, so a full channel drops and counts instead of blocking a
+  response, and rotation is tmp+fsync+rename. `[tls] client_auth` is now
+  `require`-aware and can be overridden per site, with one deduplicated
+  `ServerConfig` per distinct policy selected by listener, then SNI, then the
+  process default; an unreadable CA fails startup naming the site and path.
+  `/health` reports `tenancy { sites_with_own_log, sites_with_client_auth,
+  server_configs }` so the handshake and file-descriptor cost is visible.
+
 ## [1.1.0] - 2026-07-12 (Release Candidate)
 
 ### Summary

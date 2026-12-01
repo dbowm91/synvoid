@@ -136,6 +136,18 @@ impl SiteProxyConfig {
             }
         }
         self.validate_mesh_backends()?;
+        if let Some(tls) = self
+            .upstream
+            .as_ref()
+            .and_then(|upstream| upstream.tls.as_ref())
+        {
+            crate::validation::validate_upstream_tls_policy(
+                "proxy.upstream.tls",
+                None,
+                tls.skip_verify,
+                tls.skip_verify_reason.as_deref(),
+            )?;
+        }
         Ok(())
     }
 

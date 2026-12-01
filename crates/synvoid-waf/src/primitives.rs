@@ -72,7 +72,6 @@ impl TestModeConfig {
 #[derive(Clone)]
 pub struct WafConfig {
     pub enable_css_honeypot: bool,
-    pub enable_pow_challenge: bool,
     pub enable_auth_challenge: bool,
     pub auth_login_path: String,
     pub block_ai_crawlers: bool,
@@ -86,7 +85,6 @@ impl WafConfig {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         enable_css_honeypot: bool,
-        enable_pow_challenge: bool,
         enable_auth_challenge: bool,
         auth_login_path: String,
         block_ai_crawlers: bool,
@@ -96,7 +94,6 @@ impl WafConfig {
     ) -> Self {
         Self {
             enable_css_honeypot,
-            enable_pow_challenge,
             enable_auth_challenge,
             auth_login_path,
             block_ai_crawlers,
@@ -155,7 +152,6 @@ mod tests {
         let test_mode = TestModeConfig::default();
         let config = WafConfig::new(
             true,
-            false,
             true,
             "/login".to_string(),
             true,
@@ -164,7 +160,6 @@ mod tests {
             3600,
         );
         assert!(config.enable_css_honeypot);
-        assert!(!config.enable_pow_challenge);
         assert!(config.enable_auth_challenge);
         assert_eq!(config.auth_login_path, "/login");
         assert!(config.block_ai_crawlers);

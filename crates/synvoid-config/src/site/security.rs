@@ -13,6 +13,15 @@ pub struct SiteSecurityConfig {
     pub upstream: SiteUpstreamConfig,
 }
 
+impl SiteSecurityConfig {
+    pub fn validate(&self) -> Result<(), ConfigValidationError> {
+        if let Some(ref tls) = self.upstream.tls {
+            tls.validate()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
 pub struct SiteUpstreamConfig {
     #[serde(default)]
@@ -45,6 +54,17 @@ pub struct SiteUpstreamTlsConfig {
 
 fn default_tls_verify() -> Option<bool> {
     Some(true)
+}
+
+impl SiteUpstreamTlsConfig {
+    pub fn validate(&self) -> Result<(), ConfigValidationError> {
+        crate::validation::validate_upstream_tls_policy(
+            "security.upstream.tls",
+            self.verify,
+            self.skip_verify,
+            self.skip_verify_reason.as_deref(),
+        )
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
@@ -81,6 +101,16 @@ pub struct SiteSecurityHeadersConfig {
     pub cors: SiteCorsConfig,
     #[serde(default)]
     pub cookie: SiteCookieConfig,
+    /// Harden upstream `Set-Cookie` headers before they reach the client
+    /// (audit finding S6a). Off by default: rewriting a cookie can break a
+    /// legitimate cross-host `Domain` setup, so the operator opts in.
+    ///
+    /// When on, `upstream_response_transform::rewrite_upstream_cookies` adds
+    /// `Secure` (TLS requests only), `HttpOnly` and `SameSite=Lax` where
+    /// absent, and drops a `Domain` attribute that is not the request host or
+    /// a parent of it. Responses the WAF itself generates are never touched.
+    #[serde(default)]
+    pub rewrite_upstream_cookies: bool,
 
     #[serde(default = "default_some_true")]
     pub date_header: Option<bool>,
@@ -119,7 +149,19 @@ fn default_date_jitter() -> Option<u32> {
 }
 
 impl SiteSecurityHeadersConfig {
+    /// The single owner of the security-headers decision (audit finding S5).
+    ///
+    /// A site that sets `enabled` explicitly wins in both directions: an
+    /// unset value inherits `global_security_headers`. This replaces the old
+    /// `enabled.unwrap_or(false) || global` expression, under which
+    /// `enabled = false` could not turn headers off and `enabled = true`
+    /// could not turn them on where only the global flag was consulted.
+    pub fn resolved_enabled(&self, global_security_headers: bool) -> bool {
+        self.enabled.unwrap_or(global_security_headers)
+    }
+
     pub fn validate(&self) -> Result<(), ConfigValidationError> {
+        self.cors.validate()?;
         if let Some(ref samesite) = self.cookie.samesite {
             match samesite.to_lowercase().as_str() {
                 "strict" | "lax" | "none" => {}
@@ -135,12 +177,25 @@ impl SiteSecurityHeadersConfig {
     }
 }
 
+/// Site CORS policy.
+///
+/// A configured origin is an *allowlist entry*, never a blind echo (audit
+/// finding S2): the response only carries `Access-Control-Allow-Origin` when
+/// the request's own `Origin` matches an entry. Entries are exact origins
+/// (`https://app.example.com`) or single-label suffixes
+/// (`*.example.com`, which matches `a.example.com` but not
+/// `a.b.example.com`). `*` still requires `allow_wildcard_cors`.
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
 pub struct SiteCorsConfig {
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// Legacy single origin or comma-separated list. Ignored when
+    /// `allow_origins` is non-empty.
     #[serde(default)]
     pub allow_origin: Option<String>,
+    /// Explicit allowlist; entries may be exact origins or `*.suffix`.
+    #[serde(default)]
+    pub allow_origins: Option<Vec<String>>,
     #[serde(default)]
     pub allow_methods: Option<Vec<String>>,
     #[serde(default)]
@@ -157,6 +212,54 @@ pub struct SiteCorsConfig {
 
 fn default_allow_wildcard_cors() -> bool {
     false
+}
+
+impl SiteCorsConfig {
+    /// The effective allowlist: `allow_origins` when non-empty, otherwise
+    /// `allow_origin` split on commas.
+    pub fn configured_origins(&self) -> Vec<String> {
+        let explicit: Vec<String> = self
+            .allow_origins
+            .iter()
+            .flatten()
+            .map(|origin| origin.trim())
+            .filter(|origin| !origin.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !explicit.is_empty() {
+            return explicit;
+        }
+
+        self.allow_origin
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|origin| !origin.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Whether at least one non-wildcard origin is configured.
+    ///
+    /// `allow_credentials` needs this: a wildcard cannot be combined with
+    /// credentials, and an empty allowlist would echo nothing.
+    pub fn has_explicit_origin(&self) -> bool {
+        self.configured_origins().iter().any(|origin| origin != "*")
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigValidationError> {
+        if self.allow_credentials.unwrap_or(false) && !self.has_explicit_origin() {
+            return Err(ConfigValidationError {
+                field: "security_headers.cors.allow_credentials".to_string(),
+                message: "allow_credentials = true requires at least one explicit origin in \
+                          allow_origins or allow_origin; a wildcard or an empty allowlist \
+                          cannot be combined with credentials"
+                    .to_string(),
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
@@ -223,4 +326,138 @@ pub struct SiteAuthConfig {
     pub max_login_attempts: Option<u32>,
     #[serde(default)]
     pub lockout_duration_secs: Option<u64>,
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cors_credentials_without_explicit_origin_is_a_config_error() {
+        let wildcard_only = SiteCorsConfig {
+            allow_origin: Some("*".to_string()),
+            allow_wildcard_cors: true,
+            allow_credentials: Some(true),
+            ..Default::default()
+        };
+        let error = wildcard_only
+            .validate()
+            .expect_err("credentials need an explicit origin, not a wildcard");
+        assert_eq!(error.field, "security_headers.cors.allow_credentials");
+
+        let empty = SiteCorsConfig {
+            allow_credentials: Some(true),
+            ..Default::default()
+        };
+        assert!(
+            empty.validate().is_err(),
+            "credentials with an empty allowlist cannot work"
+        );
+
+        let exact = SiteCorsConfig {
+            allow_origin: Some("https://app.example.com".to_string()),
+            allow_credentials: Some(true),
+            ..Default::default()
+        };
+        exact
+            .validate()
+            .expect("an exact origin satisfies credentials");
+
+        let suffix = SiteCorsConfig {
+            allow_origins: Some(vec!["*.example.com".to_string()]),
+            allow_credentials: Some(true),
+            ..Default::default()
+        };
+        suffix
+            .validate()
+            .expect("a *.suffix entry is explicit enough for credentials");
+    }
+
+    #[test]
+    fn cors_allowlist_prefers_allow_origins_over_the_legacy_comma_list() {
+        let config = SiteCorsConfig {
+            allow_origin: Some("https://legacy.example.com".to_string()),
+            allow_origins: Some(vec![
+                " https://a.example.com ".to_string(),
+                String::new(),
+                "https://b.example.com".to_string(),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(
+            config.configured_origins(),
+            vec![
+                "https://a.example.com".to_string(),
+                "https://b.example.com".to_string()
+            ]
+        );
+
+        let comma = SiteCorsConfig {
+            allow_origin: Some("https://a.example.com, https://b.example.com".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(comma.configured_origins().len(), 2);
+        assert!(comma.has_explicit_origin());
+    }
+
+    #[test]
+    fn site_can_disable_headers_while_global_is_on() {
+        let unset = SiteSecurityHeadersConfig {
+            enabled: None,
+            ..Default::default()
+        };
+        assert!(unset.resolved_enabled(true));
+        assert!(!unset.resolved_enabled(false));
+
+        let on = SiteSecurityHeadersConfig {
+            enabled: Some(true),
+            ..Default::default()
+        };
+        assert!(on.resolved_enabled(false), "site true beats global false");
+
+        let off = SiteSecurityHeadersConfig {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        assert!(!off.resolved_enabled(true), "site false beats global true");
+    }
+
+    #[test]
+    fn rewrite_upstream_cookies_defaults_off_and_parses_explicitly() {
+        let parsed: SiteSecurityHeadersConfig = toml::from_str("").expect("empty table parses");
+        assert!(!parsed.rewrite_upstream_cookies);
+        let on: SiteSecurityHeadersConfig =
+            toml::from_str("rewrite_upstream_cookies = true").expect("field parses");
+        assert!(on.rewrite_upstream_cookies);
+    }
+
+    #[test]
+    fn skip_verify_without_reason_is_a_config_error() {
+        let security = SiteSecurityConfig {
+            upstream: SiteUpstreamConfig {
+                tls: Some(SiteUpstreamTlsConfig {
+                    skip_verify: Some(true),
+                    ..Default::default()
+                }),
+            },
+            ..Default::default()
+        };
+        let error = security
+            .validate()
+            .expect_err("skip_verify without a reason must be rejected");
+        assert_eq!(error.field, "security.upstream.tls.skip_verify_reason");
+
+        let documented = SiteSecurityConfig {
+            upstream: SiteUpstreamConfig {
+                tls: Some(SiteUpstreamTlsConfig {
+                    skip_verify: Some(true),
+                    skip_verify_reason: Some("self-signed staging origin".to_string()),
+                    ..Default::default()
+                }),
+            },
+            ..Default::default()
+        };
+        documented
+            .validate()
+            .expect("a documented skip_verify is allowed");
+    }
 }

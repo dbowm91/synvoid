@@ -3,6 +3,7 @@ use http::Response;
 use http_body_util::BodyExt;
 use http_body_util::Full;
 
+use synvoid_config::site::SiteSecurityHeadersConfig;
 use synvoid_config::MainConfig;
 
 pub type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::convert::Infallible>;
@@ -114,12 +115,67 @@ pub fn bad_gateway_full() -> Response<Full<Bytes>> {
     error_response_full(502)
 }
 
+/// Apply the redirect/error header set, with the site's resolved `enabled`
+/// as the single owner of the decision (audit finding S5).
+fn apply_site_header_set(
+    mut builder: http::response::Builder,
+    site_headers: Option<&SiteSecurityHeadersConfig>,
+    global_security_headers: bool,
+) -> http::response::Builder {
+    let enabled = site_headers
+        .map(|site| site.resolved_enabled(global_security_headers))
+        .unwrap_or(global_security_headers);
+    if !enabled {
+        return builder;
+    }
+
+    match site_headers {
+        Some(site) => {
+            // Site values win; the baseline trio fills only the gaps, so a
+            // redirect keeps the policy it had before this change while a
+            // site that sets a value still overrides it.
+            builder = crate::headers::inject_security_headers(builder, site, None);
+            if site.cache_control.is_none() {
+                builder = builder.header("Cache-Control", "no-store, no-cache, must-revalidate");
+            }
+            if site.x_content_type_options.is_none() {
+                builder = builder.header("X-Content-Type-Options", "nosniff");
+            }
+            if site.x_frame_options.is_none() {
+                builder = builder.header("X-Frame-Options", "DENY");
+            }
+        }
+        None => {
+            builder = builder
+                .header("Cache-Control", "no-store, no-cache, must-revalidate")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("X-Frame-Options", "DENY");
+        }
+    }
+    builder
+}
+
 pub fn build_response_with_alt_svc(
     status: u16,
     body: String,
     content_type: &str,
     alt_svc: &Option<String>,
     main_config: &MainConfig,
+) -> Response<BoxBody> {
+    build_response_with_alt_svc_site(status, body, content_type, alt_svc, main_config, None)
+}
+
+/// Site-aware variant of [`build_response_with_alt_svc`] (audit finding S5).
+///
+/// The site's resolved `enabled` decides whether headers are emitted, so a
+/// redirect or error page carries the same policy as a proxied response.
+pub fn build_response_with_alt_svc_site(
+    status: u16,
+    body: String,
+    content_type: &str,
+    alt_svc: &Option<String>,
+    main_config: &MainConfig,
+    site_headers: Option<&SiteSecurityHeadersConfig>,
 ) -> Response<BoxBody> {
     let mut builder = Response::builder()
         .status(status)
@@ -130,12 +186,11 @@ pub fn build_response_with_alt_svc(
         builder = builder.header("Alt-Svc", alt_svc.as_str());
     }
 
-    if main_config.security.global_security_headers {
-        builder = builder
-            .header("Cache-Control", "no-store, no-cache, must-revalidate")
-            .header("X-Content-Type-Options", "nosniff")
-            .header("X-Frame-Options", "DENY");
-    }
+    builder = apply_site_header_set(
+        builder,
+        site_headers,
+        main_config.security.global_security_headers,
+    );
 
     builder = builder.header("Date", crate::headers::generate_stealth_timestamp(5));
 
@@ -152,6 +207,27 @@ pub fn build_response_with_cookie(
     alt_svc: &Option<String>,
     main_config: &MainConfig,
 ) -> Response<BoxBody> {
+    build_response_with_cookie_site(
+        status,
+        body,
+        content_type,
+        cookie,
+        alt_svc,
+        main_config,
+        None,
+    )
+}
+
+/// Site-aware variant of [`build_response_with_cookie`] (audit finding S5).
+pub fn build_response_with_cookie_site(
+    status: u16,
+    body: String,
+    content_type: &str,
+    cookie: &str,
+    alt_svc: &Option<String>,
+    main_config: &MainConfig,
+    site_headers: Option<&SiteSecurityHeadersConfig>,
+) -> Response<BoxBody> {
     let mut builder = Response::builder()
         .status(status)
         .header("Content-Type", content_type)
@@ -162,17 +238,42 @@ pub fn build_response_with_cookie(
         builder = builder.header("Alt-Svc", alt_svc.as_str());
     }
 
-    if main_config.security.global_security_headers {
-        builder = builder
-            .header("Cache-Control", "no-store, no-cache, must-revalidate")
-            .header("X-Content-Type-Options", "nosniff")
-            .header("X-Frame-Options", "DENY");
-    }
+    builder = apply_site_header_set(
+        builder,
+        site_headers,
+        main_config.security.global_security_headers,
+    );
 
     builder = builder.header("Date", crate::headers::generate_stealth_timestamp(5));
 
     builder
         .body(Full::new(Bytes::from(body)).boxed())
+        .unwrap_or_else(|_| crate::fallback_error_boxed())
+}
+
+/// A redirect that carries the same security headers as a proxied response
+/// (audit finding S5).
+pub fn build_redirect_response(
+    status: u16,
+    location: &str,
+    site_headers: Option<&SiteSecurityHeadersConfig>,
+    main_config: &MainConfig,
+) -> Response<BoxBody> {
+    let mut builder = Response::builder()
+        .status(status)
+        .header("Location", location)
+        .header("Content-Length", 0);
+
+    builder = apply_site_header_set(
+        builder,
+        site_headers,
+        main_config.security.global_security_headers,
+    );
+
+    builder = builder.header("Date", crate::headers::generate_stealth_timestamp(5));
+
+    builder
+        .body(Full::new(Bytes::new()).boxed())
         .unwrap_or_else(|_| crate::fallback_error_boxed())
 }
 
@@ -336,5 +437,52 @@ mod tests {
             resp.headers().get("Content-Type"),
             Some(&http::header::HeaderValue::from_static("application/json"))
         );
+    }
+
+    #[test]
+    fn site_headers_apply_to_redirects() {
+        let mut config = make_test_config();
+        config.security.global_security_headers = false;
+
+        let site_on = SiteSecurityHeadersConfig {
+            enabled: Some(true),
+            ..Default::default()
+        };
+        let resp =
+            build_redirect_response(302, "https://example.com/next", Some(&site_on), &config);
+        assert_eq!(resp.status(), 302);
+        assert_eq!(
+            resp.headers().get("location").unwrap(),
+            "https://example.com/next"
+        );
+        assert_eq!(
+            resp.headers().get("x-frame-options").unwrap(),
+            "DENY",
+            "a site that turns headers on beats the global flag"
+        );
+        assert_eq!(
+            resp.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+
+        let site_off = SiteSecurityHeadersConfig {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        config.security.global_security_headers = true;
+        let resp =
+            build_redirect_response(302, "https://example.com/next", Some(&site_off), &config);
+        assert!(
+            resp.headers().get("x-frame-options").is_none(),
+            "an explicit site false wins over the global flag"
+        );
+        assert!(
+            resp.headers().get("cache-control").is_none(),
+            "no header survives an explicit site disable"
+        );
+
+        // Without a site the global flag still decides, as before.
+        let resp = build_redirect_response(302, "https://example.com/next", None, &config);
+        assert_eq!(resp.headers().get("x-frame-options").unwrap(), "DENY");
     }
 }

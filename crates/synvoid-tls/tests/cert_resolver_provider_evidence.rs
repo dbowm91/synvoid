@@ -25,6 +25,9 @@ use rustls::{
 use rustls::{SignatureScheme, StreamOwned};
 use rustls_pki_types::pem::PemObject;
 use synvoid_tls::cert_resolver::CertResolver;
+use synvoid_tls::tenant::{
+    ClientAuthPolicy, HandshakePolicy, TenantConfigPlan, TenantServerConfigs, TlsFloor,
+};
 use synvoid_tls::{InternalClientAuthConfig, InternalTlsConfig};
 
 fn provider() -> Arc<CryptoProvider> {
@@ -768,6 +771,9 @@ fn client_auth_without_a_ca_path_is_a_hard_error_with_a_stable_message() {
         config.client_auth = InternalClientAuthConfig {
             enabled: true,
             ca_cert_path: None,
+            // Absent `require` means "refuse an anonymous client", which is
+            // what this test pins.
+            require: true,
         };
     });
 
@@ -799,6 +805,7 @@ fn client_auth_with_an_empty_ca_file_is_a_hard_error() {
         config.client_auth = InternalClientAuthConfig {
             enabled: true,
             ca_cert_path: Some(empty_ca),
+            require: true,
         };
     });
 
@@ -821,6 +828,7 @@ fn a_malformed_ca_file_is_rejected_before_the_verifier_is_built() {
         config.client_auth = InternalClientAuthConfig {
             enabled: true,
             ca_cert_path: Some(garbage_ca),
+            require: true,
         };
     });
 
@@ -841,6 +849,7 @@ fn a_missing_ca_file_reports_the_io_failure() {
         client_auth: InternalClientAuthConfig {
             enabled: true,
             ca_cert_path: Some(std::env::temp_dir().join("synvoid-phase133-no-such-ca.pem")),
+            require: true,
         },
         prefer_post_quantum: false,
         tls_1_3_only: true,
@@ -867,6 +876,7 @@ fn a_valid_ca_installs_a_working_client_verifier() {
         config.client_auth = InternalClientAuthConfig {
             enabled: true,
             ca_cert_path: Some(pki.dir.join("ca.pem")),
+            require: true,
         };
     });
     let server_config = resolver.build_server_config(&[]).expect("valid CA builds");
@@ -1034,4 +1044,334 @@ fn the_provider_boundary_exposes_only_an_arc_server_config() {
 
     let build: BuildServerConfig = CertResolver::build_server_config;
     let _ = build;
+}
+
+// ---- Phase 08 M3 — per-site and per-listener handshake policy -------------
+
+/// Build a plan from borrowed fixtures, so each test reads as the shape of the
+/// configuration rather than as a pile of `to_string` calls.
+fn policy_plan(
+    global: HandshakePolicy,
+    listeners: Vec<(&str, HandshakePolicy)>,
+    sites: Vec<(&str, Vec<&str>, HandshakePolicy)>,
+) -> TenantConfigPlan {
+    TenantConfigPlan {
+        global,
+        listeners: listeners
+            .into_iter()
+            .map(|(id, policy)| (id.to_string(), policy))
+            .collect(),
+        sites: sites
+            .into_iter()
+            .map(|(id, domains, policy)| {
+                (
+                    id.to_string(),
+                    domains.into_iter().map(str::to_string).collect(),
+                    policy,
+                )
+            })
+            .collect(),
+    }
+}
+
+/// The pre-M3 policy: no client auth and the global version range.
+fn inherited() -> HandshakePolicy {
+    HandshakePolicy::default()
+}
+
+/// Client auth that refuses an anonymous client.
+fn requiring_client_auth(ca: &Path) -> HandshakePolicy {
+    HandshakePolicy {
+        client_auth: ClientAuthPolicy {
+            enabled: true,
+            ca_cert_path: Some(ca.to_path_buf()),
+            require: true,
+        },
+        floor: None,
+    }
+}
+
+/// Client auth that asks for a certificate and accepts none — the case that
+/// must apply `allow_unauthenticated()` rather than reuse the strict verifier.
+fn optional_client_auth(ca: &Path) -> HandshakePolicy {
+    HandshakePolicy {
+        client_auth: ClientAuthPolicy {
+            enabled: true,
+            ca_cert_path: Some(ca.to_path_buf()),
+            require: false,
+        },
+        floor: None,
+    }
+}
+
+/// M3-B: a site policy applies to that SNI and to nothing else. The two
+/// handshakes are what distinguish "scoped" from "global": an anonymous client
+/// is refused on `example.com` and admitted on every other name.
+#[test]
+fn site_client_auth_requires_a_certificate_for_that_sni_only() {
+    let pki = pki("m3-site-client-auth");
+    let resolver = loaded_resolver(&pki, |_| {});
+    let plan = policy_plan(
+        inherited(),
+        Vec::new(),
+        vec![(
+            "site-a",
+            vec!["example.com"],
+            requiring_client_auth(&pki.dir.join("ca.pem")),
+        )],
+    );
+    let tenants = TenantServerConfigs::build(&resolver, &[], &plan).expect("the CA loads");
+    assert!(
+        tenants.is_multiplexed(),
+        "a site override must switch on per-connection selection"
+    );
+    assert_eq!(
+        tenants.distinct_count(),
+        2,
+        "the global config plus one site policy, not one per site"
+    );
+    assert_eq!(tenants.site_for_sni("example.com"), Some("site-a"));
+
+    let guarded = tenants.select(None, Some("example.com"));
+    assert!(
+        tenants.requires_client_auth(&guarded),
+        "the site policy must demand a certificate"
+    );
+    let anonymous = handshake(
+        Arc::clone(&guarded),
+        ClientOptions {
+            server_name: "example.com",
+            ..Default::default()
+        },
+    );
+    assert!(
+        anonymous.server.is_err(),
+        "an anonymous client must be refused on the site that enabled client auth"
+    );
+
+    let identified = handshake(
+        Arc::clone(&guarded),
+        ClientOptions {
+            server_name: "example.com",
+            client_auth: Some((
+                pki.dir.join("client.pem").to_str().expect("utf-8 path"),
+                pki.dir.join("client.key").to_str().expect("utf-8 path"),
+            )),
+            ..Default::default()
+        },
+    );
+    identified
+        .server
+        .as_ref()
+        .unwrap_or_else(|e| panic!("a certificate signed by the site CA must be accepted: {e}"));
+
+    // Every other name stays on the process default, which is the whole point:
+    // one site turning on mTLS must not force it on its neighbours.
+    let other = tenants.select(None, Some("default.invalid"));
+    assert!(
+        !tenants.requires_client_auth(&other),
+        "an unrelated SNI must stay on the global policy"
+    );
+    let open = handshake(
+        Arc::clone(&other),
+        ClientOptions {
+            server_name: "default.invalid",
+            ..Default::default()
+        },
+    );
+    open.server.as_ref().unwrap_or_else(|e| {
+        panic!("an SNI with no site override must still admit an anonymous client: {e}")
+    });
+}
+
+/// M3-C: the listener override wins over the site that owns the SNI, and
+/// `require = false` really is permissive on the wire.
+#[test]
+fn listener_client_auth_overrides_the_global_default() {
+    let pki = pki("m3-listener-client-auth");
+    let resolver = loaded_resolver(&pki, |_| {});
+    let plan = policy_plan(
+        inherited(),
+        vec![("public", requiring_client_auth(&pki.dir.join("ca.pem")))],
+        vec![(
+            "site-a",
+            vec!["example.com"],
+            optional_client_auth(&pki.dir.join("ca.pem")),
+        )],
+    );
+    let tenants = TenantServerConfigs::build(&resolver, &[], &plan).expect("both policies build");
+    assert_eq!(
+        tenants.distinct_count(),
+        3,
+        "global, listener and site policies differ"
+    );
+
+    // Listener first: "public" demands a certificate even though the site that
+    // owns example.com would accept an anonymous client.
+    let on_listener = tenants.select(Some("public"), Some("example.com"));
+    assert!(tenants.requires_client_auth(&on_listener));
+    let anonymous = handshake(
+        Arc::clone(&on_listener),
+        ClientOptions {
+            server_name: "example.com",
+            ..Default::default()
+        },
+    );
+    assert!(
+        anonymous.server.is_err(),
+        "the listener override must win over the site policy"
+    );
+
+    // Without a listener override the site policy applies, and require = false
+    // must admit an anonymous client rather than fail the handshake later.
+    let on_site = tenants.select(None, Some("example.com"));
+    assert!(
+        !tenants.requires_client_auth(&on_site),
+        "require = false must not be reported as demanding a certificate"
+    );
+    let anonymous = handshake(
+        Arc::clone(&on_site),
+        ClientOptions {
+            server_name: "example.com",
+            ..Default::default()
+        },
+    );
+    anonymous
+        .server
+        .as_ref()
+        .unwrap_or_else(|e| panic!("require = false must accept an anonymous client: {e}"));
+
+    // A listener that declares neither keeps the global pointer, so nothing new
+    // is allocated for it.
+    let global = tenants.global();
+    let unconfigured = tenants.select(Some("internal"), Some("default.invalid"));
+    assert!(
+        Arc::ptr_eq(&global, &unconfigured),
+        "a listener with no policy must reuse the global ServerConfig"
+    );
+}
+
+/// M3-C: the version floor travels in the same per-target policy, so raising it
+/// for one site does not raise it for the process.
+#[test]
+fn a_site_tls_floor_applies_to_that_sni_only() {
+    let pki = pki("m3-floor");
+    let resolver = loaded_resolver(&pki, |_| {});
+    let plan = policy_plan(
+        inherited(),
+        Vec::new(),
+        vec![(
+            "legacy-site",
+            vec!["example.com"],
+            HandshakePolicy {
+                client_auth: ClientAuthPolicy::disabled(),
+                floor: Some(TlsFloor::Tls12),
+            },
+        )],
+    );
+    let tenants = TenantServerConfigs::build(&resolver, &[], &plan).expect("the floor builds");
+
+    let legacy = handshake(
+        tenants.select(None, Some("example.com")),
+        ClientOptions {
+            server_name: "example.com",
+            versions: vec![&rustls::version::TLS12],
+            ..Default::default()
+        },
+    );
+    legacy.server.as_ref().unwrap_or_else(|e| {
+        panic!("a site at the TLS 1.2 floor must accept a TLS 1.2 client: {e}")
+    });
+
+    let default = handshake(
+        tenants.select(None, Some("default.invalid")),
+        ClientOptions {
+            server_name: "default.invalid",
+            versions: vec![&rustls::version::TLS12],
+            ..Default::default()
+        },
+    );
+    assert!(
+        default.server.is_err(),
+        "the process default must stay TLS 1.3 only when only one site lowered the floor"
+    );
+}
+
+/// M3-B: a CA that cannot be read is a startup failure that names both the owner
+/// and the path, never a silent downgrade to an open listener.
+#[test]
+fn missing_ca_file_fails_startup_for_the_named_site() {
+    let pki = pki("m3-missing-ca");
+    let resolver = loaded_resolver(&pki, |_| {});
+    let missing = pki.dir.join("absent-ca.pem");
+
+    let plan = policy_plan(
+        inherited(),
+        Vec::new(),
+        vec![(
+            "broken-site",
+            vec!["example.com"],
+            requiring_client_auth(&missing),
+        )],
+    );
+    let error = match TenantServerConfigs::build(&resolver, &[], &plan) {
+        Ok(_) => panic!("a missing CA must fail startup rather than disable client auth"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("site `broken-site`"),
+        "the error must name the site: {error}"
+    );
+    assert!(
+        error.contains("absent-ca.pem"),
+        "the error must name the path: {error}"
+    );
+    assert!(
+        error.contains("cannot be read"),
+        "the error must say the file could not be read: {error}"
+    );
+
+    // A listener-owned policy is attributed to the listener, not to a site.
+    let listener_plan = policy_plan(
+        inherited(),
+        vec![("edge", requiring_client_auth(&missing))],
+        Vec::new(),
+    );
+    let error = match TenantServerConfigs::build(&resolver, &[], &listener_plan) {
+        Ok(_) => panic!("a listener with a missing CA must also fail startup"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("listener `edge`"),
+        "the error must name the listener: {error}"
+    );
+}
+
+/// M3-C: when nothing overrides the default, the map holds exactly the config
+/// the deployment already had, so pre-M3 installs allocate nothing extra.
+#[test]
+fn a_deployment_without_overrides_keeps_one_server_config() {
+    let pki = pki("m3-no-overrides");
+    let resolver = loaded_resolver(&pki, |_| {});
+    let plan = policy_plan(
+        inherited(),
+        vec![("edge", inherited())],
+        vec![("site-a", vec!["example.com"], inherited())],
+    );
+    let tenants =
+        TenantServerConfigs::build(&resolver, &[], &plan).expect("inherited policies build");
+    assert_eq!(
+        tenants.distinct_count(),
+        1,
+        "an inherited policy must not allocate"
+    );
+    assert!(
+        !tenants.is_multiplexed(),
+        "with nothing to select the acceptor keeps its single prebuilt config"
+    );
+    let global = tenants.global();
+    assert!(Arc::ptr_eq(
+        &global,
+        &tenants.select(Some("edge"), Some("example.com"))
+    ));
 }

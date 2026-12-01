@@ -1229,8 +1229,10 @@ mod tls_config_tests {
             prefer_post_quantum: false,
             tls_1_3_only: false,
             enable_tls_12_fallback: true,
+            tls12_ciphers: Vec::new(),
             ocsp_stapling_enabled: false,
             ocsp_response_path: Some(PathBuf::from("/etc/ssl/ocsp.der")),
+            ocsp_required: false,
             port: 8443,
             acme: InternalAcmeConfig {
                 enabled: true,
@@ -1244,6 +1246,7 @@ mod tls_config_tests {
             client_auth: InternalClientAuthConfig {
                 enabled: true,
                 ca_cert_path: Some(PathBuf::from("/etc/ssl/ca.pem")),
+                require: true,
             },
         };
 
@@ -3325,6 +3328,7 @@ mod http_security_header_tests {
             date_header: None,
             date_jitter_seconds: None,
             server_token: None,
+            rewrite_upstream_cookies: false,
         }
     }
 
@@ -3332,7 +3336,9 @@ mod http_security_header_tests {
     fn test_inject_security_headers_all_present() {
         let config = make_security_config();
         let builder = Response::builder();
-        let resp = inject_security_headers(builder, &config).body(()).unwrap();
+        let resp = inject_security_headers(builder, &config, None)
+            .body(())
+            .unwrap();
 
         assert_eq!(
             resp.headers().get("strict-transport-security").unwrap(),
@@ -3414,7 +3420,9 @@ mod http_security_header_tests {
         };
 
         let builder = Response::builder();
-        let resp = inject_cors_headers(builder, &config).body(()).unwrap();
+        let resp = inject_cors_headers(builder, &config, Some("https://example.com"))
+            .body(())
+            .unwrap();
 
         assert_eq!(
             resp.headers().get("access-control-allow-origin").unwrap(),
@@ -3432,7 +3440,9 @@ mod http_security_header_tests {
         };
 
         let builder = Response::builder();
-        let resp = inject_cors_headers(builder, &config).body(()).unwrap();
+        let resp = inject_cors_headers(builder, &config, Some("https://example.com"))
+            .body(())
+            .unwrap();
 
         assert_eq!(
             resp.headers().get("access-control-allow-origin").unwrap(),
@@ -4087,6 +4097,10 @@ mod waf_attack_detection_tests {
         ));
     }
 
+    /// Phase 03 (W5c): max_request_body_size is a standalone/test seam, not a
+    /// request-path cap. The pipeline (collect_and_scan_request_body) is the
+    /// only owner of the 413, so the request path no longer reports a
+    /// body_size pseudo-attack.
     #[tokio::test]
     async fn test_body_size_limit() {
         let config = AttackDetectionConfig {
@@ -4094,6 +4108,16 @@ mod waf_attack_detection_tests {
             ..Default::default()
         };
         let detector = AttackDetector::new(config);
+
+        let capped = detector
+            .check_body_only_via_normalized("this body is way too long for the limit")
+            .expect("the standalone seam still enforces its own limit");
+        assert!(matches!(capped.attack_type, AttackType::Other));
+        assert!(capped
+            .fingerprint
+            .as_ref()
+            .unwrap()
+            .starts_with("body_size:"));
 
         let client_ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
         let result = detector
@@ -4106,19 +4130,15 @@ mod waf_attack_detection_tests {
                 Some(b"this body is way too long for the limit"),
             )
             .await;
-        assert!(result.0.is_some());
-        assert!(matches!(
-            result.0.as_ref().unwrap().attack_type,
-            AttackType::Other
-        ));
-        assert!(result
-            .0
-            .as_ref()
-            .unwrap()
-            .fingerprint
-            .as_ref()
-            .unwrap()
-            .starts_with("body_size:"));
+        assert!(
+            result
+                .0
+                .as_ref()
+                .and_then(|r| r.fingerprint.as_deref())
+                .is_none_or(|f| !f.starts_with("body_size:")),
+            "the request path must not report body_size, got {:?}",
+            result.0
+        );
     }
 
     #[tokio::test]

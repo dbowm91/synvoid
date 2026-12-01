@@ -88,8 +88,10 @@ pub use request_parse::{
     classify_internal_endpoint, early_waf_decision, extract_request_metadata, extract_trust_token,
     parse_http01_challenge_token, resolve_client_ip, sanitize_and_resolve_client_ip,
     should_handle_key_exchange_path, should_skip_waf_from_trust_cookie, EarlyWafHooks,
-    InternalEndpointAction,
+    InternalEndpointAction, RequestMetadata,
 };
+// Phase 02: one canonical authority type for framing, routing and validation.
+pub use synvoid_config::listener::CanonicalAuthority;
 pub use request_preparation::{
     finalize_request_preparation, prepare_request_after_preflight, prepare_request_preflight,
     BufferedRequestWaf, PreparedRequest, RequestPreflight, RequestPreflightOutcome,

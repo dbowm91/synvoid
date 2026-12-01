@@ -280,6 +280,21 @@ impl ChallengeManager {
         ip: &IpAddr,
         app_path: Option<&str>,
     ) -> (String, Option<String>) {
+        self.generate_challenge_page_with_priority(ip, app_path, self.priority.clone())
+    }
+
+    /// Render a challenge using an explicit priority for this request.
+    ///
+    /// Challenge machinery is assembled once at startup (per-IP attempt state,
+    /// CSS sessions and honeypot state are process state). Per-site
+    /// configuration therefore *selects* which assembled mechanism to render
+    /// rather than building a second manager; `priority` is that selection.
+    pub fn generate_challenge_page_with_priority(
+        &self,
+        ip: &IpAddr,
+        app_path: Option<&str>,
+        priority: ChallengePriority,
+    ) -> (String, Option<String>) {
         if self.is_rate_limited(ip) {
             return (self.generate_rate_limited_page(), None);
         }
@@ -298,7 +313,7 @@ impl ChallengeManager {
             }
         }
 
-        match self.priority {
+        match priority {
             ChallengePriority::PowThenCss => {
                 if let Some(ref pow) = self.pow {
                     (pow.generate_challenge_page(&honeypot_html), None)
@@ -495,8 +510,67 @@ impl ChallengeManager {
         }
     }
 
+    /// Window, in seconds, for which a solved PoW cookie is accepted.
+    ///
+    /// The startup config snapshot is authoritative; a reload carries state
+    /// only, so this never changes mid-process.
+    pub fn pow_window_secs(&self) -> u64 {
+        self.config.pow_window_secs
+    }
+
     pub fn pow_difficulty(&self) -> Option<u8> {
         self.pow.as_ref().map(PowManager::difficulty)
+    }
+
+    /// Challenge type a given priority would actually render.
+    ///
+    /// Per-site selection can ask for CSS on a process that also assembled
+    /// PoW; the decision must report what the page is, not what the engine
+    /// happens to own.
+    pub fn challenge_type_for(&self, priority: &ChallengePriority) -> ChallengeType {
+        match priority {
+            ChallengePriority::PowOnly => {
+                if self.pow.is_some() {
+                    ChallengeType::PowChallenge
+                } else {
+                    ChallengeType::None
+                }
+            }
+            ChallengePriority::CssOnly => {
+                if self.css.is_some() {
+                    ChallengeType::CssChallenge
+                } else {
+                    ChallengeType::None
+                }
+            }
+            ChallengePriority::MeshPowOnly | ChallengePriority::MeshPowThenCss => {
+                if self.mesh_pow.is_some() {
+                    ChallengeType::MeshPowChallenge
+                } else if self.pow.is_some() {
+                    ChallengeType::PowChallenge
+                } else {
+                    ChallengeType::None
+                }
+            }
+            ChallengePriority::PowThenCss => {
+                if self.pow.is_some() {
+                    ChallengeType::PowChallenge
+                } else if self.css.is_some() {
+                    ChallengeType::CssChallenge
+                } else {
+                    ChallengeType::None
+                }
+            }
+            ChallengePriority::CssThenPow => {
+                if self.css.is_some() {
+                    ChallengeType::CssChallenge
+                } else if self.pow.is_some() {
+                    ChallengeType::PowChallenge
+                } else {
+                    ChallengeType::None
+                }
+            }
+        }
     }
 
     pub fn get_challenge_type(&self) -> ChallengeType {

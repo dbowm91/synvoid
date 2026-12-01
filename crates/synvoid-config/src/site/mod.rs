@@ -25,6 +25,7 @@ pub mod proxy;
 mod ratelimit;
 mod security;
 mod static_files;
+mod tls;
 mod traffic_shaping;
 mod upload;
 
@@ -44,7 +45,9 @@ pub use error_pages::{SiteErrorPagesConfig, SiteThemeConfig};
 pub use file_manager::SiteFileManagerConfig;
 pub use listen::{SiteInfo, UpstreamConfig};
 pub use misc::{
-    SiteImagePoisonConfig, SiteImageRightsConfig, SiteLoggingConfig, SiteWorkerPoolConfig,
+    SiteImagePoisonConfig, SiteImageRightsConfig, SiteLogRotation, SiteLoggingConfig,
+    SiteWorkerPoolConfig, DEFAULT_SITE_LOG_FORMAT, DEFAULT_SITE_LOG_KEEP,
+    DEFAULT_SITE_LOG_MAX_SIZE_MB,
 };
 pub use network::{
     SitePortConfig, SiteProtocolFilterConfig, SiteTcpConfig, SiteTunnelConfig, SiteUdpConfig,
@@ -64,6 +67,7 @@ pub use security::{
     SiteUpstreamTlsConfig, SiteWhitelistConfig,
 };
 pub use static_files::{SiteStaticConfig, SiteStaticThemeConfig, StaticLocation};
+pub use tls::SiteTlsConfig;
 pub use traffic_shaping::{SiteTrafficConnectionConfig, SiteTrafficShapingConfig};
 pub use upload::{SiteAllowedTypesConfig, SitePathUploadConfig, SiteUploadConfig};
 
@@ -118,6 +122,9 @@ pub struct SiteConfig {
     pub grpc: SiteGrpcConfig,
     #[serde(default)]
     pub websocket: SiteWebSocketConfig,
+    /// Per-site TLS policy: client auth and minimum version (M3 designs B/C).
+    #[serde(default)]
+    pub tls: SiteTlsConfig,
     #[serde(default)]
     pub tunnel: SiteTunnelConfig,
 
@@ -168,6 +175,7 @@ impl SiteConfig {
             traffic_shaping: Default::default(),
             grpc: Default::default(),
             websocket: Default::default(),
+            tls: Default::default(),
             tunnel: Default::default(),
             app_server: Default::default(),
             serverless: Default::default(),
@@ -210,10 +218,13 @@ impl SiteConfig {
         self.proxy.validate()?;
         self.upload.validate()?;
         self.security_headers.validate()?;
+        self.security.validate()?;
         self.app_server.validate()?;
         self.grpc.validate()?;
         self.websocket.validate()?;
         self.file_manager.validate()?;
+        self.logging.validate()?;
+        self.tls.validate(&self.site_id())?;
         self.tcp.validate_retired()?;
         self.udp.validate_retired()?;
         Ok(())
@@ -356,6 +367,41 @@ default = "http://localhost:3000"
         let via_str =
             SiteConfig::from_toml_str(VALID_SITE_TOML).expect("from_toml_str must succeed");
         assert_eq!(via_file.site_id(), via_str.site_id());
+    }
+
+    #[test]
+    fn configtest_rejects_skip_verify_without_a_reason() {
+        let toml_str = r#"
+[site]
+domains = ["example.com"]
+
+[site.upstream]
+default = "https://localhost:8443"
+
+[security.upstream.tls]
+skip_verify = true
+"#;
+        let error = SiteConfig::from_toml_str(toml_str)
+            .expect_err("a site config must not accept an unjustified skip_verify");
+        assert!(
+            error.to_string().contains("skip_verify_reason"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn configtest_rejects_unknown_tls12_cipher_names() {
+        let mut config = crate::TlsConfig {
+            tls12_ciphers: vec!["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string()],
+            ..crate::TlsConfig::default()
+        };
+        config.validate().expect("a known suite name is accepted");
+
+        config.tls12_ciphers = vec!["TLS_ECDHE_RSA_WITH_AES_128_GCM_XX".to_string()];
+        let error = config
+            .validate()
+            .expect_err("a typo must not silently fall back to provider defaults");
+        assert_eq!(error.field, "tls.tls12_ciphers");
     }
 
     #[test]

@@ -28,13 +28,22 @@
 //! - malformed chunk sizes / terminators: owned by hyper's `Incoming` body
 //!   state machine; decode errors surface as `hyper::Error` and fail the
 //!   request.
-//! - content-encoding expansion bounds: enforced by body policy
-//!   (`body_policy::collect_and_scan_request_body` via
-//!   `max_streaming_body_size`) and upstream response limits, not by framing.
+//! - request `Content-Encoding`: rejected here unless absent or `identity`
+//!   (`validate_request_content_encoding`), so a compressed body can never
+//!   reach routing, the WAF body scan or the upstream as opaque bytes.
+//!   Request decompression is a documented non-goal; if it is ever added it
+//!   needs its own expansion bound, CPU budget and bomb guard.
+//! - upstream response content-encoding/expansion: owned by the proxy response
+//!   path, not by request framing.
 //! - HTTP/3 has no transfer-framing ambiguity (QUIC frames carry explicit
 //!   lengths); only the overlapping `Host` duplicate check applies there.
 
 use http::{HeaderMap, Uri, Version};
+
+// Phase 02: the canonical-authority rules live in one place
+// (`synvoid_config::listener`) so framing, routing and config validation
+// cannot disagree about what a host is.
+use synvoid_config::listener::canonical_authority;
 
 /// Valid request-line methods for listener-level protocol sniffing.
 ///
@@ -93,12 +102,28 @@ pub enum FramingError {
     /// Missing `Host` where HTTP/1.1 requires it, or absolute-form
     /// authority conflicting with the `Host` header.
     InvalidHost,
+    /// Request `Content-Encoding` names anything other than `identity`
+    /// (including a list). The server does not decode request bodies, so a
+    /// compressed payload would reach the WAF as opaque bytes.
+    UnsupportedContentEncoding,
 }
 
 impl FramingError {
-    /// HTTP status rendered for every framing rejection.
+    /// HTTP status rendered for a framing rejection.
+    ///
+    /// `415` for an unsupported request `Content-Encoding` (the media
+    /// encoding is unsupported, not the frame malformed) and `400` for every
+    /// other variant, so the two are distinguishable in logs and counters.
     pub const fn status(self) -> u16 {
-        400
+        match self {
+            Self::UnsupportedContentEncoding => 415,
+            Self::DuplicateContentLength
+            | Self::ContentLengthAndTransferEncoding
+            | Self::UnsupportedTransferCoding
+            | Self::InvalidContentLength
+            | Self::DuplicateHost
+            | Self::InvalidHost => 400,
+        }
     }
 
     /// Project a framing rejection onto the canonical enforcement contract.
@@ -114,7 +139,9 @@ impl FramingError {
             | Self::ContentLengthAndTransferEncoding
             | Self::UnsupportedTransferCoding
             | Self::InvalidContentLength => EnforcementReason::BodyTooLarge,
-            Self::DuplicateHost | Self::InvalidHost => EnforcementReason::BodyBlocked,
+            Self::DuplicateHost | Self::InvalidHost | Self::UnsupportedContentEncoding => {
+                EnforcementReason::BodyBlocked
+            }
         };
         EnforcementCandidate::new(
             EnforcementClass::Block,
@@ -127,9 +154,10 @@ impl FramingError {
 /// Transfer codings the server implements.
 ///
 /// hyper decodes `chunked`; `identity` is a documented no-op. Anything else
-/// (`gzip`, `xchunked`, …) as a transfer coding is rejected — content
-/// compression belongs in `Content-Encoding`, which is bounded by body
-/// policy, not by framing.
+/// (`gzip`, `xchunked`, …) as a transfer coding is rejected. Content
+/// compression belongs in `Content-Encoding`, which
+/// `validate_request_content_encoding` rejects unless it is absent or
+/// `identity` — the two checks are complementary, not alternatives.
 const SUPPORTED_TRANSFER_CODINGS: &[&str] = &["chunked", "identity"];
 
 fn parse_content_lengths(headers: &HeaderMap) -> Result<Option<usize>, FramingError> {
@@ -231,42 +259,65 @@ pub fn validate_transfer_framing(headers: &HeaderMap) -> Result<Option<usize>, F
     Ok(None)
 }
 
-fn strip_userinfo(authority: &str) -> &str {
-    authority.rsplit('@').next().unwrap_or(authority)
-}
-
-fn split_host_port(host: &str) -> (&str, Option<&str>) {
-    if let Some(stripped) = host.strip_prefix('[') {
-        // Bracketed IPv6 literal: `[::1]` or `[::1]:8080`.
-        return match stripped.find(']') {
-            Some(end) => {
-                let after = &stripped[end + 1..];
-                let port = after.strip_prefix(':').filter(|p| !p.is_empty());
-                (&host[..end + 2], port)
-            }
-            None => (host, None),
-        };
+/// Validate request `Content-Encoding` (D-A3, fail closed).
+///
+/// The server does not decode request bodies. Only an absent header or a
+/// single `identity` token is accepted; every other value — `gzip`,
+/// `deflate`, `br`, `zstd`, an unknown token, or any list such as
+/// `gzip, identity` — is rejected with
+/// [`FramingError::UnsupportedContentEncoding`] (415).
+///
+/// Lists are rejected outright rather than parsed: a chained encoding would
+/// require decoding every layer to see the payload, and accepting
+/// `identity`-suffixed chains would let a client smuggle a compressed body
+/// past a naive per-token check.
+///
+/// This runs before body streaming starts, so a compressed upload never
+/// reaches the detector or the upstream. Decompression is a documented
+/// non-goal of the audit plan: adding it needs its own expansion bound, CPU
+/// budget and decompression-bomb guard.
+pub fn validate_request_content_encoding(headers: &HeaderMap) -> Result<(), FramingError> {
+    let mut values = headers.get_all(http::header::CONTENT_ENCODING).iter();
+    let Some(value) = values.next() else {
+        return Ok(());
+    };
+    // A repeated header is a list by another name; fail closed rather than
+    // joining the values and hoping the caller meant one of them.
+    if values.next().is_some() {
+        return Err(FramingError::UnsupportedContentEncoding);
     }
-    match host.rfind(':') {
-        Some(idx) => (&host[..idx], Some(&host[idx + 1..])),
-        None => (host, None),
+    let raw = value
+        .to_str()
+        .map_err(|_| FramingError::UnsupportedContentEncoding)?;
+    let encoding = raw.trim();
+    if encoding.eq_ignore_ascii_case("identity") {
+        return Ok(());
     }
+    Err(FramingError::UnsupportedContentEncoding)
 }
 
 /// Validated authority for routing and logging.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedAuthority {
-    /// Effective host: the `Host` header, or the absolute-form URI
-    /// authority when no `Host` header is present.
+    /// Canonical host (Phase 02): lowercase, no port, no IPv6 brackets, no
+    /// trailing dot. Sourced from the `Host` header, or from the
+    /// absolute-form URI authority when no `Host` header is present.
     pub host: String,
+    /// Port carried beside the canonical host (logs, redirects, alt-svc).
+    pub port: Option<u16>,
 }
 
-/// Validate `Host` / absolute-form authority.
+/// Validate `Host` / absolute-form authority and canonicalize it once.
 ///
 /// - More than one `Host` header line rejects the request, even when the
 ///   values are identical.
 /// - An absolute-form request target (`http://authority/path`) must agree
-///   with the `Host` header when both are present.
+///   with the `Host` header when both are present. The comparison runs on
+///   the canonical host/port pair, so `example.com:8443` agrees with
+///   `http://example.com:8443/` and `EXAMPLE.com.` agrees with
+///   `http://example.com/`.
+/// - A `Host` value that cannot be canonicalized (userinfo, unbalanced IPv6
+///   bracket, empty or non-numeric port) rejects the request.
 /// - HTTP/1.1 without any host information rejects the request; older
 ///   versions and H2/H3-style requests without one pass through with an
 ///   empty host (matching historical routing behavior).
@@ -280,41 +331,41 @@ pub fn validate_host_authority(
     if host_iter.next().is_some() {
         return Err(FramingError::DuplicateHost);
     }
-    let header_host = first
+    let header_raw = first
         .map(|v| v.to_str().unwrap_or("").trim().to_string())
         .unwrap_or_default();
 
-    let uri_authority = uri.authority().map(|a| a.to_string()).unwrap_or_default();
+    let uri_raw = uri.authority().map(|a| a.to_string()).unwrap_or_default();
 
-    if !header_host.is_empty() && !uri_authority.is_empty() {
-        let header_lower = header_host.to_ascii_lowercase();
-        let authority_lower = uri_authority.to_ascii_lowercase();
-        // Compare host parts case-insensitively; when both carry an
-        // explicit port the ports must agree as well.
-        let (header_host_only, header_port) = split_host_port(strip_userinfo(&header_lower));
-        let (uri_host_only, uri_port) = split_host_port(&authority_lower);
-        let hosts_equal = header_host_only == uri_host_only
-            && header_host_only
-                .strip_suffix('.')
-                .unwrap_or(header_host_only)
-                == uri_host_only.strip_suffix('.').unwrap_or(uri_host_only);
-        let ports_equal = match (header_port, uri_port) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
-        };
-        if !hosts_equal || !ports_equal {
+    if !header_raw.is_empty() {
+        // `Host = uri-host [ ":" port ]`: userinfo is not part of it, so a
+        // value carrying `@` is malformed rather than a name to strip.
+        if header_raw.contains('@') {
             return Err(FramingError::InvalidHost);
         }
-        return Ok(ValidatedAuthority { host: header_host });
-    }
-
-    if !header_host.is_empty() {
-        return Ok(ValidatedAuthority { host: header_host });
-    }
-
-    if !uri_authority.is_empty() {
+        let header = canonical_authority(&header_raw).ok_or(FramingError::InvalidHost)?;
+        if !uri_raw.is_empty() {
+            let uri_authority = canonical_authority(&uri_raw).ok_or(FramingError::InvalidHost)?;
+            let hosts_equal = header.host == uri_authority.host;
+            let ports_equal = match (header.port, uri_authority.port) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            };
+            if !hosts_equal || !ports_equal {
+                return Err(FramingError::InvalidHost);
+            }
+        }
         return Ok(ValidatedAuthority {
-            host: uri_authority,
+            host: header.host,
+            port: header.port,
+        });
+    }
+
+    if !uri_raw.is_empty() {
+        let authority = canonical_authority(&uri_raw).ok_or(FramingError::InvalidHost)?;
+        return Ok(ValidatedAuthority {
+            host: authority.host,
+            port: authority.port,
         });
     }
 
@@ -324,19 +375,22 @@ pub fn validate_host_authority(
 
     Ok(ValidatedAuthority {
         host: String::new(),
+        port: None,
     })
 }
 
 /// Combined framing + authority validation for the HTTP/1 preflight path.
 ///
-/// Runs `validate_transfer_framing` then `validate_host_authority` so there
-/// is exactly one call site ordering to audit.
+/// Runs `validate_transfer_framing`, `validate_request_content_encoding`
+/// then `validate_host_authority` so there is exactly one call site ordering
+/// to audit.
 pub fn validate_request_framing(
     headers: &HeaderMap,
     uri: &Uri,
     version: Version,
 ) -> Result<(Option<usize>, ValidatedAuthority), FramingError> {
     let content_length = validate_transfer_framing(headers)?;
+    validate_request_content_encoding(headers)?;
     let authority = validate_host_authority(headers, uri, version)?;
     Ok((content_length, authority))
 }
@@ -366,13 +420,70 @@ mod tests {
             FramingError::InvalidContentLength,
             FramingError::DuplicateHost,
             FramingError::InvalidHost,
+            FramingError::UnsupportedContentEncoding,
         ] {
-            assert_eq!(error.status(), 400);
+            // 415 signals an unsupported media encoding; every other framing
+            // rejection stays a 400 so the two remain distinguishable.
+            let expected_status = match error {
+                FramingError::UnsupportedContentEncoding => 415,
+                _ => 400,
+            };
+            assert_eq!(error.status(), expected_status);
             let candidate = error.candidate();
             assert_eq!(candidate.class, EnforcementClass::Block);
             assert!(candidate.class.is_terminal());
             assert_eq!(candidate.source, EnforcementSource::StreamingBodyScan);
         }
+    }
+
+    #[test]
+    fn request_with_gzip_content_encoding_is_rejected_415() {
+        // W4: a compressed body would reach the detector as opaque bytes, so
+        // it is refused at framing instead of being scanned by accident.
+        for value in [
+            "gzip",
+            "deflate",
+            "br",
+            "zstd",
+            "compress",
+            "gzip, identity",
+        ] {
+            let h = headers(&[("content-encoding", value)]);
+            let error = validate_request_content_encoding(&h).unwrap_err();
+            assert_eq!(error, FramingError::UnsupportedContentEncoding);
+            assert_eq!(error.status(), 415);
+        }
+        // The combined preflight entry point must reject too, so no caller can
+        // skip the check by using `validate_request_framing`.
+        let h = headers(&[("content-encoding", "gzip"), ("host", "example.test")]);
+        assert_eq!(
+            validate_request_framing(
+                &h,
+                &"http://example.test/".parse::<Uri>().unwrap(),
+                Version::HTTP_11,
+            ),
+            Err(FramingError::UnsupportedContentEncoding)
+        );
+    }
+
+    #[test]
+    fn request_with_identity_content_encoding_is_accepted() {
+        for value in ["identity", "IDENTITY", " Identity "] {
+            let h = headers(&[("content-encoding", value)]);
+            assert_eq!(validate_request_content_encoding(&h), Ok(()));
+        }
+        // Absent header is the normal case.
+        let h = headers(&[("host", "example.test")]);
+        assert_eq!(validate_request_content_encoding(&h), Ok(()));
+        // A repeated header is a list, not two tolerable values.
+        let h = headers(&[
+            ("content-encoding", "identity"),
+            ("content-encoding", "identity"),
+        ]);
+        assert_eq!(
+            validate_request_content_encoding(&h),
+            Err(FramingError::UnsupportedContentEncoding)
+        );
     }
 
     #[test]
@@ -519,7 +630,24 @@ mod tests {
         assert_eq!(
             validate_host_authority(&h, &uri, Version::HTTP_11),
             Ok(ValidatedAuthority {
-                host: "example.com".to_string()
+                host: "example.com".to_string(),
+                port: None,
+            })
+        );
+    }
+
+    #[test]
+    fn absolute_form_agrees_with_canonical_host_and_port() {
+        // `Host` and the absolute-form authority differ only in case, a
+        // trailing dot and the port spelling; both canonicalize to the same
+        // pair, so the request is not a conflict.
+        let h = headers(&[("host", "EXAMPLE.com.:8443")]);
+        let uri: Uri = "http://example.com:8443/path".parse().unwrap();
+        assert_eq!(
+            validate_host_authority(&h, &uri, Version::HTTP_11),
+            Ok(ValidatedAuthority {
+                host: "example.com".to_string(),
+                port: Some(8443),
             })
         );
     }
@@ -541,7 +669,8 @@ mod tests {
         assert_eq!(
             validate_host_authority(&h, &uri, Version::HTTP_11),
             Ok(ValidatedAuthority {
-                host: "example.com".to_string()
+                host: "example.com".to_string(),
+                port: None,
             })
         );
     }
@@ -563,9 +692,65 @@ mod tests {
         assert_eq!(
             validate_host_authority(&h, &uri, Version::HTTP_10),
             Ok(ValidatedAuthority {
-                host: String::new()
+                host: String::new(),
+                port: None,
             })
         );
+    }
+
+    #[test]
+    fn host_header_is_canonicalized_once() {
+        // M1: the port is not part of the routing key, and the canonical
+        // form is lowercase with no trailing dot.
+        for raw in ["example.com:8443", "Example.COM:8443", "example.com.:8443"] {
+            let h = headers(&[("host", raw)]);
+            let uri: Uri = "/".parse().unwrap();
+            assert_eq!(
+                validate_host_authority(&h, &uri, Version::HTTP_11),
+                Ok(ValidatedAuthority {
+                    host: "example.com".to_string(),
+                    port: Some(8443),
+                }),
+                "Host: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn ipv6_literal_authority_loses_brackets() {
+        let h = headers(&[("host", "[::1]:8443")]);
+        let uri: Uri = "/".parse().unwrap();
+        assert_eq!(
+            validate_host_authority(&h, &uri, Version::HTTP_11),
+            Ok(ValidatedAuthority {
+                host: "::1".to_string(),
+                port: Some(8443),
+            })
+        );
+
+        let h = headers(&[("host", "[::1]")]);
+        assert_eq!(
+            validate_host_authority(&h, &uri, Version::HTTP_11),
+            Ok(ValidatedAuthority {
+                host: "::1".to_string(),
+                port: None,
+            })
+        );
+    }
+
+    #[test]
+    fn malformed_authority_rejected() {
+        // A port that cannot be parsed must not be silently truncated into a
+        // valid name, and userinfo is not part of `Host`.
+        for raw in ["example.com:abc", "example.com:", "[::1", "a@example.com"] {
+            let h = headers(&[("host", raw)]);
+            let uri: Uri = "/".parse().unwrap();
+            assert_eq!(
+                validate_host_authority(&h, &uri, Version::HTTP_11),
+                Err(FramingError::InvalidHost),
+                "Host: {raw}"
+            );
+        }
     }
 
     #[test]

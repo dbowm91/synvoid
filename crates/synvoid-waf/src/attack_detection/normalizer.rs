@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
+
+use crate::attack_detection::detector_common::{HeaderScanClass, HeaderScanPolicy};
 use std::sync::{Arc, OnceLock};
 use synvoid_utils::buffer::pool::{BufferPool, PooledBuf};
 use unicode_normalization::UnicodeNormalization;
@@ -848,38 +850,29 @@ impl<'a> NormalizedInputs<'a> {
         }
     }
 
-    pub fn all_values(&self) -> impl Iterator<Item = &str> {
-        let mut values = Vec::new();
-        if let Some(ref p) = self.path {
-            values.push(p.as_str());
-        }
-        if let Some(ref qs) = self.query_string {
-            values.push(qs.as_str());
-        }
-        for (_, v) in &self.headers {
-            values.push(v.as_str());
-        }
-        if let Some(ref b) = self.body {
-            values.push(b.as_str());
-        }
-        values.into_iter()
+    /// Every normalized value, in scan order.
+    ///
+    /// Phase 07 (O3): an iterator instead of a `Vec`, so the fast-path
+    /// safety check allocates nothing per request. Order is path, query,
+    /// headers, body, which is what the previous collector produced.
+    pub fn all_values(&self) -> impl Iterator<Item = &str> + '_ {
+        self.path
+            .as_ref()
+            .map(|path| path.as_str())
+            .into_iter()
+            .chain(self.query_string.as_ref().map(|query| query.as_str()))
+            .chain(self.headers.iter().map(|(_, value)| value.as_str()))
+            .chain(self.body.as_ref().map(|body| body.as_str()))
     }
 
-    pub fn all_raw_values(&self) -> impl Iterator<Item = &str> {
-        let mut values = Vec::new();
-        if let Some(ref p) = self.path_raw {
-            values.push(p.as_ref());
-        }
-        if let Some(ref qs) = self.query_string_raw {
-            values.push(qs.as_ref());
-        }
-        for (_, v) in &self.headers_raw {
-            values.push(v.as_ref());
-        }
-        if let Some(ref b) = self.body_raw {
-            values.push(b.as_ref());
-        }
-        values.into_iter()
+    /// The same values before normalization, in the same order.
+    pub fn all_raw_values(&self) -> impl Iterator<Item = &str> + '_ {
+        self.path_raw
+            .as_deref()
+            .into_iter()
+            .chain(self.query_string_raw.as_deref())
+            .chain(self.headers_raw.iter().map(|(_, value)| value.as_ref()))
+            .chain(self.body_raw.as_deref())
     }
 }
 
@@ -902,6 +895,8 @@ impl<'a> NormalizedInputs<'a> {
         query_string: Option<&'a str>,
         headers: &'a http::HeaderMap,
         body: Option<&'a [u8]>,
+        header_policy: &HeaderScanPolicy,
+        strict_normalization: bool,
     ) -> Self {
         let path_norm = path.map(|p| normalizer.normalize(p));
         let path_raw = path.map(Cow::Borrowed);
@@ -912,6 +907,15 @@ impl<'a> NormalizedInputs<'a> {
         let mut normalized_headers = Vec::new();
         let mut raw_headers = Vec::new();
         for (name, value) in headers.iter() {
+            // Phase 07 (O2): a header no detector may inspect does not need to
+            // be normalized or name-interned. `Skip` means exactly that, so
+            // dropping it here cannot change a verdict; strict mode keeps every
+            // header because its flags are part of the strict contract.
+            if !strict_normalization
+                && matches!(header_policy.classify(name.as_str()), HeaderScanClass::Skip)
+            {
+                continue;
+            }
             if let Ok(value_str) = value.to_str() {
                 let name_arc: Arc<str> = name.as_str().into();
                 normalized_headers.push((name_arc.clone(), normalizer.normalize(value_str)));
@@ -919,6 +923,18 @@ impl<'a> NormalizedInputs<'a> {
             }
         }
 
+        // Phase 03 (W5b): decide UTF-8 validity from the raw bytes and record
+        // it, so `strict_normalization` and the detectors can tell a body that
+        // was never valid text from one that was. Previously the lossy string
+        // was the only artifact and the flag was never set on this path, which
+        // made a binary body indistinguishable from well-formed text.
+        //
+        // The textual representation stays owned (`String::from_utf8_lossy`
+        // `.into_owned()`) rather than borrowing the caller's slice for valid
+        // UTF-8, because `body`/`body_raw` are `'static` here. Removing that
+        // copy is Phase 07's O1 representation change; this phase only needs
+        // the validity answer, the flag and the raw pass.
+        let body_valid_utf8 = body.map(|b| std::str::from_utf8(b).is_ok());
         let body_raw = body.map(|b| String::from_utf8_lossy(b).into_owned().into());
         let body_norm = body_raw.as_ref().map(|s: &Cow<'static, str>| {
             let ni = normalizer.normalize(s.as_ref());
@@ -934,10 +950,17 @@ impl<'a> NormalizedInputs<'a> {
                 NormalizedData::Pooled { buf, lossy } => NormalizedData::Pooled { buf, lossy },
                 NormalizedData::Owned(o) => NormalizedData::Owned(o),
             };
+            // The invalid-UTF-8 bit is additive: the normalizer's own flags
+            // (overlong, double-encoded, …) still describe what it changed in
+            // the lossy view.
+            let mut flags = ni.flags;
+            if body_valid_utf8 == Some(false) {
+                flags |= NormalizationFlags::INVALID_UTF8;
+            }
             NormalizedInput {
                 normalized: normalized_data,
                 passes: ni.passes,
-                flags: ni.flags,
+                flags,
             }
         });
 
@@ -950,6 +973,8 @@ impl<'a> NormalizedInputs<'a> {
             headers_raw: raw_headers,
             body: body_norm,
             body_raw,
+            // Always the caller's bytes, unmodified: byte-safe detectors must
+            // see exactly what arrived, never a re-encoded or lossy view.
             body_bytes: body.map(Cow::Borrowed),
         }
     }
@@ -958,6 +983,77 @@ impl<'a> NormalizedInputs<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipped_headers_are_not_normalized_in_default_mode() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("content-type", "text/html%20x".parse().expect("value"));
+        headers.insert("cookie", "session=1".parse().expect("value"));
+        let policy = HeaderScanPolicy::default();
+        let body = b"x".to_vec();
+
+        let inputs = NormalizedInputs::normalize_all(
+            &InputNormalizer::new(),
+            Some("/"),
+            None,
+            &headers,
+            Some(&body),
+            &policy,
+            false,
+        );
+        let names: Vec<&str> = inputs
+            .headers
+            .iter()
+            .map(|(name, _)| name.as_ref())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["cookie"],
+            "Content-* is skipped; Cookie is a scanned payload sink"
+        );
+
+        let strict = NormalizedInputs::normalize_all(
+            &InputNormalizer::new(),
+            Some("/"),
+            None,
+            &headers,
+            Some(&body),
+            &policy,
+            true,
+        );
+        assert_eq!(strict.headers.len(), 2, "strict mode keeps every header");
+    }
+
+    #[test]
+    fn fast_path_iterators_yield_the_same_values_as_before() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-one", "first".parse().expect("header value"));
+        headers.insert("x-two", "second".parse().expect("header value"));
+        let body = b"body%20value".to_vec();
+        let inputs = NormalizedInputs::normalize_all(
+            &InputNormalizer::new(),
+            Some("/a%20b"),
+            Some("q=1"),
+            &headers,
+            Some(&body),
+            &HeaderScanPolicy::default(),
+            true,
+        );
+
+        // Order is path, query, headers, body; the collector this replaced
+        // produced exactly that sequence.
+        let values: Vec<&str> = inputs.all_values().collect();
+        assert_eq!(values.len(), 5, "path, query, two headers, body");
+        assert_eq!(values[0], "/a b");
+        assert_eq!(values[1], "q=1");
+        assert!(values.contains(&"first") && values.contains(&"second"));
+        assert_eq!(values[4], "body value");
+
+        let raw: Vec<&str> = inputs.all_raw_values().collect();
+        assert_eq!(raw[0], "/a%20b");
+        assert_eq!(raw[1], "q=1");
+        assert_eq!(raw[4], "body%20value");
+    }
 
     #[test]
     fn test_overlong_gt_decoded() {

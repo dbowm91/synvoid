@@ -1,22 +1,22 @@
 #[cfg(test)]
 mod waf_anomaly_scoring_tests {
     use http::{HeaderMap, Method};
-    use synvoid_waf::attack_detection::{AttackDetectionConfig, AttackDetector};
+    use synvoid_waf::attack_detection::{AnomalyMode, AttackDetectionConfig, AttackDetector};
 
     #[test]
     fn test_anomaly_scoring_default_enabled() {
         let config = AttackDetectionConfig::default();
-        assert!(config.anomaly_scoring.enabled);
+        assert!(config.anomaly_scoring.resolved_mode() == AnomalyMode::Telemetry);
         assert_eq!(config.anomaly_scoring.threshold, 100);
     }
 
     #[test]
     fn test_anomaly_scoring_override_to_disabled() {
         let mut config = AttackDetectionConfig::default();
-        assert!(config.anomaly_scoring.enabled);
+        assert!(config.anomaly_scoring.resolved_mode() == AnomalyMode::Telemetry);
 
-        config.anomaly_scoring.enabled = false;
-        assert!(!config.anomaly_scoring.enabled);
+        config.anomaly_scoring.enabled = Some(false);
+        assert!(config.anomaly_scoring.resolved_mode() == AnomalyMode::Off);
     }
 
     #[test]
@@ -51,8 +51,12 @@ mod waf_anomaly_scoring_tests {
         assert!(score <= 30);
     }
 
+    /// Phase 03 (W5c): the request-body cap has exactly one owner, the
+    /// pipeline, which renders the only 413. The detector must therefore not
+    /// turn an oversize body into an attack score any more; the standalone
+    /// seam (check_body_only_via_normalized) keeps its own limit.
     #[tokio::test]
-    async fn test_anomaly_scoring_body_size_exceeded() {
+    async fn test_anomaly_scoring_body_size_is_not_an_attack() {
         let config = AttackDetectionConfig {
             max_request_body_size: Some(100),
             ..Default::default()
@@ -73,7 +77,10 @@ mod waf_anomaly_scoring_tests {
             )
             .await;
 
-        assert!(score >= 50);
+        assert!(
+            score < 50,
+            "an oversize body must not add the old +50 attack score, got {score}"
+        );
     }
 
     #[tokio::test]
@@ -184,7 +191,7 @@ mod waf_anomaly_scoring_tests {
     #[tokio::test]
     async fn test_anomaly_scoring_threshold_based() {
         let mut config = AttackDetectionConfig::default();
-        config.anomaly_scoring.enabled = true;
+        config.anomaly_scoring.enabled = Some(true);
         config.anomaly_scoring.threshold = 150;
 
         let threshold = config.anomaly_scoring.threshold;

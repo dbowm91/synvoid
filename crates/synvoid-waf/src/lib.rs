@@ -9,6 +9,7 @@
 pub mod access;
 pub mod attack_detection;
 pub mod bot;
+pub mod crawler_verify;
 pub mod endpoints;
 pub mod enforcement;
 pub mod flood;

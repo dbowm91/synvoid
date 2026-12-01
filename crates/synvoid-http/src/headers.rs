@@ -2,9 +2,93 @@ use chrono::Utc;
 use rand::Rng;
 use synvoid_config::site::{SiteCorsConfig, SiteSecurityHeadersConfig};
 
+/// The `Access-Control-Allow-Origin` decision for one request (audit
+/// finding S2).
+///
+/// A configured origin is an allowlist entry, never a blind echo: the header
+/// is emitted only when the request's own `Origin` matches it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CorsOriginDecision<'a> {
+    /// Echo this exact request origin.
+    Echo(&'a str),
+    /// `*` is configured and `allow_wildcard_cors` permits it.
+    Wildcard,
+    /// No CORS grant: no `Access-Control-Allow-Origin` at all.
+    None,
+}
+
+/// The host of an origin, or `None` when it is not `scheme://host[:port]`.
+fn origin_host(origin: &str) -> Option<&str> {
+    let authority = origin.split_once("://").map(|(_, rest)| rest)?;
+    let authority = authority.split('/').next().unwrap_or(authority);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        return bracketed.split_once(']').map(|(host, _)| host);
+    }
+    Some(authority.split(':').next().unwrap_or(authority))
+}
+
+/// `*.suffix` matches exactly one label: `a.example.com` yes,
+/// `a.b.example.com` no (audit finding S2).
+fn wildcard_suffix_matches(configured: &str, origin: &str) -> bool {
+    let Some(suffix) = configured.strip_prefix("*.") else {
+        return false;
+    };
+    let Some(host) = origin_host(origin) else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let suffix = suffix.trim_end_matches('.').to_ascii_lowercase();
+    if suffix.is_empty() {
+        return false;
+    }
+    match host
+        .strip_suffix(&suffix)
+        .and_then(|prefix| prefix.strip_suffix('.'))
+    {
+        Some(label) => !label.is_empty() && !label.contains('.'),
+        None => false,
+    }
+}
+
+/// Decide the CORS grant for `request_origin` against the configured
+/// allowlist (audit finding S2).
+pub fn cors_origin_decision<'req>(
+    config: &SiteCorsConfig,
+    request_origin: Option<&'req str>,
+) -> CorsOriginDecision<'req> {
+    let Some(origin) = request_origin
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+    else {
+        return CorsOriginDecision::None;
+    };
+
+    for candidate in config.configured_origins() {
+        let candidate = candidate.trim();
+        if candidate.is_empty() {
+            continue;
+        }
+        if candidate == "*" {
+            if config.allow_wildcard_cors {
+                tracing::warn!("Site CORS allow_origin='*' is insecure - only use for development. Specify exact origins.");
+                return CorsOriginDecision::Wildcard;
+            }
+            tracing::error!("Site CORS allow_origin='*' is rejected for security. Set allow_wildcard_cors = true to permit (development only).");
+            continue;
+        }
+        if candidate.eq_ignore_ascii_case(origin) || wildcard_suffix_matches(candidate, origin) {
+            return CorsOriginDecision::Echo(origin);
+        }
+    }
+
+    CorsOriginDecision::None
+}
+
 pub fn inject_security_headers(
     builder: http::response::Builder,
     config: &SiteSecurityHeadersConfig,
+    request_origin: Option<&str>,
 ) -> http::response::Builder {
     let mut builder = builder;
 
@@ -57,7 +141,7 @@ pub fn inject_security_headers(
     }
 
     if config.cors.enabled.unwrap_or(false) {
-        builder = inject_cors_headers(builder, &config.cors);
+        builder = inject_cors_headers(builder, &config.cors, request_origin);
     }
 
     builder
@@ -66,26 +150,27 @@ pub fn inject_security_headers(
 pub fn inject_cors_headers(
     builder: http::response::Builder,
     config: &SiteCorsConfig,
+    request_origin: Option<&str>,
 ) -> http::response::Builder {
     let mut builder = builder;
 
-    if let Some(ref origin) = config.allow_origin {
-        if origin == "*" {
-            if config.allow_wildcard_cors {
-                tracing::warn!(
-                    "Site CORS allow_origin='*' is insecure — only use for development. \
-                     Specify exact origins."
-                );
-                builder = builder.header("Access-Control-Allow-Origin", origin);
-            } else {
-                tracing::error!(
-                    "Site CORS allow_origin='*' is rejected for security. \
-                     Set allow_wildcard_cors = true to permit (development only)."
-                );
-            }
-        } else {
+    // The response may depend on `Origin`, so a shared cache must key on it
+    // even when no grant is emitted (audit finding S2).
+    builder = builder.header("Vary", "Origin");
+
+    let granted = match cors_origin_decision(config, request_origin) {
+        CorsOriginDecision::Echo(origin) => {
             builder = builder.header("Access-Control-Allow-Origin", origin);
+            true
         }
+        CorsOriginDecision::Wildcard => {
+            builder = builder.header("Access-Control-Allow-Origin", "*");
+            true
+        }
+        CorsOriginDecision::None => false,
+    };
+    if !granted {
+        return builder;
     }
 
     if let Some(ref methods) = config.allow_methods {
@@ -178,6 +263,7 @@ mod tests {
             date_header: None,
             date_jitter_seconds: None,
             server_token: None,
+            rewrite_upstream_cookies: false,
         }
     }
 
@@ -188,7 +274,9 @@ mod tests {
             ..default_security_config()
         };
         let builder = http::Response::builder();
-        let resp = inject_security_headers(builder, &config).body(()).unwrap();
+        let resp = inject_security_headers(builder, &config, None)
+            .body(())
+            .unwrap();
         assert_eq!(
             resp.headers().get("strict-transport-security").unwrap(),
             "max-age=31536000"
@@ -202,7 +290,9 @@ mod tests {
             ..default_security_config()
         };
         let builder = http::Response::builder();
-        let resp = inject_security_headers(builder, &config).body(()).unwrap();
+        let resp = inject_security_headers(builder, &config, None)
+            .body(())
+            .unwrap();
         assert_eq!(
             resp.headers().get("content-security-policy").unwrap(),
             "default-src 'self'"
@@ -218,7 +308,9 @@ mod tests {
             ..default_security_config()
         };
         let builder = http::Response::builder();
-        let resp = inject_security_headers(builder, &config).body(()).unwrap();
+        let resp = inject_security_headers(builder, &config, None)
+            .body(())
+            .unwrap();
         assert_eq!(resp.headers().get("x-frame-options").unwrap(), "DENY");
         assert_eq!(
             resp.headers().get("x-content-type-options").unwrap(),
@@ -234,7 +326,9 @@ mod tests {
     fn test_inject_security_headers_none_config() {
         let config = default_security_config();
         let builder = http::Response::builder();
-        let resp = inject_security_headers(builder, &config).body(()).unwrap();
+        let resp = inject_security_headers(builder, &config, None)
+            .body(())
+            .unwrap();
         assert!(resp.headers().is_empty());
     }
 
@@ -307,5 +401,81 @@ mod tests {
         // Both should be valid timestamps
         assert!(ts1.contains("GMT"));
         assert!(ts2.contains("GMT"));
+    }
+
+    fn cors_config(origins: &[&str]) -> SiteCorsConfig {
+        SiteCorsConfig {
+            enabled: Some(true),
+            allow_origins: Some(origins.iter().map(|origin| (*origin).to_string()).collect()),
+            ..SiteCorsConfig::default()
+        }
+    }
+
+    fn cors_response(config: &SiteCorsConfig, origin: Option<&'static str>) -> http::Response<()> {
+        inject_cors_headers(http::Response::builder(), config, origin)
+            .body(())
+            .unwrap()
+    }
+
+    #[test]
+    fn cors_echoes_only_a_matching_origin_and_sets_vary() {
+        let config = cors_config(&["https://app.example.com"]);
+
+        let matched = cors_response(&config, Some("https://app.example.com"));
+        assert_eq!(
+            matched
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap(),
+            "https://app.example.com"
+        );
+        assert_eq!(matched.headers().get("vary").unwrap(), "Origin");
+
+        let missed = cors_response(&config, Some("https://evil.example.net"));
+        assert!(
+            missed
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none(),
+            "a disallowed Origin gets no grant"
+        );
+        assert_eq!(
+            missed.headers().get("vary").unwrap(),
+            "Origin",
+            "the cache key must still vary by Origin"
+        );
+
+        let absent = cors_response(&config, None);
+        assert!(absent
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none());
+        assert_eq!(absent.headers().get("vary").unwrap(), "Origin");
+    }
+
+    #[test]
+    fn cors_wildcard_suffix_matches_one_label() {
+        let config = cors_config(&["*.example.com"]);
+
+        for origin in ["https://a.example.com", "http://a.example.com:8443"] {
+            let resp = cors_response(&config, Some(origin));
+            assert_eq!(
+                resp.headers().get("access-control-allow-origin").unwrap(),
+                origin,
+                "{origin} is one label below the suffix"
+            );
+        }
+
+        for origin in [
+            "https://a.b.example.com",
+            "https://example.com",
+            "https://notexample.com",
+        ] {
+            let resp = cors_response(&config, Some(origin));
+            assert!(
+                resp.headers().get("access-control-allow-origin").is_none(),
+                "{origin} must not match *.example.com"
+            );
+        }
     }
 }

@@ -76,26 +76,47 @@ impl CertResolver {
             .load_private_key(key.clone_key())
             .map_err(|e| format!("Failed to load private key: {}", e))?;
 
+        // Audit finding S4: `ocsp_required` turns a staple that cannot be
+        // loaded into a startup failure instead of a silent unstapled
+        // handshake.
         let ocsp_response = if self.config.ocsp_stapling_enabled {
-            if let Some(ocsp_path) = &self.config.ocsp_response_path {
-                match load_ocsp_response(ocsp_path) {
+            match self.config.ocsp_response_path.as_deref() {
+                Some(ocsp_path) => match load_ocsp_response(ocsp_path) {
                     Ok(resp) => {
                         tracing::info!("OCSP stapling enabled with response from {:?}", ocsp_path);
                         Some(resp)
                     }
                     Err(e) => {
+                        if self.config.ocsp_required {
+                            return Err(format!(
+                                "OCSP stapling is required but {:?} could not be loaded: {}",
+                                ocsp_path, e
+                            )
+                            .into());
+                        }
                         tracing::warn!(
-                            "Failed to load OCSP response: {}, OCSP stapling disabled",
+                            "Failed to load OCSP response from {:?}: {}, OCSP stapling disabled",
+                            ocsp_path,
                             e
                         );
                         None
                     }
+                },
+                None => {
+                    if self.config.ocsp_required {
+                        return Err(
+                            "OCSP stapling is required but no ocsp_response_path is configured"
+                                .into(),
+                        );
+                    }
+                    tracing::warn!("OCSP stapling enabled but no response path configured");
+                    None
                 }
-            } else {
-                tracing::warn!("OCSP stapling enabled but no response path configured");
-                None
             }
         } else {
+            if self.config.ocsp_required {
+                return Err("OCSP stapling is required but ocsp_stapling_enabled = false".into());
+            }
             None
         };
 
@@ -265,19 +286,41 @@ impl CertResolver {
         &self,
         alpn: &[&[u8]],
     ) -> Result<Arc<ServerConfig>, Box<dyn std::error::Error + Send + Sync>> {
-        let provider = std::sync::Arc::new(default_provider());
+        let policy = crate::tenant::HandshakePolicy::from_global_config(&self.config);
+        self.build_server_config_for(alpn, &policy)
+    }
 
+    /// Build a `ServerConfig` for an explicit [`crate::tenant::HandshakePolicy`]
+    /// (M3 designs B and C).
+    ///
+    /// The certificate resolver is always `self`, so every policy in a
+    /// [`crate::tenant::TenantServerConfigs`] shares one certificate store and
+    /// SNI certificate selection is unchanged.
+    pub fn build_server_config_for(
+        &self,
+        alpn: &[&[u8]],
+        policy: &crate::tenant::HandshakePolicy,
+    ) -> Result<Arc<ServerConfig>, Box<dyn std::error::Error + Send + Sync>> {
         if self.config.prefer_post_quantum {
             tracing::debug!("TLS: post-quantum hybrid key exchange enabled (TLS 1.3)");
             counter!("synvoid.tls.post_quantum").increment(1);
         }
 
         let is_quic_h3 = alpn.iter().any(|protocol| *protocol == b"h3");
-        let versions: &[&SupportedProtocolVersion] = if is_quic_h3 || self.config.tls_1_3_only {
+        // A per-site or per-listener floor overrides the global range; without
+        // one the global `tls_1_3_only` / `enable_tls_12_fallback` decision stands.
+        let effective_tls_1_3_only = match policy.floor {
+            Some(crate::tenant::TlsFloor::Tls13) => true,
+            Some(crate::tenant::TlsFloor::Tls12) => false,
+            None => self.config.tls_1_3_only,
+        };
+        let effective_fallback = matches!(policy.floor, Some(crate::tenant::TlsFloor::Tls12))
+            || self.config.enable_tls_12_fallback;
+        let versions: &[&SupportedProtocolVersion] = if is_quic_h3 || effective_tls_1_3_only {
             tracing::info!("TLS: enforcing TLS 1.3 only (secure mode)");
             counter!("synvoid.tls.config").increment(1);
             &[&TLS13]
-        } else if self.config.enable_tls_12_fallback {
+        } else if effective_fallback {
             tracing::info!("TLS: allowing TLS 1.2 and TLS 1.3 (fallback enabled)");
             counter!("synvoid.tls.config", "mode" => "fallback_enabled").increment(1);
             tracing::warn!(
@@ -295,18 +338,37 @@ impl CertResolver {
             &[&TLS13, &TLS12]
         };
 
+        // Audit finding S6b: the TLS 1.2 allowlist is applied to the crypto
+        // provider only when TLS 1.2 is actually negotiable.
+        let tls12_enabled = !(is_quic_h3 || effective_tls_1_3_only);
+        let provider = std::sync::Arc::new(
+            crypto_provider_with_allowlist(
+                default_provider(),
+                tls12_enabled,
+                &self.config.tls12_ciphers,
+            )
+            .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?,
+        );
+
         // Configure client authentication (mTLS) if enabled
-        if self.config.client_auth.enabled {
-            if let Some(ref ca_cert_path) = self.config.client_auth.ca_cert_path {
+        if policy.client_auth.enabled {
+            if let Some(ref ca_cert_path) = policy.client_auth.ca_cert_path {
                 let ca_certs = load_ca_certs(ca_cert_path)?;
                 if !ca_certs.is_empty() {
                     // For proper mTLS, use the CA certs to verify clients
-                    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-                        std::sync::Arc::new(ca_certs),
-                        provider.clone(),
-                    )
-                    .build()
-                    .map_err(|e| format!("Failed to build client cert verifier: {}", e))?;
+                    let mut verifier_builder =
+                        rustls::server::WebPkiClientVerifier::builder_with_provider(
+                            std::sync::Arc::new(ca_certs),
+                            provider.clone(),
+                        );
+                    if !policy.client_auth.require {
+                        // `require = false`: request a certificate and accept a
+                        // client that presents none instead of refusing it.
+                        verifier_builder = verifier_builder.allow_unauthenticated();
+                    }
+                    let verifier = verifier_builder
+                        .build()
+                        .map_err(|e| format!("Failed to build client cert verifier: {}", e))?;
 
                     let mut server_config = ServerConfig::builder_with_provider(provider)
                         .with_protocol_versions(versions)
@@ -319,7 +381,10 @@ impl CertResolver {
                     tracing::info!("mTLS enabled with CA certificate: {:?}", ca_cert_path);
                     return Ok(Arc::new(server_config));
                 } else {
-                    return Err("No CA certificates found for client authentication".into());
+                    return Err(format!(
+                        "no CA certificates found in {ca_cert_path:?} for client authentication"
+                    )
+                    .into());
                 }
             } else {
                 return Err("CA certificate path not configured for client authentication".into());
@@ -520,4 +585,176 @@ pub fn watch_for_cert_changes(
             }
         }
     })
+}
+
+/// Resolve a rustls TLS 1.2 cipher-suite name to this build's implementation
+/// (audit finding S6b).
+///
+/// CBC suites are nameable in configuration but are not compiled into the
+/// aws-lc-rs provider, so they resolve to `None`; callers warn rather than
+/// silently dropping the operator's intent.
+fn tls12_suite(name: &str) -> Option<rustls::SupportedCipherSuite> {
+    use rustls::crypto::aws_lc_rs::cipher_suite as cs;
+    Some(match name {
+        "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256" => cs::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384" => cs::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256" => {
+            cs::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+        }
+        "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" => cs::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" => cs::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+        "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256" => {
+            cs::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+        }
+        _ => return None,
+    })
+}
+
+/// The TLS 1.2 suites to enforce; an empty `names` selects the config-crate
+/// AEAD defaults (audit finding S6b).
+pub fn tls12_cipher_allowlist(
+    names: &[String],
+) -> Result<Vec<rustls::SupportedCipherSuite>, String> {
+    let defaults: Vec<String> = synvoid_config::tls::DEFAULT_TLS12_CIPHER_SUITES
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    let requested: &[String] = if names.is_empty() { &defaults } else { names };
+
+    let mut resolved = Vec::new();
+    let mut unknown = Vec::new();
+    for raw in requested {
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        match tls12_suite(name) {
+            Some(suite) => resolved.push(suite),
+            None if synvoid_config::tls::is_known_tls12_cipher_suite(name) => {
+                tracing::warn!(
+                    cipher = name,
+                    "TLS 1.2 cipher suite is known but not offered by this build: CBC suites are not compiled into the crypto provider, so it will not be negotiated"
+                );
+            }
+            None => unknown.push(name.to_string()),
+        }
+    }
+
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown TLS 1.2 cipher suite name(s): {}",
+            unknown.join(", ")
+        ));
+    }
+    if resolved.is_empty() {
+        return Err(
+            "none of the configured TLS 1.2 cipher suites is available in this build".to_string(),
+        );
+    }
+    Ok(resolved)
+}
+
+/// Filter `base` so TLS 1.3 suites are untouched and the TLS 1.2 set is
+/// exactly `names` (audit finding S6b).
+///
+/// When TLS 1.2 is not negotiable the provider is returned unchanged, so the
+/// allowlist can never widen or narrow a TLS 1.3-only listener.
+pub fn crypto_provider_with_allowlist(
+    base: rustls::crypto::CryptoProvider,
+    tls12_enabled: bool,
+    names: &[String],
+) -> Result<rustls::crypto::CryptoProvider, String> {
+    if !tls12_enabled {
+        return Ok(base);
+    }
+    let allowed = tls12_cipher_allowlist(names)?;
+    let mut suites: Vec<rustls::SupportedCipherSuite> = base
+        .cipher_suites
+        .iter()
+        .copied()
+        .filter(|suite| !matches!(suite, rustls::SupportedCipherSuite::Tls12(_)))
+        .collect();
+    suites.extend(allowed);
+    Ok(rustls::crypto::CryptoProvider {
+        cipher_suites: suites,
+        ..base
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::SupportedCipherSuite;
+
+    fn tls12_ids(provider: &rustls::crypto::CryptoProvider) -> Vec<rustls::CipherSuite> {
+        provider
+            .cipher_suites
+            .iter()
+            .filter(|suite| matches!(suite, SupportedCipherSuite::Tls12(_)))
+            .map(|suite| suite.suite())
+            .collect()
+    }
+
+    fn tls13_count(provider: &rustls::crypto::CryptoProvider) -> usize {
+        provider
+            .cipher_suites
+            .iter()
+            .filter(|suite| matches!(suite, SupportedCipherSuite::Tls13(_)))
+            .count()
+    }
+
+    #[test]
+    fn tls12_cipher_allowlist_is_applied_only_with_fallback() {
+        let names = vec!["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string()];
+
+        let without_fallback =
+            crypto_provider_with_allowlist(default_provider(), false, &names).expect("inert");
+        assert_eq!(
+            tls12_ids(&without_fallback),
+            tls12_ids(&default_provider()),
+            "the allowlist must not touch a provider while the fallback is off"
+        );
+        assert!(tls12_ids(&without_fallback).len() > 1);
+
+        let with_fallback =
+            crypto_provider_with_allowlist(default_provider(), true, &names).expect("known suite");
+        assert_eq!(
+            tls12_ids(&with_fallback),
+            vec![rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256]
+        );
+        assert_eq!(
+            tls13_count(&with_fallback),
+            tls13_count(&default_provider()),
+            "TLS 1.3 suites are never filtered"
+        );
+    }
+
+    #[test]
+    fn empty_allowlist_selects_the_aead_defaults() {
+        let resolved = tls12_cipher_allowlist(&[]).expect("defaults resolve");
+        assert_eq!(
+            resolved.len(),
+            synvoid_config::tls::DEFAULT_TLS12_CIPHER_SUITES.len()
+        );
+    }
+
+    #[test]
+    fn unknown_cipher_name_fails_instead_of_falling_back() {
+        let names = vec!["TLS_ECDHE_RSA_WITH_AES_128_GCM_XX".to_string()];
+        let error = tls12_cipher_allowlist(&names).expect_err("typo must fail");
+        assert!(
+            error.contains("TLS_ECDHE_RSA_WITH_AES_128_GCM_XX"),
+            "{}",
+            error
+        );
+    }
+
+    #[test]
+    fn cbc_only_allowlist_fails_because_this_build_cannot_offer_it() {
+        let names = vec!["TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256".to_string()];
+        assert!(
+            tls12_cipher_allowlist(&names).is_err(),
+            "a CBC-only allowlist cannot be honoured, so startup fails instead of downgrading"
+        );
+    }
 }

@@ -357,8 +357,12 @@ pub(crate) fn build_router_from_state(
     state: Arc<AdminState>,
     admin_cors_config: AdminCorsConfig,
     rate_limit_config: crate::config::admin::AdminRateLimitConfig,
-    _trusted_proxies: Vec<String>,
+    trusted_proxies: Vec<String>,
 ) -> Router {
+    // The extractor reads a process-global list; install the configured one
+    // so a router built here (server or test) resolves `X-Forwarded-For`
+    // the same way (audit finding S1).
+    middleware::set_trusted_proxies(trusted_proxies);
     let asset_dir = resolve_admin_ui_assets();
     if !asset_dir.join("index.html").exists() {
         tracing::warn!(
@@ -464,10 +468,14 @@ pub(crate) fn build_router_from_state(
         .layer(axum::middleware::from_fn(
             middleware::security_headers_middleware,
         ))
+        // Audit finding S1: `.layer()` wraps the layers added before it, so
+        // the limiter is added first and therefore runs *after*
+        // `extract_client_ip_middleware`. That makes the limiter key on the
+        // resolved client IP instead of the literal `"unknown"`.
+        .layer(yara_rate_limit_layer)
         .layer(axum::middleware::from_fn(
             middleware::extract_client_ip_middleware,
         ))
-        .layer(yara_rate_limit_layer)
         .with_state(state)
 }
 
@@ -503,6 +511,10 @@ async fn health_check(
             "policy_generation": handle.generation(),
             "applied_at": applied_at.to_rfc3339(),
             "asn": core.asn_enforcement_state(),
+            // The assembled challenge engine (`pow`, `css`, `mesh_pow` or
+            // `off`). Per-site `challenge_type` selection is a request
+            // decision, so this reports what the process can issue at all.
+            "challenge": core.challenge_mode_state(),
             // Where the ASN provider came from: the `[geoip]` database path
             // (with `(not loaded)` when the file is missing) or `list-only`.
             // `asn` alone cannot say why thresholds cannot fire.
@@ -527,6 +539,48 @@ async fn health_check(
     if let Some(honeypot) = state.honeypot_runtime() {
         body["honeypot"] = serde_json::json!({
             "capabilities": honeypot.capabilities(),
+        });
+    }
+
+    // Audit finding S4: report the realized OCSP state, not the configured
+    // wish. `active` means a staple file is on disk to load; a configured
+    // path that is missing or unreadable is `configured_but_inactive` so a
+    // silent unstapled handshake is visible from `/health`.
+    {
+        let config = state.process.config.read().await;
+        let tls = &config.main.tls;
+        let ocsp = if !tls.ocsp_stapling_enabled {
+            "off"
+        } else {
+            match tls
+                .ocsp_response_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+            {
+                Some(path) if std::path::Path::new(path).exists() => "active",
+                _ => "configured_but_inactive",
+            }
+        };
+        body["tls"] = serde_json::json!({ "ocsp": ocsp });
+
+        // M3 design D: the tenancy cost, visible before it bites. `server_configs`
+        // is the deduplicated count of per-policy `ServerConfig` allocations, so a
+        // reader can tell "40 sites" from "40 handshake configs".
+        let sites_with_own_log = config
+            .sites
+            .values()
+            .filter(|site| site.logging.has_own_path())
+            .count();
+        let sites_with_client_auth = config
+            .sites
+            .values()
+            .filter(|site| site.tls.client_auth.enabled)
+            .count();
+        body["tenancy"] = serde_json::json!({
+            "sites_with_own_log": sites_with_own_log,
+            "sites_with_client_auth": sites_with_client_auth,
+            "server_configs": synvoid_tls::tenant::server_config_count(),
         });
     }
 
@@ -579,5 +633,128 @@ mod health_tests {
         assert!(after["upload"]["capabilities"]["last_error_at"]
             .as_u64()
             .is_some());
+    }
+}
+
+#[cfg(test)]
+mod router_layer_order_tests {
+    use super::*;
+    use crate::admin::middleware::yara_rate_limit::missing_client_ip_count;
+    use crate::admin::state::YaraRateLimiter;
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+    use tower::ServiceExt;
+
+    async fn submit_from(router: &Router, peer: &str) -> u16 {
+        let addr: SocketAddr = peer.parse().expect("peer address");
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/yara/submit")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .expect("request");
+        request.extensions_mut().insert(ConnectInfo(addr));
+        router
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("response")
+            .status()
+            .as_u16()
+    }
+
+    /// Audit finding S1: the YARA limiter must key on the client IP that
+    /// `extract_client_ip_middleware` resolved, which only holds when the
+    /// extractor is the outermost layer.
+    #[tokio::test]
+    async fn yara_limiter_keys_by_client_ip_after_layer_reorder() {
+        let dir = tempfile::tempdir().expect("temp config dir");
+        let config = Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
+            dir.path().to_path_buf(),
+        )));
+        let state = Arc::new(
+            AdminState::new(config, "test_admin_token".to_string())
+                .with_yara_rate_limiter(Some(Arc::new(YaraRateLimiter::new(1, 1, 1, 60)))),
+        );
+
+        let before = missing_client_ip_count();
+        let router = build_router_from_state(
+            state,
+            crate::config::AdminCorsConfig::default(),
+            crate::config::admin::AdminRateLimitConfig::default(),
+            Vec::new(),
+        );
+
+        assert_ne!(
+            submit_from(&router, "192.0.2.10:4000").await,
+            429,
+            "the first request from peer A is allowed"
+        );
+        assert_eq!(
+            submit_from(&router, "192.0.2.10:4000").await,
+            429,
+            "peer A is exhausted after its one allowed submit"
+        );
+
+        // Distinct peer: it must have its own bucket. If the limiter ran
+        // before the IP extractor, both peers would share the `unknown` key
+        // and this request would be rejected too.
+        assert_ne!(
+            submit_from(&router, "192.0.2.11:4000").await,
+            429,
+            "peer B is unaffected by peer A's exhaustion"
+        );
+
+        assert_eq!(
+            missing_client_ip_count(),
+            before,
+            "every request reached the limiter with a resolved client IP"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ocsp_health_tests {
+    use super::*;
+
+    /// Audit finding S4: `/health` distinguishes the three realized OCSP
+    /// states instead of reporting the configured wish.
+    #[tokio::test]
+    async fn ocsp_state_is_reported_in_health() {
+        let dir = tempfile::tempdir().expect("temp config dir");
+        let config = Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
+            dir.path().to_path_buf(),
+        )));
+        let state = Arc::new(AdminState::new(
+            config.clone(),
+            "test_admin_token".to_string(),
+        ));
+
+        // Stapling is enabled by default but no staple is configured.
+        let (_, Json(body)) = health_check(State(state.clone())).await;
+        assert_eq!(
+            body["tls"]["ocsp"],
+            serde_json::json!("configured_but_inactive")
+        );
+
+        // Stapling off: no OCSP at all.
+        {
+            let mut guard = config.write().await;
+            guard.main.tls.ocsp_stapling_enabled = false;
+        }
+        let (_, Json(body)) = health_check(State(state.clone())).await;
+        assert_eq!(body["tls"]["ocsp"], serde_json::json!("off"));
+
+        // Enabled with a staple file on disk.
+        let staple = dir.path().join("ocsp.der");
+        std::fs::write(&staple, b"staple").expect("write staple");
+        {
+            let mut guard = config.write().await;
+            guard.main.tls.ocsp_stapling_enabled = true;
+            guard.main.tls.ocsp_response_path = Some(staple.to_string_lossy().into_owned());
+        }
+        let (_, Json(body)) = health_check(State(state)).await;
+        assert_eq!(body["tls"]["ocsp"], serde_json::json!("active"));
     }
 }

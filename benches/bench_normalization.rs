@@ -286,7 +286,7 @@ fn benchmark_suspicious_inputs(c: &mut Criterion) {
 /// Anomaly-scoring-disabled early-terminal path (must stay short-circuiting).
 fn benchmark_anomaly_disabled(c: &mut Criterion) {
     let mut anomaly_scoring = AttackDetectionConfig::default().anomaly_scoring;
-    anomaly_scoring.enabled = false;
+    anomaly_scoring.enabled = Some(false);
     let config = AttackDetectionConfig {
         anomaly_scoring,
         ..AttackDetectionConfig::default()

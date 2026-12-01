@@ -273,37 +273,44 @@ fn contains_header(names: &[String], name: &str) -> bool {
         .any(|candidate| candidate.eq_ignore_ascii_case(name))
 }
 
+/// Scan header values with `policy` as the single authority.
+///
+/// Every header the policy classifies as a payload sink (`HeaderScanClass::Url` or
+/// `HeaderScanClass::UserValue`) is scanned, so
+/// `[attack_detection.header_scan] scan/skip` actually reaches this helper. A
+/// fixed built-in list would silently drop a configured `scan` entry that is
+/// not part of that list.
 pub fn detect_in_headers<F>(
     headers: &http::HeaderMap,
     mut check_header: F,
+    policy: &HeaderScanPolicy,
     normalizer: Option<&InputNormalizer>,
     mut detect: impl FnMut(&[u8], InputLocation) -> Option<AttackDetectionResult>,
 ) -> Option<AttackDetectionResult>
 where
     F: FnMut(&str) -> bool,
 {
-    let policy = HeaderScanPolicy::default();
-    for header_name in SECURITY_HEADERS {
+    for (name, value) in headers.iter() {
+        let header_name = name.as_str();
         if !policy.allows_payload_scan(header_name) || !check_header(header_name) {
             continue;
         }
 
-        if let Some(value) = headers.get(*header_name) {
-            if let Ok(value_str) = value.to_str() {
-                let input = value_str.as_bytes();
-                let location = InputLocation::Header((*header_name).into());
+        let Ok(value_str) = value.to_str() else {
+            continue;
+        };
 
-                if let Some(result) = detect(input, location.clone()) {
+        let location = InputLocation::Header(header_name.into());
+
+        if let Some(result) = detect(value_str.as_bytes(), location.clone()) {
+            return Some(result);
+        }
+
+        if let Some(norm) = normalizer {
+            let normalized = norm.normalize(value_str);
+            if normalized.as_str() != value_str {
+                if let Some(result) = detect(normalized.as_bytes(), location) {
                     return Some(result);
-                }
-
-                if let Some(norm) = normalizer {
-                    let normalized = norm.normalize(value_str);
-                    if normalized.as_str() != value_str {
-                        if let Some(result) = detect(normalized.as_bytes(), location) {
-                            return Some(result);
-                        }
-                    }
                 }
             }
         }

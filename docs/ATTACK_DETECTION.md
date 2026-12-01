@@ -353,6 +353,34 @@ With `action = "block"`, a detected SQLi, XSS, or path-traversal payload returns
 **HTTP 403** with the body `Attack Detected`; a clean request is forwarded upstream
 and returns its normal response.
 
+### Anomaly Scoring Modes
+
+`[attack_detection.anomaly_scoring]` selects how much of the detector set runs
+and whether the accumulated score can decide on its own:
+
+```toml
+[attack_detection.anomaly_scoring]
+mode = "telemetry"   # "off" | "telemetry" (default) | "enforce"
+threshold = 100      # only read in "enforce"
+```
+
+| Mode | Scanning | Decision |
+|------|----------|----------|
+| `off` | stops at the first hit | that hit decides (lowest cost) |
+| `telemetry` | full scan, highest-priority hit wins | unchanged from previous releases |
+| `enforce` | full scan | blocks when the accumulated score reaches `threshold`, or when any hit is `High` confidence |
+
+`enforce` never weakens a confirmed high-confidence hit: one high-confidence
+SQLi still blocks below the threshold. A below-threshold medium-confidence
+hit is reported in `synvoid_waf_anomaly_score` but does not block, so an
+operator enabling `enforce` must tune the threshold against real traffic.
+
+`enabled = true` is still accepted as an alias for `mode = "telemetry"` and
+`enabled = false` for `mode = "off"`; setting both keys is a configuration
+error. Metrics: `synvoid_waf_anomaly_mode` (gauge 0/1/2),
+`synvoid_waf_anomaly_score` (histogram) and
+`synvoid_waf_anomaly_enforced_total` (counter, `reason` label).
+
 ### Per-Site Overrides and Custom Patterns
 
 `paranoia_level`, `action`, and detector `custom_patterns` are enforced per

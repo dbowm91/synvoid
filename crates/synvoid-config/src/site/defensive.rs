@@ -7,6 +7,27 @@ pub struct SiteBotConfig {
     pub inherit: Option<bool>,
     #[serde(default)]
     pub block_ai_crawlers: Option<bool>,
+    /// Whether a scraper UA is tarpitted for this site. None inherits the
+    /// global policy; the global default is on.
+    #[serde(default)]
+    pub block_scrapers: Option<bool>,
+    /// AI crawler UA tokens for this site. Some **replaces** the shipped list
+    /// for the site; it never extends it.
+    #[serde(default)]
+    pub ai_crawlers_block: Option<Vec<String>>,
+    /// Scraper UA patterns for this site. Some replaces the shipped list.
+    #[serde(default)]
+    pub scraper_patterns: Option<Vec<String>>,
+    /// Paths exempt from the Challenge and Tarpit classes. Exact match, or a
+    /// prefix ending on a path-segment boundary. The Block class (for example
+    /// a confirmed AI crawler) is never exempted.
+    #[serde(default)]
+    pub exempt_paths: Option<Vec<String>>,
+    /// HTTP methods exempt from the Challenge and Tarpit classes (for
+    /// example HEAD for a health check). Empty by default: nothing is
+    /// hardcoded.
+    #[serde(default)]
+    pub exempt_methods: Option<Vec<String>>,
     #[serde(default)]
     pub enable_css_honeypot: Option<bool>,
     #[serde(default)]

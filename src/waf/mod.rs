@@ -26,6 +26,7 @@ use http::HeaderMap;
 use lru_time_cache::LruCache;
 use parking_lot::Mutex;
 pub use synvoid_block_store::{BlockProvenance, BlockProvenanceKind};
+use synvoid_challenge::{ChallengeConfig, ChallengePriority};
 use synvoid_core::enforcement::{
     EnforcementCandidate, EnforcementClass, EnforcementReason, EnforcementSource,
 };
@@ -75,7 +76,9 @@ pub use crate::config::{SuspiciousWordsConfig, UpstreamErrorsConfig};
 use crate::geoip::GeoIpManager;
 use crate::waf::asn_tracker::{AsnCheckResult, AsnTracker};
 use crate::waf::attack_detection::AttackDetector;
-use crate::waf::bot::{BotDetectionResult, BotDetector};
+use crate::waf::bot::{
+    is_exempt, BotDetectionResult, BotDetector, BotRequestContext, UNVERIFIED_CRAWLER_REASON,
+};
 #[allow(unused_imports)]
 use crate::waf::endpoints::{
     EndpointBlockerManager, EndpointCheckResult, ErrorPageManager, SensitiveEndpointManager,
@@ -123,6 +126,40 @@ impl StagedOutcome {
         Self {
             decision,
             candidate,
+        }
+    }
+}
+
+/// ASCII-case-insensitive substring search without allocating.
+///
+/// `str::to_lowercase` allocates and applies Unicode folding; a user-agent
+/// token is ASCII, so a byte-window scan is both cheaper and stricter.
+fn ua_contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    needle.is_empty()
+        || (haystack.len() >= needle.len()
+            && haystack
+                .as_bytes()
+                .windows(needle.len())
+                .any(|window| window.eq_ignore_ascii_case(needle.as_bytes())))
+}
+
+/// Which challenge class, if any, this request may be shown.
+///
+/// The engine is process-global; this value is the per-site *selection* of
+/// an assembled mechanism (`challenge_type` in `[site.bot]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChallengeSelection {
+    /// Use the engine's own priority.
+    Only(ChallengePriority),
+    /// Issue no challenge for this request (the bot lists still apply).
+    Suppress,
+}
+
+impl ChallengeSelection {
+    fn priority(&self) -> Option<ChallengePriority> {
+        match self {
+            Self::Only(priority) => Some(priority.clone()),
+            Self::Suppress => None,
         }
     }
 }
@@ -194,6 +231,12 @@ pub struct WafCoreConfig {
     pub bot_config: BotDefaults,
     pub endpoint_config: BlockedDefaults,
     pub waf_config: WafConfig,
+    /// Startup challenge-engine projection from `[defaults.bot]`,
+    /// `[defaults.pow_challenge]` and `[defaults.css_challenge]`. The engine
+    /// is assembled once; a reload carries the previous config and state,
+    /// which is why `[defaults.pow_challenge]` stays restart-required while
+    /// per-site challenge selection is live.
+    pub challenge_config: ChallengeConfig,
     pub whitelist: Vec<String>,
     pub attack_detection_config: Option<AttackDetectionConfig>,
     pub auth_manager: Option<Arc<AuthManager>>,
@@ -319,6 +362,12 @@ pub struct WafPolicyParts {
     pub bot_config: BotDefaults,
     pub endpoint_config: BlockedDefaults,
     pub waf_config: WafConfig,
+    /// Startup challenge-engine projection from `[defaults.bot]`,
+    /// `[defaults.pow_challenge]` and `[defaults.css_challenge]`. The engine
+    /// is assembled once; a reload carries the previous config and state,
+    /// which is why `[defaults.pow_challenge]` stays restart-required while
+    /// per-site challenge selection is live.
+    pub challenge_config: ChallengeConfig,
     pub whitelist: Vec<String>,
     pub attack_detection_config: Option<AttackDetectionConfig>,
     pub auth_manager: Option<Arc<AuthManager>>,
@@ -349,6 +398,7 @@ impl WafPolicyParts {
             bot_config: self.bot_config,
             endpoint_config: self.endpoint_config,
             waf_config: self.waf_config,
+            challenge_config: self.challenge_config,
             whitelist: self.whitelist,
             attack_detection_config: self.attack_detection_config,
             auth_manager: self.auth_manager,
@@ -401,6 +451,17 @@ pub fn waf_policy_parts_from(
         &main_config.geoip,
         projected_geoip_database_loaded,
     );
+    // The challenge engine is process-global and startup-assembled: per-IP
+    // attempt state, CSS sessions and honeypot state cannot be per-site.
+    // Projecting the operator's defaults here is what makes the documented
+    // knobs authoritative instead of decorative.
+    let error_page_theme: crate::theme::ThemeConfig = main_config.defaults.theme.clone().into();
+    let challenge_config = assembly::challenge_config_from(
+        &main_config.defaults.bot,
+        &main_config.defaults.pow_challenge,
+        &main_config.defaults.css_challenge,
+        &error_page_theme,
+    );
     if main_config.geoip.enabled {
         // `GeoIpManager::new` returns `Some` for every enabled configuration,
         // even when the database file is missing or unparseable (the geoip
@@ -428,7 +489,6 @@ pub fn waf_policy_parts_from(
         endpoint_config: main_config.defaults.blocked.clone(),
         waf_config: WafConfig {
             enable_css_honeypot: main_config.defaults.css_challenge.enabled,
-            enable_pow_challenge: main_config.defaults.pow_challenge.enabled,
             enable_auth_challenge: main_config.defaults.auth.enabled,
             auth_login_path: main_config.defaults.auth.login_path.clone(),
             block_ai_crawlers: main_config.defaults.bot.block_ai_crawlers,
@@ -437,6 +497,7 @@ pub fn waf_policy_parts_from(
             honeypot_ban_duration_secs: 86400,
             css_exempt_paths: main_config.defaults.css_challenge.exempt_paths.clone(),
         },
+        challenge_config,
         whitelist: Vec::new(),
         attack_detection_config: Some(
             attack_detection_config.unwrap_or_else(AttackDetectionConfig::default),
@@ -456,7 +517,7 @@ pub fn waf_policy_parts_from(
         test_mode: TestModeConfig::default(),
         tarpit_defaults: Some(main_config.tarpit.clone()),
         error_pages: main_config.defaults.error_pages.clone(),
-        error_page_theme: main_config.defaults.theme.clone().into(),
+        error_page_theme,
     }
 }
 
@@ -642,6 +703,10 @@ impl WafCore {
             bot_config,
             endpoint_config,
             waf_config,
+            // The reloaded file may change `[defaults.pow_challenge]`, and the
+            // restart-required message says so; the engine therefore keeps the
+            // startup config and only carries live state below.
+            challenge_config: _reloaded_challenge_config,
             whitelist,
             attack_detection_config,
             auth_manager,
@@ -674,6 +739,7 @@ impl WafCore {
                 bot_config,
                 endpoint_config,
                 waf_config,
+                challenge_config: previous.challenge_manager.config().clone(),
                 whitelist,
                 attack_detection_config,
                 auth_manager,
@@ -791,6 +857,7 @@ impl WafCore {
             bot_config,
             endpoint_config,
             waf_config,
+            challenge_config,
             whitelist,
             attack_detection_config,
             auth_manager,
@@ -842,6 +909,7 @@ impl WafCore {
             attack_detection_config,
             &error_pages,
             error_page_theme,
+            challenge_config,
         );
 
         // Stage 6: render/backends (tarpit, whitelist, auth, trust key).
@@ -928,8 +996,23 @@ impl WafCore {
 
         // Stage 2: challenge/bot/rate/flood candidates.
         best = fold_outcome(best, self.check_honeypot(ip, path, method, ua));
-        let (bot_outcome, bot_allowlisted) =
-            self.check_bot_protection(ip, path, ua, ja4_hash, site_bot_config);
+        // A solved challenge is durable proof for this client, so consult the
+        // verification cookie once (a single Cookie parse covers both the PoW
+        // and CSS names) and let the bot stage suppress its Challenge class.
+        // It never suppresses Block or Tarpit: a browser cookie does not make
+        // an AI crawler a browser.
+        let challenge_verified = self.challenge_verified(headers);
+        let bot_challenge = self.bot_challenge_selection(site_bot_config);
+        let (bot_outcome, bot_allowlisted) = self.check_bot_protection(
+            ip,
+            method,
+            path,
+            ua,
+            ja4_hash,
+            site_bot_config,
+            challenge_verified,
+            bot_challenge,
+        );
         best = fold_outcome(best, bot_outcome);
         best = fold_outcome(best, self.check_flood(ip));
 
@@ -1202,31 +1285,12 @@ impl WafCore {
             return None;
         }
 
-        // The body cap is enforced before the detector on the normal request
-        // path, but a detector constructed with an explicit lower cap can
-        // still report `body_size`. It is a request-body limit, not an attack,
-        // so render 413 and do not count it as an attack violation.
-        if res
-            .fingerprint
-            .as_deref()
-            .is_some_and(|fingerprint| fingerprint.starts_with("body_size:"))
-        {
-            tracing::warn!(
-                ip = %ip,
-                path = %path,
-                fingerprint = ?res.fingerprint,
-                "request body exceeds the WAF body cap"
-            );
-            return Some(StagedOutcome::new(
-                WafDecision::Block(413, "Payload Too Large".to_string()),
-                EnforcementCandidate::new(
-                    EnforcementClass::Block,
-                    EnforcementSource::StreamingBodyScan,
-                    EnforcementReason::BodyTooLarge,
-                ),
-            ));
-        }
-
+        // Phase 03 (W5c): there is no `body_size:` interception here any more.
+        // The request-body cap has exactly one owner — the pipeline
+        // (`collect_and_scan_request_body`), which renders the 413 and owns the
+        // counter — and `AttackDetector::detect` no longer synthesises a
+        // `body_size` result, so a "too large" body can never be counted as an
+        // attack by a second code path.
         if policy.is_log() {
             tracing::warn!(
                 ip = %ip,
@@ -1361,20 +1425,163 @@ impl WafCore {
         None
     }
 
+    /// Per-request challenge decision for a site.
+    ///
+    /// The challenge *engine* is assembled once at startup; a site selects
+    /// which assembled mechanism it is shown. `Suppress` means no challenge
+    /// is issued for this request, never that the bot lists stop applying.
+    fn bot_challenge_selection(
+        &self,
+        site_bot_config: Option<&crate::config::site::SiteBotConfig>,
+    ) -> ChallengeSelection {
+        let engine_has_machinery = self.challenge_manager.pow_enabled()
+            || self.challenge_manager.css_enabled()
+            || self.challenge_manager.mesh_pow_enabled();
+        let global = if engine_has_machinery {
+            ChallengeSelection::Only(self.challenge_manager.priority())
+        } else {
+            ChallengeSelection::Suppress
+        };
+
+        let Some(site) = site_bot_config else {
+            return global;
+        };
+
+        let requested = site.challenge_type.as_deref().map(str::trim);
+        let mut selection = match requested {
+            Some(name) if name.eq_ignore_ascii_case("none") => ChallengeSelection::Suppress,
+            Some(name) if name.eq_ignore_ascii_case("pow") => {
+                self.select_challenge(ChallengePriority::PowOnly)
+            }
+            Some(name) if name.eq_ignore_ascii_case("css") => {
+                self.select_challenge(ChallengePriority::CssOnly)
+            }
+            Some(name) if name.eq_ignore_ascii_case("mesh_pow") => {
+                self.select_challenge(ChallengePriority::MeshPowOnly)
+            }
+            Some(name) if name.eq_ignore_ascii_case("pow_then_css") => {
+                self.select_challenge(ChallengePriority::PowThenCss)
+            }
+            Some(name) if name.eq_ignore_ascii_case("css_then_pow") => {
+                self.select_challenge(ChallengePriority::CssThenPow)
+            }
+            // Unknown names keep the global policy instead of guessing.
+            _ => global,
+        };
+
+        if site.enable_js_challenge == Some(false) {
+            // Every assembled page needs JavaScript to solve. An operator who
+            // disables the JS challenge asked for no challenge page at all,
+            // so suppress the class rather than rendering a page that cannot
+            // complete.
+            if matches!(selection, ChallengeSelection::Only(_)) {
+                selection = ChallengeSelection::Suppress;
+            }
+        }
+
+        selection
+    }
+
+    fn select_challenge(&self, priority: ChallengePriority) -> ChallengeSelection {
+        let available = match priority {
+            ChallengePriority::PowOnly => self.challenge_manager.pow_enabled(),
+            ChallengePriority::CssOnly => self.challenge_manager.css_enabled(),
+            ChallengePriority::MeshPowOnly | ChallengePriority::MeshPowThenCss => {
+                self.challenge_manager.mesh_pow_enabled()
+            }
+            ChallengePriority::PowThenCss => {
+                self.challenge_manager.pow_enabled() || self.challenge_manager.css_enabled()
+            }
+            ChallengePriority::CssThenPow => {
+                self.challenge_manager.css_enabled() || self.challenge_manager.pow_enabled()
+            }
+        };
+        if available {
+            ChallengeSelection::Only(priority)
+        } else {
+            ChallengeSelection::Suppress
+        }
+    }
+
+    /// One Cookie parse for both verification names.
+    ///
+    /// The PoW cookie carries `nonce:challenge` and the CSS cookie carries
+    /// `verified`; `ChallengeManager::check_cookie` accepts either, so the PoW
+    /// value is offered first and the CSS value is the fallback.
+    fn challenge_verified(&self, headers: &HeaderMap) -> bool {
+        if !(self.challenge_manager.pow_enabled()
+            || self.challenge_manager.css_enabled()
+            || self.challenge_manager.mesh_pow_enabled())
+        {
+            return false;
+        }
+        let pow_name = self.challenge_manager.cookie_name();
+        let css_name = self.challenge_manager.css_verified_cookie_name();
+        let Some(cookie_header) = headers
+            .get(http::header::COOKIE)
+            .and_then(|value| value.to_str().ok())
+        else {
+            return false;
+        };
+
+        let mut pow_value = None;
+        let mut css_value = None;
+        for pair in cookie_header.split(';') {
+            let Some((name, value)) = pair.trim().split_once('=') else {
+                continue;
+            };
+            if name == pow_name {
+                pow_value = Some(value);
+            } else if name == css_name {
+                css_value = Some(value);
+            }
+        }
+
+        matches!(
+            self.challenge_manager.check_cookie(pow_value.or(css_value)),
+            synvoid_challenge::ChallengeResult::Passed
+        )
+    }
+
+    /// Report the assembled challenge engine (not the per-site selection).
+    pub fn challenge_mode_state(&self) -> &'static str {
+        if self.challenge_manager.mesh_pow_enabled() {
+            "mesh_pow"
+        } else if self.challenge_manager.pow_enabled() {
+            "pow"
+        } else if self.challenge_manager.css_enabled() {
+            "css"
+        } else {
+            "off"
+        }
+    }
+
     fn check_bot_protection(
         &self,
         client_ip: IpAddr,
+        method: &str,
         path: &str,
         user_agent: Option<&str>,
         ja4_hash: Option<&str>,
         site_bot_config: Option<&crate::config::site::SiteBotConfig>,
+        challenge_verified: bool,
+        challenge: ChallengeSelection,
     ) -> (Option<StagedOutcome>, bool) {
-        let block_ai = site_bot_config.and_then(|c| c.block_ai_crawlers);
+        // Site-declared exemptions discharge the Challenge and Tarpit classes
+        // only. They never discharge Block: a confirmed AI crawler still gets
+        // 403 on an exempt path.
+        let exempt = is_exempt(site_bot_config, path, method);
+
+        // The site config travels whole: the detector resolves block_ai,
+        // block_scrapers and the pattern lists per field, so a site value
+        // replaces the global policy instead of layering on top of it.
+        let context =
+            BotRequestContext::new(Some(client_ip), method, path).with_site(site_bot_config);
 
         // Use full fingerprinting check (JA3 is None here, JA4 is passed)
         let bot_result = self
             .bot_detector
-            .check_with_fingerprints(user_agent, block_ai, None, ja4_hash);
+            .check_with_context(user_agent, &context, None, ja4_hash);
 
         // Canonical candidate is single-sourced from the detector mapping.
         let candidate = bot_candidate(&bot_result);
@@ -1398,6 +1605,15 @@ impl WafCore {
                 )
             }
             BotDetectionResult::Tarpit { reason, .. } => {
+                if exempt {
+                    tracing::debug!(
+                        "Skipping tarpit on an exempt request from {}: {} - UA: {:?}",
+                        client_ip,
+                        reason,
+                        user_agent
+                    );
+                    return (None, false);
+                }
                 tracing::info!(
                     "Tarpitting scraper from {}: {} - UA: {:?}, JA4: {:?}",
                     client_ip,
@@ -1415,18 +1631,37 @@ impl WafCore {
             }
             BotDetectionResult::Allowed { reason } => {
                 // Suspicious if it's a known automated tool but not explicitly blocked
+                // ASCII-case-insensitive: `to_lowercase` allocates for every
+                // allowed bot and Unicode case folding is not what a UA match
+                // means here (Phase 07, O10).
                 let is_automated = user_agent.is_some_and(|ua| {
-                    let ua_lower = ua.to_lowercase();
-                    ua_lower.contains("curl")
-                        || ua_lower.contains("postman")
-                        || ua_lower.contains("python-requests")
-                        || ua_lower.contains("go-http-client")
+                    ua_contains_ignore_ascii_case(ua, "curl")
+                        || ua_contains_ignore_ascii_case(ua, "postman")
+                        || ua_contains_ignore_ascii_case(ua, "python-requests")
+                        || ua_contains_ignore_ascii_case(ua, "go-http-client")
                 });
 
-                if is_automated {
+                // Finding B1: the UA claims an allowlisted crawler identity
+                // that its address does not prove. That claim earns exactly
+                // what a declared automation UA earns, which is the only
+                // enforcement Phase 01 left available for a spoof.
+                let identity_unproven = reason == UNVERIFIED_CRAWLER_REASON;
+
+                let challenge_priority =
+                    if (is_automated || identity_unproven) && !challenge_verified && !exempt {
+                        challenge.priority()
+                    } else {
+                        None
+                    };
+
+                if let Some(challenge_priority) = challenge_priority {
                     let (html, session_id) = self
                         .challenge_manager
-                        .generate_challenge_page(&client_ip, Some(path));
+                        .generate_challenge_page_with_priority(
+                            &client_ip,
+                            Some(path),
+                            challenge_priority.clone(),
+                        );
                     let candidate = EnforcementCandidate::new(
                         EnforcementClass::Challenge,
                         EnforcementSource::BotPolicy,
@@ -1436,7 +1671,9 @@ impl WafCore {
                         return (
                             Some(StagedOutcome::new(
                                 WafDecision::ChallengeWithCookie {
-                                    challenge_type: self.challenge_manager.get_challenge_type(),
+                                    challenge_type: self
+                                        .challenge_manager
+                                        .challenge_type_for(&challenge_priority),
                                     html,
                                     session_cookie_name: self
                                         .challenge_manager
@@ -1454,7 +1691,8 @@ impl WafCore {
                         return (
                             Some(StagedOutcome::new(
                                 WafDecision::Challenge(
-                                    self.challenge_manager.get_challenge_type(),
+                                    self.challenge_manager
+                                        .challenge_type_for(&challenge_priority),
                                     html,
                                 ),
                                 candidate,
@@ -1704,6 +1942,34 @@ impl synvoid_http::ChallengePathWaf for WafCore {
 
     fn css_window_secs(&self) -> u64 {
         self.challenge_manager.css_window_secs()
+    }
+
+    fn pow_enabled(&self) -> bool {
+        self.challenge_manager.pow_enabled()
+    }
+
+    fn verify_pow(&self, challenge: &str, nonce: &str) -> bool {
+        self.challenge_manager.verify_pow(challenge, nonce)
+    }
+
+    /// PoW solution cookie name.
+    ///
+    /// The generated page writes `nonce:challenge` to this name client-side,
+    /// so the server route and the page must agree on one name.
+    fn pow_verified_cookie_name(&self) -> String {
+        self.challenge_manager.cookie_name().to_string()
+    }
+
+    fn pow_cookie_window_secs(&self) -> u64 {
+        self.challenge_manager.pow_window_secs()
+    }
+
+    fn is_challenge_rate_limited(&self, ip: &IpAddr) -> bool {
+        self.challenge_manager.is_rate_limited(ip)
+    }
+
+    fn record_challenge_attempt(&self, ip: &IpAddr) {
+        self.challenge_manager.record_attempt(ip)
     }
 }
 
@@ -2050,12 +2316,17 @@ mod enforcement_pipeline_tests {
             waf_config: WafConfig::new(
                 false,
                 false,
-                false,
                 "/login".to_string(),
                 false,
                 false,
                 TestModeConfig::default(),
                 3600,
+            ),
+            challenge_config: crate::waf::assembly::challenge_config_from(
+                &BotDefaults::default(),
+                &crate::config::defaults::PowChallengeDefaults::default(),
+                &crate::config::defaults::CssChallengeDefaults::default(),
+                &crate::theme::ThemeConfig::default(),
             ),
             whitelist: Vec::new(),
             attack_detection_config: Some(attack_detection_config),
@@ -2103,6 +2374,278 @@ mod enforcement_pipeline_tests {
             ua.parse().expect("test UA must parse"),
         );
         headers
+    }
+
+    fn cookie_headers(ua: &str, cookie: &str) -> http::HeaderMap {
+        let mut headers = headers_with_ua(ua);
+        headers.insert(
+            http::header::COOKIE,
+            cookie.parse().expect("test cookie must parse"),
+        );
+        headers
+    }
+
+    #[tokio::test]
+    async fn verified_cookie_never_downgrades_a_block_or_tarpit() {
+        let core = test_waf_core(permissive_ip_rate());
+        let selection = core.bot_challenge_selection(None);
+        assert!(matches!(selection, ChallengeSelection::Only(_)));
+
+        // The shipped scraper list tarpits `curl` before the automation
+        // challenge can fire; this site disables that class so the assertion
+        // is about the challenge, not about the tarpit that would otherwise
+        // win. A verified cookie must never suppress a tarpit or a block.
+        let site = crate::config::site::SiteBotConfig {
+            block_scrapers: Some(false),
+            block_ai_crawlers: Some(true),
+            ..crate::config::site::SiteBotConfig::default()
+        };
+
+        // The default detector classifies `curl` as a bot and as a scraper
+        // before the automation-challenge branch can run, so this asserts the
+        // reachable contract: a verification cookie never downgrades a Block
+        // or a Tarpit, and the Suppress class issues nothing at all.
+        for verified in [false, true] {
+            let (outcome, _) = core.check_bot_protection(
+                TEST_IP,
+                "GET",
+                "/",
+                Some("GPTBot/1.0"),
+                None,
+                Some(&site),
+                verified,
+                selection.clone(),
+            );
+            let decision = outcome.expect("an AI crawler must still be blocked");
+            assert!(matches!(decision.decision, WafDecision::Block(403, _)));
+        }
+
+        for verified in [false, true] {
+            let (outcome, _) = core.check_bot_protection(
+                TEST_IP,
+                "GET",
+                "/",
+                Some("scrapy/2.11"),
+                None,
+                None,
+                verified,
+                selection.clone(),
+            );
+            let decision = outcome.expect("a scraper must still be tarpitted");
+            assert!(matches!(decision.decision, WafDecision::Tarpit(_)));
+        }
+
+        // A solved CSS challenge is durable proof, and it is what the bot
+        // stage consults before issuing another challenge.
+        let cookie = format!(
+            "{}={}",
+            core.challenge_manager.css_verified_cookie_name(),
+            "verified"
+        );
+        let headers = cookie_headers("curl/8.5.0", &cookie);
+        assert!(core.challenge_verified(&headers));
+
+        let suppress = crate::config::site::SiteBotConfig {
+            challenge_type: Some("none".to_string()),
+            ..crate::config::site::SiteBotConfig::default()
+        };
+        let suppress = core.bot_challenge_selection(Some(&suppress));
+        assert_eq!(suppress, ChallengeSelection::Suppress);
+        let (outcome, _) = core.check_bot_protection(
+            TEST_IP,
+            "GET",
+            "/",
+            Some(NORMAL_UA),
+            None,
+            None,
+            true,
+            suppress,
+        );
+        assert!(outcome.is_none(), "the Suppress class issues nothing");
+    }
+
+    #[tokio::test]
+    async fn site_challenge_type_none_never_challenges_and_still_blocks_ai_crawlers() {
+        let core = test_waf_core(permissive_ip_rate());
+        let site = crate::config::site::SiteBotConfig {
+            challenge_type: Some("none".to_string()),
+            block_scrapers: Some(false),
+            ..crate::config::site::SiteBotConfig::default()
+        };
+        let selection = core.bot_challenge_selection(Some(&site));
+        assert_eq!(selection, ChallengeSelection::Suppress);
+        let (outcome, _) = core.check_bot_protection(
+            TEST_IP,
+            "GET",
+            "/",
+            Some(NORMAL_UA),
+            None,
+            Some(&site),
+            false,
+            selection,
+        );
+        assert!(
+            outcome.is_none(),
+            "challenge_type = none must not challenge"
+        );
+
+        let site_block = crate::config::site::SiteBotConfig {
+            challenge_type: Some("none".to_string()),
+            block_ai_crawlers: Some(true),
+            ..crate::config::site::SiteBotConfig::default()
+        };
+        let selection = core.bot_challenge_selection(Some(&site_block));
+        let (outcome, _) = core.check_bot_protection(
+            TEST_IP,
+            "GET",
+            "/",
+            Some("GPTBot/1.0"),
+            None,
+            Some(&site_block),
+            false,
+            selection,
+        );
+        assert!(matches!(
+            outcome.map(|outcome| outcome.decision),
+            Some(WafDecision::Block(403, _))
+        ));
+    }
+
+    #[tokio::test]
+    async fn exempt_path_does_not_bypass_ai_blocking() {
+        let mut core = test_waf_core(permissive_ip_rate());
+        // isbot is a heuristic that answers 403 for every declared automation
+        // token (`curl`, `postman`, `python-requests`, `go-http-client`), and it
+        // runs before the challenge branch. Turn it off so this test exercises
+        // the exemption contract for the Challenge class itself.
+        core.bot_detector = BotDetector::new(
+            BotDefaults::default().known_bots_allow,
+            BotDefaults::default().ai_crawlers_block,
+            BotDefaults::default().scraper_patterns,
+            true,
+        )
+        .with_isbot_detection(false);
+
+        let site = crate::config::site::SiteBotConfig {
+            block_ai_crawlers: Some(true),
+            block_scrapers: Some(true),
+            scraper_patterns: Some(vec!["scrapy".to_string()]),
+            exempt_paths: Some(vec!["/health".to_string()]),
+            exempt_methods: Some(vec!["OPTIONS".to_string()]),
+            ..crate::config::site::SiteBotConfig::default()
+        };
+        let selection = core.bot_challenge_selection(Some(&site));
+        assert!(matches!(selection, ChallengeSelection::Only(_)));
+
+        // Challenge class: an automation UA on a declared exempt path is left alone.
+        let (outcome, _) = core.check_bot_protection(
+            TEST_IP,
+            "GET",
+            "/health",
+            Some("curl/8.5.0"),
+            None,
+            Some(&site),
+            false,
+            selection.clone(),
+        );
+        assert!(outcome.is_none(), "an exempt path must not be challenged");
+
+        // Control: the same request on a path that is not exempt is still
+        // challenged, so the assertion above proves the exemption and not a
+        // dead branch.
+        let (outcome, _) = core.check_bot_protection(
+            TEST_IP,
+            "GET",
+            "/products",
+            Some("curl/8.5.0"),
+            None,
+            Some(&site),
+            false,
+            selection.clone(),
+        );
+        assert!(
+            matches!(
+                outcome.as_ref().map(|outcome| &outcome.decision),
+                Some(WafDecision::Challenge(..) | WafDecision::ChallengeWithCookie { .. })
+            ),
+            "a non-exempt path must still challenge an automation UA"
+        );
+
+        // Tarpit class: the same exemption suppresses the tarpit.
+        let (outcome, _) = core.check_bot_protection(
+            TEST_IP,
+            "GET",
+            "/health",
+            Some("Scrapy/2.11"),
+            None,
+            Some(&site),
+            false,
+            selection.clone(),
+        );
+        assert!(outcome.is_none(), "an exempt path must not be tarpitted");
+
+        // Method exemption reaches the same classes.
+        let (outcome, _) = core.check_bot_protection(
+            TEST_IP,
+            "OPTIONS",
+            "/api/data",
+            Some("Scrapy/2.11"),
+            None,
+            Some(&site),
+            false,
+            selection.clone(),
+        );
+        assert!(outcome.is_none(), "an exempt method must not be tarpitted");
+
+        // Exemption is a path-segment boundary, not a prefix.
+        let (outcome, _) = core.check_bot_protection(
+            TEST_IP,
+            "GET",
+            "/healthz",
+            Some("Scrapy/2.11"),
+            None,
+            Some(&site),
+            false,
+            selection.clone(),
+        );
+        assert!(
+            matches!(
+                outcome.as_ref().map(|outcome| &outcome.decision),
+                Some(WafDecision::Tarpit(_))
+            ),
+            "/healthz is not the declared /health path"
+        );
+
+        // Block class: an exemption never discharges the AI crawler block.
+        let (outcome, _) = core.check_bot_protection(
+            TEST_IP,
+            "GET",
+            "/health",
+            Some("GPTBot/1.0"),
+            None,
+            Some(&site),
+            false,
+            selection,
+        );
+        assert!(
+            matches!(
+                outcome.map(|outcome| outcome.decision),
+                Some(WafDecision::Block(403, _))
+            ),
+            "an exemption must never discharge the AI crawler block"
+        );
+    }
+
+    #[tokio::test]
+    async fn pow_page_form_action_is_routed() {
+        let core = test_waf_core(permissive_ip_rate());
+        let (html, _) = core
+            .challenge_manager
+            .generate_challenge_page(&TEST_IP, Some("/"));
+        assert!(
+            html.contains("action=\"/_waf_pow_verify\""),
+            "the generated page must post to a route the dispatcher serves"
+        );
     }
 
     #[tokio::test]
@@ -2223,25 +2766,30 @@ mod enforcement_pipeline_tests {
         let mut core = test_waf_core(permissive_ip_rate());
         core.asn_tracker = Some(tracker);
         // Two requests only increment the request window; the third breaches.
-        for _ in 0..2 {
-            assert!(matches!(
-                core.check_request_full(
+        // A request must carry a User-Agent: a missing one is tarpitted once
+        // crawler verification is enforced (Phase 05), and this test is about
+        // the ASN stage reaching attack inspection.
+        for request in 0..2 {
+            let decision = core
+                .check_request_full(
                     None,
                     TEST_IP,
                     "GET",
                     "/",
                     None,
-                    &headers(),
+                    &headers_with_ua(NORMAL_UA),
                     None,
                     None,
                     None,
                     None,
                     None,
-                    None
+                    None,
                 )
-                .await,
-                WafDecision::Pass
-            ));
+                .await;
+            assert!(
+                matches!(decision, WafDecision::Pass),
+                "request {request} must be allowed, got {decision:?}"
+            );
         }
         // Positive control: an allowed request does reach attack inspection.
         // Without this the `== 0` assertion below would also pass if attack
@@ -2259,7 +2807,7 @@ mod enforcement_pipeline_tests {
                 "GET",
                 "/",
                 None,
-                &headers(),
+                &headers_with_ua(NORMAL_UA),
                 None,
                 None,
                 None,
@@ -3408,31 +3956,29 @@ mod reload_tests {
         );
     }
 
-    struct GlobalFeedReset;
-    impl Drop for GlobalFeedReset {
-        fn drop(&mut self) {
-            crate::waf::rule_feed::clear_global_patterns();
-        }
-    }
-
     #[tokio::test]
     async fn reload_detector_failure_is_reported() {
-        let _reset = GlobalFeedReset;
-        // An empty literal pattern matches every request; a detector built from
-        // it would deny all traffic. The reload must report the refusal rather
-        // than install it and log.
-        crate::waf::rule_feed::update_patterns_for_category("sqli", vec![String::new()]);
-
+        // An empty literal pattern matches every request; a detector built
+        // from it would deny all traffic. The rebuild must report the refusal
+        // rather than install it and log.
+        //
+        // The pattern is placed in the *policy*, not in the process-global
+        // rule feed: the feed is one static shared by every test in this
+        // binary, so a parallel test that reloads rules can replace it between
+        // the write and the assertion (this test failed exactly that way
+        // before). A policy-provided pattern exercises the same
+        // `first_unusable_pattern` guard in `reload_attack_detector`.
         let dir = tempfile::TempDir::new().unwrap();
         let main = crate::config::MainConfig::default_config();
         write_main_toml(dir.path(), &main);
-        let handle = WafHandle::new(core_from(&main));
-        let config = manager_for(dir.path());
+        let previous = core_from(&main);
 
-        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+        let mut attack = crate::waf::startup_attack_detection_config();
+        attack.sqli.custom_patterns.push(String::new());
+        let parts = waf_policy_parts_from(&main, None, Some(attack));
 
-        assert!(outcome.waf_rebuilt, "the rest of the policy still applies");
-        let error = outcome
+        let rebuilt = WafCore::rebuild(parts, &previous);
+        let error = rebuilt
             .detector_error
             .as_deref()
             .expect("the detector failure must reach the outcome");

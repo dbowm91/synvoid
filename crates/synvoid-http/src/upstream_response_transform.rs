@@ -217,3 +217,223 @@ where
         headers,
     }
 }
+
+/// Harden upstream `Set-Cookie` headers when the site opts in (audit
+/// finding S6a).
+///
+/// Applied to the response *after* the upstream body and headers have been
+/// filtered, so it only ever sees cookies the origin actually sent. For each
+/// cookie:
+///
+/// - `Secure` is added when the request arrived over TLS and the attribute
+///   is absent;
+/// - `HttpOnly` and `SameSite=Lax` are added when absent;
+/// - a `Domain` attribute that is neither the request host nor a parent of it
+///   is dropped, because a foreign `Domain` lets one site set a cookie for
+///   another.
+///
+/// Returns the number of `Set-Cookie` headers that changed.
+pub fn rewrite_upstream_cookies(
+    headers: &mut http::HeaderMap,
+    request_host: &str,
+    is_tls: bool,
+) -> usize {
+    let Some(host) = request_host_name(request_host) else {
+        return 0;
+    };
+    if !headers.contains_key(http::header::SET_COOKIE) {
+        return 0;
+    }
+
+    let cookies: Vec<String> = headers
+        .get_all(http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(str::to_string)
+        .collect();
+    if cookies.is_empty() {
+        return 0;
+    }
+
+    headers.remove(http::header::SET_COOKIE);
+    let mut changed = 0;
+    for cookie in cookies {
+        let (rewritten, did_change) = rewrite_one_cookie(&cookie, &host, is_tls);
+        if did_change {
+            changed += 1;
+        }
+        if let Ok(value) = http::HeaderValue::from_str(&rewritten) {
+            headers.append(http::header::SET_COOKIE, value);
+        }
+    }
+    changed
+}
+
+/// Gate for [`rewrite_upstream_cookies`]: the default is off, so this is the
+/// function the request path calls.
+pub fn rewrite_upstream_cookies_if_enabled(
+    headers: &mut http::HeaderMap,
+    request_host: &str,
+    is_tls: bool,
+    enabled: bool,
+) -> usize {
+    if !enabled {
+        return 0;
+    }
+    rewrite_upstream_cookies(headers, request_host, is_tls)
+}
+
+/// The lowercase host of a `Host` header value, without the port.
+fn request_host_name(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let host = match value.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => value,
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host)
+    }
+}
+
+/// Whether a `Domain` attribute is the request host or a parent of it.
+fn domain_is_acceptable(domain: &str, host: &str) -> bool {
+    let domain = domain
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if domain.is_empty() {
+        return false;
+    }
+    host == domain || host.ends_with(&format!(".{}", domain))
+}
+
+fn rewrite_one_cookie(cookie: &str, host: &str, is_tls: bool) -> (String, bool) {
+    let mut parts = cookie.split(';');
+    let Some(pair) = parts.next() else {
+        return (cookie.to_string(), false);
+    };
+    let mut segments: Vec<String> = vec![pair.trim_end().to_string()];
+    let mut has_secure = false;
+    let mut has_httponly = false;
+    let mut has_samesite = false;
+    let mut changed = false;
+
+    for raw in parts {
+        let attribute = raw.trim();
+        if attribute.is_empty() {
+            continue;
+        }
+        let (name, value) = match attribute.split_once('=') {
+            Some((name, value)) => (name.trim(), Some(value.trim())),
+            None => (attribute, None),
+        };
+        if name.eq_ignore_ascii_case("secure") {
+            has_secure = true;
+            segments.push(attribute.to_string());
+        } else if name.eq_ignore_ascii_case("httponly") {
+            has_httponly = true;
+            segments.push(attribute.to_string());
+        } else if name.eq_ignore_ascii_case("samesite") {
+            has_samesite = true;
+            segments.push(attribute.to_string());
+        } else if name.eq_ignore_ascii_case("domain") {
+            if value.is_some_and(|domain| domain_is_acceptable(domain, host)) {
+                segments.push(attribute.to_string());
+            } else {
+                changed = true;
+            }
+        } else {
+            segments.push(attribute.to_string());
+        }
+    }
+
+    if is_tls && !has_secure {
+        segments.push("Secure".to_string());
+        changed = true;
+    }
+    if !has_httponly {
+        segments.push("HttpOnly".to_string());
+        changed = true;
+    }
+    if !has_samesite {
+        segments.push("SameSite=Lax".to_string());
+        changed = true;
+    }
+
+    (segments.join("; "), changed)
+}
+
+#[cfg(test)]
+mod cookie_rewrite_tests {
+    use super::*;
+
+    fn headers_with(cookie: &str) -> http::HeaderMap {
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            http::header::SET_COOKIE,
+            http::HeaderValue::from_str(cookie).expect("valid cookie"),
+        );
+        headers
+    }
+
+    fn cookie_value(headers: &http::HeaderMap) -> String {
+        headers
+            .get(http::header::SET_COOKIE)
+            .expect("cookie present")
+            .to_str()
+            .expect("ascii")
+            .to_string()
+    }
+
+    #[test]
+    fn upstream_cookie_rewrite_adds_flags_only_when_enabled() {
+        let original = "sid=abc; Domain=evil.test; Path=/";
+
+        // Off: the operator did not opt in, so the upstream header is exactly
+        // what the origin sent.
+        let mut disabled = headers_with(original);
+        assert_eq!(
+            rewrite_upstream_cookies_if_enabled(&mut disabled, "app.example.com", true, false),
+            0
+        );
+        assert_eq!(cookie_value(&disabled), original);
+
+        // On over TLS: every hardening flag is added and the foreign Domain is
+        // dropped.
+        let mut enabled = headers_with(original);
+        assert_eq!(
+            rewrite_upstream_cookies_if_enabled(&mut enabled, "app.example.com", true, true),
+            1
+        );
+        let cookie = cookie_value(&enabled);
+        assert!(cookie.contains("Secure"), "{cookie}");
+        assert!(cookie.contains("HttpOnly"), "{cookie}");
+        assert!(cookie.contains("SameSite=Lax"), "{cookie}");
+        assert!(!cookie.contains("Domain=evil.test"), "{cookie}");
+        assert!(cookie.contains("Path=/"), "{cookie}");
+
+        // A parent Domain is legitimate and survives; plaintext requests get
+        // no Secure.
+        let mut parent = headers_with("sid=abc; Domain=.example.com");
+        rewrite_upstream_cookies(&mut parent, "app.example.com:8443", false);
+        let cookie = cookie_value(&parent);
+        assert!(cookie.contains("Domain=.example.com"), "{cookie}");
+        assert!(!cookie.contains("Secure"), "{cookie}");
+        assert!(cookie.contains("HttpOnly"), "{cookie}");
+
+        // Existing attributes are not duplicated and an explicit SameSite wins.
+        let mut explicit = headers_with("sid=abc; Secure; HttpOnly; SameSite=Strict");
+        rewrite_upstream_cookies(&mut explicit, "app.example.com", true);
+        let cookie = cookie_value(&explicit);
+        assert_eq!(cookie.matches("Secure").count(), 1, "{cookie}");
+        assert_eq!(cookie.matches("HttpOnly").count(), 1, "{cookie}");
+        assert!(cookie.contains("SameSite=Strict"), "{cookie}");
+    }
+}

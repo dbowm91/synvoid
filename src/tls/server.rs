@@ -125,6 +125,11 @@ pub struct HttpsServer {
     listener_id: Option<String>,
     listener_http2: bool,
     alt_svc: Option<String>,
+    /// Per-site and per-listener handshake policies (M3 designs B and C).
+    ///
+    /// `None` means this listener never allocated anything new: it uses one
+    /// global `ServerConfig` exactly as before.
+    tenant_configs: Option<Arc<synvoid_tls::TenantServerConfigs>>,
 }
 
 /// Describe the TLS profile this listener actually offers, for the startup banner.
@@ -203,6 +208,7 @@ impl HttpsServer {
             listener_id: None,
             listener_http2: true,
             alt_svc: None,
+            tenant_configs: None,
         }
     }
 
@@ -214,6 +220,16 @@ impl HttpsServer {
     pub fn with_listener_plan(mut self, plan: crate::config::HttpListenerPlan) -> Self {
         self.listener_id = Some(plan.id.to_string());
         self.listener_http2 = plan.http2;
+        self
+    }
+
+    /// Install the deduplicated per-policy `ServerConfig` map (M3 designs B
+    /// and C). Without it this listener builds the single global config.
+    pub fn with_tenant_server_configs(
+        mut self,
+        configs: Arc<synvoid_tls::TenantServerConfigs>,
+    ) -> Self {
+        self.tenant_configs = Some(configs);
         self
     }
 
@@ -321,8 +337,17 @@ impl HttpsServer {
         } else {
             &[b"http/1.1"]
         };
-        let server_config = self.cert_resolver.build_server_config(alpn)?;
-        let acceptor = TlsAcceptor::from(server_config);
+        // M3 designs B and C: when per-site or per-listener policies exist,
+        // startup already built one `ServerConfig` per distinct policy and this
+        // uses the global pointer. Otherwise build today's single config, so a
+        // deployment with no policy allocates nothing new.
+        let tenant_configs = match self.tenant_configs.take() {
+            Some(configs) => configs,
+            None => Arc::new(synvoid_tls::TenantServerConfigs::global_only(
+                self.cert_resolver.build_server_config(alpn)?,
+            )),
+        };
+        let acceptor = TlsAcceptor::from(tenant_configs.global());
 
         let std_listener = match self.prebound_listener.take() {
             Some(listener) => listener,
@@ -423,7 +448,27 @@ impl HttpsServer {
                                 }
                             }
 
-                            let acceptor = acceptor.clone();
+                            // M3: choose listener override, then site override for
+                            // the SNI, then global. The ClientHello is peeked without
+                            // consuming it; a client that sends nothing falls back to
+                            // the global config rather than pinning the accept loop.
+                            let (acceptor, requires_client_auth, client_auth_site) =
+                                if tenant_configs.is_multiplexed() {
+                                    let sni = peek_sni_name(&stream).await;
+                                    let config = tenant_configs
+                                        .select(listener_id.as_deref(), sni.as_deref());
+                                    let site = sni
+                                        .as_deref()
+                                        .and_then(|name| tenant_configs.site_for_sni(name))
+                                        .map(str::to_string);
+                                    (
+                                        TlsAcceptor::from(config.clone()),
+                                        tenant_configs.requires_client_auth(&config),
+                                        site,
+                                    )
+                                } else {
+                                    (acceptor.clone(), false, None)
+                                };
                             let router = router.clone();
                             let waf = waf.clone();
                             let http_config = http_config.clone();
@@ -703,6 +748,14 @@ impl HttpsServer {
                                         counter!("synvoid.tls.handshakes").increment(1);
                                         counter!("synvoid.tls.handshakes", "result" => "failed").increment(1);
 
+                                        if requires_client_auth {
+                                            counter!(
+                                                "synvoid_tls_client_auth_failures_total",
+                                                "site" => client_auth_site.clone().unwrap_or_else(|| "global".to_string()),
+                                                "listener" => listener_id.clone().unwrap_or_else(|| "default".to_string()),
+                                            )
+                                            .increment(1);
+                                        }
                                         let error_str = e.to_string().to_lowercase();
                                         if error_str.contains("version") || error_str.contains("protocol") {
                                             counter!("synvoid.tls.handshakes", "reason" => "version_mismatch").increment(1);
@@ -947,6 +1000,21 @@ impl HttpsServer {
             synvoid_metrics::record_http_request_latency,
         )
         .await
+    }
+}
+
+/// Peek the ClientHello without consuming it and return the SNI name (M3).
+///
+/// `TcpStream::peek` awaits readability and copies bytes without removing them,
+/// so the handshake that follows sees the same record. A bounded timeout keeps
+/// a silent peer from pinning the accept loop, and a ClientHello larger than the
+/// buffer falls back to the global config instead of stalling.
+async fn peek_sni_name(stream: &tokio::net::TcpStream) -> Option<String> {
+    const PEEK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    let mut buf = vec![0u8; 4096];
+    match tokio::time::timeout(PEEK_TIMEOUT, stream.peek(&mut buf)).await {
+        Ok(Ok(n)) if n > 5 => synvoid_tls::extract_sni(&buf[..n]).ok().flatten(),
+        _ => None,
     }
 }
 

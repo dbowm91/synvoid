@@ -117,6 +117,123 @@ fn normalize_addr(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(normalize_ip(addr.ip()), addr.port())
 }
 
+/// Canonical `Host`/authority value (Phase 02).
+///
+/// This is the single form that request framing, vhost routing and site
+/// validation agree on: a lowercase host with no port, no IPv6 brackets and
+/// no trailing dot, plus the port carried beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalAuthority {
+    /// Lowercase host; no port, no IPv6 brackets, no trailing dot.
+    pub host: String,
+    /// Port from the authority, for logs, redirects and alt-svc decisions.
+    pub port: Option<u16>,
+}
+
+/// Strip a `userinfo@` prefix (the last `@` wins, matching RFC 3986).
+fn strip_userinfo(authority: &str) -> &str {
+    authority.rsplit('@').next().unwrap_or(authority)
+}
+
+/// Split an authority into `(host, port)`.
+///
+/// Brackets are removed from the returned host. `None` means the authority is
+/// malformed (unbalanced IPv6 bracket, empty port, or trailing garbage after a
+/// bracketed literal) and the caller must reject it.
+fn split_authority(authority: &str) -> Option<(&str, Option<&str>)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let after = &rest[end + 1..];
+        let port = if after.is_empty() {
+            None
+        } else {
+            Some(after.strip_prefix(':')?)
+        };
+        if port == Some("") {
+            return None;
+        }
+        return Some((&rest[..end], port));
+    }
+    match authority.rfind(':') {
+        Some(idx) => {
+            let port = &authority[idx + 1..];
+            if port.is_empty() {
+                return None;
+            }
+            Some((&authority[..idx], Some(port)))
+        }
+        None => Some((authority, None)),
+    }
+}
+
+/// Normalize a host segment: brackets off, one trailing dot off, lowercase.
+fn normalize_host(host: &str) -> Option<String> {
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    // A bare IP literal is already canonical (`::1` stays `::1`).
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(ip.to_string());
+    }
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.is_empty() {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+/// Canonicalize a `Host` header value or an absolute-form authority.
+///
+/// Applies the Phase 02 rules exactly once: strip `userinfo@`, strip IPv6
+/// brackets, strip a single trailing dot, ASCII-lowercase, then split and
+/// validate the port. The `www.` equivalence is **not** applied here — it is a
+/// key-building concern so the raw name stays available for logs.
+///
+/// Returns `None` for values that cannot be canonicalized (unbalanced
+/// brackets, empty or non-numeric port, empty host). Request-path callers must
+/// reject those instead of routing an empty host.
+pub fn canonical_authority(raw: &str) -> Option<CanonicalAuthority> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let authority = strip_userinfo(trimmed);
+    if let Ok(ip) = authority.parse::<IpAddr>() {
+        return Some(CanonicalAuthority {
+            host: ip.to_string(),
+            port: None,
+        });
+    }
+    let (host_part, port_part) = split_authority(authority)?;
+    let host = normalize_host(host_part)?;
+    let port = match port_part {
+        Some(port) => Some(port.parse::<u16>().ok()?),
+        None => None,
+    };
+    Some(CanonicalAuthority { host, port })
+}
+
+/// Canonicalize a configured site domain or wildcard pattern.
+///
+/// Same rules as [`canonical_authority`], except that a declared port is
+/// validated and then dropped (`example.com:8080` and `example.com` are the
+/// same vhost) and the wildcard prefixes `*.` / `.` survive untouched.
+pub fn canonical_host_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Some(ip.to_string());
+    }
+    let (host_part, port_part) = split_authority(trimmed)?;
+    if let Some(port) = port_part {
+        port.parse::<u16>().ok()?;
+    }
+    normalize_host(host_part)
+}
+
 fn addresses_conflict(a: SocketAddr, b: SocketAddr, a_v6_only: bool, b_v6_only: bool) -> bool {
     let a = normalize_addr(a);
     let b = normalize_addr(b);
@@ -367,6 +484,210 @@ fn legacy_plans(
     }
 
     Ok(plans)
+}
+
+/// Wildcard depth a canonical key promises (Phase 02, finding S6c).
+///
+/// The reversed `matchit` table treated `*.example.com` and `.example.com` as
+/// the same pattern; they are not the same promise, so the kind is part of the
+/// key's meaning for routing and for validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WildcardKind {
+    /// `*.example.com` claims exactly one leading label and never the apex.
+    OneLabel,
+    /// `.example.com` claims the apex and any depth beneath it.
+    AnyDepth,
+}
+
+/// Validate and canonicalize one declared domain or wildcard pattern.
+///
+/// Key building must never silently drop a declared name: a typo that
+/// yields no key is a site answering 404 behind a green `configtest`, the
+/// exact failure mode this phase removes. The error text is
+/// operator-facing; the caller prefixes the site id.
+pub fn canonical_domain_key(raw: &str) -> Result<String, String> {
+    let canonical = canonical_host_name(raw).ok_or_else(|| {
+        format!("{raw}: not a valid host authority (bad port, bracket or character)")
+    })?;
+    if canonical.contains('*') {
+        let wildcard_ok = canonical
+            .strip_prefix("*.")
+            .or_else(|| canonical.strip_prefix('.'))
+            .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains('*'));
+        if !wildcard_ok {
+            return Err(format!(
+                "{raw}: not a wildcard shape; use `*.example.com` for one label or `.example.com` for any depth"
+            ));
+        }
+    }
+    if canonical.contains('@')
+        || canonical.contains('[')
+        || canonical.contains(']')
+        || canonical.chars().any(char::is_whitespace)
+    {
+        return Err(format!(
+            "{raw} normalizes to \"{canonical}\", which can never match a request Host"
+        ));
+    }
+    Ok(canonical)
+}
+
+/// Canonical vhost keys one site claims (Phase 02 §B).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CanonicalDomainKeys {
+    /// Exact keys, `www.`-expanded so apex and `www` stay equivalent.
+    pub exact: Vec<String>,
+    /// Wildcard keys, keyed by suffix, with the depth they promise.
+    pub wildcards: Vec<(String, WildcardKind)>,
+}
+
+/// Build the canonical vhost keys for a site's declared domains.
+///
+/// This is the single key builder: `synvoid_proxy::router` registers exactly
+/// these keys as its lookup keys and validation rejects collisions on the same
+/// set, so routing and validation cannot drift. Ports, IPv6 brackets, trailing
+/// dots and case are canonicalized away, wildcards keep their suffix (with the
+/// depth they promise), and the exact set is `www.`-expanded so apex and
+/// `www` stay equivalent without rewriting the request host into a lie.
+pub fn canonical_domain_keys(domains: &[String]) -> CanonicalDomainKeys {
+    let mut keys = CanonicalDomainKeys::default();
+    for raw in domains {
+        // Routing keys come from validated names; the skip keeps this
+        // builder total for callers that skip validation.
+        let Ok(canonical) = canonical_domain_key(raw) else {
+            continue;
+        };
+        if let Some(suffix) = canonical.strip_prefix("*.") {
+            if !suffix.is_empty() {
+                keys.wildcards
+                    .push((suffix.to_string(), WildcardKind::OneLabel));
+            }
+        } else if let Some(suffix) = canonical.strip_prefix('.') {
+            if !suffix.is_empty() {
+                keys.wildcards
+                    .push((suffix.to_string(), WildcardKind::AnyDepth));
+            }
+        } else if canonical.contains('*') {
+            // Only `*.example.com` and `.example.com` are wildcards; any other
+            // shape is never a routing key.
+            continue;
+        } else {
+            keys.exact.push(canonical.clone());
+            // `www.` equivalence is a DNS-name convention. Expanding an IP
+            // literal would fabricate `www.127.0.0.1` and make two distinct
+            // literal hosts collide.
+            if canonical.parse::<IpAddr>().is_err() {
+                match canonical.strip_prefix("www.") {
+                    Some(apex) if !apex.is_empty() => keys.exact.push(apex.to_string()),
+                    _ => keys.exact.push(format!("www.{canonical}")),
+                }
+            }
+        }
+    }
+    keys.exact.sort();
+    keys.exact.dedup();
+    keys.wildcards.sort();
+    keys.wildcards.dedup();
+    keys
+}
+
+/// Canonical vhost keys a site claims: `(exact, wildcard suffixes)`.
+///
+/// The tuple form is what collision validation compares; the suffix alone is
+/// enough there because `*.example.com` and `.example.com` overlap.
+fn canonical_site_keys(site: &SiteConfig) -> (Vec<String>, Vec<String>) {
+    let keys = canonical_domain_keys(&site.site.domains);
+    let wildcard = keys
+        .wildcards
+        .into_iter()
+        .map(|(suffix, _)| suffix)
+        .collect();
+    (keys.exact, wildcard)
+}
+
+/// Reject two sites that claim the same canonical vhost key on one listener.
+///
+/// Before Phase 02 the second `HashMap::insert` won silently, so an apex and a
+/// `www` site (or `example.com` and `example.com:8080` declared by different
+/// sites) left one of them unreachable, and `validate_site_membership` only
+/// rejected identical first domains. The check is per listener: two sites may
+/// still publish the same name on different listeners.
+/// Reject a declared domain that cannot become a routing key.
+///
+/// Returns the operator-facing reason; the caller names the site.
+fn validate_declared_domains(site: &SiteConfig) -> Result<(), ConfigValidationError> {
+    if site.site.domains.is_empty() {
+        return Ok(());
+    }
+    for raw in &site.site.domains {
+        canonical_domain_key(raw).map_err(|message| {
+            err(
+                "site.domains",
+                format!(
+                    "site \"{}\" declares \"{}\": {message}",
+                    site.site_id(),
+                    raw
+                ),
+            )
+        })?;
+    }
+    let keys = canonical_domain_keys(&site.site.domains);
+    if keys.exact.is_empty() && keys.wildcards.is_empty() {
+        return Err(err(
+            "site.domains",
+            format!(
+                "site \"{}\" declares no routable domain after canonicalization",
+                site.site_id()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_vhost_key_collisions(
+    plans: &[HttpListenerPlan],
+    sites: &HashMap<String, SiteConfig>,
+) -> Result<(), ConfigValidationError> {
+    // Validate every site once, in a stable order, before per-listener
+    // collision checks: a domain that cannot become a key is an error, not
+    // a silently unreachable vhost.
+    let mut site_ids: Vec<&String> = sites.keys().collect();
+    site_ids.sort();
+    for site_id in site_ids {
+        if let Some(site) = sites.get(site_id) {
+            validate_declared_domains(site)?;
+        }
+    }
+    for plan in plans {
+        let mut exact: HashMap<String, String> = HashMap::new();
+        let mut wildcard: HashMap<String, String> = HashMap::new();
+        for site_id in &plan.site_ids {
+            let Some(site) = sites.get(site_id) else {
+                continue;
+            };
+            let owner = site.site_id();
+            let (exact_keys, wildcard_keys) = canonical_site_keys(site);
+            for (keys, claimed) in [(exact_keys, &mut exact), (wildcard_keys, &mut wildcard)] {
+                for key in keys {
+                    match claimed.get(&key) {
+                        Some(existing) if existing != &owner => {
+                            return Err(err(
+                                "site.domains",
+                                format!(
+                                    "dedupe: site \"{existing}\" and site \"{owner}\" both claim \"{key}\"; declare one of them or split the listeners"
+                                ),
+                            ));
+                        }
+                        Some(_) => {}
+                        None => {
+                            claimed.insert(key, owner.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_site_membership(
@@ -687,6 +1008,7 @@ pub fn normalize_http_listeners(
     let plans = build_plans(main, Some(sites))?;
     validate_plan_conflicts(&plans)?;
     validate_cross_family(main, &plans)?;
+    validate_vhost_key_collisions(&plans, sites)?;
     Ok(plans)
 }
 
@@ -854,5 +1176,157 @@ mod tests {
             },
         );
         assert!(normalize_http_listeners(&main, &HashMap::new()).is_err());
+    }
+
+    fn two_sites(first: &str, second: &str) -> HashMap<String, SiteConfig> {
+        let mut sites = HashMap::new();
+        for domain in [first, second] {
+            sites.insert(domain.to_string(), site(domain, vec![]));
+        }
+        sites
+    }
+
+    #[test]
+    fn config_rejects_apex_and_www_collision() {
+        let main = main_with(vec![listener("public", "127.0.0.1", 8080)]);
+        let sites = two_sites("example.com", "www.example.com");
+        let error = normalize_http_listeners(&main, &sites).unwrap_err();
+        assert_eq!(error.field, "site.domains");
+        assert!(
+            error.message.contains("dedupe:"),
+            "message must name the dedupe rule: {}",
+            error.message
+        );
+        assert!(error.message.contains("example.com"));
+        assert!(error.message.contains("www.example.com"));
+        assert!(error.message.contains("both claim"));
+    }
+
+    #[test]
+    fn config_dedupes_port_variants() {
+        // The shipped workaround enumerated port variants beside every
+        // declared name; the port is no longer part of the key, so both
+        // spellings collapse into one site key set with no validation error.
+        let mut multi = site("example.com", vec![]);
+        multi.site.domains = vec!["example.com".to_string(), "example.com:8080".to_string()];
+        let (exact, wildcard) = canonical_site_keys(&multi);
+        assert_eq!(exact, vec!["example.com", "www.example.com"]);
+        assert!(wildcard.is_empty());
+
+        let main = main_with(vec![listener("public", "127.0.0.1", 8080)]);
+        let mut sites = HashMap::new();
+        sites.insert(multi.site_id(), multi);
+        assert!(normalize_http_listeners(&main, &sites).is_ok());
+    }
+
+    #[test]
+    fn apex_and_www_on_distinct_listeners_is_allowed() {
+        // The collision is per listener: the same published name on two
+        // different listeners is legal, the same name on one is not.
+        let main = main_with(vec![
+            listener("one", "127.0.0.1", 8091),
+            listener("two", "127.0.0.1", 8092),
+        ]);
+        let mut sites = HashMap::new();
+        let apex = site("example.com", vec!["one"]);
+        let www = site("www.example.com", vec!["two"]);
+        sites.insert(apex.site_id(), apex);
+        sites.insert(www.site_id(), www);
+        assert!(normalize_http_listeners(&main, &sites).is_ok());
+
+        let main = main_with(vec![listener("public", "127.0.0.1", 8080)]);
+        assert!(
+            normalize_http_listeners(&main, &two_sites("example.com", "www.example.com")).is_err()
+        );
+    }
+
+    #[test]
+    fn canonical_authority_applies_phase_02_rules() {
+        let with_port = canonical_authority("Example.COM.:8443").unwrap();
+        assert_eq!(with_port.host, "example.com");
+        assert_eq!(with_port.port, Some(8443));
+
+        let ipv6 = canonical_authority("[::1]:8443").unwrap();
+        assert_eq!(ipv6.host, "::1");
+        assert_eq!(ipv6.port, Some(8443));
+        let ipv6_no_port = canonical_authority("[::1]").unwrap();
+        assert_eq!(ipv6_no_port.host, "::1");
+        assert_eq!(ipv6_no_port.port, None);
+
+        let trailing = canonical_authority("example.com.").unwrap();
+        assert_eq!(trailing.host, "example.com");
+        assert_eq!(trailing.port, None);
+
+        assert_eq!(canonical_authority("example.com:abc"), None);
+        assert_eq!(canonical_authority("example.com:"), None);
+        assert_eq!(canonical_authority("[::1"), None);
+        assert_eq!(canonical_authority(""), None);
+    }
+
+    #[test]
+    fn canonical_host_name_keeps_wildcards_and_drops_ports() {
+        assert_eq!(
+            canonical_host_name("*.Example.COM."),
+            Some("*.example.com".to_string())
+        );
+        assert_eq!(
+            canonical_host_name(".example.com"),
+            Some(".example.com".to_string())
+        );
+        assert_eq!(
+            canonical_host_name("example.com:8080"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(canonical_host_name("example.com:notaport"), None);
+    }
+
+    #[test]
+    fn canonical_domain_keys_separate_wildcard_depth() {
+        let keys = canonical_domain_keys(&[
+            "*.api.example.com".to_string(),
+            ".example.com".to_string(),
+            "Example.COM:8080".to_string(),
+        ]);
+        assert_eq!(
+            keys.exact,
+            vec!["example.com".to_string(), "www.example.com".to_string()]
+        );
+        assert_eq!(
+            keys.wildcards,
+            vec![
+                ("api.example.com".to_string(), WildcardKind::OneLabel),
+                ("example.com".to_string(), WildcardKind::AnyDepth),
+            ]
+        );
+    }
+
+    #[test]
+    fn ip_literal_domains_do_not_expand_www() {
+        // `www.` equivalence is a DNS-name rule: expanding a literal would
+        // fabricate a host and make two distinct literals collide.
+        let keys = canonical_domain_keys(&["127.0.0.1".to_string()]);
+        assert_eq!(keys.exact, vec!["127.0.0.1".to_string()]);
+
+        let keys = canonical_domain_keys(&["[::1]:8080".to_string()]);
+        assert_eq!(keys.exact, vec!["::1".to_string()]);
+    }
+
+    #[test]
+    fn declared_domains_that_cannot_route_are_rejected() {
+        for bad in [
+            "example.com:notaport",
+            "*example.com",
+            "foo.*.example.com",
+            "user@example.com",
+        ] {
+            assert!(
+                canonical_domain_key(bad).is_err(),
+                "{bad} must be rejected instead of silently dropped"
+            );
+        }
+        assert_eq!(
+            canonical_domain_key("Example.COM.:8080").unwrap(),
+            "example.com"
+        );
     }
 }

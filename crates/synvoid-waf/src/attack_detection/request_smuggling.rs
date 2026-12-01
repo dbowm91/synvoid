@@ -203,13 +203,23 @@ impl RequestSmugglingDetector {
         None
     }
 
+    /// HTTP/2-oriented smuggling checks.
+    ///
+    /// `pseudo_headers` is the raw `:method`/`:path`/`:authority`/
+    /// `:scheme`/`:protocol` set, or `None` when the caller cannot see it.
+    /// `None` is not "no pseudo-headers were sent": it means this layer has no
+    /// access to them, so `check_pseudo_header_manipulation` is skipped and the
+    /// three checks that operate on the normalized `HeaderMap` and body still
+    /// run. Passing an empty slice would claim data it does not have.
     pub fn check_http2_smuggling(
         &self,
         headers: &http::HeaderMap,
-        pseudo_headers: &[(&str, &str)],
+        pseudo_headers: Option<&[(&str, &str)]>,
         body: Option<&[u8]>,
     ) -> Option<AttackDetectionResult> {
-        if let Some(result) = self.check_pseudo_header_manipulation(pseudo_headers) {
+        if let Some(result) = pseudo_headers
+            .and_then(|pseudo_headers| self.check_pseudo_header_manipulation(pseudo_headers))
+        {
             return Some(result);
         }
 
@@ -228,6 +238,17 @@ impl RequestSmugglingDetector {
         None
     }
 
+    /// Detect duplicated, empty or malformed HTTP/2 pseudo-headers.
+    ///
+    /// No caller in this workspace can supply raw pseudo-headers today: hyper
+    /// parses and validates the H2 frame layer before the WAF sees a
+    /// `http::HeaderMap`, so `:method`/`:path`/`:authority` are already
+    /// normalized away. `check_http2_smuggling(headers, None, body)` is therefore
+    /// the only reachable form, and this function is dormant until a
+    /// lower-level H2 inspection path exists (a separate project, recorded as
+    /// a non-goal in `plans/waf_security_audit_phase_04_detection_truthfulness.md`).
+    /// When such a path lands it calls `check_http2_smuggling` with `Some(...)` and
+    /// nothing else changes.
     fn check_pseudo_header_manipulation(
         &self,
         pseudo_headers: &[(&str, &str)],
@@ -578,5 +599,61 @@ impl RequestSmugglingDetector {
 impl Default for RequestSmugglingDetector {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header_map(pairs: &[(&'static str, &'static str)]) -> http::HeaderMap {
+        let mut headers = http::HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(*name, http::HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    #[test]
+    fn h2_smuggling_without_pseudo_headers_still_runs_header_splitting() {
+        let detector = RequestSmugglingDetector::new();
+        let headers = header_map(&[("x-forwarded-for", "10.0.0.1, chunked")]);
+
+        let result = detector
+            .check_http2_smuggling(&headers, None, None)
+            .expect("header splitting is reachable without pseudo-headers");
+
+        assert_eq!(result.attack_type, AttackType::RequestSmuggling);
+        assert_eq!(
+            result.fingerprint.as_deref(),
+            Some("header_field_splitting")
+        );
+    }
+
+    #[test]
+    fn h2_smuggling_still_runs_the_downgrade_check_without_pseudo_headers() {
+        let detector = RequestSmugglingDetector::new();
+        let headers = header_map(&[("upgrade", "h2c"), ("connection", "upgrade")]);
+
+        let result = detector
+            .check_http2_smuggling(&headers, None, None)
+            .expect("h2c downgrade is reachable without pseudo-headers");
+
+        assert_eq!(result.fingerprint.as_deref(), Some("h2c_upgrade"));
+    }
+
+    #[test]
+    fn h2_smuggling_uses_supplied_pseudo_headers() {
+        let detector = RequestSmugglingDetector::new();
+        let pseudo_headers = [(":path", "/admin"), (":path", "/admin")];
+
+        let result = detector
+            .check_http2_smuggling(&http::HeaderMap::new(), Some(&pseudo_headers), None)
+            .expect("duplicate pseudo-header is reported when the caller has one");
+
+        assert_eq!(
+            result.fingerprint.as_deref(),
+            Some("duplicate_pseudo_header")
+        );
     }
 }

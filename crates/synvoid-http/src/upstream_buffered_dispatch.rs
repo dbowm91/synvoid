@@ -20,8 +20,10 @@ use synvoid_proxy::{apply_response_size_limit, filter_response_headers_buf};
 use synvoid_proxy::{ForwardedProtocol, RouteTarget, Router};
 
 use crate::response_builder::build_response_with_alt_svc;
-use crate::response_helpers::apply_security_headers;
-use crate::upstream_response_transform::transform_upstream_response;
+use crate::response_helpers::apply_security_headers_for_origin;
+use crate::upstream_response_transform::{
+    rewrite_upstream_cookies_if_enabled, transform_upstream_response,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_buffered_upstream_request<MarkImageRightsFn, MarkImageRightsFut>(
@@ -160,7 +162,7 @@ where
             .await;
             let body = transformed.body;
             let body_len = transformed.body_len;
-            let headers = transformed.headers;
+            let mut headers = transformed.headers;
 
             if let Some(m) = &metrics {
                 m.bandwidth
@@ -189,10 +191,31 @@ where
                 builder = builder.header("Alt-Svc", alt_svc.as_str());
             }
 
-            builder = apply_security_headers(
+            // Audit finding S6a: cookie hardening is opt-in per site and
+            // runs after the upstream headers have been filtered.
+            let request_host = parts
+                .headers
+                .get(http::header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            rewrite_upstream_cookies_if_enabled(
+                &mut headers,
+                request_host,
+                matches!(forwarded_protocol, ForwardedProtocol::Https),
+                target.site_config.security_headers.rewrite_upstream_cookies,
+            );
+
+            // Audit finding S2: CORS needs the request Origin, so the grant
+            // is decided here where the request is still in hand.
+            let request_origin = parts
+                .headers
+                .get(http::header::ORIGIN)
+                .and_then(|value| value.to_str().ok());
+            builder = apply_security_headers_for_origin(
                 builder,
                 &target.site_config.security_headers,
                 main_config.security.global_security_headers,
+                request_origin,
             );
 
             Ok(builder.body(Full::new(body).boxed()).unwrap_or_else(|_| {

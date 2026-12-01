@@ -309,6 +309,25 @@ fn default_block_response() -> u16 {
     403
 }
 
+/// Action for a `known_bots_allow` UA whose reverse DNS does not confirm the
+/// crawler it claims to be (`[defaults.bot] crawler_verification`).
+///
+/// `Allow` disables identity verification entirely and is the documented
+/// rollback to the pre-audit behaviour (any UA string is believed).
+#[derive(
+    Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CrawlerVerificationMode {
+    /// Disable the check: an allowlisted UA string is believed (rollback).
+    Allow,
+    /// Show the challenge class for an unverified claim (default).
+    #[default]
+    Challenge,
+    /// Reject an unverified claim with 403.
+    Block,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema, ToSchema)]
 pub struct BotDefaults {
     #[serde(default = "default_block_ai")]
@@ -319,10 +338,33 @@ pub struct BotDefaults {
     pub enable_js_challenge: bool,
     #[serde(default = "default_known_bots_allow")]
     pub known_bots_allow: Vec<String>,
+    /// AI crawler UA tokens answered with 403.
+    ///
+    /// Setting this **replaces** the shipped list rather than extending it: an
+    /// operator who sets the key owns the whole list. Leave it unset to keep
+    /// the defaults.
     #[serde(default = "default_ai_crawlers_block")]
     pub ai_crawlers_block: Vec<String>,
     #[serde(default = "default_scraper_patterns")]
     pub scraper_patterns: Vec<String>,
+    /// What to do with a UA that matched `known_bots_allow` but whose address
+    /// does not forward-confirm the crawler it claims to be. `allow` turns the
+    /// check off entirely; `challenge` (default) shows the challenge class;
+    /// `block` answers 403. A resolver failure is never an action: it stays
+    /// "unknown" and keeps the historical allow.
+    #[serde(default = "default_crawler_verification")]
+    pub crawler_verification: CrawlerVerificationMode,
+    /// Positive reverse-DNS cache lifetime, in seconds.
+    #[serde(default = "default_crawler_cache_secs")]
+    pub crawler_cache_secs: u64,
+    /// Negative and "no answer" reverse-DNS cache lifetime, in seconds.
+    #[serde(default = "default_crawler_negative_cache_secs")]
+    pub crawler_negative_cache_secs: u64,
+    /// Gate for the heuristic `isbot` classifier. It maps a hit straight to a
+    /// 403 and previously ran with no switch; disabling it leaves the explicit
+    /// AI-crawler and scraper lists in force.
+    #[serde(default = "default_true")]
+    pub enable_isbot_detection: bool,
     #[serde(default = "default_challenge_cookie_name")]
     pub challenge_cookie_name: String,
     #[serde(default = "default_challenge_window")]
@@ -344,6 +386,10 @@ impl Default for BotDefaults {
             known_bots_allow: default_known_bots_allow(),
             ai_crawlers_block: default_ai_crawlers_block(),
             scraper_patterns: default_scraper_patterns(),
+            crawler_verification: default_crawler_verification(),
+            crawler_cache_secs: default_crawler_cache_secs(),
+            crawler_negative_cache_secs: default_crawler_negative_cache_secs(),
+            enable_isbot_detection: default_true(),
             challenge_cookie_name: "waf_challenge".to_string(),
             challenge_window_secs: 300,
             js_difficulty: 1,
@@ -393,6 +439,8 @@ fn default_ai_crawlers_block() -> Vec<String> {
         "CCBot".to_string(),
         // Perplexity
         "PerplexityBot".to_string(),
+        // Perplexity's user-triggered fetcher (distinct from the crawler).
+        "Perplexity-User".to_string(),
         // Apple
         "Applebot".to_string(),
         "Applebot-Extended".to_string(),
@@ -412,9 +460,32 @@ fn default_ai_crawlers_block() -> Vec<String> {
         // Cohere
         "CohereBot".to_string(),
         "cohere-training-data-crawler".to_string(),
+        "cohere-ai".to_string(),
         // AI21
         "AI21".to_string(),
+        // You.com
+        "YouBot".to_string(),
+        // Diffbot
+        "Diffbot".to_string(),
+        // Common Crawl-derived / image and text indexers
+        "ImagesiftBot".to_string(),
+        "Timpibot".to_string(),
+        // Webz.io (Omgilibot)
+        "omgili".to_string(),
+        "webzio".to_string(),
     ]
+}
+
+fn default_crawler_verification() -> CrawlerVerificationMode {
+    CrawlerVerificationMode::Challenge
+}
+
+fn default_crawler_cache_secs() -> u64 {
+    3600
+}
+
+fn default_crawler_negative_cache_secs() -> u64 {
+    600
 }
 
 fn default_scraper_patterns() -> Vec<String> {

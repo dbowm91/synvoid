@@ -28,8 +28,9 @@ use crate::attack_detection::normalizer::{InputNormalizer, NormalizationFlags, N
 
 pub use cmd_injection::CmdInjectionDetector;
 pub use config::{
-    AnomalyScoringConfig, AttackConfidence, AttackDetectionConfig, AttackDetectionResult,
-    AttackType, DetectorConfig, HeaderScanConfig, InputLocation, SimpleDetectorConfig,
+    AnomalyMode, AnomalyScoringConfig, AttackConfidence, AttackDetectionConfig,
+    AttackDetectionResult, AttackType, DetectorConfig, HeaderScanConfig, InputLocation,
+    SimpleDetectorConfig,
 };
 pub use detector_common::{BasePatternDetector, HeaderScanClass, PatternDetector};
 pub use header_validation::HeaderValidator;
@@ -69,6 +70,9 @@ pub struct AttackDetector {
     fast_path_detector: Option<regex::RegexSet>,
     behavioral_engine: Arc<BehavioralEngine>,
     header_scan_policy: HeaderScanPolicy,
+    /// Resolved once from `config.anomaly_scoring`; drives both scanning and
+    /// the decision, so a reload cannot mix modes within one detector.
+    anomaly_mode: AnomalyMode,
 }
 
 impl AttackDetector {
@@ -208,6 +212,13 @@ impl AttackDetector {
         ];
         let fast_path_detector = regex::RegexSet::new(fast_path_patterns).ok();
         let header_scan_policy = HeaderScanPolicy::from_config(&config);
+        let anomaly_mode = config.anomaly_scoring.resolved_mode();
+        metrics::gauge!("synvoid_waf_anomaly_mode").set(f64::from(anomaly_mode.gauge_value()));
+        tracing::info!(
+            mode = anomaly_mode.as_str(),
+            threshold = config.anomaly_scoring.threshold,
+            "attack-detection anomaly scoring mode resolved"
+        );
 
         Self {
             config,
@@ -229,6 +240,7 @@ impl AttackDetector {
             fast_path_detector,
             behavioral_engine: Arc::new(BehavioralEngine::new()),
             header_scan_policy,
+            anomaly_mode,
         }
     }
 
@@ -327,7 +339,10 @@ impl AttackDetector {
 
         let mut first_result = None;
         let mut total_score = 0;
-        let anomaly_enabled = self.config.anomaly_scoring.enabled;
+        // `Off` is the historical `anomaly_scoring.enabled = false`: stop at the
+        // first hit. `Telemetry` and `Enforce` both run the full scan and select
+        // by `attack_priority`; only `Enforce` reads `threshold`.
+        let anomaly_off = self.anomaly_mode == AnomalyMode::Off;
 
         // Per-site detector kill-switch: the caller precomputes the set of
         // detectors the site turned off, so they neither report nor score and
@@ -349,6 +364,13 @@ impl AttackDetector {
             );
         }
 
+        // Standalone cap. The application pipeline owns its own 413 and
+        // constructs this detector with `max_request_body_size = None`, so this
+        // branch is unreachable there; it stays because a detector built by
+        // another caller with an explicit cap must still fail closed (a
+        // shipped integration test pins that contract), and because removing a
+        // fail-closed check is worse than keeping one the app path never
+        // reaches. Phase 03 (W5c) deleted only the application-side copy.
         if let Some(max_size) = self.config.max_request_body_size {
             if let Some(body) = body {
                 if body.len() > max_size {
@@ -363,20 +385,17 @@ impl AttackDetector {
                         )),
                     };
 
-                    if !anomaly_enabled {
-                        return (Some(result), 0);
-                    }
-
-                    if first_result.is_none() {
-                        first_result = Some(result);
-                    }
-                    total_score += 50;
+                    // A policy denial, not an attack: it blocks, and it does
+                    // not add the historical +50 to the anomaly score
+                    // (`test_anomaly_scoring_body_size_is_not_an_attack`).
+                    // Returning here also skips scanning a body that will be
+                    // rejected anyway.
+                    return (Some(result), total_score);
                 }
             }
         }
-
         if let Some(result) = self.header_validator.validate(headers) {
-            if !anomaly_enabled {
+            if anomaly_off {
                 return (Some(result), 0);
             }
 
@@ -400,13 +419,17 @@ impl AttackDetector {
             let smuggling_result = self
                 .request_smuggling_detector
                 .check_headers(headers)
+                // Hyper has already consumed and validated HTTP/2
+                // pseudo-headers, so this layer has none to hand over: `None`
+                // skips pseudo-header inspection and still runs the three
+                // checks that only need the normalized `HeaderMap`.
                 .or_else(|| {
                     self.request_smuggling_detector
-                        .check_http2_smuggling(headers, &[], body)
+                        .check_http2_smuggling(headers, None, body)
                 })
                 .or_else(|| body.and_then(|b| self.request_smuggling_detector.check_body(b)));
             if let Some(result) = smuggling_result {
-                if !anomaly_enabled {
+                if anomaly_off {
                     return (Some(result), 0);
                 }
                 pending.push((result, 50));
@@ -416,7 +439,7 @@ impl AttackDetector {
         if self.config.jwt.enabled {
             let jwt_result = self.check_jwt_inline(headers, query_string, body);
             if let Some((result, score)) = jwt_result {
-                if !anomaly_enabled {
+                if anomaly_off {
                     return (Some(result), 0);
                 }
                 pending.push((result, score));
@@ -444,12 +467,14 @@ impl AttackDetector {
                 query_string,
                 headers,
                 body,
+                &self.header_scan_policy,
+                self.config.strict_normalization,
             );
 
             if self.is_fast_path_safe(&inputs) {
                 tracing::debug!("Fast-path safe for request from {}", client_ip);
                 for (result, score) in pending {
-                    if !anomaly_enabled {
+                    if anomaly_off {
                         return (Some(result), 0);
                     }
                     if first_result.is_none() {
@@ -457,12 +482,12 @@ impl AttackDetector {
                     }
                     total_score += score;
                 }
-                return (first_result, total_score);
+                return self.decide_anomaly(first_result, total_score);
             }
 
             if self.config.strict_normalization {
                 if let Some(result) = self.check_strict_normalization(&inputs) {
-                    if !anomaly_enabled {
+                    if anomaly_off {
                         return (Some(result), 0);
                     }
 
@@ -559,7 +584,7 @@ impl AttackDetector {
             // semantics the `JoinSet` drain previously applied: smuggling/JWT
             // first (spawn order), then detectors.
             for (result, score) in pending.into_iter().chain(inline_results) {
-                if !anomaly_enabled {
+                if anomaly_off {
                     return (Some(result), 0);
                 }
 
@@ -579,12 +604,12 @@ impl AttackDetector {
                 }
             }
 
-            return (first_result, total_score);
+            return self.decide_anomaly(first_result, total_score);
         }
 
         // No normalized detector family enabled: only smuggling/JWT ran.
         for (result, score) in pending {
-            if !anomaly_enabled {
+            if anomaly_off {
                 return (Some(result), 0);
             }
 
@@ -604,7 +629,47 @@ impl AttackDetector {
             }
         }
 
-        (first_result, total_score)
+        self.decide_anomaly(first_result, total_score)
+    }
+
+    /// Terminal anomaly decision for the two full-scan modes.
+    ///
+    /// `Off` returns before reaching this point. `Telemetry` records the score
+    /// and reports the `attack_priority` winner unchanged. Only `Enforce` turns
+    /// the score into a verdict: at or above `threshold` the winner blocks, a
+    /// `High`-confidence winner blocks regardless of the score, and a
+    /// below-threshold non-`High` winner is dropped so the request is not blocked.
+    fn decide_anomaly(
+        &self,
+        result: Option<AttackDetectionResult>,
+        total_score: u32,
+    ) -> (Option<AttackDetectionResult>, u32) {
+        match self.anomaly_mode {
+            AnomalyMode::Off => (result, total_score),
+            AnomalyMode::Telemetry => {
+                metrics::histogram!("synvoid_waf_anomaly_score").record(f64::from(total_score));
+                (result, total_score)
+            }
+            AnomalyMode::Enforce => {
+                metrics::histogram!("synvoid_waf_anomaly_score").record(f64::from(total_score));
+
+                let Some(result) = result else {
+                    return (None, total_score);
+                };
+
+                let reason = if result.confidence() == AttackConfidence::High {
+                    "high_confidence"
+                } else if total_score >= self.config.anomaly_scoring.threshold {
+                    "score_threshold"
+                } else {
+                    return (None, total_score);
+                };
+
+                metrics::counter!("synvoid_waf_anomaly_enforced_total", "reason" => reason)
+                    .increment(1);
+                (Some(result), total_score)
+            }
+        }
     }
 
     /// Phase 50: borrowed JWT evaluation. Identical detection semantics to the
@@ -869,6 +934,52 @@ impl AttackDetector {
         None
     }
 
+    /// Byte-safe body pattern pass for detectors whose only text pass runs
+    /// over the normalized, lossy rendering (Phase 03, W4/W5b).
+    ///
+    /// `inputs.body` is the decoded/lossy UTF-8 view. When the original bytes
+    /// were not valid UTF-8 that view can splice an ASCII literal across a
+    /// replacement character (`b"..\xff/"` no longer contains `../`), so the
+    /// text pass can miss a payload the upstream would still execute. This
+    /// pass runs the detector's *own* compiled automaton over the caller's
+    /// exact bytes — no second pattern set, so a hit is the same rule found in
+    /// bytes rather than in the lossy rendering.
+    ///
+    /// Gated on `NormalizationFlags::INVALID_UTF8`: valid-UTF-8 bodies, the
+    /// overwhelming majority, pay one flag test and nothing else. That is the
+    /// answer to the plan's double-scanning risk — the extra work only exists
+    /// for bodies where the text pass is demonstrably lossy.
+    // Generic rather than `&dyn`: `PatternDetector` carries the generic
+    // `detect_in_headers<F>` helper, so it has no vtable. Monomorphising per
+    // detector is what the five call sites want anyway.
+    fn raw_body_pattern_pass<D: PatternDetector>(
+        &self,
+        inputs: &NormalizedInputs,
+        detector: &D,
+    ) -> Option<AttackDetectionResult> {
+        match inputs.body.as_ref() {
+            Some(body) if body.flags.contains(NormalizationFlags::INVALID_UTF8) => {}
+            // Valid UTF-8: the lossy view *is* the input, nothing to recover.
+            // Absent body: nothing to scan.
+            _ => return None,
+        }
+        let raw = inputs.body_bytes.as_deref()?;
+        let mat = detector.patterns().find(raw)?;
+        let matched = String::from_utf8_lossy(&raw[mat.start()..mat.end()]).into_owned();
+        tracing::warn!(
+            attack_type = ?detector.attack_type(),
+            matched_pattern = %matched,
+            location = %InputLocation::PostBody,
+            "Attack pattern matched in non-UTF-8 body bytes"
+        );
+        Some(AttackDetectionResult {
+            attack_type: detector.attack_type(),
+            fingerprint: None,
+            matched_pattern: Some(matched),
+            input_location: InputLocation::PostBody,
+        })
+    }
+
     fn check_cmd_injection_internal(
         &self,
         inputs: &NormalizedInputs,
@@ -910,6 +1021,14 @@ impl AttackDetector {
             {
                 return Some(result);
             }
+        }
+
+        // Byte-safe second pass over the raw body (Phase 03). No-op unless the
+        // body failed UTF-8 validation.
+        if let Some(result) =
+            self.raw_body_pattern_pass(inputs, self.cmd_injection_detector.as_ref())
+        {
+            return Some(result);
         }
 
         None
@@ -958,6 +1077,14 @@ impl AttackDetector {
             }
         }
 
+        // Byte-safe second pass over the raw body (Phase 03). No-op unless the
+        // body failed UTF-8 validation.
+        if let Some(result) =
+            self.raw_body_pattern_pass(inputs, self.path_traversal_detector.as_ref())
+        {
+            return Some(result);
+        }
+
         None
     }
 
@@ -990,6 +1117,12 @@ impl AttackDetector {
             {
                 return Some(result);
             }
+        }
+
+        // Byte-safe second pass over the raw body (Phase 03). No-op unless the
+        // body failed UTF-8 validation.
+        if let Some(result) = self.raw_body_pattern_pass(inputs, self.rfi_detector.as_ref()) {
+            return Some(result);
         }
 
         None
@@ -1026,6 +1159,12 @@ impl AttackDetector {
             }
         }
 
+        // Byte-safe second pass over the raw body (Phase 03). No-op unless the
+        // body failed UTF-8 validation.
+        if let Some(result) = self.raw_body_pattern_pass(inputs, self.ssrf_detector.as_ref()) {
+            return Some(result);
+        }
+
         None
     }
 
@@ -1058,6 +1197,12 @@ impl AttackDetector {
             {
                 return Some(result);
             }
+        }
+
+        // Byte-safe second pass over the raw body (Phase 03). No-op unless the
+        // body failed UTF-8 validation.
+        if let Some(result) = self.raw_body_pattern_pass(inputs, self.xxe_detector.as_ref()) {
+            return Some(result);
         }
 
         None
@@ -1627,5 +1772,318 @@ impl AttackDetector {
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod anomaly_decision_tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    const TEST_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+
+    fn detector(mode: AnomalyMode, threshold: u32) -> AttackDetector {
+        let mut config = AttackDetectionConfig::default();
+        config.anomaly_scoring.mode = Some(mode);
+        config.anomaly_scoring.threshold = threshold;
+        AttackDetector::new(config)
+    }
+
+    /// Content-Length + Transfer-Encoding: a `High`-confidence structural hit
+    /// worth 50 points, evaluated before every pattern detector.
+    fn cl_te_headers() -> http::HeaderMap {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("content-length", http::HeaderValue::from_static("5"));
+        headers.insert(
+            "transfer-encoding",
+            http::HeaderValue::from_static("chunked"),
+        );
+        headers
+    }
+
+    fn detect(
+        detector: &AttackDetector,
+        headers: &http::HeaderMap,
+        query_string: Option<&str>,
+    ) -> (Option<AttackDetectionResult>, u32) {
+        detector.check_request_sync(TEST_IP, "/search", query_string, headers, None, &[])
+    }
+
+    #[test]
+    fn anomaly_mode_off_returns_the_first_hit() {
+        let detector = detector(AnomalyMode::Off, 100);
+        let (result, score) = detect(
+            &detector,
+            &cl_te_headers(),
+            Some("q=<script>alert(1)</script>"),
+        );
+
+        let result = result.expect("the first hit is reported");
+        assert_eq!(
+            result.attack_type,
+            AttackType::RequestSmuggling,
+            "Off keeps the first evaluated hit, not the priority winner"
+        );
+        assert_eq!(score, 0, "Off never accumulates a score");
+    }
+
+    #[test]
+    fn anomaly_mode_telemetry_keeps_the_priority_winner_and_does_not_block_on_score() {
+        // A threshold far above the accumulated score: Telemetry must still
+        // report the priority winner because the score never decides.
+        let detector = detector(AnomalyMode::Telemetry, 1000);
+        let (result, score) = detect(
+            &detector,
+            &cl_te_headers(),
+            Some("q=<script>alert(1)</script>"),
+        );
+
+        let result = result.expect("telemetry still reports the hit");
+        assert_eq!(
+            result.attack_type,
+            AttackType::Xss,
+            "the priority winner replaces the first hit, got {result:?}"
+        );
+        assert!(score >= 100, "both hits accumulate, got {score}");
+        assert!(
+            score < 1000,
+            "the configured threshold must not gate Telemetry, got {score}"
+        );
+    }
+
+    #[test]
+    fn anomaly_mode_enforce_blocks_at_the_threshold_and_not_below_it() {
+        // Libinjection-only SQLi in the query string: medium confidence, 50
+        // points, so the threshold decides.
+        let query = Some("q=1 AND 2=2");
+
+        let (below, below_score) = detect(
+            &detector(AnomalyMode::Enforce, 100),
+            &http::HeaderMap::new(),
+            query,
+        );
+        assert!(
+            below.is_none(),
+            "below threshold and not High must not block (score {below_score})"
+        );
+        assert!(
+            (1..100).contains(&below_score),
+            "expected a non-zero sub-threshold score, got {below_score}"
+        );
+
+        let (at_threshold, at_score) = detect(
+            &detector(AnomalyMode::Enforce, 50),
+            &http::HeaderMap::new(),
+            query,
+        );
+        let at_threshold = at_threshold.expect("threshold reached blocks");
+        assert_eq!(at_threshold.attack_type, AttackType::Sqli);
+        assert_eq!(at_threshold.confidence(), AttackConfidence::Medium);
+        assert!(
+            at_score >= 50,
+            "expected the score to reach 50, got {at_score}"
+        );
+    }
+
+    #[test]
+    fn anomaly_mode_enforce_still_blocks_a_high_confidence_hit_below_threshold() {
+        let detector = detector(AnomalyMode::Enforce, 100);
+        let (result, score) = detect(&detector, &cl_te_headers(), None);
+
+        let result = result.expect("a High-confidence hit blocks regardless of the score");
+        assert_eq!(result.attack_type, AttackType::RequestSmuggling);
+        assert_eq!(result.confidence(), AttackConfidence::High);
+        assert!(
+            score < 100,
+            "the score stays below the threshold, got {score}"
+        );
+    }
+
+    #[test]
+    fn anomaly_mode_enforce_reports_nothing_for_a_clean_request() {
+        let detector = detector(AnomalyMode::Enforce, 100);
+        let (result, _) = detect(&detector, &http::HeaderMap::new(), Some("q=hello"));
+
+        assert!(result.is_none());
+    }
+}
+#[cfg(test)]
+mod body_scanning_tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    const TEST_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+
+    fn inputs<'a>(headers: &'a http::HeaderMap, body: Option<&'a [u8]>) -> NormalizedInputs<'a> {
+        let normalizer = InputNormalizer::new();
+        NormalizedInputs::normalize_all(
+            &normalizer,
+            Some("/upload"),
+            None,
+            headers,
+            body,
+            &crate::attack_detection::detector_common::HeaderScanPolicy::default(),
+            true,
+        )
+    }
+
+    /// W5b: the buffered body path must report that it was never valid text.
+    /// It previously looked deliberate (the fragment path sets the flag) while
+    /// being merely inconsistent.
+    #[test]
+    fn invalid_utf8_body_sets_the_flag_and_is_bytes_scanned() {
+        let headers = http::HeaderMap::new();
+        // Lone continuation bytes: no valid UTF-8 interpretation.
+        let body: &[u8] = b"' OR '1'='1' -- \xff\xfe";
+
+        let normalized = inputs(&headers, Some(body));
+        let text = normalized
+            .body
+            .as_ref()
+            .expect("a body is always represented");
+        assert!(
+            text.flags.contains(NormalizationFlags::INVALID_UTF8),
+            "the invalid-UTF-8 bit must be set, flags = {:?}",
+            text.flags
+        );
+        assert_eq!(
+            normalized.body_bytes.as_deref(),
+            Some(body),
+            "byte-safe scanners must see exactly what arrived"
+        );
+
+        // The byte-safe passes still see the payload even though the text view
+        // carries replacement characters: SQLi/XSS scan body_bytes directly.
+        let detector = AttackDetector::new(AttackDetectionConfig::default());
+        let (result, _) =
+            detector.check_request_sync(TEST_IP, "/upload", None, &headers, Some(body), &[]);
+        let result = result.expect("a body that is not valid UTF-8 is still scanned");
+        assert!(
+            matches!(result.attack_type, AttackType::Sqli | AttackType::Xss),
+            "expected a byte-safe detector hit, got {result:?}"
+        );
+
+        // Gated raw pass: it must not duplicate the text pass for a payload no
+        // detector pattern matches.
+        assert!(
+            detector
+                .raw_body_pattern_pass(&normalized, detector.path_traversal_detector.as_ref())
+                .is_none(),
+            "the raw pass must not invent a traversal hit"
+        );
+    }
+
+    /// The body is never silently rewritten into text: the lossy view is a
+    /// presentation for text detectors, while body_bytes stays the exact
+    /// caller bytes and a purely binary body raises no fabricated attack.
+    #[test]
+    fn binary_body_is_not_normalized_as_text() {
+        let headers = http::HeaderMap::new();
+        let body: &[u8] = &[0x00, 0xff, 0xfe, 0x89, 0x01, 0x02, 0x03, 0x10, 0x7f];
+
+        let normalized = inputs(&headers, Some(body));
+        assert_eq!(
+            normalized.body_bytes.as_deref(),
+            Some(body),
+            "the byte view is borrowed, not re-encoded"
+        );
+        assert_eq!(
+            normalized.body_raw.as_deref(),
+            Some(String::from_utf8_lossy(body).as_ref()),
+            "the text view is the documented lossy rendering"
+        );
+        assert!(normalized
+            .body
+            .as_ref()
+            .unwrap()
+            .flags
+            .contains(NormalizationFlags::INVALID_UTF8));
+
+        let detector = AttackDetector::new(AttackDetectionConfig::default());
+        let (result, _) =
+            detector.check_request_sync(TEST_IP, "/upload", None, &headers, Some(body), &[]);
+        assert!(
+            result.is_none(),
+            "binary noise must not be reported as an attack, got {result:?}"
+        );
+    }
+
+    /// W4/W5b: Content-Type is client-controlled, so it must never decide
+    /// whether the body is inspected.
+    #[test]
+    fn content_type_does_not_disable_body_scanning() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("content-type", http::HeaderValue::from_static("image/png"));
+
+        let detector = AttackDetector::new(AttackDetectionConfig::default());
+        let (result, _) = detector.check_request_sync(
+            TEST_IP,
+            "/upload",
+            None,
+            &headers,
+            Some(b"<script>alert(1)</script>"),
+            &[],
+        );
+        let result = result.expect("a payload behind an image/png label is still scanned");
+        assert!(matches!(result.attack_type, AttackType::Xss), "{result:?}");
+    }
+
+    /// W5c: the cap keeps exactly one owner. The pipeline renders the 413;
+    /// check_request_sync must not synthesise a body_size attack, while the
+    /// standalone seam keeps its own limit for direct callers and tests.
+    #[test]
+    fn standalone_detector_still_honours_its_own_cap() {
+        let detector = AttackDetector::new(AttackDetectionConfig {
+            max_request_body_size: Some(8),
+            ..Default::default()
+        });
+        let headers = http::HeaderMap::new();
+        let body: &[u8] = b"this body is well past the standalone cap";
+
+        let capped = detector
+            .check_body_only_via_normalized(std::str::from_utf8(body).unwrap())
+            .expect("the standalone seam still enforces its own limit");
+        assert!(
+            capped
+                .fingerprint
+                .as_deref()
+                .is_some_and(|f| f.starts_with("body_size:")),
+            "the standalone seam keeps the historical fingerprint, got {capped:?}"
+        );
+
+        // The same cap applies on the request path, which is the contract a
+        // standalone caller relies on.
+        let (result, _) =
+            detector.check_request_sync(TEST_IP, "/upload", None, &headers, Some(body), &[]);
+        let reported = result.expect("the standalone cap also applies on the request path");
+        assert!(
+            reported
+                .fingerprint
+                .as_deref()
+                .is_some_and(|f| f.starts_with("body_size:")),
+            "the request path keeps the historical fingerprint, got {reported:?}"
+        );
+
+        // The application builds its detector with `None` because the request
+        // pipeline owns the only 413, so this branch is unreachable there.
+        let app_detector = AttackDetector::new(AttackDetectionConfig {
+            max_request_body_size: None,
+            ..Default::default()
+        });
+        let (result, _) = app_detector.check_request_sync(
+            TEST_IP,
+            "/upload",
+            None,
+            &headers,
+            Some(body),
+            &[],
+        );
+        assert!(
+            result
+                .as_ref()
+                .and_then(|r| r.fingerprint.as_deref())
+                .is_none_or(|f| !f.starts_with("body_size:")),
+            "the application path must not report body_size, got {result:?}"
+        );
     }
 }

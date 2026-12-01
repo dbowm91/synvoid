@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 
 use http::HeaderMap;
+use synvoid_config::listener::canonical_authority;
 use synvoid_waf::request_sanitization::RequestSanitizer;
 
 /// Early request hooks owned by the WAF composition root.
@@ -28,21 +29,42 @@ const INTERNAL_HEALTH_PATH: &str = "/__internal__/health";
 const INTERNAL_READY_PATH: &str = "/__internal__/ready";
 const HTTP01_CHALLENGE_PREFIX: &str = "/.well-known/synvoid-challenge/";
 
-pub fn extract_request_metadata(
-    parts: &http::request::Parts,
-) -> (http::Method, String, String, Option<String>, Option<String>) {
+/// Request metadata extracted exactly once per request (Phase 02).
+///
+/// `host` is the canonical host (lowercase, no port, no IPv6 brackets, no
+/// trailing dot), so routing never re-reads the raw header and never has to
+/// clean it again. The port travels beside it for logs and redirects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestMetadata {
+    pub method: http::Method,
+    pub path: String,
+    pub host: String,
+    pub host_port: Option<u16>,
+    pub user_agent: Option<String>,
+    pub cookies: Option<String>,
+}
+
+pub fn extract_request_metadata(parts: &http::request::Parts) -> RequestMetadata {
     let method = parts.method.clone();
     let path = parts
         .uri
         .path_and_query()
         .map(|pq| pq.to_string())
         .unwrap_or_else(|| "/".to_string());
-    let host = parts
+    let raw_authority = parts
         .headers
-        .get("host")
+        .get(http::header::HOST)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| parts.uri.authority().map(|a| a.to_string()))
         .unwrap_or_default();
+    // Framing rejects an authority that fails to canonicalize; extracting
+    // first must still produce a bounded value for the rejection log.
+    let (host, host_port) = match canonical_authority(&raw_authority) {
+        Some(authority) => (authority.host, authority.port),
+        None => (raw_authority.to_ascii_lowercase(), None),
+    };
     let user_agent = parts
         .headers
         .get("user-agent")
@@ -54,7 +76,14 @@ pub fn extract_request_metadata(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    (method, path, host, user_agent, cookies)
+    RequestMetadata {
+        method,
+        path,
+        host,
+        host_port,
+        user_agent,
+        cookies,
+    }
 }
 
 pub fn classify_internal_endpoint(
@@ -252,6 +281,42 @@ mod tests {
         );
         assert_eq!(extract_trust_token(Some("foo=bar")), None);
         assert_eq!(extract_trust_token(None), None);
+    }
+
+    fn metadata_for(host: Option<&str>, uri: &str) -> RequestMetadata {
+        let mut builder = http::Request::builder().uri(uri);
+        if let Some(host) = host {
+            builder = builder.header(http::header::HOST, host);
+        }
+        let (parts, _body) = builder.body(()).unwrap().into_parts();
+        extract_request_metadata(&parts)
+    }
+
+    #[test]
+    fn metadata_host_is_canonical_and_keeps_the_port_beside_it() {
+        let metadata = metadata_for(Some("Example.COM.:8443"), "/path");
+        assert_eq!(metadata.host, "example.com");
+        assert_eq!(metadata.host_port, Some(8443));
+        assert_eq!(metadata.path, "/path");
+        assert_eq!(metadata.method, http::Method::GET);
+
+        let metadata = metadata_for(Some("[::1]:8443"), "/");
+        assert_eq!(metadata.host, "::1");
+        assert_eq!(metadata.host_port, Some(8443));
+    }
+
+    #[test]
+    fn metadata_falls_back_to_the_absolute_form_authority() {
+        let metadata = metadata_for(None, "http://Example.com:8080/login");
+        assert_eq!(metadata.host, "example.com");
+        assert_eq!(metadata.host_port, Some(8080));
+    }
+
+    #[test]
+    fn metadata_host_is_empty_without_any_authority() {
+        let metadata = metadata_for(None, "/");
+        assert_eq!(metadata.host, "");
+        assert_eq!(metadata.host_port, None);
     }
 
     #[test]

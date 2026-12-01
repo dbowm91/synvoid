@@ -154,6 +154,83 @@ ban_duration = "1h"
 | `timeout_secs` | `60` | How long a client has to submit a solution |
 | `window_secs` | `300` | Rate-limit window for PoW attempts |
 
+### Challenge engine lifecycle
+
+The challenge engine is assembled once at process start from
+`[defaults.pow_challenge]`, `[defaults.css_challenge]` and the trap flag in
+`[defaults.bot]`, and it owns process-global state (per-IP attempt windows, CSS
+sessions, honeypot strikes). A config reload carries that state forward but does
+not rebuild the engine: changing those tables is restart-required.
+
+Per-site `[site.bot] challenge_type` selection is live:
+
+| `challenge_type` | Effect |
+|---|---|
+| unset or unknown | the engine's assembled priority |
+| `"pow"` | PoW only, when the PoW engine is assembled |
+| `"css"` | CSS only, when the CSS engine is assembled |
+| `"mesh_pow"` | mesh PoW only, when the mesh engine is assembled |
+| `"none"` | no challenge for this site |
+
+`enable_js_challenge = false` suppresses the `Challenge` class for that site; it
+does not stop the AI-crawler or scraper lists from blocking or tarpitting.
+Requesting a mechanism that was not assembled also suppresses the challenge
+instead of rendering a page that cannot be solved.
+
+A solved challenge is recorded in a cookie (`challenge_cookie_name` for PoW,
+`<challenge_cookie_name>_css_verified` for CSS) and the WAF consults it before
+issuing another challenge. The PoW route `POST /_waf_pow_verify` and its assets
+(`/_waf_pow.js`, `/_waf_pow_nojs.js`, `/_waf_pow_fallback.js`,
+`/_waf_pow.wasm`) are served only while the PoW engine is assembled. Assets come
+from the bundled `static/` directory; a missing `pow.wasm` (a build artifact) is
+a 404 rather than a broken page.
+
+### Crawler identity verification
+
+A `User-Agent` that names an allowlisted crawler is no longer identity by
+itself. `[defaults.bot] crawler_verification` decides what happens when the
+name cannot be confirmed:
+
+| Value | Behaviour for an unconfirmed crawler UA |
+|---|---|
+| `"challenge"` (default) | challenge it; a browser cookie proves a browser, not a crawler |
+| `"block"` | 403 |
+| `"allow"` | today's behaviour; the check is disabled entirely |
+
+Confirmation is forward-confirmed reverse DNS: the address's PTR name must end
+with the crawler family's domain (`googlebot.com`/`google.com`,
+`search.msn.com`, `yandex.com`, `applebot.apple.com`, `duckduckgo.com`, ...) and
+a forward lookup of that name must return the address. Lookups run on a bounded
+background pool (8 concurrent, 2 s ceiling), never on the request path: the
+first request from a new address is `Unknown` and is allowed, and the result is
+cached. `crawler_cache_secs` (3600) is the positive TTL,
+`crawler_negative_cache_secs` (600) the negative one, and a full queue or a
+resolver failure resolves to `Unknown` (allow) rather than a stall.
+
+rDNS is not authentication: an attacker who controls both the PTR and the
+forward zone can still spoof a crawler. It raises the cost from one header to
+two zones; it is not proof of ownership.
+
+`enable_isbot_detection = true` keeps the bundled `isbot` dataset enabled; set
+it to `false` to rely on the configured lists only.
+
+### Per-site bot surface
+
+`[site.bot]` overrides the global policy: `block_ai_crawlers`,
+`block_scrapers`, `ai_crawlers_block`, `scraper_patterns`, `exempt_paths` and
+`exempt_methods`. A list set on a site **replaces** the shipped list for that
+site; it does not extend it. Exemptions discharge the Challenge and Tarpit
+classes only: a confirmed AI crawler still receives 403 on an exempt path.
+`exempt_methods` defaults to empty; there is no hidden HEAD/OPTIONS exemption.
+
+**An empty UA is tarpitted; a missing one is not.** A `User-Agent` header that
+is present but empty takes the tarpit path. A request with no `User-Agent`
+header at all stays allowed, as it always has: a client that wants to lie
+simply sends a UA, so tarpitting headerless requests would buy no enforcement
+while stalling internal health probes and minimal HTTP clients. Health checks
+that send an empty UA, or an automation UA such as `curl`, can declare
+`exempt_paths`/`exempt_methods` if they must not be challenged or tarpitted.
+
 ### IP Whitelist
 
 Whitelist specific IPs or ranges. There is no `[defaults.bot.whitelist]` section; bot

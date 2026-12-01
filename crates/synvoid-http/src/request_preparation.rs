@@ -15,7 +15,7 @@ use synvoid_proxy::{RouteResult, RouteTarget, Router};
 use synvoid_waf::ConnectionLimiter;
 
 use crate::body_policy::RequestBodyWaf;
-use crate::body_policy::{collect_and_scan_request_body, BodyPolicyError};
+use crate::body_policy::collect_and_scan_request_body;
 use crate::challenge_paths::maybe_handle_challenge_paths;
 use crate::challenge_paths::ChallengePathWaf;
 use crate::inbound::{InboundBody, InboundRequest, UpgradeCapability};
@@ -84,7 +84,16 @@ where
         body,
         upgrade,
     } = req;
-    let (method, path, host, user_agent, cookies) = extract_request_metadata(&parts);
+    // Phase 02: one extraction, one canonical host. Routing keys, logs and
+    // the WAF decision all see the same lowercase, port-free host.
+    let crate::request_parse::RequestMetadata {
+        method,
+        path,
+        host,
+        user_agent,
+        cookies,
+        ..
+    } = extract_request_metadata(&parts);
     // Canonical framing policy (Phase 20): transfer-framing ambiguity and
     // host/authority conflicts fail closed here, before routing and WAF
     // evaluation see the request. `finalize_request_preparation` re-validates
@@ -92,16 +101,21 @@ where
     if let Err(framing_error) =
         crate::framing::validate_request_framing(&parts.headers, &parts.uri, parts.version)
     {
+        // 415 for an unsupported request `Content-Encoding`, 400 for the
+        // frame/authority variants; never a fixed 400 or W4 loses its
+        // distinguishable signal.
+        let framing_status = framing_error.status();
         tracing::warn!(
             client_ip = %client_ip,
             method = %method,
             path = %path,
+            status = framing_status,
             error = ?framing_error,
             "Rejecting request with ambiguous framing/authority"
         );
         counter!("synvoid.http.framing_rejected").increment(1);
         on_log(
-            400,
+            framing_status,
             &host,
             false,
             method.as_str(),
@@ -110,8 +124,8 @@ where
         );
         return Ok(RequestPreflightOutcome::Respond(
             crate::response_builder::build_response_with_alt_svc(
-                400,
-                crate::response_builder::reason_phrase(400).to_string(),
+                framing_status,
+                crate::response_builder::reason_phrase(framing_status).to_string(),
                 "text/plain",
                 &alt_svc,
                 main_config.as_ref(),
@@ -165,7 +179,8 @@ where
         );
     }
 
-    let route = router.route_with_listener_id(&host, &path, listener_id);
+    // `host` is already canonical, so the fast path allocates nothing.
+    let route = router.route_canonical(&host, &path, listener_id);
     let target = match route {
         RouteResult::Found(target) => target,
         RouteResult::NotFound(msg) => {
@@ -324,27 +339,37 @@ where
     W: BufferedRequestWaf + Send + Sync + 'static,
     LogFn: FnMut(u16, bool) + Send + 'static,
 {
-    let content_length: Option<usize> =
-        match crate::framing::validate_transfer_framing(&parts.headers) {
-            Ok(content_length) => content_length,
-            Err(framing_error) => {
-                tracing::warn!(
-                    client_ip = %client_ip,
-                    error = ?framing_error,
-                    "Rejecting request with ambiguous transfer framing before body policy"
-                );
-                counter!("synvoid.http.framing_rejected").increment(1);
-                return Ok(RequestPreparationOutcome::Respond(
-                    build_response_with_alt_svc(
-                        400,
-                        crate::response_builder::reason_phrase(400).to_string(),
-                        "text/plain",
-                        &alt_svc,
-                        main_config.as_ref(),
-                    ),
-                ));
-            }
-        };
+    // Phase 03 (W4): re-validate transfer framing *and* request
+    // `Content-Encoding` here, immediately before body streaming starts, so a
+    // compressed body can never reach the detector or the upstream even if a
+    // future caller reaches this stage without preflight. Encoding is checked
+    // after framing so a smuggling-shaped request is still reported as such.
+    let framing_check =
+        crate::framing::validate_transfer_framing(&parts.headers).and_then(|content_length| {
+            crate::framing::validate_request_content_encoding(&parts.headers)
+                .map(|()| content_length)
+        });
+    let content_length: Option<usize> = match framing_check {
+        Ok(content_length) => content_length,
+        Err(framing_error) => {
+            tracing::warn!(
+                client_ip = %client_ip,
+                status = framing_error.status(),
+                error = ?framing_error,
+                "Rejecting request with ambiguous framing before body policy"
+            );
+            counter!("synvoid.http.framing_rejected").increment(1);
+            return Ok(RequestPreparationOutcome::Respond(
+                build_response_with_alt_svc(
+                    framing_error.status(),
+                    crate::response_builder::reason_phrase(framing_error.status()).to_string(),
+                    "text/plain",
+                    &alt_svc,
+                    main_config.as_ref(),
+                ),
+            ));
+        }
+    };
 
     let max_request_body_size = target
         .site_config
@@ -363,33 +388,14 @@ where
     .await
     {
         Ok((full_body, request_body_size)) => (full_body, request_body_size),
-        Err(BodyPolicyError::BlockedByWaf) => {
+        // One arm, one mapping: the status and message both come from the
+        // error itself, so the 413 for an oversize body is rendered from
+        // exactly one place and no caller can disagree with it.
+        Err(body_error) => {
             return Ok(RequestPreparationOutcome::Respond(
                 build_response_with_alt_svc(
-                    403,
-                    "Request blocked by WAF".to_string(),
-                    "text/plain",
-                    &alt_svc,
-                    main_config.as_ref(),
-                ),
-            ));
-        }
-        Err(BodyPolicyError::BodyTooLarge) => {
-            return Ok(RequestPreparationOutcome::Respond(
-                build_response_with_alt_svc(
-                    413,
-                    "Request body too large".to_string(),
-                    "text/plain",
-                    &alt_svc,
-                    main_config.as_ref(),
-                ),
-            ));
-        }
-        Err(BodyPolicyError::BodyReadFailed) => {
-            return Ok(RequestPreparationOutcome::Respond(
-                build_response_with_alt_svc(
-                    400,
-                    "Request body could not be read".to_string(),
+                    body_error.status(),
+                    body_error.message().to_string(),
                     "text/plain",
                     &alt_svc,
                     main_config.as_ref(),
@@ -419,6 +425,11 @@ where
         waf.as_ref(),
         honeypot_ban_duration_secs,
         &parts,
+        if full_body_arc.is_empty() {
+            None
+        } else {
+            Some(&**full_body_arc)
+        },
         main_config.as_ref(),
         &alt_svc,
         &mut on_log,

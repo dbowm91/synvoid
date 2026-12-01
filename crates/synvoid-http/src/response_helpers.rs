@@ -56,9 +56,26 @@ pub fn apply_security_headers(
     security_headers: &SiteSecurityHeadersConfig,
     global_security_headers: bool,
 ) -> http::response::Builder {
+    apply_security_headers_for_origin(builder, security_headers, global_security_headers, None)
+}
+
+/// Origin-aware security-header application (audit findings S2 and S5).
+///
+/// [`SiteSecurityHeadersConfig::resolved_enabled`] is the single owner of the
+/// decision: a site that sets `enabled` wins in both directions, and
+/// `global_security_headers` is only the default for sites that leave it
+/// unset. The request `Origin` is needed because CORS grants are decided per
+/// request. Callers without an origin use [`apply_security_headers`], which
+/// passes `None` and therefore emits no CORS grant.
+pub fn apply_security_headers_for_origin(
+    builder: http::response::Builder,
+    security_headers: &SiteSecurityHeadersConfig,
+    global_security_headers: bool,
+    request_origin: Option<&str>,
+) -> http::response::Builder {
     let mut builder = builder;
-    if security_headers.enabled.unwrap_or(false) || global_security_headers {
-        builder = inject_security_headers(builder, security_headers);
+    if security_headers.resolved_enabled(global_security_headers) {
+        builder = inject_security_headers(builder, security_headers, request_origin);
     }
     if security_headers.date_header.unwrap_or(true) {
         let jitter = security_headers.date_jitter_seconds.unwrap_or(5);
@@ -131,6 +148,7 @@ mod tests {
             date_header: None,
             date_jitter_seconds: None,
             server_token: None,
+            rewrite_upstream_cookies: false,
         }
     }
 
