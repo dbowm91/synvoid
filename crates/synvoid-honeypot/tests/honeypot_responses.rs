@@ -142,7 +142,7 @@ struct RunningListener {
 
 impl RunningListener {
     async fn stop(self) {
-        self.listener.shutdown();
+        self.listener.shutdown().await;
         tokio::time::timeout(Duration::from_secs(5), self.task)
             .await
             .expect("listener must stop within 5s")

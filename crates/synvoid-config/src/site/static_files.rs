@@ -167,6 +167,8 @@ pub struct SiteStaticConfig {
     pub enable_file_cache: Option<bool>,
     #[serde(default = "default_cache_max_entries")]
     pub cache_max_entries: Option<usize>,
+    #[serde(default)]
+    pub cache_max_bytes: Option<usize>,
     #[serde(default = "default_cache_ttl_seconds")]
     pub cache_ttl_seconds: Option<u64>,
     #[serde(default = "default_enable_file_watching")]

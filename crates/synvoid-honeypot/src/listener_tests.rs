@@ -5,11 +5,14 @@ mod tests {
     use crate::protocol::ProtocolDetector;
     use crate::storage::*;
     use crate::storage_writer::HoneypotWriter;
+    use async_trait::async_trait;
+    use metrics::{Key, KeyName, Recorder};
     use std::collections::HashMap;
     use std::net::IpAddr;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::Semaphore;
 
@@ -37,6 +40,290 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    type CounterStore = Arc<parking_lot::Mutex<Vec<(String, Arc<AtomicU64>)>>>;
+
+    #[derive(Clone)]
+    struct TestRecorder {
+        counters: CounterStore,
+    }
+
+    impl TestRecorder {
+        fn new() -> (Self, CounterStore) {
+            let counters = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            (
+                Self {
+                    counters: counters.clone(),
+                },
+                counters,
+            )
+        }
+    }
+
+    impl Recorder for TestRecorder {
+        fn describe_counter(&self, _: KeyName, _: Option<metrics::Unit>, _: metrics::SharedString) {
+        }
+        fn describe_gauge(&self, _: KeyName, _: Option<metrics::Unit>, _: metrics::SharedString) {}
+        fn describe_histogram(
+            &self,
+            _: KeyName,
+            _: Option<metrics::Unit>,
+            _: metrics::SharedString,
+        ) {
+        }
+
+        fn register_counter(&self, key: &Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+            let name = key.name().to_string();
+            let mut counters = self.counters.lock();
+            if let Some((_, counter)) = counters.iter().find(|(stored, _)| stored == &name) {
+                return metrics::Counter::from_arc(counter.clone());
+            }
+            let counter = Arc::new(AtomicU64::new(0));
+            counters.push((name, counter.clone()));
+            metrics::Counter::from_arc(counter)
+        }
+
+        fn register_gauge(&self, _: &Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+            metrics::Gauge::noop()
+        }
+
+        fn register_histogram(&self, _: &Key, _: &metrics::Metadata<'_>) -> metrics::Histogram {
+            metrics::Histogram::noop()
+        }
+    }
+
+    fn counter_value(counters: &CounterStore, name: &str) -> u64 {
+        counters
+            .lock()
+            .iter()
+            .find(|(stored, _)| stored == name)
+            .map(|(_, counter)| counter.load(Ordering::Relaxed))
+            .unwrap_or(0)
+    }
+
+    struct BarrierResponder {
+        entered: Arc<tokio::sync::Barrier>,
+        release: Arc<tokio::sync::Barrier>,
+    }
+
+    #[async_trait]
+    impl crate::responses::HoneypotResponder for BarrierResponder {
+        fn name(&self) -> &str {
+            "barrier"
+        }
+
+        fn service_type(&self) -> &str {
+            "test"
+        }
+
+        fn respond(
+            &self,
+            _payload: &[u8],
+            _context: &crate::responses::HoneypotContext,
+        ) -> crate::responses::HoneypotResponse {
+            crate::responses::HoneypotResponse::static_response(b"OK".to_vec())
+        }
+
+        async fn respond_async(
+            &self,
+            payload: &[u8],
+            context: &crate::responses::HoneypotContext,
+        ) -> crate::responses::HoneypotResponse {
+            self.entered.wait().await;
+            self.release.wait().await;
+            self.respond(payload, context)
+        }
+
+        fn clone_box(&self) -> Box<dyn crate::responses::HoneypotResponder> {
+            Box::new(Self {
+                entered: self.entered.clone(),
+                release: self.release.clone(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn tracked_handler_is_counted_before_spawn_and_drained_before_writer_shutdown() {
+        let (recorder, counters) = TestRecorder::new();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let config = PortHoneypotConfig {
+            bind_address: IpAddr::from([127, 0, 0, 1]),
+            connection_timeout_ms: 100,
+            read_timeout_ms: 2_000,
+            max_payload_size: 1024,
+            response_mode: ResponseModeConfig {
+                mode: ResponseModeConfig::MODE_RESPONDER.to_string(),
+                responder_type: None,
+            },
+            storage: StorageConfig {
+                database_path: ":memory:".to_string(),
+                writer: StorageWriterConfig {
+                    queue_capacity: 8,
+                    batch_size: 8,
+                    flush_interval_ms: 60_000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let storage = test_storage();
+        let writer = HoneypotWriter::new(
+            storage.clone(),
+            StorageWriterConfig {
+                queue_capacity: 8,
+                batch_size: 8,
+                flush_interval_ms: 60_000,
+                ..Default::default()
+            },
+        );
+        let storage = Arc::new(storage);
+        let listener = crate::listener::PortHoneypotListener::new(config, writer.clone(), None)
+            .expect("listener builds");
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp_listener.local_addr().unwrap();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (server_stream, remote_addr) = tcp_listener.accept().await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+            .await
+            .unwrap();
+        client.shutdown().await.unwrap();
+        let entered = Arc::new(tokio::sync::Barrier::new(2));
+        let release = Arc::new(tokio::sync::Barrier::new(2));
+        let responder: Arc<dyn crate::responses::HoneypotResponder> = Arc::new(BarrierResponder {
+            entered: entered.clone(),
+            release: release.clone(),
+        });
+
+        listener
+            .test_admit_and_spawn(server_stream, remote_addr, addr.port(), Some(&responder))
+            .await;
+        assert_eq!(
+            listener.active_connections(),
+            1,
+            "count is installed synchronously before spawn"
+        );
+        let entered_handler = tokio::time::timeout(Duration::from_secs(2), entered.wait());
+        entered_handler
+            .await
+            .expect("handler reaches deterministic barrier");
+
+        let listener_for_shutdown = listener.clone();
+        let mut shutdown = tokio::spawn(async move { listener_for_shutdown.shutdown().await });
+        while !listener.test_is_shutting_down() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            listener.active_connections(),
+            1,
+            "shutdown sees the in-flight handler"
+        );
+        // The wait itself is the F5 fix. Without the bounded drain,
+        // `shutdown()` returns while the handler is still held at the barrier,
+        // the writer closes, and the row is lost — so a shutdown that has
+        // already completed here means the drain was removed. Polling a short
+        // bound is deterministic: the handler cannot finish before `release`.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut shutdown)
+                .await
+                .is_err(),
+            "shutdown must not return while a tracked handler is still running"
+        );
+        release.wait().await;
+        let mut response = Vec::new();
+        let _ =
+            tokio::time::timeout(Duration::from_secs(2), client.read_to_end(&mut response)).await;
+        shutdown.await.expect("shutdown task joins");
+        writer.shutdown().await;
+
+        assert_eq!(
+            storage.get_connection_count().unwrap(),
+            1,
+            "handler record is persisted before writer shutdown"
+        );
+        assert_eq!(
+            counter_value(&counters, "honeypot_shutdown_handlers_drained"),
+            1
+        );
+        assert_eq!(listener.active_connections(), 0);
+    }
+
+    #[tokio::test]
+    async fn shutdown_refuses_late_admission_without_counting_a_handler() {
+        let (recorder, counters) = TestRecorder::new();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let config = PortHoneypotConfig {
+            bind_address: IpAddr::from([127, 0, 0, 1]),
+            connection_timeout_ms: 20,
+            ..Default::default()
+        };
+        let (writer, _) = test_writer();
+        let listener = crate::listener::PortHoneypotListener::new(config, writer, None)
+            .expect("listener builds");
+        listener.shutdown().await;
+
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp_listener.local_addr().unwrap();
+        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (server_stream, remote_addr) = tcp_listener.accept().await.unwrap();
+        listener
+            .test_admit_and_spawn(server_stream, remote_addr, addr.port(), None)
+            .await;
+        drop(client);
+
+        assert_eq!(listener.active_connections(), 0);
+        assert!(listener.test_is_shutting_down());
+        assert_eq!(
+            counter_value(&counters, "honeypot_connections_rejected_shutdown_total"),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn count_before_spawn_is_visible_while_runtime_worker_is_queued() {
+        let config = PortHoneypotConfig {
+            bind_address: IpAddr::from([127, 0, 0, 1]),
+            connection_timeout_ms: 20,
+            ..Default::default()
+        };
+        let (writer, _) = test_writer();
+        let listener = crate::listener::PortHoneypotListener::new(config, writer, None)
+            .expect("listener builds");
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp_listener.local_addr().unwrap();
+        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (server_stream, remote_addr) = tcp_listener.accept().await.unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (count_tx, count_rx) = tokio::sync::oneshot::channel();
+        let listener_for_thread = listener.clone();
+        // This runtime has exactly one worker. While it polls the admission
+        // future, tokio::spawn queues the handler but cannot poll it; the
+        // snapshot below therefore observes accounting before handler startup.
+        std::thread::spawn(move || {
+            runtime.block_on(async move {
+                listener_for_thread
+                    .test_admit_and_spawn(server_stream, remote_addr, addr.port(), None)
+                    .await;
+                let _ = count_tx.send(listener_for_thread.active_connections());
+            });
+        });
+
+        let count = tokio::time::timeout(Duration::from_secs(2), count_rx)
+            .await
+            .expect("queued handler count notification")
+            .expect("count sender");
+        assert_eq!(
+            count, 1,
+            "count is visible at spawn even before handler polling"
+        );
+        drop(client);
+        listener.shutdown().await;
     }
 
     #[tokio::test]

@@ -1,12 +1,95 @@
 # Lifecycle Phase 08: Guards, Documentation, and Closeout
 
-Status: **PLANNED** (2026-11-24). No code changes.
+Status: **IMPLEMENTED (2026-11-26)**.
 Audit: campaign closeout for findings F1–F15 of
 `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Registered in: `plans/roadmap.md`.
 Campaign: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Predecessor: Phases 01–07.
 Depends on: all preceding phases implemented.
+
+**Evidence (implemented 2026-11-26).** The routine contract now covers this
+campaign: twelve steps were added to `verify_steps()` in
+`tools/xtask/src/verify.rs` — six run steps (`waf-policy-reload`,
+`static-representation`, `minifier-cache-identity`, `worker-path-containment`,
+`waf-rule-feed`, `honeypot-shutdown`) and six `--list` floor guards at 5 / 29 /
+24 / 15 / 29 / 235. The floors are the counts measured before the steps were
+written, not projections, and use `-ge` so adding tests does not break the gate.
+They are registered in `docs/testing/verification-contract.md`, where the
+pre-existing "10 Cargo invocations" count was corrected to 22.
+
+Five repository guards were added under `tools/synvoid-repo-guards/tests/`
+(`asn_enforcement_guard.rs` was already contributed by Phase 06, so it is not
+duplicated): `waf_policy_reload_guard.rs`, `static_representation_guard.rs`,
+`minifier_cache_key_guard.rs`, `honeypot_handler_ownership_guard.rs`,
+`rule_feed_apply_guard.rs`. Every one is mutation-tested in the sense the plan
+requires — the product construct was removed or altered, the guard was observed
+to fail with a specific message, and the construct was restored and the guard
+re-run green. Three of the plan's guard descriptions did not match the
+implemented shape and were adjusted to the real invariant rather than to the
+plan's text:
+
+- `honeypot_handler_ownership_guard` cannot assert "no bare `tokio::spawn`" —
+  the tracked handler legitimately spawns. It asserts instead that the spawn in
+  `admit_and_spawn` is preceded by the `ActiveConnectionGuard::new`
+  construction, which is the property D6 depends on.
+- `rule_feed_apply_guard` cannot reference `apply_rules`: Phase 05 deleted it, so
+  `apply_pending` is the only pending→applied transition. The guard also had to
+  distinguish `load_from_disk`, which legitimately writes feed status when
+  restoring persisted state — an earlier version of the guard matched
+  `applied_at.saturating_add(1)` as a substring and failed to detect the
+  mutation it existed to catch.
+- `static_representation_guard` exempts the range branch, which returns a `206`
+  outside the representation funnel by design.
+
+`docs/API_REFERENCE.md`, `docs/CONFIGURATION.md`, `docs/ARCHITECTURE.md`,
+`docs/PROCESS_MANAGEMENT.md`, `docs/HONEYPOT.md`, `docs/RELEASE.md` and
+`config/main.toml.example` now describe implemented behaviour, and each was
+written against the source rather than the plans. Three of the plans' design
+statements were wrong or stale and are documented as they actually are:
+compression degradation is reported by `/stats/cache` as
+`minifier_compression`, not by `/health` (the admin process has no handle to the
+CPU worker's queue); the reload HTTP body is an `AdminMutationResult<String>`,
+not a serialized `ReloadOutcome` (the typed outcome is internal); and
+`cache_max_bytes` (256 MiB), the CPU-lane read limit (100 MiB) and the
+compression queue bound (1024) are fixed, not TOML keys. The ASN defaults table
+was added to the example, which previously had no `[defaults.asn_scraping]` at
+all, and `cargo test -p synvoid-config --test tracked_config_compatibility`
+proves the deserializer accepts it.
+
+Deliberately left alone: `config/main.toml.example` still contains a
+`[defaults.flood]` table that nothing reads. `docs/CONFIGURATION.md` now states
+this plainly and points at the real keys (`[tcp]`). Rewriting that table is a
+config-layout decision outside this campaign, so it is recorded as an open
+defect in the closeout rather than changed here.
+
+The closeout is `architecture/waf_static_lifecycle_corrective_closeout.md`:
+finding → phase → executable proof for F1–F15, the verification counts, what was
+proven by execution versus by reading, the defects found and fixed outside the
+phase list, and what remains untrue or unproven (the mixed-version upgrade
+ordering for multi-location sites, the compression dedupe key's
+`source_version` blind spot, and the IPC trust boundary). The campaign status in
+this roadmap and in `plans/roadmap.md` is `COMPLETE` with that path.
+
+Three items that this phase originally recorded as open were closed on
+2026-11-30 rather than left in the closeout: **F15/D4** (the CPU lane now
+resolves the location the handler matched, fails closed on a stale index, and
+is covered by six regressions plus a mutation-tested guard), the **cancelled
+stop** cleanup (moved into a `Drop` guard, with a test that fails when the guard
+body is removed), and the **inert `[defaults.flood]` table** (its thresholds now
+live in the top-level `[tcp]` table that `MainConfig.tcp` actually feeds). The
+closeout, both roadmaps and the Phase 03/07 evidence paragraphs were updated to
+match, so no document still describes F15 as deferred.
+
+Validation at closeout: `cargo xtask verify` — **56 steps, 56 passed, 0 failed,
+0 skipped** (`Duration: 1282.4s`), including the new steps and guards. Two
+gate failures were fixed on the way, neither caused by this campaign and both
+recorded in the closeout: `thiserror` was used from `src/worker`, which is not
+an entitled consumer in `architecture/root_dependency_ownership.md` (fixed by
+writing the error impls by hand rather than widening the ledger), and
+RUSTSEC-2026-0592 in `url` 2.5.8 (fixed with `cargo update -p url --precise
+2.5.9`; a plain `cargo update -p url` reports "Locking 0 packages" and leaves
+the vulnerable version in place).
 
 ## Scope
 

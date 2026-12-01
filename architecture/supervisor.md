@@ -659,19 +659,24 @@ Response includes:
 
 ### 7.3 ReloadConfig Endpoint
 
-Hot-reloads all configuration:
+Re-reads the supervisor's configuration from disk and broadcasts the reload to
+every registered worker — the same implementation as `synvoid --rehash`:
 
 ```rust
 // src/supervisor/api.rs
-async fn reload_config(&self, _request: Request<ReloadRequest>) 
+async fn reload_config(&self, _request: Request<ReloadRequest>)
     -> Result<Response<ReloadResponse>, Status>
 ```
 
-Implementation:
+Implementation (`src/supervisor/reload.rs`, shared with the IPC command arm):
 ```rust
-let mut config = self.state.config.write().await;
-config.reload_all();
+let report = reload_supervisor_and_broadcast(&self.process_manager, &self.state).await;
+// success = supervisor re-read cleanly && every send succeeded
 ```
+The response reports delivery, not application: `sent` confirms the IPC write,
+`failed` counts write errors, `unconnected` counts registered workers without a
+live IPC. An earlier revision called `reload_all()` (site files only) and
+returned a hardcoded success while ignoring `main.toml` and the workers.
 
 ### 7.4 Stop Endpoint
 

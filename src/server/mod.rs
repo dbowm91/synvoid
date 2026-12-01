@@ -22,7 +22,7 @@ use crate::tls::cert_resolver::CertResolver;
 use crate::tls::config::InternalTlsConfig;
 use crate::tunnel::{TunnelManager, TunnelRouter};
 use crate::waf::adapter::RootWafProcessor;
-use crate::waf::{FloodProtector, WafCore};
+use crate::waf::{FloodProtector, WafHandle};
 use crate::worker::drain_adapter::WorkerDrainStateAdapter;
 use crate::worker::drain_state::WorkerDrainState;
 #[cfg(feature = "dns")]
@@ -62,7 +62,7 @@ pub use startup_plan::{UnifiedServerStartupPlan, UnifiedServerStartupPlanError};
 pub(crate) struct ServerSharedState {
     pub(crate) config: Arc<RwLock<ConfigManager>>,
     pub(crate) router: Arc<Router>,
-    pub(crate) waf: Arc<WafCore>,
+    pub(crate) waf: WafHandle,
     pub(crate) flood_protector: Option<Arc<FloodProtector>>,
     pub(crate) drain_state: Option<Arc<WorkerDrainState>>,
     #[cfg(feature = "mesh")]
@@ -95,7 +95,8 @@ pub struct UnifiedServer {
     pub(crate) admin_addr: Option<SocketAddr>,
     pub(crate) tcp_pool: Option<TcpListenerPool>,
     pub(crate) udp_pool: Option<UdpListenerPool>,
-    pub(crate) waf: Arc<WafCore>,
+    pub(crate) waf: WafHandle,
+    pub(crate) worker_count: usize,
     pub(crate) flood_protector: Option<Arc<FloodProtector>>,
     pub(crate) shutdown_tx: broadcast::Sender<()>,
     pub(crate) stop_accepting_tx: broadcast::Sender<()>,
@@ -189,6 +190,7 @@ impl UnifiedServer {
             tcp_pool: resources.tcp_pool,
             udp_pool: resources.udp_pool,
             waf: resources.waf,
+            worker_count: plan.worker_count,
             flood_protector: resources.flood_protector,
             shutdown_tx,
             stop_accepting_tx,
@@ -358,15 +360,15 @@ impl UnifiedServer {
     }
 
     pub fn get_probe_tracker(&self) -> Option<Arc<crate::waf::ProbeTracker>> {
-        self.waf.probe_tracker.clone()
+        self.waf.load().probe_tracker.clone()
     }
 
     pub fn get_suspicious_word_tracker(&self) -> Option<Arc<crate::waf::SuspiciousWordTracker>> {
-        self.waf.suspicious_word_tracker.clone()
+        self.waf.load().suspicious_word_tracker.clone()
     }
 
     pub fn get_upstream_error_tracker(&self) -> Option<Arc<crate::waf::UpstreamErrorTracker>> {
-        self.waf.upstream_error_tracker.clone()
+        self.waf.load().upstream_error_tracker.clone()
     }
 
     pub fn get_block_store(&self) -> Option<Arc<crate::block_store::BlockStore>> {
@@ -406,18 +408,22 @@ impl UnifiedServer {
     }
 
     pub fn get_waf(&self) -> Arc<crate::waf::WafCore> {
+        self.waf.load()
+    }
+
+    pub fn get_waf_handle(&self) -> WafHandle {
         self.waf.clone()
     }
 
     pub fn get_threat_level_manager(&self) -> Option<Arc<crate::waf::ThreatLevelManager>> {
-        self.waf.threat_level.clone()
+        self.waf.load().threat_level.clone()
     }
 
     /// Rebuild the global attack detector from the effective configuration and
     /// current rule-feed patterns. Per-site detector variants are invalidated
     /// and rebuilt lazily; streaming scanner settings are preserved.
     pub fn reload_attack_detector(&self) -> Result<(), String> {
-        self.waf.reload_attack_detector()
+        self.waf.load().reload_attack_detector()
     }
 
     pub fn get_tunnel_router(&self) -> Option<Arc<Mutex<TunnelRouter>>> {
@@ -770,7 +776,7 @@ impl UnifiedServer {
             plan.addr,
             http3_config,
             (*state.router).clone(),
-            state.waf.clone(),
+            Arc::new(crate::waf::ReloadingHttp3Waf::new(state.waf.clone())),
             main_config,
             shutdown_rx,
         )
@@ -804,21 +810,159 @@ impl UnifiedServer {
 
         tracing::info!("Unified server shutdown complete");
     }
+}
 
-    pub async fn reload_config(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let mut cfg = self.config.write().await;
-        let before = synvoid_config::normalize_http_listeners(&cfg.main, &cfg.sites).ok();
-        cfg.reload_all();
-        let after = synvoid_config::normalize_http_listeners(&cfg.main, &cfg.sites).ok();
-        if before != after {
+/// Whether the running configuration enables runtime mesh.
+///
+/// `MainConfig.mesh` exists only in mesh builds, but *whether a reload is
+/// allowed* must not depend on the build profile: a mesh-capable binary with
+/// mesh disabled applies policy exactly like a non-mesh binary.
+#[cfg(feature = "mesh")]
+fn runtime_mesh_enabled(cfg: &ConfigManager) -> bool {
+    cfg.main.mesh.as_ref().map(|m| m.enabled).unwrap_or(false)
+}
+
+#[cfg(not(feature = "mesh"))]
+fn runtime_mesh_enabled(_cfg: &ConfigManager) -> bool {
+    false
+}
+
+/// Reload configuration and rebuild the WAF policy served from `waf`.
+///
+/// This is the single reload implementation for the unified server, the
+/// supervisor's IPC reload and the worker-local admin route: one place decides
+/// how config becomes policy, so they cannot diverge. The function re-reads
+/// `main.toml` and every site file, refuses at runtime when mesh is enabled,
+/// and reports what it could not apply. Listener sockets remain startup state —
+/// a startup-only change is reported through `restart_required` rather than
+/// silently ignored, while the policy part of the same edit is still applied.
+pub async fn reload_waf_policy(
+    waf: &crate::waf::WafHandle,
+    config: &RwLock<ConfigManager>,
+    worker_count: usize,
+) -> crate::waf::ReloadOutcome {
+    let worker_count = worker_count.max(1);
+    let mut cfg = config.write().await;
+
+    // Runtime mesh owns policy propagation. Refusing here — not in a caller
+    // behind a build feature — keeps one implementation in every profile and
+    // makes the refusal part of the typed outcome rather than a success
+    // message.
+    if runtime_mesh_enabled(&cfg) {
+        tracing::warn!("Configuration reload refused: runtime mesh is enabled");
+        return crate::waf::ReloadOutcome {
+            waf_rebuilt: false,
+            policy_generation: waf.generation(),
+            restart_required: Vec::new(),
+            failed: Vec::new(),
+            main_reloaded: false,
+            mimes_reloaded: false,
+            mimes_error: None,
+            detector_error: None,
+            hot_reload_unsupported: Some(
+                "mesh enabled: hot reload refused; restart the worker".to_string(),
+            ),
+        };
+    }
+
+    let before = cfg.clone();
+    let report = match cfg.reload_from_disk() {
+        Ok(report) => report,
+        Err(error) => {
+            // Fail closed: the previous core keeps serving and the generation
+            // does not move. The caller must see the file and the reason.
             tracing::warn!(
-                "Listener configuration changed; sockets are startup state and require a restart"
+                path = %error.path.display(),
+                message = %error.message,
+                "Configuration reload failed; keeping the previous WAF policy"
             );
-            return Err("listener configuration changed; restart the worker to apply it".into());
+            return crate::waf::ReloadOutcome {
+                waf_rebuilt: false,
+                policy_generation: waf.generation(),
+                restart_required: Vec::new(),
+                failed: vec![(error.path.display().to_string(), error.message)],
+                main_reloaded: false,
+                mimes_reloaded: false,
+                mimes_error: None,
+                detector_error: None,
+                hot_reload_unsupported: None,
+            };
         }
+    };
+    let restart_required = synvoid_config::restart_required_diff(&before, &cfg);
+    if !restart_required.is_empty() {
+        tracing::warn!(
+            restart_required = ?restart_required,
+            "Configuration reload applied policy; startup-only settings require a restart"
+        );
+    }
 
-        tracing::info!("Configuration reloaded");
-        Ok(())
+    // Take an owned snapshot and release the config write lock before policy
+    // construction. Projection may read the GeoIP database (once per reload),
+    // and a reload must not block config readers while that happens.
+    let main = cfg.main.clone();
+    let mimes_config = main.mimes.clone();
+    drop(cfg);
+
+    // Startup scales each worker's local limits by the worker count; the reload
+    // path must use the same scaling or a reload would silently change every
+    // limit. `startup_attack_detection_config` likewise matches startup's
+    // decision not to impose a second body cap.
+    let policy = crate::waf::waf_policy_parts_from(
+        &main,
+        Some(crate::waf::RateLimitConfigStore {
+            ip: crate::server::startup_plan::scale_ip_rate_limit(
+                &main.defaults.ratelimit.ip,
+                worker_count,
+            ),
+            global: crate::server::startup_plan::scale_global_rate_limit(
+                &main.defaults.ratelimit.global,
+                worker_count,
+            ),
+            cleanup_interval_secs: main.rate_limit_memory.cleanup_interval_secs,
+        }),
+        Some(crate::waf::startup_attack_detection_config()),
+    );
+
+    // The MIME table is a process-global static and used to be reloaded only by
+    // the (now removed) mesh branch of the admin route. It belongs here so
+    // every caller reloads it once and reports the result.
+    let (mimes_reloaded, mimes_error) = if mimes_config.enabled {
+        match mimes_config.file.as_deref() {
+            Some(path) => match crate::mime::reload_mimes_from_file(path) {
+                Ok(()) => (true, None),
+                Err(error) => (false, Some(error.to_string())),
+            },
+            None => (false, None),
+        }
+    } else {
+        (false, None)
+    };
+
+    let previous = waf.load();
+    let rebuilt = crate::waf::WafCore::rebuild(policy, &previous);
+    let detector_error = rebuilt.detector_error;
+    let policy_generation = waf.store(rebuilt.core);
+    let failed = report.failures();
+    tracing::info!(
+        policy_generation,
+        main_reloaded = true,
+        sites = report.discovered,
+        failed = failed.len(),
+        mimes_reloaded,
+        detector_error = detector_error.is_some(),
+        "Configuration reloaded; WAF policy rebuilt"
+    );
+    crate::waf::ReloadOutcome {
+        waf_rebuilt: true,
+        policy_generation,
+        restart_required,
+        failed,
+        main_reloaded: true,
+        mimes_reloaded,
+        mimes_error,
+        detector_error,
+        hot_reload_unsupported: None,
     }
 }
 

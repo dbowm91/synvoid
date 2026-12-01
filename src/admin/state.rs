@@ -259,6 +259,8 @@ pub struct ProcessState {
     pub process_manager: Option<Arc<ProcessManager>>,
     pub alert_manager: Option<Arc<AlertManager>>,
     pub plugin_manager: Option<Arc<PluginManager>>,
+    /// Number of serving workers used to scale their local WAF rate limits.
+    pub worker_count: usize,
 }
 
 #[derive(Clone)]
@@ -286,6 +288,9 @@ pub struct AdminState {
     /// process.
     #[cfg(feature = "dns")]
     dns_health: Arc<RwLock<Option<Arc<crate::dns::health::DnsHealthChecker>>>>,
+
+    /// Live WAF handle, attached by the worker composition root for health and reload reporting.
+    pub waf_handle: Option<crate::waf::WafHandle>,
 
     /// Upload-validator capability report attached by composition after
     /// startup. `/health` reports `upload.capabilities` from this handle.
@@ -413,6 +418,7 @@ impl AdminState {
                 process_manager: None,
                 alert_manager: Some(Arc::new(AlertManager::new())),
                 plugin_manager: None,
+                worker_count: 1,
             },
             plugins: PluginsState {
                 reload_log: Arc::new(RwLock::new(VecDeque::new())),
@@ -422,10 +428,30 @@ impl AdminState {
             secure_cookie: true,
             #[cfg(feature = "dns")]
             dns_health: Arc::new(RwLock::new(None)),
+            waf_handle: None,
             upload_health: Arc::new(RwLock::new(None)),
             honeypot_runtime: Arc::new(RwLock::new(None)),
             honeypot_controller: Arc::new(RwLock::new(None)),
         }
+    }
+
+    pub fn with_waf_handle(mut self, handle: crate::waf::WafHandle) -> Self {
+        self.waf_handle = Some(handle);
+        self
+    }
+
+    /// Record how many serving workers the process runs.
+    ///
+    /// A worker scales its local rate limits by this count at startup; the
+    /// admin reload path must scale by the same value or a reload would quietly
+    /// change every limit.
+    pub fn with_worker_count(mut self, worker_count: usize) -> Self {
+        self.process.worker_count = worker_count.max(1);
+        self
+    }
+
+    pub fn waf_handle(&self) -> Option<crate::waf::WafHandle> {
+        self.waf_handle.clone()
     }
 
     /// Attach the live DNS health checker that `/health` reports from.

@@ -949,12 +949,20 @@ fn ServerSection() -> Html {
                     }
                 }
                 match api.update_main_config(&new_config).await {
-                    Ok(_) => {
+                    Ok(result) => {
                         saving.set(false);
                         original_host.set((*host).clone());
                         original_port.set((*port).clone());
                         original_proxies.set((*trusted_proxies).clone());
-                        toast_success("Server configuration saved");
+                        // A 200 only means this worker wrote the file and
+                        // reloaded its own config manager; `message` is what
+                        // says workers were not reloaded and that
+                        // `synvoid --rehash` still applies the change.
+                        if result.message.is_empty() {
+                            toast_success("Server configuration saved");
+                        } else {
+                            toast_success(&result.message);
+                        }
                     }
                     Err(e) => {
                         saving.set(false);
@@ -1549,11 +1557,15 @@ fn MetricsSection() -> Html {
             wasm_bindgen_futures::spawn_local(async move {
                 let api = ApiService::new();
                 match api.update_main_config(&config).await {
-                    Ok(_) => {
+                    Ok(result) => {
                         saving.set(false);
                         original_metrics_enabled.set(*metrics_enabled);
                         original_metrics_port.set((*metrics_port).clone());
-                        toast_success("Metrics configuration saved");
+                        if result.message.is_empty() {
+                            toast_success("Metrics configuration saved");
+                        } else {
+                            toast_success(&result.message);
+                        }
                     }
                     Err(e) => {
                         saving.set(false);
@@ -3427,7 +3439,7 @@ fn TarpitSection() -> Html {
             wasm_bindgen_futures::spawn_local(async move {
                 let api = ApiService::new();
                 match api.update_main_config(&config).await {
-                    Ok(_) => {
+                    Ok(result) => {
                         saving.set(false);
                         original_enabled.set(*enabled);
                         original_max_depth.set((*max_depth).clone());
@@ -3435,7 +3447,11 @@ fn TarpitSection() -> Html {
                         original_response_delay_ms.set((*response_delay_ms).clone());
                         original_scraper_user_agents.set((*scraper_user_agents).clone());
                         original_content_templates.set((*content_templates).clone());
-                        toast_success("Tarpit configuration saved");
+                        if result.message.is_empty() {
+                            toast_success("Tarpit configuration saved");
+                        } else {
+                            toast_success(&result.message);
+                        }
                     }
                     Err(e) => {
                         saving.set(false);
@@ -3655,13 +3671,17 @@ fn UploadSection() -> Html {
             wasm_bindgen_futures::spawn_local(async move {
                 let api = ApiService::new();
                 match api.update_main_config(&config).await {
-                    Ok(_) => {
+                    Ok(result) => {
                         saving.set(false);
                         original_max_size.set((*max_size).clone());
                         original_memory_threshold.set((*memory_threshold).clone());
                         original_scan_with_yara.set(*scan_with_yara);
                         original_sandbox_enabled.set(*sandbox_enabled);
-                        toast_success("Upload configuration saved");
+                        if result.message.is_empty() {
+                            toast_success("Upload configuration saved");
+                        } else {
+                            toast_success(&result.message);
+                        }
                     }
                     Err(e) => {
                         saving.set(false);

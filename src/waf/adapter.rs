@@ -7,7 +7,7 @@ use synvoid_core::request::{BodyScanPhase, RequestContext};
 use synvoid_waf::primitives::WafDecision;
 use synvoid_waf::traits::WafProcessor;
 
-use super::WafCore;
+use super::{WafCore, WafHandle};
 
 #[derive(Debug)]
 pub enum AdapterError {
@@ -28,16 +28,16 @@ impl std::error::Error for AdapterError {}
 
 #[derive(Clone)]
 pub struct RootWafProcessor {
-    inner: Arc<WafCore>,
+    handle: WafHandle,
 }
 
 impl RootWafProcessor {
-    pub fn new(core: Arc<WafCore>) -> Self {
-        Self { inner: core }
+    pub fn new(handle: WafHandle) -> Self {
+        Self { handle }
     }
 
-    pub fn core(&self) -> &WafCore {
-        &self.inner
+    pub fn core(&self) -> Arc<WafCore> {
+        self.handle.load()
     }
 }
 
@@ -62,8 +62,8 @@ impl WafProcessor for RootWafProcessor {
 
         let headers = HeaderMap::new();
 
-        Ok(self
-            .inner
+        let waf = self.handle.load();
+        Ok(waf
             .check_request_full(
                 site_id, ip, method, path, query, &headers, None, ua, ja4_hash, None, None, None,
             )
@@ -90,8 +90,8 @@ impl WafProcessor for RootWafProcessor {
         let ua = ctx.user_agent.as_deref();
         let ja4_hash = ctx.tls_fingerprint.as_ref().and_then(|f| f.ja4.as_deref());
 
-        Ok(self
-            .inner
+        let waf = self.handle.load();
+        Ok(waf
             .check_request_full(
                 site_id, ip, method, path, query, headers, body, ua, ja4_hash, None, None, None,
             )
@@ -104,7 +104,8 @@ impl WafProcessor for RootWafProcessor {
         chunk: &[u8],
         _phase: BodyScanPhase,
     ) -> Result<Option<WafDecision>, Self::Error> {
-        let (_continue, decision) = self.inner.check_request_body(chunk);
+        let waf = self.handle.load();
+        let (_continue, decision) = waf.check_request_body(chunk);
         Ok(decision)
     }
 }

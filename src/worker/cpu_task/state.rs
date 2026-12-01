@@ -1,6 +1,7 @@
 // Submodule: CpuWorkerState, CpuTaskLimiter, CompressionTask, CpuTaskPermit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -31,7 +32,8 @@ pub struct CpuWorkerState {
     pub ipc: Arc<TokioMutex<AsyncIpcStream>>,
     pub config_manager: Arc<std::sync::RwLock<ConfigManager>>,
     pub minifier_caches: Arc<std::sync::RwLock<HashMap<String, Arc<minifier::MinifierCache>>>>,
-    pub compression_queue: Arc<std::sync::RwLock<Vec<CompressionTask>>>,
+    pub compression_queue: Arc<std::sync::RwLock<CompressionQueue>>,
+    pub compression_degraded: Arc<AtomicBool>,
     pub cpu_task_limiter: Arc<CpuTaskLimiter>,
     /// Bounded YARA rule-set registry (Phase 03). `None` when scanning is
     /// disabled; rules are pushed by the composition root via `YaraLoad`.
@@ -54,14 +56,65 @@ impl CpuWorkerState {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct CompressionTask {
     pub site_id: String,
+    pub location_identity: usize,
     pub path: String,
     pub encoding: String,
+    pub source_version: u64,
     // SAFETY_REASON: Debugging - stored for introspection
     #[allow(dead_code)]
     pub queued_at: Instant,
+}
+
+pub const DEFAULT_MAX_COMPRESSION_QUEUE: usize = 1024;
+
+type CompressionTaskKey = (String, usize, String, String);
+
+pub struct CompressionQueue {
+    pub tasks: VecDeque<CompressionTask>,
+    queued_keys: HashSet<CompressionTaskKey>,
+    pub max_compression_queue: usize,
+}
+
+impl Default for CompressionQueue {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_MAX_COMPRESSION_QUEUE)
+    }
+}
+
+impl CompressionQueue {
+    pub fn with_capacity(max_compression_queue: usize) -> Self {
+        Self {
+            tasks: VecDeque::new(),
+            queued_keys: HashSet::new(),
+            max_compression_queue,
+        }
+    }
+
+    pub fn enqueue(&mut self, task: CompressionTask) -> Result<bool, CompressionTask> {
+        let key = (
+            task.site_id.clone(),
+            task.location_identity,
+            task.path.clone(),
+            task.encoding.clone(),
+        );
+        if self.queued_keys.contains(&key) {
+            return Ok(false);
+        }
+        if self.tasks.len() >= self.max_compression_queue {
+            return Err(task);
+        }
+        self.queued_keys.insert(key);
+        self.tasks.push_back(task);
+        Ok(true)
+    }
+
+    pub fn drain(&mut self) -> Vec<CompressionTask> {
+        self.queued_keys.clear();
+        self.tasks.drain(..).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -228,16 +281,48 @@ mod tests {
     }
 
     #[test]
-    fn test_compression_task_creation() {
-        let task = CompressionTask {
-            site_id: "test-site".to_string(),
-            path: "/index.html".to_string(),
+    fn compression_queue_deduplicates_and_drops_newest_at_bound() {
+        let task = |path: &str| CompressionTask {
+            site_id: "site".to_string(),
+            location_identity: 0,
+            path: path.to_string(),
             encoding: "gzip".to_string(),
+            source_version: 1,
             queued_at: Instant::now(),
         };
+        let mut queue = CompressionQueue::with_capacity(1);
 
-        assert_eq!(task.site_id, "test-site");
-        assert_eq!(task.path, "/index.html");
-        assert_eq!(task.encoding, "gzip");
+        assert!(queue.enqueue(task("/first")).unwrap());
+        assert!(!queue.enqueue(task("/first")).unwrap());
+        assert_eq!(queue.tasks.len(), 1, "duplicates collapse while queued");
+        let dropped = queue.enqueue(task("/newest")).unwrap_err();
+        assert_eq!(dropped.path, "/newest", "overflow drops the newest task");
+        assert_eq!(queue.drain().len(), 1);
+        assert!(queue.enqueue(task("/first")).unwrap());
+    }
+
+    #[test]
+    fn compression_queue_deduplication_includes_location_identity() {
+        let task = |location_identity| CompressionTask {
+            site_id: "site".to_string(),
+            location_identity,
+            path: "assets/app.js".to_string(),
+            encoding: "gzip".to_string(),
+            source_version: 1,
+            queued_at: Instant::now(),
+        };
+        let mut queue = CompressionQueue::with_capacity(2);
+
+        assert!(queue.enqueue(task(0)).unwrap());
+        assert!(!queue.enqueue(task(0)).unwrap());
+        assert!(queue.enqueue(task(1)).unwrap());
+        assert_eq!(queue.tasks.len(), 2);
+        assert_eq!(queue.tasks[0].location_identity, 0);
+        assert_eq!(queue.tasks[1].location_identity, 1);
+    }
+
+    #[test]
+    fn default_compression_queue_bound_is_1024() {
+        assert_eq!(CompressionQueue::default().max_compression_queue, 1024);
     }
 }

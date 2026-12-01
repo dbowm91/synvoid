@@ -30,6 +30,11 @@ impl ErrorPageManager {
     pub fn theme_handle(&self) -> Arc<ArcSwap<ThemeConfig>> {
         Arc::clone(&self.theme)
     }
+
+    /// Adopt an existing live theme handle when constructing a reload generation.
+    pub(crate) fn adopt_theme_handle(&mut self, handle: Arc<ArcSwap<ThemeConfig>>) {
+        self.theme = handle;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

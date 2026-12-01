@@ -365,6 +365,68 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
             "test \"$(cargo test -p synvoid-yara --test executor_parity \
              --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 5",
         ),
+        // Phase 08: WAF/static lifecycle contracts from phases 01–05 and 07.
+        // Each target has a --list floor so an empty or shrunken suite cannot go green.
+        (
+            "waf-policy-reload",
+            "cargo nextest run -p synvoid --cargo-profile ci --profile ci --lib \\
+             -E 'test(/waf::reload_tests/)'",
+        ),
+        (
+            "waf-policy-reload-guard",
+            "test \"$(cargo test -p synvoid --lib --profile ci waf::reload_tests \\
+             -- --list 2>/dev/null | grep -c ': test$')\" -ge 5",
+        ),
+        (
+            "static-representation",
+            "cargo nextest run -p synvoid-static-files --cargo-profile ci \\
+             --profile ci --lib",
+        ),
+        (
+            "static-representation-guard",
+            "test \"$(cargo test -p synvoid-static-files --lib --profile ci \\
+             -- --list 2>/dev/null | grep -c ': test$')\" -ge 29",
+        ),
+        (
+            "minifier-cache-identity",
+            "cargo nextest run -p synvoid --cargo-profile ci --profile ci --lib \\
+             -E 'test(/minifier/)'",
+        ),
+        (
+            "minifier-cache-identity-guard",
+            "test \"$(cargo test -p synvoid --lib --profile ci minifier \\
+             -- --list 2>/dev/null | grep -c ': test$')\" -ge 24",
+        ),
+        (
+            "worker-path-containment",
+            "cargo nextest run -p synvoid --cargo-profile ci --profile ci --lib \\
+             -E 'test(/response_builder/)'",
+        ),
+        (
+            "worker-path-containment-guard",
+            "test \"$(cargo test -p synvoid --lib --profile ci response_builder \\
+             -- --list 2>/dev/null | grep -c ': test$')\" -ge 15",
+        ),
+        (
+            "waf-rule-feed",
+            "cargo nextest run -p synvoid --cargo-profile ci --profile ci --lib \\
+             -E 'test(/waf::rule_feed/)'",
+        ),
+        (
+            "waf-rule-feed-guard",
+            "test \"$(cargo test -p synvoid --lib --profile ci waf::rule_feed \\
+             -- --list 2>/dev/null | grep -c ': test$')\" -ge 29",
+        ),
+        (
+            "honeypot-shutdown",
+            "cargo nextest run -p synvoid-honeypot --cargo-profile ci --profile ci \\
+             --lib",
+        ),
+        (
+            "honeypot-shutdown-guard",
+            "test \"$(cargo test -p synvoid-honeypot --lib --profile ci \\
+             -- --list 2>/dev/null | grep -c ': test$')\" -ge 235",
+        ),
         // `scripts/verify-feature-matrix.sh` is deliberately not a step in this
         // lane. It wraps whole `cargo test`/`cargo check` invocations, so it
         // has no `--list` output and cannot satisfy the zero-test guard every

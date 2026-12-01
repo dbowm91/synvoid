@@ -442,8 +442,12 @@ pub async fn build_worker_startup(
         let mut registry = state.task_registry.lock().await;
         super::lifecycle::spawn_heartbeat_task(state.clone(), &mut registry);
         super::lifecycle::spawn_bandwidth_persist_task(&mut registry);
-        let (_ipc_id, lifecycle_rx) =
-            super::lifecycle::spawn_ipc_loop(state.clone(), shared_config.clone(), &mut registry);
+        let (_ipc_id, lifecycle_rx) = super::lifecycle::spawn_ipc_loop(
+            state.clone(),
+            shared_config.clone(),
+            unified_server.get_waf_handle(),
+            &mut registry,
+        );
         lifecycle_rx
     };
 

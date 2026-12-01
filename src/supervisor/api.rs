@@ -75,23 +75,34 @@ impl ControlPlane for ControlPlaneService {
         _request: Request<ReloadRequest>,
     ) -> Result<Response<ReloadResponse>, Status> {
         tracing::info!("gRPC: Reloading configuration");
-        let mut config = self.state.config.write().await;
-        config.reload_all();
-
+        // Same implementation as `synvoid --rehash`: re-read the supervisor's
+        // configuration from disk and broadcast to every registered worker.
+        // The previous body re-read site files only and returned a hardcoded
+        // success, ignoring main.toml and the workers.
+        let report = crate::supervisor::reload::reload_supervisor_and_broadcast(
+            &self.process_manager,
+            &self.state,
+        )
+        .await;
+        let message = report.delivery_message();
         let result = AdminMutationResult::<String> {
-            status: AdminMutationStatus::Applied,
+            status: if report.success() {
+                AdminMutationStatus::Applied
+            } else {
+                AdminMutationStatus::Failed
+            },
             target: "config".to_string(),
-            local_store_mutated: true,
+            local_store_mutated: report.main_reloaded,
             propagation: PropagationStatus::NotApplicable,
             event_id: None,
             audit_id: None,
-            message: "Configuration reloaded successfully".to_string(),
+            message: message.clone(),
         };
         tracing::info!(?result, "Config reload mutation result");
 
         Ok(Response::new(ReloadResponse {
-            success: true,
-            message: "Configuration reloaded".to_string(),
+            success: report.success(),
+            message,
         }))
     }
 

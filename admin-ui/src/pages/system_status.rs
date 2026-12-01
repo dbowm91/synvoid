@@ -1,6 +1,7 @@
 use crate::components::layout::Capabilities;
 use crate::services::api::ApiService;
 use crate::types::{MasterStatus, MeshAdminStatus, SystemInfo};
+use serde::Deserialize;
 use yew::prelude::*;
 
 /// The exact set the backend accepts (`src/log_controller.rs`), matched
@@ -20,6 +21,43 @@ fn parse_log_level(message: &str) -> Option<String> {
         Some(tail)
     } else {
         None
+    }
+}
+
+/// The `waf` section of the root `/health` report (`src/admin/mod.rs`).
+///
+/// Every field is optional: the section only exists once the worker built a
+/// WAF handle, and a build without one omits it entirely. `asn` is
+/// `"disabled"`, `"no_geoip"`, or `"active"`; `asn_provider_database` is the
+/// `[geoip]` path (suffixed `(not loaded)` when the file is missing),
+/// `"list-only"`, or absent.
+#[derive(Deserialize)]
+struct WafPolicy {
+    #[serde(default)]
+    policy_generation: Option<u64>,
+    #[serde(default)]
+    asn: Option<String>,
+    #[serde(default)]
+    asn_provider_database: Option<String>,
+}
+
+/// One-shot load state for the WAF card. `Unavailable` covers both a failed
+/// request and a body without a `waf` section, so the card always settles on a
+/// definite message instead of shimmering or spinning forever.
+enum WafState {
+    Loading,
+    Loaded(WafPolicy),
+    Unavailable,
+}
+
+/// Tailwind colour for the reported `asn` state. `no_geoip` means enforcement
+/// is enabled but no database is loaded, so ASN thresholds cannot fire —
+/// louder than a deliberately `disabled` tracker, quieter than an `active` one.
+fn asn_state_class(state: Option<&str>) -> &'static str {
+    match state {
+        Some("active") => "text-green-500",
+        Some("no_geoip") => "text-yellow-500",
+        _ => "text-secondary",
     }
 }
 
@@ -55,6 +93,10 @@ pub fn SystemStatus(props: &SystemStatusProps) -> Html {
     let current_log_level = use_state(|| None as Option<String>);
     let config_notice = use_state(|| None as Option<String>);
     let config_notice_is_error = use_state(|| false);
+
+    // WAF/ASN policy state is only reported by the root `/health` endpoint
+    // (outside `/api`), so it is fetched separately from the status calls.
+    let waf_state = use_state(|| WafState::Loading);
 
     {
         let system_info = system_info.clone();
@@ -223,6 +265,37 @@ pub fn SystemStatus(props: &SystemStatusProps) -> Html {
         });
     }
 
+    // One fetch on mount. `/health` is a liveness endpoint and
+    // `/config/reload` reports its own outcome, so this card does not poll: it
+    // is a snapshot of the policy generation and ASN enforcement in effect.
+    {
+        let waf_state = waf_state.clone();
+
+        use_effect_with((), move |_| {
+            let waf_state = waf_state.clone();
+
+            wasm_bindgen_futures::spawn_local(async move {
+                let next = match ApiService::new().health_json().await {
+                    Ok(body) => body
+                        .get("waf")
+                        .and_then(|waf| serde_json::from_value::<WafPolicy>(waf.clone()).ok())
+                        .map(WafState::Loaded)
+                        // A missing section and an unparseable one are the same
+                        // operator-visible fact — this worker reports no WAF
+                        // policy — so both settle on the quiet fallback.
+                        .unwrap_or(WafState::Unavailable),
+                    Err(e) => {
+                        tracing::debug!("failed to read WAF state from /health: {}", e);
+                        WafState::Unavailable
+                    }
+                };
+                waf_state.set(next);
+            });
+
+            || ()
+        });
+    }
+
     let on_reload_config = {
         let reloading_config = reloading_config.clone();
         let config_notice = config_notice.clone();
@@ -238,13 +311,17 @@ pub fn SystemStatus(props: &SystemStatusProps) -> Html {
             wasm_bindgen_futures::spawn_local(async move {
                 match ApiService::new().reload_config().await {
                     Ok(result) => {
-                        // `POST /config/reload` answers 200 even when it
-                        // deliberately declines to reload (mesh enabled and
-                        // active), still reporting `status: "applied"`.
-                        // Surfacing `message` verbatim is the only way the
-                        // operator can tell the two apart. The mutation target
-                        // is included so a declined reload still names what it
-                        // would have applied.
+                        // `POST /config/reload` reports three outcomes in
+                        // `status`: `"failed"` (main.toml unreadable or
+                        // invalid, previous policy still serving),
+                        // `"no_op_already_absent"` (a runtime-mesh refusal, or
+                        // no worker-local WAF to rebuild), and `"applied"` —
+                        // possibly carrying failed-site, MIME/detector, or
+                        // restart-required detail in `message`. Only `message`
+                        // says what happened to which sites and whether
+                        // `synvoid --rehash` is still needed, so it is shown
+                        // verbatim instead of a generic notice; `applied()`
+                        // decides the styling.
                         config_notice.set(Some(format!(
                             "{} (target: {})",
                             result.message,
@@ -551,71 +628,110 @@ pub fn SystemStatus(props: &SystemStatusProps) -> Html {
             </div>
             }
 
-            // ── Config operations ─────────────────────────────────────────
-            // Backs `POST /config/reload` and `GET|PUT /config/log-level`, none
-            // of which had any UI: an operator could edit configuration but
-            // had no way to apply it to the running process or change the log
-            // level at runtime.
-            <div class="bg-secondary rounded-lg border border-default p-6">
-                <h2 class="text-lg font-semibold mb-1">{ "Configuration Operations" }</h2>
-                <p class="text-sm text-secondary mb-4">
-                    { "Apply on-disk configuration to the running process, or change the runtime log level." }
-                </p>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                // ── Config operations ─────────────────────────────────────
+                // Backs `POST /config/reload` and `GET|PUT /config/log-level`,
+                // none of which had any UI: an operator could edit
+                // configuration but had no way to apply it to the running
+                // process or change the log level at runtime.
+                <div class="bg-secondary rounded-lg border border-default p-6">
+                    <h2 class="text-lg font-semibold mb-1">{ "Configuration Operations" }</h2>
+                    <p class="text-sm text-secondary mb-4">
+                        { "Apply on-disk configuration to the running process, or change the runtime log level." }
+                    </p>
 
-                <div class="flex flex-wrap items-center gap-3">
-                    <button
-                        onclick={on_reload_config}
-                        disabled={*reloading_config}
-                        class="px-4 py-2 bg-action-600 hover:bg-action-700 disabled:bg-action-600/50 text-white rounded-lg transition-colors"
-                    >
-                        { if *reloading_config { "Reloading…" } else { "Reload configuration" } }
-                    </button>
-
-                    <div class="flex items-center gap-2">
-                        <label for="log-level-select" class="text-sm text-secondary">
-                            { "Log level" }
-                        </label>
-                        <select
-                            id="log-level-select"
-                            class="px-3 py-2 bg-tertiary border border-default rounded-lg text-primary text-sm focus:outline-none focus:ring-2 focus:ring-action-500"
-                            onchange={on_log_level_change}
+                    <div class="flex flex-wrap items-center gap-3">
+                        <button
+                            onclick={on_reload_config}
+                            disabled={*reloading_config}
+                            class="px-4 py-2 bg-action-600 hover:bg-action-700 disabled:bg-action-600/50 text-white rounded-lg transition-colors"
                         >
-                            { for LOG_LEVELS.iter().map(|level| html! {
-                                <option
-                                    value={*level}
-                                    selected={current_log_level.as_deref() == Some(*level)}
-                                >
-                                    { *level }
-                                </option>
-                            }) }
-                        </select>
+                            { if *reloading_config { "Reloading…" } else { "Reload configuration" } }
+                        </button>
+
+                        <div class="flex items-center gap-2">
+                            <label for="log-level-select" class="text-sm text-secondary">
+                                { "Log level" }
+                            </label>
+                            <select
+                                id="log-level-select"
+                                class="px-3 py-2 bg-tertiary border border-default rounded-lg text-primary text-sm focus:outline-none focus:ring-2 focus:ring-action-500"
+                                onchange={on_log_level_change}
+                            >
+                                { for LOG_LEVELS.iter().map(|level| html! {
+                                    <option
+                                        value={*level}
+                                        selected={current_log_level.as_deref() == Some(*level)}
+                                    >
+                                        { *level }
+                                    </option>
+                                }) }
+                            </select>
+                        </div>
+
+                        if *saving_log_level {
+                            <span class="text-sm text-secondary">{ "Applying…" }</span>
+                        }
                     </div>
 
-                    if *saving_log_level {
-                        <span class="text-sm text-secondary">{ "Applying…" }</span>
+                    <p class="text-xs text-tertiary mt-3">
+                        { "A reload can legitimately decline to apply anything — with mesh enabled and mesh active the process keeps its running configuration. The result is reported verbatim below." }
+                    </p>
+
+                    if let Some(msg) = (*config_notice).clone() {
+                        <div class={classes!(
+                            "mt-3",
+                            "p-3",
+                            "rounded-lg",
+                            "text-sm",
+                            "border",
+                            if *config_notice_is_error {
+                                "bg-red-500/10 border-red-500 text-red-400"
+                            } else {
+                                "bg-green-500/10 border-green-500 text-green-400"
+                            }
+                        )}>
+                            { msg }
+                        </div>
                     }
                 </div>
 
-                <p class="text-xs text-tertiary mt-3">
-                    { "A reload can legitimately decline to apply anything — with mesh enabled and mesh active the process keeps its running configuration. The result is reported verbatim below." }
-                </p>
-
-                if let Some(msg) = (*config_notice).clone() {
-                    <div class={classes!(
-                        "mt-3",
-                        "p-3",
-                        "rounded-lg",
-                        "text-sm",
-                        "border",
-                        if *config_notice_is_error {
-                            "bg-red-500/10 border-red-500 text-red-400"
-                        } else {
-                            "bg-green-500/10 border-green-500 text-green-400"
-                        }
-                    )}>
-                        { msg }
-                    </div>
-                }
+                <div class="bg-secondary rounded-lg border border-default p-6">
+                    <h2 class="text-lg font-semibold mb-1">{ "WAF Policy" }</h2>
+                    <p class="text-sm text-secondary mb-4">
+                        { "Policy generation and ASN enforcement currently serving on this worker." }
+                    </p>
+                    { match &*waf_state {
+                        WafState::Loaded(policy) => html! {
+                            <div class="space-y-3">
+                                <div class="flex justify-between gap-3">
+                                    <span class="text-secondary shrink-0">{ "Policy generation" }</span>
+                                    <span class="text-primary font-medium text-right min-w-0">
+                                        { policy.policy_generation.map(|generation| generation.to_string()).unwrap_or_else(|| "N/A".to_string()) }
+                                    </span>
+                                </div>
+                                <div class="flex justify-between gap-3">
+                                    <span class="text-secondary shrink-0">{ "ASN enforcement" }</span>
+                                    <span class={classes!("font-medium", asn_state_class(policy.asn.as_deref()))}>
+                                        { policy.asn.as_deref().unwrap_or("unknown") }
+                                    </span>
+                                </div>
+                                if let Some(source) = policy.asn_provider_database.as_deref() {
+                                    <div class="flex justify-between gap-3">
+                                        <span class="text-secondary shrink-0">{ "ASN provider" }</span>
+                                        <span class="text-primary font-mono text-sm break-all text-right min-w-0">{ source }</span>
+                                    </div>
+                                }
+                            </div>
+                        },
+                        WafState::Loading => html! {
+                            <div class="text-sm text-secondary">{ "Checking…" }</div>
+                        },
+                        WafState::Unavailable => html! {
+                            <div class="text-sm text-secondary">{ "WAF state unavailable" }</div>
+                        },
+                    }}
+                </div>
             </div>
 
             if *show_genesis_modal_for_render {

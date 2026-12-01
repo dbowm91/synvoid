@@ -13,8 +13,10 @@ use utoipa::ToSchema;
 pub struct RuleFeedStatusResponse {
     pub enabled: bool,
     pub current_version: Option<String>,
+    pub pending_version: Option<String>,
     pub last_update: u64,
     pub last_check: u64,
+    pub last_error: Option<String>,
     pub has_pending_update: bool,
     pub auto_apply: bool,
     pub url: String,
@@ -23,7 +25,9 @@ pub struct RuleFeedStatusResponse {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct RuleFeedCheckResponse {
     pub updated: bool,
+    pub current_version: Option<String>,
     pub new_version: Option<String>,
+    pub pending: bool,
     pub changelog: Vec<serde_json::Value>,
 }
 
@@ -36,7 +40,7 @@ pub struct RuleFeedApplyResponse {
 
 #[utoipa::path(
     get,
-    path = "/rule-feed/status",
+    path = "/rules/status",
     responses(
         (status = 200, description = "Rule feed status", body = RuleFeedStatusResponse),
         (status = 401, description = "Unauthorized"),
@@ -58,8 +62,10 @@ pub async fn get_status(
     let status = RuleFeedStatusResponse {
         enabled: rule_feed_manager.inner.config.enabled,
         current_version: rule_feed_manager.get_current_version(),
+        pending_version: rule_feed_manager.get_pending_version(),
         last_update: rule_feed_manager.get_last_update(),
         last_check: rule_feed_manager.get_last_check(),
+        last_error: rule_feed_manager.get_last_error(),
         has_pending_update: rule_feed_manager.has_pending_update(),
         auto_apply: rule_feed_manager.inner.config.auto_apply,
         url: rule_feed_manager.inner.config.url.clone(),
@@ -70,7 +76,7 @@ pub async fn get_status(
 
 #[utoipa::path(
     post,
-    path = "/rule-feed/check",
+    path = "/rules/check",
     responses(
         (status = 200, description = "Rule feed check result", body = RuleFeedCheckResponse),
         (status = 401, description = "Unauthorized"),
@@ -92,7 +98,7 @@ pub async fn check_for_updates(
     let result = rule_feed_manager.check_for_updates().await;
 
     match result {
-        Ok(Some(new_version)) => {
+        Ok(crate::waf::rule_feed::CheckOutcome::Fetched { version, applied }) => {
             let changelog = rule_feed_manager
                 .get_changelog()
                 .into_iter()
@@ -100,15 +106,21 @@ pub async fn check_for_updates(
                 .collect();
             Ok(Json(RuleFeedCheckResponse {
                 updated: true,
-                new_version: Some(new_version),
+                current_version: rule_feed_manager.get_current_version(),
+                new_version: Some(version),
+                pending: !applied,
                 changelog,
             }))
         }
-        Ok(None) => Ok(Json(RuleFeedCheckResponse {
-            updated: false,
-            new_version: None,
-            changelog: Vec::new(),
-        })),
+        Ok(crate::waf::rule_feed::CheckOutcome::NoChange { current }) => {
+            Ok(Json(RuleFeedCheckResponse {
+                updated: false,
+                current_version: current,
+                new_version: None,
+                pending: false,
+                changelog: Vec::new(),
+            }))
+        }
         Err(e) => {
             tracing::error!("Failed to check for rule updates: {}", e);
             Err(StatusCode::INTERNAL_SERVER_ERROR)
@@ -118,7 +130,7 @@ pub async fn check_for_updates(
 
 #[utoipa::path(
     post,
-    path = "/rule-feed/apply",
+    path = "/rules/apply",
     responses(
         (status = 200, description = "Apply pending rules"),
         (status = 401, description = "Unauthorized"),
@@ -149,9 +161,9 @@ pub async fn apply_pending(
         }));
     }
 
-    match rule_feed_manager.apply_pending(None) {
-        Ok(()) => {
-            let version = rule_feed_manager.get_current_version().unwrap_or_default();
+    match rule_feed_manager.apply_pending(None).await {
+        Ok(generation) => {
+            let version = generation.version;
             Ok(Json(AdminMutationResult {
                 status: AdminMutationStatus::Applied,
                 target: version.clone(),
@@ -171,7 +183,7 @@ pub async fn apply_pending(
 
 #[utoipa::path(
     post,
-    path = "/rule-feed/discard",
+    path = "/rules/discard",
     responses(
         (status = 200, description = "Discard pending rules", body = AdminMutationResult<String>),
         (status = 401, description = "Unauthorized"),
@@ -190,7 +202,7 @@ pub async fn discard_pending(
         .as_ref()
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    rule_feed_manager.discard_pending();
+    let discarded_version = rule_feed_manager.discard_pending().await;
 
     let audit_id = uuid::Uuid::new_v4().to_string();
     let audit_event = AdminAuditEvent {
@@ -211,11 +223,16 @@ pub async fn discard_pending(
 
     Ok(Json(AdminMutationResult {
         status: AdminMutationStatus::Applied,
-        target: "rule_feed".to_string(),
-        local_store_mutated: true,
+        target: discarded_version
+            .clone()
+            .unwrap_or_else(|| "rule_feed".to_string()),
+        local_store_mutated: discarded_version.is_some(),
         propagation: PropagationStatus::NotApplicable,
         event_id: None,
         audit_id: Some(audit_id),
-        message: "Pending update discarded".to_string(),
+        message: match discarded_version {
+            Some(version) => format!("Pending rules version {version} discarded"),
+            None => "No pending rules to discard".to_string(),
+        },
     }))
 }

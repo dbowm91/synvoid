@@ -52,6 +52,19 @@ const STREAM_CHUNK_MS: u64 = 200;
 #[derive(Clone)]
 struct StubWaf {
     theme: ThemeConfig,
+    block_path: Option<&'static str>,
+}
+
+impl StubWaf {
+    fn decision_for(&self, path: &str) -> synvoid_proxy::WafDecision {
+        if path == STREAM_PATH {
+            return synvoid_proxy::WafDecision::Tarpit(path.to_string());
+        }
+        if self.block_path == Some(path) {
+            return synvoid_proxy::WafDecision::Block(403, "refreshed generation".to_string());
+        }
+        synvoid_proxy::WafDecision::Pass
+    }
 }
 
 impl synvoid_http::request_parse::EarlyWafHooks for StubWaf {
@@ -176,10 +189,7 @@ impl synvoid_http::BufferedRequestWaf for StubWaf {
         _site_bot_config: Option<&synvoid_config::site::SiteBotConfig>,
         _site_attack_config: Option<&synvoid_config::site::SiteAttackDetectionConfig>,
     ) -> synvoid_proxy::WafDecision {
-        if path == STREAM_PATH {
-            return synvoid_proxy::WafDecision::Tarpit(path.to_string());
-        }
-        synvoid_proxy::WafDecision::Pass
+        self.decision_for(path)
     }
 
     async fn check_request_full_owned(
@@ -196,10 +206,7 @@ impl synvoid_http::BufferedRequestWaf for StubWaf {
         _site_bot_config: Option<synvoid_config::site::SiteBotConfig>,
         _site_attack_config: Option<synvoid_config::site::SiteAttackDetectionConfig>,
     ) -> synvoid_proxy::WafDecision {
-        if path == STREAM_PATH {
-            return synvoid_proxy::WafDecision::Tarpit(path);
-        }
-        synvoid_proxy::WafDecision::Pass
+        self.decision_for(&path)
     }
 }
 
@@ -314,11 +321,14 @@ fn build_shared(
         sites.insert("site-app".to_string(), app_site);
     }
     let main_config = Arc::new(MainConfig::default());
+    let router = Arc::new(Router::new(&main_config, sites));
+    let waf = Arc::new(StubWaf {
+        theme: ThemeConfig::default(),
+        block_path: None,
+    });
     Shared {
-        router: Arc::new(Router::new(&main_config, sites)),
-        waf: Arc::new(StubWaf {
-            theme: ThemeConfig::default(),
-        }),
+        router,
+        waf,
         main_config,
         registry: Arc::new(UpstreamClientRegistry::new()),
         app_servers,
@@ -504,6 +514,14 @@ async fn spawn_corrective_lane(
     ctx: NeutralServiceContext<StubWaf, StubDrain>,
     http_config: &synvoid_config::http::HttpConfig,
 ) -> Lane {
+    spawn_corrective_lane_with_refresh(ctx, http_config, None).await
+}
+
+async fn spawn_corrective_lane_with_refresh(
+    ctx: NeutralServiceContext<StubWaf, StubDrain>,
+    http_config: &synvoid_config::http::HttpConfig,
+    waf_refresh: Option<Arc<dyn Fn() -> Arc<StubWaf> + Send + Sync>>,
+) -> Lane {
     let projected = project_eggserve_h1(http_config).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -511,12 +529,14 @@ async fn spawn_corrective_lane(
     let tasks_completed = Arc::new(AtomicUsize::new(0));
     let accept_shutdown_tx = shutdown_tx.clone();
     let accept_tasks = tasks_completed.clone();
+    let accept_waf_refresh = waf_refresh;
     tokio::spawn(async move {
         loop {
             let Ok((stream, peer)) = listener.accept().await else {
                 return;
             };
             let ctx = ctx.clone();
+            let waf_refresh = accept_waf_refresh.clone();
             let policy = projected.policy.clone();
             let state = projected.state.clone();
             let conn_shutdown = eggserve_server::ConnectionShutdown::new();
@@ -532,6 +552,11 @@ async fn spawn_corrective_lane(
                     local,
                     None,
                 );
+                let service = if let Some(refresh) = waf_refresh {
+                    service.with_waf_refresh(refresh)
+                } else {
+                    service
+                };
                 // Production-shaped drive: truthful context, signal-then-drain.
                 let conn_future = eggserve_server::serve_http1_connection_with_policy(
                     stream,
@@ -692,6 +717,43 @@ async fn read_head(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
         }
     }
     wire
+}
+
+async fn read_content_length_response(
+    socket: &mut tokio::net::TcpStream,
+    buffered: &mut Vec<u8>,
+) -> Vec<u8> {
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        if let Some(end) = buffered.windows(4).position(|w| w == b"\r\n\r\n") {
+            break end + 4;
+        }
+        let n = tokio::time::timeout(Duration::from_secs(10), socket.read(&mut tmp))
+            .await
+            .expect("response head timeout")
+            .expect("response head read failed");
+        assert!(n > 0, "closed before response head");
+        buffered.extend_from_slice(&tmp[..n]);
+    };
+    let header = String::from_utf8_lossy(&buffered[..header_end]);
+    let content_length = header
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().expect("valid Content-Length"))
+        })
+        .unwrap_or(0);
+    let response_end = header_end + content_length;
+    while buffered.len() < response_end {
+        let n = tokio::time::timeout(Duration::from_secs(10), socket.read(&mut tmp))
+            .await
+            .expect("response body timeout")
+            .expect("response body read failed");
+        assert!(n > 0, "closed before response body completed");
+        buffered.extend_from_slice(&tmp[..n]);
+    }
+    buffered.drain(..response_end).collect()
 }
 
 async fn wait_for_tasks(lane: &Lane, want: usize) {
@@ -867,6 +929,72 @@ async fn ws_echo_exchange(
 // ---------------------------------------------------------------------------
 // Finding A: shutdown drains the active driver (plaintext).
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn h1_request_refreshes_the_waf_snapshot() {
+    let echo = spawn_upstream_echo().await;
+    let ws_echo = spawn_ws_echo().await;
+    let shared = build_shared(echo, ws_echo, None, None);
+    let http_config = synvoid_config::http::HttpConfig::default();
+    let next = Arc::new(AtomicUsize::new(0));
+    let refresh: Arc<dyn Fn() -> Arc<StubWaf> + Send + Sync> = {
+        let next = Arc::clone(&next);
+        Arc::new(move || {
+            let generation = next.fetch_add(1, Ordering::SeqCst);
+            Arc::new(StubWaf {
+                theme: ThemeConfig::default(),
+                block_path: (generation == 1).then_some("/refresh-probe"),
+            })
+        })
+    };
+    let lane = spawn_corrective_lane_with_refresh(
+        lane_context(&shared, http_config.clone()),
+        &http_config,
+        Some(refresh),
+    )
+    .await;
+    let mut socket = tokio::net::TcpStream::connect(lane.addr).await.unwrap();
+    let mut buffered = Vec::new();
+
+    socket
+        .write_all(b"GET /refresh-probe HTTP/1.1\r\nHost: a.test\r\n\r\n")
+        .await
+        .unwrap();
+    let first = read_content_length_response(&mut socket, &mut buffered).await;
+    assert!(String::from_utf8_lossy(&first).starts_with("HTTP/1.1 200"));
+
+    socket
+        .write_all(b"GET /refresh-probe HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let second = read_content_length_response(&mut socket, &mut buffered).await;
+    assert!(
+        String::from_utf8_lossy(&second).starts_with("HTTP/1.1 403"),
+        "the second request on the same connection must observe the refreshed WAF: {:?}",
+        String::from_utf8_lossy(&second)
+    );
+    assert_eq!(next.load(Ordering::SeqCst), 2);
+    wait_for_tasks(&lane, 1).await;
+}
+
+#[tokio::test]
+async fn h1_without_a_refresh_closure_uses_the_context_snapshot() {
+    let echo = spawn_upstream_echo().await;
+    let ws_echo = spawn_ws_echo().await;
+    let shared = build_shared(echo, ws_echo, None, None);
+    let http_config = synvoid_config::http::HttpConfig::default();
+    let lane =
+        spawn_corrective_lane(lane_context(&shared, http_config.clone()), &http_config).await;
+    let mut socket = tokio::net::TcpStream::connect(lane.addr).await.unwrap();
+    let mut buffered = Vec::new();
+    socket
+        .write_all(b"GET /refresh-probe HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let response = read_content_length_response(&mut socket, &mut buffered).await;
+    assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"));
+    wait_for_tasks(&lane, 1).await;
+}
 
 #[tokio::test]
 async fn plaintext_idle_shutdown_drains_connection_task() {

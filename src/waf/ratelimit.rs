@@ -29,7 +29,8 @@ pub struct RateLimiterState {
     pub(crate) global_limiter: Arc<GlobalRateLimiter>,
     pub(crate) slotted_ip_limiter: Arc<SlottedIpRateLimiter>,
     pub(crate) semaphore: Arc<Semaphore>,
-    pub(crate) config: RateLimitConfigStore,
+    /// Memory topology is startup state: a reload carries the existing shard
+    /// layout rather than resizing counters underneath in-flight requests.
     pub(crate) memory_config: RateLimitMemoryConfig,
     pub(crate) total_entries: RwLock<usize>,
     pub(crate) lru_order: RwLock<IndexMap<(String, IpAddr), Instant>>,
@@ -136,6 +137,9 @@ impl<T: Copy> RingBuffer<T> {
 #[derive(Clone)]
 pub struct RateLimiterManager {
     state: Arc<RateLimiterState>,
+    /// This generation's per-site policy. The counters live in `state` and are
+    /// carried across a reload; the limits are generation-local.
+    config: RateLimitConfigStore,
 }
 
 #[derive(Clone)]
@@ -145,33 +149,85 @@ pub struct RateLimitConfigStore {
     pub cleanup_interval_secs: u64,
 }
 
+/// Project application config into the core limiter's global policy.
+///
+/// The blackhole tuning values are historical fixed defaults, not operator
+/// settings; they live here so startup and reload project identically.
+fn core_global_config_from(config: &GlobalRateLimitConfig) -> CoreGlobalConfig {
+    CoreGlobalConfig {
+        per_second: config.per_second,
+        per_minute: config.per_minute,
+        per_5min: config.per_5min,
+        max_connections: config.max_connections,
+        blackhole_entry_threshold: 1.0,
+        blackhole_exit_threshold: 0.7,
+        blackhole_exit_samples: 3,
+        blackhole_sample_rate: 1000,
+        blackhole_max_backoff_secs: 30,
+    }
+}
+
+/// Project application config into the core limiter's per-IP policy.
+fn core_ip_config_from(config: &IpRateLimitConfig) -> CoreIpConfig {
+    CoreIpConfig {
+        per_second: config.per_second,
+        per_minute: config.per_minute,
+        per_5min: config.per_5min,
+        per_10min: config.per_10min,
+        per_hour: config.per_hour,
+        per_day: config.per_day,
+    }
+}
+
 impl RateLimiterManager {
+    /// Rebuild the manager for a reloaded rate-limit policy.
+    ///
+    /// Carried (shared `Arc`, so counters survive a reload): `site_shards`
+    /// (per-IP second rings and LRU order), `global_limiter` (sliding windows
+    /// and blackhole state), `slotted_ip_limiter` (counter arrays), and the
+    /// connection `semaphore`.
+    ///
+    /// Regenerated: the per-site limits in `config`, and the policy thresholds
+    /// inside the two shared limiters, which are updated in place with
+    /// `update_config` because their counters are the same objects. A request
+    /// already holding the previous generation can therefore evaluate one
+    /// decision against the new limits; what a reload must never do is clear
+    /// counters, which is the property D1 requires.
+    ///
+    /// Not carried: `memory_config` (shard topology) is startup state and is
+    /// taken from the existing state.
+    pub fn with_carried_state(
+        ip_config: IpRateLimitConfig,
+        global_config: GlobalRateLimitConfig,
+        cleanup_interval_secs: u64,
+        previous: &RateLimiterManager,
+    ) -> Self {
+        let state = Arc::clone(&previous.state);
+        state
+            .global_limiter
+            .update_config(core_global_config_from(&global_config));
+        state
+            .slotted_ip_limiter
+            .update_config(core_ip_config_from(&ip_config));
+        Self {
+            state,
+            config: RateLimitConfigStore {
+                ip: ip_config,
+                global: global_config,
+                cleanup_interval_secs,
+            },
+        }
+    }
+
     pub fn new(
         ip_config: IpRateLimitConfig,
         global_config: GlobalRateLimitConfig,
         cleanup_interval_secs: u64,
         memory_config: RateLimitMemoryConfig,
     ) -> Self {
-        let core_global_config = CoreGlobalConfig {
-            per_second: global_config.per_second,
-            per_minute: global_config.per_minute,
-            per_5min: global_config.per_5min,
-            max_connections: global_config.max_connections,
-            blackhole_entry_threshold: 1.0,
-            blackhole_exit_threshold: 0.7,
-            blackhole_exit_samples: 3,
-            blackhole_sample_rate: 1000,
-            blackhole_max_backoff_secs: 30,
-        };
+        let core_global_config = core_global_config_from(&global_config);
 
-        let core_ip_config = CoreIpConfig {
-            per_second: ip_config.per_second,
-            per_minute: ip_config.per_minute,
-            per_5min: ip_config.per_5min,
-            per_10min: ip_config.per_10min,
-            per_hour: ip_config.per_hour,
-            per_day: ip_config.per_day,
-        };
+        let core_ip_config = core_ip_config_from(&ip_config);
 
         let global_limiter = Arc::new(GlobalRateLimiter::new(core_global_config));
 
@@ -196,11 +252,6 @@ impl RateLimiterManager {
             global_limiter,
             slotted_ip_limiter,
             semaphore,
-            config: RateLimitConfigStore {
-                ip: ip_config,
-                global: global_config,
-                cleanup_interval_secs,
-            },
             memory_config,
             total_entries: RwLock::new(0),
             lru_order: RwLock::new(IndexMap::new()),
@@ -226,7 +277,14 @@ impl RateLimiterManager {
             });
         }
 
-        RateLimiterManager { state }
+        RateLimiterManager {
+            state,
+            config: RateLimitConfigStore {
+                ip: ip_config,
+                global: global_config,
+                cleanup_interval_secs,
+            },
+        }
     }
 
     fn run_cleanup_sweep(state: &Arc<RateLimiterState>) {
@@ -363,15 +421,16 @@ impl RateLimiterManager {
         let shard = &shards[shard_idx];
         let now = Instant::now();
         let mut requests = shard.ip_requests.write();
+        let config = &self.config;
         let ip_state = requests.entry(ip).or_insert_with(|| IpRateLimitState {
-            per_second: RingBuffer::with_capacity(self.state.config.ip.per_second as usize),
+            per_second: RingBuffer::with_capacity(config.ip.per_second as usize),
             last_access: Some(now),
         });
 
         ip_state.remove_expired_windows(now);
         ip_state.touch();
 
-        if ip_state.per_second.len() >= self.state.config.ip.per_second as usize {
+        if ip_state.per_second.len() >= config.ip.per_second as usize {
             return RateLimitResult::Limited {
                 limit_type: "site_ip_per_second".to_string(),
                 retry_after_millis: 1000,
@@ -400,7 +459,7 @@ impl RateLimiterManager {
     }
 
     pub fn get_global_limit(&self) -> u32 {
-        self.state.config.global.max_connections
+        self.config.global.max_connections
     }
 
     pub fn get_total_entries(&self) -> usize {

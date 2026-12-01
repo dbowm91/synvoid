@@ -510,19 +510,39 @@ Listener task → try_write_record() → [bounded channel] → writer_task → b
 ```
 
 1. **Listener tasks** call `try_write_record()` which is **non-blocking** (`try_send`).
-2. If the channel is full, the record is **dropped** and counted via `honeypot_storage_drops`.
+2. A full queue drops the record; a closed writer also rejects it. Both are counted via `honeypot_storage_drops_total` with reason labels and the legacy `honeypot_storage_drops` counter.
 3. The background `writer_task` drains the channel into a batch buffer.
 4. When the batch reaches `batch_size` or `flush_interval_ms` elapses, the batch is flushed to SQLite in a single transaction.
 
 ### Backpressure behavior
 
-- **Non-blocking writes**: `try_write_record` never blocks the listener. If the queue is full, records are dropped.
-- **Drop counting**: Dropped records are counted via the `honeypot_storage_drops` metric. Monitor this metric to detect storage lag.
+- **Drop counting**: A full queue and a closed writer are both visible in
+  `honeypot_storage_drops_total`, labeled respectively
+  `{reason="queue_full"}` and `{reason="writer_closed"}`. The legacy
+  unlabelled `honeypot_storage_drops` counter is still incremented for both.
+  Monitor the labeled metric to distinguish backpressure from writes after
+  writer closure.
 - **Error counting**: SQLite write failures are counted via `honeypot_storage_write_errors`.
 
 ### Shutdown
 
-On shutdown, the writer drains any remaining records in the channel before closing the database connection. Shutdown completion is stateful across clones (no lost wakeup; late callers return immediately), and periodic prune/max-record maintenance is owned by the runner lifecycle (single task, joined on shutdown). See `architecture/performance_optimization_corrective_closeout.md` §3.
+On shutdown, active handlers receive a grace period of
+`min(connection_timeout_ms + 1 second, 5 seconds)`. The counters
+`honeypot_shutdown_handlers_drained` and
+`honeypot_shutdown_handlers_abandoned` report handlers that completed during
+the grace period and handlers left when it expired. The storage writer drains
+records still queued when it shuts down and then closes SQLite; this is a
+bounded drain, not a guarantee that every connection record is retained
+indefinitely. A stop that exceeds 10 seconds aborts and joins the runner rather
+than detaching it, then resumes the paused port manager. If the stop operation
+itself is cancelled while in flight (an admin client disconnecting), cleanup
+runs anyway: resuming the ports and clearing pause state are performed by a drop
+guard, not only on the successful path.
+
+Shutdown completion is stateful across clones (no lost wakeup; late callers
+return immediately), and periodic prune/max-record maintenance is owned by the
+runner lifecycle (single task, joined on shutdown). See
+`architecture/performance_optimization_corrective_closeout.md` §3.
 
 ---
 
@@ -732,12 +752,16 @@ All metrics use the `honeypot_` prefix and are emitted via the `metrics` crate.
 | `honeypot_connections_timed_out_read` | counter | Subsequent read timed out |
 | `honeypot_handler_errors` | counter | Handler read errors (I/O failures) |
 | `honeypot_payload_truncated` | counter | Payload exceeded max_payload_size |
+| `honeypot_shutdown_handlers_drained` | counter | Handlers completed during shutdown grace period |
+| `honeypot_shutdown_handlers_abandoned` | counter | Handlers still active when shutdown grace expired |
 
 ### Storage metrics
 
 | Metric | Type | Description |
 |--------|------|-------------|
-| `honeypot_storage_drops` | counter | Records dropped due to full queue |
+| `honeypot_storage_drops_total{reason="queue_full"}` | counter | Records dropped because the non-blocking storage queue was full |
+| `honeypot_storage_drops_total{reason="writer_closed"}` | counter | Records rejected because the writer was closed |
+| `honeypot_storage_drops` | counter | Legacy unlabelled drop counter, incremented for both reasons |
 | `honeypot_storage_write_errors` | counter | SQLite write failures |
 
 ### AI metrics
@@ -761,7 +785,7 @@ modes never consult a responder.
 
 ### Monitoring recommendations
 
-- **`honeypot_storage_drops`**: Alert if non-zero. Indicates the storage writer cannot keep up with connection volume. Consider increasing `queue_capacity` or investigating storage I/O.
+- **`honeypot_storage_drops_total`**: Alert if non-zero; inspect the `reason` label to distinguish `queue_full` backpressure from `writer_closed` rejections.
 - **`honeypot_connections_rejected_global_limit`**: Monitor for capacity planning. Sustained rejections indicate the need to increase `max_concurrent_connections`.
 - **`honeypot_ai_responses_fallback`**: Alert if ratio exceeds 50% of total AI responses. Indicates provider instability.
 

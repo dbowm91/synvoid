@@ -1,12 +1,71 @@
 # Lifecycle Phase 04: CPU-Task Path Containment
 
-Status: **PLANNED** (2026-11-24). No code changes.
+Status: **IMPLEMENTED (2026-11-25)**.
 Audit: finding **F12** (Medium) of
 `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Registered in: `plans/roadmap.md`.
 Campaign: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Predecessor: Phase 03 (same file, `src/worker/response_builder.rs`).
 Depends on: nothing beyond Phase 03's file ownership; no decision needed.
+
+**Evidence (implemented 2026-11-25).** Phase 03 decision D3 deleted every
+worker-side minified-cache write (`write_to_disk` and
+`write_compressed_to_disk` no longer exist); the worker writes no cache files.
+Therefore the write half of F12 is already closed by construction: there is no
+worker write target to guard. Design A's write-parent rule and test plan item 6
+(cache write target remains unchanged) are moot because of D3, not omitted.
+
+Read containment is implemented in `src/worker/response_builder.rs` for all
+four CPU request entry points: synchronous and asynchronous Minify and
+GetCompressed. `resolve_under_root` rejects absolute paths, all `..`
+components, backslashes, NUL, Windows drive prefixes on every host, UNC/backslash
+prefixes, empty paths, and final `.`/`..` components; it also rejects literal
+`%2f`/`%5c` separator spellings without URL-decoding them (so the plan's literal
+`..%2f..%2fetc%2fpasswd` test case cannot pass through the CPU lane). Both root
+and joined target are canonicalized, the canonical target must start with the
+canonical root, and reads use that canonical target. A CPU-specific 100 MiB
+`CPU_TASK_MAX_SOURCE_BYTES` limit checks the opened file's metadata before
+allocation; the read allocates exactly that checked size and rechecks the opened
+file's metadata after reading so concurrent growth beyond the limit is rejected
+without enlarging the buffer. `site_id` is validated against
+`[A-Za-z0-9_-]{1,64}` before cache/config lookup; invalid configured map keys
+are skipped before cache creation/sweep, and queued cache-key construction
+validates the identifier too. Internally the helpers return typed
+`TaskError::{PathEscape, TooLarge, InvalidSite, Io}`; the four handler signatures
+retain `Result<CpuTaskResult, String>` and map typed errors to strings at that
+boundary. Rejections increment distinct `cpu_task_path_escape_total`,
+`cpu_task_source_too_large_total`, and `cpu_task_invalid_site_total` counters
+and emit structured warning fields `site_id`, `request_id`, and
+`rejected_component`, without logging the full untrusted path.
+
+Tests added: `resolve_under_root_rejects_untrusted_path_shapes`,
+`resolve_under_root_rejects_symlink_escape_after_canonicalization`,
+`bounded_cpu_source_read_resolves_and_reads_legitimate_nested_path`,
+`cpu_source_read_accepts_limit_and_rejects_one_byte_over`, and
+`invalid_site_ids_fail_validation_before_filesystem_resolution`. The existing
+worker no-cache-write test remains in place. Both
+`cargo test -p synvoid --profile ci --lib worker::response_builder::tests` and
+`cargo test -p synvoid --profile ci --lib response_builder` reported 13 passed
+(8 pre-existing plus 5 added). `cargo test -p synvoid-static-files --profile ci
+--lib` reported 29 passed, including
+`tests::identity_response_declares_the_length_it_serves`, extended to exercise
+a symlink escape rejection through the public `serve` handler. Its canonicalize-
+and-prefix check remains at `crates/synvoid-static-files/src/lib.rs:377-409`.
+
+D4 / F15 was deferred when this phase landed: the IPC payload did not carry
+explicit location identity, so Phase 04 applied containment to the configured
+`locations.first()` root the worker resolved. That is no longer the case —
+D4/F15 landed on 2026-11-30 and containment now applies to the root selected by
+the task's `location_identity`, which the worker fails closed on when unknown
+(see `waf_static_lifecycle_phase_03_minifier_cache_identity.md`). The review did
+not establish who can reach the worker IPC socket; no investigation was
+performed. Validation
+also passed `cargo check -p synvoid --profile ci --lib --tests`,
+`cargo clippy -p synvoid --profile ci --all-targets -- -D warnings`,
+`cargo fmt --all`, and `cargo fmt --all -- --check`. The initial, pre-correction
+compile attempt failed on a `StaticLocation`/`PathBuf` projection mismatch; the
+corrected focused tests and all final commands passed. The build emitted only
+existing lifetime-style warnings from `third-party/minify-html-compat`.
 
 ## The finding
 

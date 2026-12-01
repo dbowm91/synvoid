@@ -121,6 +121,8 @@ pub enum EnforcementSource {
     OperatorManual,
     /// Mesh-derived (federated) enforcement.
     MeshDerived,
+    /// ASN scraping policy enforcement.
+    AsnPolicy,
 }
 
 impl EnforcementSource {
@@ -137,6 +139,7 @@ impl EnforcementSource {
             Self::StreamingBodyScan => "streaming_body",
             Self::OperatorManual => "operator_manual",
             Self::MeshDerived => "mesh_derived",
+            Self::AsnPolicy => "asn_policy",
         }
     }
 }
@@ -185,6 +188,8 @@ pub enum EnforcementReason {
     OperatorBlocked,
     /// Mesh-propagated enforcement.
     MeshBlocked,
+    /// ASN scraping threshold was exceeded.
+    AsnScrapingBlocked,
     /// Fail-closed fallback for an unsupported/malformed outcome.
     UnsupportedOutcome,
 }
@@ -209,6 +214,7 @@ impl EnforcementReason {
             Self::ChallengeRequired => "challenge_required",
             Self::OperatorBlocked => "operator_blocked",
             Self::MeshBlocked => "mesh_blocked",
+            Self::AsnScrapingBlocked => "asn_scraping_blocked",
             Self::UnsupportedOutcome => "unsupported_outcome",
         }
     }
@@ -334,6 +340,11 @@ mod tests {
             EnforcementSource::StreamingBodyScan.as_str(),
             "streaming_body"
         );
+        assert_eq!(EnforcementSource::AsnPolicy.as_str(), "asn_policy");
+        assert_eq!(
+            EnforcementReason::AsnScrapingBlocked.as_str(),
+            "asn_scraping_blocked"
+        );
     }
 
     #[test]
@@ -366,12 +377,40 @@ mod tests {
             EnforcementSource::StreamingBodyScan,
             EnforcementSource::OperatorManual,
             EnforcementSource::MeshDerived,
+            EnforcementSource::AsnPolicy,
         ];
         for source in sources {
             let code = source.as_str();
             assert!(
                 code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
                 "source code must be snake_case: {code}"
+            );
+        }
+        let reasons = [
+            EnforcementReason::Allowed,
+            EnforcementReason::Observed,
+            EnforcementReason::Blocklisted,
+            EnforcementReason::RateLimited,
+            EnforcementReason::EndpointBlocked,
+            EnforcementReason::HoneypotHit,
+            EnforcementReason::BotBlocked,
+            EnforcementReason::ScraperTarpitted,
+            EnforcementReason::FloodRateLimited,
+            EnforcementReason::FloodBlackholed,
+            EnforcementReason::AttackDetected,
+            EnforcementReason::BodyBlocked,
+            EnforcementReason::BodyTooLarge,
+            EnforcementReason::ChallengeRequired,
+            EnforcementReason::OperatorBlocked,
+            EnforcementReason::MeshBlocked,
+            EnforcementReason::AsnScrapingBlocked,
+            EnforcementReason::UnsupportedOutcome,
+        ];
+        for reason in reasons {
+            let code = reason.as_str();
+            assert!(
+                code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "reason code must be snake_case: {code}"
             );
         }
     }

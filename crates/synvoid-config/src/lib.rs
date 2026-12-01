@@ -116,6 +116,11 @@ use std::sync::Arc;
 
 pub type ConfigHandle = Arc<MainConfig>;
 
+/// Owns the parsed main configuration and site map.
+///
+/// `Clone` exists for reload comparison: the reload path snapshots the
+/// configuration before re-reading it so startup-only tables can be diffed.
+#[derive(Clone)]
 pub struct ConfigManager {
     pub main: MainConfig,
     pub sites: HashMap<String, SiteConfig>,
@@ -253,7 +258,194 @@ impl ConfigManager {
 
         results
     }
+
+    /// Re-read `main.toml` and every site file from disk.
+    ///
+    /// `main.toml` is parsed and validated into a temporary value first: a
+    /// parse or validation failure leaves `self.main` and every site exactly as
+    /// they were, so a caller can keep serving the previous policy and report
+    /// the failure. On success the sites are re-read through
+    /// [`Self::discover_sites`], which picks up added files and re-parses the
+    /// existing ones; its per-file outcomes are folded into the report instead
+    /// of dropped.
+    ///
+    /// `discover_sites` only ever inserts, so the pass then reconciles the
+    /// sites it already knew about:
+    ///
+    /// - A site whose file disappeared is reported as a failure and removed, so
+    ///   it stops serving its last parsed copy.
+    /// - A site file whose first domain changed is re-keyed: the old site id is
+    ///   removed instead of continuing to serve the pre-change policy. The new
+    ///   site is not a failure, because discovery already loaded it.
+    /// - A site whose file still parses keeps its id and is replaced by the
+    ///   configuration that was just read.
+    pub fn reload_from_disk(&mut self) -> Result<ReloadReport, ReloadError> {
+        let main_path = self.config_dir.join("main.toml");
+        let parsed = MainConfig::from_file(&main_path).map_err(|error| ReloadError {
+            path: main_path.clone(),
+            message: error.to_string(),
+        })?;
+        // `from_file` validates today; validating explicitly keeps a reload at
+        // least as strict as `PUT /config/main`, which validates separately.
+        parsed.validate().map_err(|error| ReloadError {
+            path: main_path.clone(),
+            message: error.to_string(),
+        })?;
+        self.main = parsed;
+
+        // `discover_sites` only inserts, so removals need the pre-discovery map.
+        // Sorting the snapshot keeps the removal order, and therefore the
+        // report, stable between runs.
+        let mut known: Vec<(String, PathBuf)> = self
+            .site_filenames
+            .iter()
+            .map(|(site_id, path)| (site_id.clone(), path.clone()))
+            .collect();
+        known.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let discovered = self.discover_sites();
+        let mut sites: Vec<(String, Result<(), String>)> = discovered
+            .into_iter()
+            .map(|(id, result)| (id, result.map(|_| ())))
+            .collect();
+
+        for (site_id, path) in known {
+            if !path.exists() {
+                // A site id that discovery re-bound to another file was
+                // refreshed, not lost; removing it here would discard the
+                // configuration that was just loaded.
+                if self.site_filenames.get(&site_id) != Some(&path) {
+                    continue;
+                }
+                self.sites.remove(&site_id);
+                self.site_filenames.remove(&site_id);
+                sites.push((
+                    site_id,
+                    Err(format!("Site config file not found at {}", path.display())),
+                ));
+                continue;
+            }
+
+            // The file is still there but now declares a different first
+            // domain, so discovery inserted a new site id for it.
+            let rekeyed = self
+                .site_filenames
+                .iter()
+                .any(|(current_id, current_path)| current_id != &site_id && current_path == &path);
+            if rekeyed {
+                self.sites.remove(&site_id);
+                self.site_filenames.remove(&site_id);
+                tracing::info!(
+                    "Site {} was re-keyed by {}; dropping the stale entry",
+                    site_id,
+                    path.display()
+                );
+            }
+        }
+
+        let discovered_count = sites.len();
+        Ok(ReloadReport {
+            sites,
+            discovered: discovered_count,
+        })
+    }
 }
+
+/// Names the configuration tables that are read once at startup and cannot be
+/// applied by a reload.
+///
+/// Each table is compared whole, so a field added to one of these structs is
+/// caught by this diff instead of being silently ignored. The startup-only
+/// structures are: listener bindings, the TCP/UDP flood protectors and socket
+/// options, the global connection semaphore, the `[defaults.theme]` seed for
+/// the live theme handle (which survives reloads and is edited at runtime
+/// through `PUT /theme`), and the `[defaults.pow_challenge]` /
+/// `[defaults.css_challenge]` machinery, of which only live attempt state
+/// survives a reload.
+pub fn restart_required_diff(before: &ConfigManager, after: &ConfigManager) -> Vec<&'static str> {
+    fn snapshot<T: serde::Serialize>(value: &T) -> Option<toml::Value> {
+        toml::Value::try_from(value).ok()
+    }
+
+    let mut required = Vec::new();
+    if normalize_http_listeners(&before.main, &before.sites).ok()
+        != normalize_http_listeners(&after.main, &after.sites).ok()
+    {
+        required.push("http listener configuration changed; restart the worker to apply it");
+    }
+    if snapshot(&before.main.tcp) != snapshot(&after.main.tcp) {
+        required.push("[tcp] flood and socket settings changed; restart the worker to apply them");
+    }
+    if snapshot(&before.main.udp) != snapshot(&after.main.udp) {
+        required.push("[udp] rate and socket settings changed; restart the worker to apply them");
+    }
+    if snapshot(&before.main.traffic_shaping.connection_limits)
+        != snapshot(&after.main.traffic_shaping.connection_limits)
+    {
+        required.push("connection limits changed; restart the worker to apply them");
+    }
+    if snapshot(&before.main.defaults.theme) != snapshot(&after.main.defaults.theme) {
+        required.push(
+            "[defaults.theme] changed; restart the worker to apply it, or use PUT /theme at runtime",
+        );
+    }
+    // The challenge machinery is assembled once at startup; a reload carries
+    // only live attempt/honeypot state, so an edit here needs a restart to
+    // take effect rather than appearing applied.
+    if snapshot(&before.main.defaults.pow_challenge) != snapshot(&after.main.defaults.pow_challenge)
+    {
+        required.push("[defaults.pow_challenge] changed; restart the worker to apply it");
+    }
+    if snapshot(&before.main.defaults.css_challenge) != snapshot(&after.main.defaults.css_challenge)
+    {
+        required.push("[defaults.css_challenge] changed; restart the worker to apply it");
+    }
+    required
+}
+
+/// Outcome of [`ConfigManager::reload_from_disk`]: the per-site results plus
+/// the number of site files considered on this pass.
+#[derive(Debug, Default)]
+pub struct ReloadReport {
+    pub sites: Vec<(String, Result<(), String>)>,
+    pub discovered: usize,
+}
+
+impl ReloadReport {
+    /// Failed sites as `(site, message)`, the shape the reload outcome carries
+    /// to the admin response.
+    pub fn failures(&self) -> Vec<(String, String)> {
+        self.sites
+            .iter()
+            .filter_map(|(id, result)| match result {
+                Ok(()) => None,
+                Err(error) => Some((id.clone(), error.clone())),
+            })
+            .collect()
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.sites.iter().all(|(_, result)| result.is_ok())
+    }
+}
+
+/// Failure to re-read `main.toml`.
+///
+/// The previous configuration stays in effect; the caller must not report a
+/// new policy generation or a successful reload.
+#[derive(Debug, Clone)]
+pub struct ReloadError {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+impl std::fmt::Display for ReloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.message)
+    }
+}
+
+impl std::error::Error for ReloadError {}
 
 #[cfg(test)]
 mod tests {
@@ -450,5 +642,247 @@ default = "http://localhost:3000"
     fn test_site_config_from_file_not_found() {
         let result = SiteConfig::from_file("/nonexistent/path.toml");
         assert!(result.is_err());
+    }
+
+    fn write_main_toml(dir: &Path) {
+        let content =
+            toml::to_string_pretty(&MainConfig::default_config()).expect("default config to TOML");
+        std::fs::write(dir.join("main.toml"), content).unwrap();
+    }
+
+    #[test]
+    fn reload_from_disk_reads_main_and_discovers_sites() {
+        let dir = tempfile::TempDir::new().unwrap();
+        write_main_toml(dir.path());
+        let sites_dir = dir.path().join("sites");
+        std::fs::create_dir_all(&sites_dir).unwrap();
+        std::fs::write(sites_dir.join("example.com.toml"), VALID_SITE_TOML).unwrap();
+
+        let mut manager = ConfigManager::new(dir.path().to_path_buf());
+        let report = manager.reload_from_disk().expect("valid main.toml");
+        assert!(report.is_clean(), "fixture sites must load: {report:?}");
+        assert_eq!(report.discovered, 1);
+        assert!(manager.sites.contains_key("example.com"));
+
+        let mut edited = MainConfig::default_config();
+        edited.defaults.ratelimit.ip.per_second = 7;
+        std::fs::write(
+            dir.path().join("main.toml"),
+            toml::to_string_pretty(&edited).unwrap(),
+        )
+        .unwrap();
+
+        manager.reload_from_disk().expect("edited main.toml");
+        assert_eq!(
+            manager.main.defaults.ratelimit.ip.per_second, 7,
+            "reload must read the file, not rebuild from the in-memory copy"
+        );
+    }
+
+    #[test]
+    fn reload_from_disk_leaves_main_intact_on_parse_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut edited = MainConfig::default_config();
+        edited.defaults.ratelimit.ip.per_second = 7;
+        std::fs::write(
+            dir.path().join("main.toml"),
+            toml::to_string_pretty(&edited).unwrap(),
+        )
+        .unwrap();
+
+        let mut manager = ConfigManager::new(dir.path().to_path_buf());
+        manager.reload_from_disk().expect("valid main.toml");
+        assert_eq!(manager.main.defaults.ratelimit.ip.per_second, 7);
+
+        std::fs::write(dir.path().join("main.toml"), "this is not = [ valid toml").unwrap();
+        let error = manager
+            .reload_from_disk()
+            .expect_err("invalid main.toml must fail");
+        assert_eq!(error.path, dir.path().join("main.toml"));
+        assert!(!error.message.is_empty());
+        assert_eq!(
+            manager.main.defaults.ratelimit.ip.per_second, 7,
+            "a failed parse must not replace the serving configuration"
+        );
+    }
+
+    #[test]
+    fn reload_from_disk_discovers_new_site_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        write_main_toml(dir.path());
+        let sites_dir = dir.path().join("sites");
+        std::fs::create_dir_all(&sites_dir).unwrap();
+
+        let mut manager = ConfigManager::new(dir.path().to_path_buf());
+        let report = manager.reload_from_disk().expect("valid main.toml");
+        assert_eq!(report.discovered, 0);
+
+        std::fs::write(sites_dir.join("new.example.toml"), VALID_SITE_TOML).unwrap();
+        let report = manager.reload_from_disk().expect("valid main.toml");
+        assert_eq!(report.discovered, 1);
+        assert!(manager.sites.contains_key("example.com"));
+    }
+
+    #[test]
+    fn restart_required_names_flood_and_connection_changes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        write_main_toml(dir.path());
+        let mut manager = ConfigManager::new(dir.path().to_path_buf());
+        manager.reload_from_disk().expect("valid main.toml");
+        let before = manager.clone();
+
+        let mut tcp_changed = before.clone();
+        tcp_changed.main.tcp.syn_rate_per_ip =
+            tcp_changed.main.tcp.syn_rate_per_ip.saturating_add(1);
+        let names = restart_required_diff(&before, &tcp_changed);
+        assert!(
+            names.iter().any(|name| name.contains("[tcp]")),
+            "a flood-threshold edit must be named: {names:?}"
+        );
+
+        let mut connections_changed = before.clone();
+        let limits = &mut connections_changed.main.traffic_shaping.connection_limits;
+        limits.max_connections = limits.max_connections.saturating_add(1);
+        let names = restart_required_diff(&before, &connections_changed);
+        assert!(
+            names.iter().any(|name| name.contains("connection limits")),
+            "a connection-cap edit must be named: {names:?}"
+        );
+
+        let mut challenge_changed = before.clone();
+        challenge_changed.main.defaults.pow_challenge.enabled =
+            !challenge_changed.main.defaults.pow_challenge.enabled;
+        let names = restart_required_diff(&before, &challenge_changed);
+        assert!(
+            names
+                .iter()
+                .any(|name| name.contains("[defaults.pow_challenge]")),
+            "challenge machinery is startup-only and must be named: {names:?}"
+        );
+
+        // A per-request rate limit is live policy, not startup-only state; a
+        // reload applies it, so it must not be reported as restart-required.
+        let mut live_changed = before.clone();
+        live_changed.main.defaults.ratelimit.ip.per_second = live_changed
+            .main
+            .defaults
+            .ratelimit
+            .ip
+            .per_second
+            .saturating_add(1);
+        let names = restart_required_diff(&before, &live_changed);
+        assert!(
+            names.is_empty(),
+            "a live rate limit must not be restart-required: {names:?}"
+        );
+    }
+
+    #[test]
+    fn reload_from_disk_reports_a_removed_site_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        write_main_toml(dir.path());
+        let sites_dir = dir.path().join("sites");
+        std::fs::create_dir_all(&sites_dir).unwrap();
+        let site_path = sites_dir.join("example.com.toml");
+        std::fs::write(&site_path, VALID_SITE_TOML).unwrap();
+
+        let mut manager = ConfigManager::new(dir.path().to_path_buf());
+        manager.reload_from_disk().expect("valid main.toml");
+        assert!(manager.sites.contains_key("example.com"));
+        std::fs::remove_file(&site_path).unwrap();
+
+        let report = manager.reload_from_disk().expect("valid main.toml");
+        let failures = report.failures();
+        assert_eq!(failures.len(), 1, "a vanished site file must be reported");
+        assert_eq!(failures[0].0, "example.com");
+        assert!(failures[0].1.contains("not found"));
+        assert!(
+            !manager.sites.contains_key("example.com"),
+            "a vanished site file must stop serving, not keep its last parsed copy"
+        );
+        assert!(
+            manager.get_site("example.com").is_none(),
+            "no stale site may keep answering for the removed domain"
+        );
+
+        let report = manager.reload_from_disk().expect("valid main.toml");
+        assert!(
+            report.failures().is_empty(),
+            "a site dropped by an earlier reload must not be reported again: {:?}",
+            report.failures()
+        );
+        assert_eq!(report.discovered, 0);
+    }
+
+    #[test]
+    fn reload_from_disk_rekeys_a_renamed_site() {
+        let dir = tempfile::TempDir::new().unwrap();
+        write_main_toml(dir.path());
+        let sites_dir = dir.path().join("sites");
+        std::fs::create_dir_all(&sites_dir).unwrap();
+        let site_path = sites_dir.join("example.com.toml");
+        std::fs::write(&site_path, VALID_SITE_TOML).unwrap();
+
+        let mut manager = ConfigManager::new(dir.path().to_path_buf());
+        manager.reload_from_disk().expect("valid main.toml");
+        assert!(manager.get_site("example.com").is_some());
+
+        std::fs::write(
+            &site_path,
+            r#"
+[site]
+domains = ["renamed.example"]
+
+[site.upstream]
+default = "http://localhost:3000"
+"#,
+        )
+        .unwrap();
+
+        let report = manager.reload_from_disk().expect("valid main.toml");
+        assert!(
+            manager.get_site("example.com").is_none(),
+            "the old domain must not keep serving the pre-rename policy"
+        );
+        assert!(
+            manager.get_site("renamed.example").is_some(),
+            "the renamed site must be served under its new id"
+        );
+        assert!(
+            !manager.sites.contains_key("example.com"),
+            "the stale site id must be removed, not merely shadowed"
+        );
+        assert_eq!(report.discovered, 1);
+        assert!(
+            report.failures().is_empty(),
+            "a re-key is not a failure; discovery already reported the new site: {:?}",
+            report.failures()
+        );
+    }
+
+    #[test]
+    fn reload_from_disk_keeps_sites_whose_file_still_parses() {
+        let dir = tempfile::TempDir::new().unwrap();
+        write_main_toml(dir.path());
+        let sites_dir = dir.path().join("sites");
+        std::fs::create_dir_all(&sites_dir).unwrap();
+        std::fs::write(sites_dir.join("example.com.toml"), VALID_SITE_TOML).unwrap();
+
+        let mut manager = ConfigManager::new(dir.path().to_path_buf());
+        manager.reload_from_disk().expect("valid main.toml");
+
+        let report = manager.reload_from_disk().expect("valid main.toml");
+        assert!(
+            report.is_clean(),
+            "an unchanged site file must not be reported as failed: {:?}",
+            report.failures()
+        );
+        assert_eq!(report.discovered, 1);
+        assert_eq!(
+            manager.sites.len(),
+            1,
+            "an unchanged site must not duplicate"
+        );
+        assert!(manager.get_site("example.com").is_some());
     }
 }

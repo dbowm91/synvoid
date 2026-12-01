@@ -170,7 +170,10 @@ impl UnifiedServerStartupPlan {
 }
 
 /// Scale an `IpRateLimitConfig` by worker count using ceiling division.
-fn scale_ip_rate_limit(base: &IpRateLimitConfig, worker_count: usize) -> IpRateLimitConfig {
+pub(crate) fn scale_ip_rate_limit(
+    base: &IpRateLimitConfig,
+    worker_count: usize,
+) -> IpRateLimitConfig {
     if worker_count <= 1 {
         return base.clone();
     }
@@ -186,7 +189,7 @@ fn scale_ip_rate_limit(base: &IpRateLimitConfig, worker_count: usize) -> IpRateL
 }
 
 /// Scale a `GlobalRateLimitConfig` by worker count using ceiling division.
-fn scale_global_rate_limit(
+pub(crate) fn scale_global_rate_limit(
     base: &GlobalRateLimitConfig,
     worker_count: usize,
 ) -> GlobalRateLimitConfig {

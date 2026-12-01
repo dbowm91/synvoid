@@ -456,14 +456,14 @@ impl PortHoneypotRunner {
             let shutdown_received = tokio::select! {
                 biased;
                 _ = Self::shutdown_requested(&mut shutdown_wait) => {
-                    listener.shutdown();
+                    listener.shutdown().await;
                     self.port_manager.clear_active_ports();
                     tracing::info!("Port honeypot shutting down");
                     true
                 }
                 _ = pause_notify.notified() => {
                     if self.port_manager.is_paused() {
-                        listener.shutdown();
+                        listener.shutdown().await;
                         self.port_manager.clear_active_ports();
                         tracing::debug!("Honeypot paused; listeners closed");
                     }
@@ -496,7 +496,7 @@ impl PortHoneypotRunner {
                     *main_shutdown_rx.borrow()
                 }
                 _ = time::sleep(rotation_interval), if rotate => {
-                    listener.shutdown();
+                    listener.shutdown().await;
                     self.port_manager.clear_active_ports();
                     tracing::debug!("Rotation interval reached, switching ports");
                     false

@@ -125,10 +125,12 @@ If the admin config editor is **not** used, `/etc/synvoid` may stay root-owned
 and read-only: remove it from the unit's `ReadWritePaths=` and do not chown it
 to `synvoid`. If the editor **is** used, `/etc/synvoid` must be owned by
 `synvoid` (as above) so the service can write `main.toml` and `sites/`.
-The editor also writes a legacy `.worker_reload` marker into the working
-directory; because `/opt/synvoid` is read-only that marker write logs a
-warning, but the handler still calls the Supervisor reload path and the
-configuration change is applied through IPC.
+The editor updates this worker's file and in-memory manager only. It does not
+broadcast the change; run `synvoid --rehash` (or `systemctl reload synvoid`) to
+have the supervisor reload from disk and send reload messages to registered
+workers. The reply reports IPC delivery counts, not worker application. A
+registered worker without live IPC at broadcast time is not notified and picks
+up the file on its next start.
 
 ### 4. systemd Hardening (Non-Root)
 

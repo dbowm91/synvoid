@@ -5,12 +5,12 @@ use tokio::sync::{Mutex, RwLock};
 use crate::config::ConfigManager;
 use crate::config::MainConfig;
 use crate::tunnel::{TunnelManager, TunnelRouter};
-use crate::waf::{FloodProtector, RateLimitConfigStore, WafCore};
+use crate::waf::{FloodProtector, RateLimitConfigStore, WafCore, WafHandle};
 
 use super::startup_plan::UnifiedServerStartupPlan;
 
 pub struct UnifiedServerResources {
-    pub waf: Arc<WafCore>,
+    pub waf: WafHandle,
     pub tcp_pool: Option<crate::tcp::listener::TcpListenerPool>,
     pub udp_pool: Option<crate::udp::listener::UdpListenerPool>,
     pub flood_protector: Option<Arc<FloodProtector>>,
@@ -55,7 +55,7 @@ impl UnifiedServerResources {
         let tls_config = crate::tls::config::InternalTlsConfig::from(main_config.tls.clone());
 
         // WAF — use plan's pre-scaled rate limits
-        let waf = Arc::new(Self::create_waf(
+        let waf = WafHandle::new(Self::create_waf(
             main_config,
             &plan.scaled_ip_rate_limit,
             &plan.scaled_global_rate_limit,
@@ -64,7 +64,7 @@ impl UnifiedServerResources {
         // TCP pool + flood protector. Listeners are built from the global
         // [tcp.protocols.*] map and bound exactly once here.
         let (tcp_pool, flood_protector) = if plan.tcp_enabled {
-            let (pool, fp) = Self::create_tcp_pool(main_config, waf.clone())
+            let (pool, fp) = Self::create_tcp_pool(main_config, waf.load())
                 .map_err(|e| UnifiedServerResourceError::TcpPool(e.to_string()))?;
             for listener in
                 crate::server::aux_listener_config::build_tcp_listener_configs(main_config)
@@ -318,58 +318,18 @@ impl UnifiedServerResources {
         ip_limit: &crate::config::defaults::IpRateLimitConfig,
         global_limit: &crate::config::defaults::GlobalRateLimitConfig,
     ) -> WafCore {
-        let data_dir = main_config
-            .persistence
-            .data_dir
-            .as_ref()
-            .map(std::path::PathBuf::from);
-
-        WafCore::new(crate::waf::WafCoreConfig {
-            rate_config: RateLimitConfigStore {
-                ip: ip_limit.clone(),
-                global: global_limit.clone(),
-                cleanup_interval_secs: main_config.rate_limit_memory.cleanup_interval_secs,
-            },
-            memory_config: main_config.rate_limit_memory.clone(),
-            bot_config: main_config.defaults.bot.clone(),
-            endpoint_config: main_config.defaults.blocked.clone(),
-            waf_config: crate::waf::WafConfig {
-                enable_css_honeypot: main_config.defaults.css_challenge.enabled,
-                enable_pow_challenge: main_config.defaults.pow_challenge.enabled,
-                enable_auth_challenge: main_config.defaults.auth.enabled,
-                auth_login_path: main_config.defaults.auth.login_path.clone(),
-                block_ai_crawlers: main_config.defaults.bot.block_ai_crawlers,
-                drop_blocked_requests: false,
-                test_mode: crate::waf::TestModeConfig::default(),
-                honeypot_ban_duration_secs: 86400,
-                css_exempt_paths: main_config.defaults.css_challenge.exempt_paths.clone(),
-            },
-            whitelist: Vec::new(),
-            attack_detection_config: {
-                // Body limits are enforced once by the request body policy
-                // (`http.max_streaming_body_size` plus the per-site proxy cap).
-                // Do not let the detector impose a second default cap that
-                // would disagree with an explicit per-site value.
-                let mut config = crate::waf::AttackDetectionConfig::default();
-                config.max_request_body_size = None;
-                Some(config)
-            },
-            auth_manager: None,
-            threat_level_config: Some(main_config.threat_level.clone()),
-            ip_feed_config: Some(main_config.ip_feeds.clone()),
-            probe_config: Some(main_config.defaults.honeypot_probe.clone()),
-            suspicious_words_config: Some(main_config.defaults.suspicious_words.clone()),
-            upstream_errors_config: Some(main_config.defaults.upstream_errors.clone()),
-            traffic_shaping_config: Some(main_config.traffic_shaping.clone()),
-            bandwidth_config: main_config.traffic_shaping.bandwidth.clone(),
-            asn_scraping_config: Some(main_config.defaults.asn_scraping.clone()),
-            geoip: None,
-            data_dir,
-            test_mode: crate::waf::TestModeConfig::default(),
-            tarpit_defaults: Some(main_config.tarpit.clone()),
-            error_pages: main_config.defaults.error_pages.clone(),
-            error_page_theme: main_config.defaults.theme.clone().into(),
-        })
+        WafCore::new(
+            crate::waf::waf_policy_parts_from(
+                main_config,
+                Some(RateLimitConfigStore {
+                    ip: ip_limit.clone(),
+                    global: global_limit.clone(),
+                    cleanup_interval_secs: main_config.rate_limit_memory.cleanup_interval_secs,
+                }),
+                Some(crate::waf::startup_attack_detection_config()),
+            )
+            .into_core_config(),
+        )
     }
 
     fn create_tcp_pool(

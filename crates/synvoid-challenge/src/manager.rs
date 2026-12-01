@@ -9,6 +9,7 @@ use std::net::IpAddr;
 use synvoid_theme::{ChallengePageTemplate, ThemeConfig};
 use synvoid_utils::current_timestamp;
 
+#[derive(Clone)]
 struct ChallengeAttempt {
     count: u32,
     first_attempt: u64,
@@ -18,7 +19,8 @@ pub struct ChallengeManager {
     pow: Option<PowManager>,
     mesh_pow: Option<MeshPowManager>,
     css: Option<CssManager>,
-    honeypot: HoneypotTracker,
+    honeypot: std::sync::Arc<HoneypotTracker>,
+    config: ChallengeConfig,
     cookie_name: String,
     theme: ThemeConfig,
     priority: ChallengePriority,
@@ -29,6 +31,7 @@ pub struct ChallengeManager {
     use_mesh_pow_when_available: bool,
 }
 
+#[derive(Clone)]
 pub struct ChallengeConfig {
     pub cookie_name: String,
     pub pow_enabled: bool,
@@ -96,6 +99,10 @@ impl Default for ChallengeConfig {
 impl ChallengeManager {
     pub fn new(config: ChallengeConfig) -> Self {
         let theme = config.theme.clone();
+        // Snapshot before the constructor moves individual fields (for example
+        // `css_asset_path` into `CssManager`); the manager stores the whole
+        // config for reload reconciliation.
+        let config_snapshot = config.clone();
 
         let css_available =
             config.css_enabled && !matches!(config.challenge_priority, ChallengePriority::PowOnly);
@@ -157,7 +164,10 @@ impl ChallengeManager {
             None
         };
 
-        let honeypot = HoneypotTracker::new(config.honeypot_paths_per_ip, config.honeypot_ttl_secs);
+        let honeypot = std::sync::Arc::new(HoneypotTracker::new(
+            config.honeypot_paths_per_ip,
+            config.honeypot_ttl_secs,
+        ));
 
         const DEFAULT_MAX_ATTEMPTS_ENTRIES: usize = 10_000;
 
@@ -166,6 +176,7 @@ impl ChallengeManager {
             mesh_pow,
             css,
             honeypot,
+            config: config_snapshot,
             cookie_name: config.cookie_name,
             theme,
             priority: config.challenge_priority,
@@ -176,6 +187,30 @@ impl ChallengeManager {
             use_mesh_pow_when_available: config.mesh_pow_enabled
                 && (config.mesh_pow_key_exchange_enabled || config.mesh_pow_auditing_enabled),
         }
+    }
+
+    /// Carry live per-IP attempt and honeypot state from `previous` into this
+    /// manager, keeping this manager's own configured machinery.
+    ///
+    /// A reload uses this instead of constructing a manager from the reloaded
+    /// policy: the startup assembly is the single source for the challenge
+    /// config, so carrying state must not also change enablement, difficulty
+    /// or windows (that would make a reload differ from a restart with the
+    /// same file). PoW/CSS/theme stay exactly as this manager was built.
+    pub fn carry_state_from(&mut self, previous: &ChallengeManager) {
+        self.attempts = RwLock::new(
+            previous
+                .attempts
+                .read()
+                .iter()
+                .map(|(ip, attempt)| (*ip, attempt.clone()))
+                .collect(),
+        );
+        self.honeypot = std::sync::Arc::clone(&previous.honeypot);
+    }
+
+    pub fn config(&self) -> &ChallengeConfig {
+        &self.config
     }
 
     pub fn priority(&self) -> ChallengePriority {
@@ -458,6 +493,10 @@ impl ChallengeManager {
         } else {
             false
         }
+    }
+
+    pub fn pow_difficulty(&self) -> Option<u8> {
+        self.pow.as_ref().map(PowManager::difficulty)
     }
 
     pub fn get_challenge_type(&self) -> ChallengeType {

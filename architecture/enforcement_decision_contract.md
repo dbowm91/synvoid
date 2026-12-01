@@ -23,8 +23,8 @@ workspace crate was needed. The module is `std` + `serde` only.
 | Type | Meaning |
 |------|---------|
 | `EnforcementClass` | Transport-neutral action: `Allow`, `Observe`, `Challenge`, `Stall`, `Tarpit`, `Block`, `Drop`. No HTML, cookies, or protocol objects. |
-| `EnforcementSource` | Typed provenance: `BlockStore`, `RateLimit`, `EndpointPolicy`, `Honeypot`, `BotPolicy`, `FloodProtection`, `AttackDetection`, `StreamingBodyScan`, `OperatorManual`, `MeshDerived`. |
-| `EnforcementReason` | Bounded stable reason codes (`rate_limited`, `attack_detected`, …). Human-readable detail stays in logs; metrics/tests use these codes. |
+| `EnforcementSource` | Typed provenance: `BlockStore`, `RateLimit`, `EndpointPolicy`, `Honeypot`, `BotPolicy`, `FloodProtection`, `AttackDetection`, `StreamingBodyScan`, `OperatorManual`, `MeshDerived`, `AsnPolicy`. |
+| `EnforcementReason` | Bounded stable reason codes (`rate_limited`, `attack_detected`, `asn_scraping_blocked`, …). Human-readable detail stays in logs; metrics/tests use these codes. |
 | `EnforcementCandidate` | One claim: `{ class, source, reason }`. `Copy`, allocation-free. |
 | `reduce(a, b)` / `reduce_all(set)` | Deterministic reducer (section 3). Empty set means allow; the allow path allocates nothing. |
 
@@ -32,7 +32,7 @@ workspace crate was needed. The module is `std` + `serde` only.
 `synvoid_request_enforcement_source_total` label values (`block_store`,
 `rate_limit`, `endpoint_block`, `honeypot_hit`, `bot_protection`,
 `flood_protection`, `attack_detection`) so existing dashboards keep working.
-New sources use the same snake_case convention. All codes are frozen.
+New sources use the same snake_case convention, including `asn_policy`. All codes are frozen.
 
 ## 2. Result inventory
 
@@ -56,7 +56,7 @@ Every enum/type that can affect request disposition:
 | `BodyPolicyError` (`crates/synvoid-http/src/body_policy.rs`) | synvoid-http | Buffered body policy failure | Always (both variants deny: 403/413) | No | **HTTP adapter**: exhaustive `candidate()` mapping, fail-closed |
 | `FullWafDecisionOutcome` (`crates/synvoid-http/src/waf_decision.rs`) | synvoid-http | HTTP/1 dispatch outcome (`Pass`/`Respond`) | n/a (dispatch, not enforcement) | Yes (`Respond`) | Dispatch outcome; not an enforcement class |
 | `Http3WafDecisionOutcome` (`crates/synvoid-http3/src/http3_waf_dispatch.rs`) | synvoid-http3 | HTTP/3 dispatch outcome (`Continue`/`EarlyReturn`) | n/a (dispatch, not enforcement) | No | Dispatch outcome; not an enforcement class |
-| `AsnCheckResult` (`src/waf/asn_tracker.rs`) | app root (WAF) | ASN scraping check (`Pass`/`Blocked`) | `Blocked` | No | Detector-internal; **not currently staged** in `check_request_full`. If wired in, must map to `Drop/BotPolicy/bot_blocked` (its `check_request` renders `Drop`). |
+| `AsnCheckResult` (`src/waf/asn_tracker.rs`) | app root (WAF) | ASN scraping check (`Pass`/`Blocked`/`Disabled`/`NoProvider`/`UnknownAsn`) | `Blocked` | No | Detector-internal; mapped in `WafCore::check_asn`: `Blocked`→`Drop/AsnPolicy/asn_scraping_blocked`; unavailable lookup cases are counted and pass |
 | `ChallengeResult` (`crates/synvoid-challenge/src/types.rs`) | synvoid-challenge | Challenge *verification* outcome (`Passed`/`NotSet`/`Failed`/`RateLimited`) | No | No | Verification evidence, not disposition; feeds allow/challenge decisions upstream |
 | `ChallengeType`, `ChallengePriority` (`crates/synvoid-challenge/src/types.rs`) | synvoid-challenge | Challenge kind / ordering policy | No | No | Configuration, not disposition |
 | `WafVerdict` (`crates/synvoid-core/src/verdict.rs`) | synvoid-core | Legacy verdict (`Pass`/`Block`/`Challenge`/`Log`/`RateLimit`) | varies | No | **Legacy adapter** (predates this contract). Canonical mapping: `Pass`→`Allow`, `Log`→`Observe`, `Challenge`→`Challenge`, `Block`→`Block`, `RateLimit`→`Block`. New code must use `EnforcementClass`. |

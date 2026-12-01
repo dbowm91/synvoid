@@ -29,7 +29,7 @@ use crate::config::MainConfig;
 use crate::proxy::client_registry::UpstreamClientRegistry;
 use crate::proxy::ProxyServer;
 use crate::router::Router;
-use crate::waf::{FloodDecision, FloodProtector, WafCore};
+use crate::waf::{FloodDecision, FloodProtector, WafHandle};
 use crate::RunningFlag;
 
 use synvoid_tls::CertResolver;
@@ -87,7 +87,7 @@ pub struct HttpsServer {
     config: InternalTlsConfig,
     cert_resolver: Arc<CertResolver>,
     router: Arc<Router>,
-    waf: Arc<WafCore>,
+    waf: WafHandle,
     http_config: HttpConfig,
     main_config: Arc<MainConfig>,
     flood_protector: Option<Arc<FloodProtector>>,
@@ -168,7 +168,7 @@ impl HttpsServer {
         config: InternalTlsConfig,
         cert_resolver: Arc<CertResolver>,
         router: Router,
-        waf: Arc<WafCore>,
+        waf: WafHandle,
         http_config: HttpConfig,
         main_config: MainConfig,
         shutdown_rx: broadcast::Receiver<()>,
@@ -611,7 +611,9 @@ impl HttpsServer {
                                                 eggserve_server::ConnectionShutdown::new();
                                             let service_ctx = crate::http::service_core::NeutralServiceContext {
                                                 router: router.clone(),
-                                                waf: waf.clone(),
+                                                // Seed the connection context; the service
+                                                // resolves each H1 request's WAF snapshot.
+                                                waf: waf.load(),
                                                 // Alt-Svc stays an
                                                 // HTTP-plane concern (None
                                                 // here, as before).
@@ -635,6 +637,7 @@ impl HttpsServer {
                                                 mesh_proxy: mesh_proxy_h1.clone(),
                                                 serverless_manager: serverless_manager_h1.clone(),
                                             };
+                                            let waf_refresh_handle = waf.clone();
                                             let service = crate::http::eggserve_h1::EggserveH1Service::new(
                                                 service_ctx,
                                                 conn_shutdown.clone(),
@@ -642,7 +645,8 @@ impl HttpsServer {
                                                 crate::proxy::ForwardedProtocol::Https,
                                                 local_addr,
                                                 drain_state_h1.clone(),
-                                            );
+                                            )
+                                            .with_waf_refresh(Arc::new(move || waf_refresh_handle.load()));
                                             let policy = eggserve_policy_conn;
                                             let state = eggserve_state_conn;
                                             let context =
@@ -743,7 +747,7 @@ impl HttpsServer {
         listener_id: Option<String>,
         alt_svc: Option<String>,
         router: Arc<Router>,
-        waf: Arc<WafCore>,
+        waf: WafHandle,
         http_config: HttpConfig,
         main_config: Arc<MainConfig>,
         http_conn: Arc<HttpsConnection>,
@@ -836,6 +840,7 @@ impl HttpsServer {
             let http_conn = http_conn.clone();
             Arc::new(move || http_conn.request_drop())
         };
+        let waf = waf.load();
         let flow = synvoid_http::prepare_http_request_flow(
             synvoid_http::hyper_adapter::adapt_hyper_request(req),
             client_addr.ip(),

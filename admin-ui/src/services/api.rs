@@ -454,6 +454,31 @@ impl ApiService {
         }
     }
 
+    /// Root `/health` payload: liveness plus the runtime capability reports
+    /// (`waf`, and feature-gated `dns`/`upload`/`honeypot` sections).
+    ///
+    /// `/health` sits outside the `/api` namespace that `self.get` prepends,
+    /// so the request is built directly here for the same reason
+    /// `health_check` does. The body is returned untouched because every
+    /// section is optional: `waf` is absent until the worker built a WAF
+    /// handle, so a caller must be able to tell "absent" from "failed".
+    pub async fn health_json(&self) -> Result<serde_json::Value, ApiError> {
+        let response = Request::get("/health").send().await.map_err(|e| ApiError {
+            status: 0,
+            message: format!("Request failed: {}", e),
+        })?;
+
+        if !response.ok() {
+            let body = Self::read_error_body(&response).await;
+            return Err(ApiError::from_response(response.status(), &body));
+        }
+
+        response.json().await.map_err(|e| ApiError {
+            status: response.status(),
+            message: format!("JSON parse error: {}", e),
+        })
+    }
+
     /// Capability report backing sidebar gating. Mirrors backend
     /// `CapabilitiesResponse` with `#[serde(default)]` tolerance so new backend
     /// flags do not break older UI builds.
@@ -836,10 +861,14 @@ impl ApiService {
         self.get("/config/main").await
     }
 
+    /// `PUT /config/main` writes `main.toml` and reloads this worker's
+    /// in-memory config, but it does not reload other workers. The response is
+    /// a typed `AdminMutationResult` whose `message` is the only place that
+    /// says so and points at `synvoid --rehash`; callers must surface it.
     pub async fn update_main_config(
         &self,
         config: &serde_json::Value,
-    ) -> Result<serde_json::Value, ApiError> {
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
         self.put("/config/main", config).await
     }
 

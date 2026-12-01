@@ -15,7 +15,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio::sync::Semaphore;
 
-use crate::waf::WafCore;
+use crate::waf::WafHandle;
 use crate::worker::drain_state::WorkerDrainState;
 use synvoid_config::http::HttpConfig;
 use synvoid_config::MainConfig;
@@ -75,7 +75,7 @@ pub(crate) struct HttpAppBackends {
 #[allow(dead_code)]
 pub(crate) struct HttpServerRuntime {
     pub router: Arc<Router>,
-    pub waf: Arc<WafCore>,
+    pub waf: WafHandle,
     pub flood_protector: Option<Arc<FloodProtector>>,
     pub http_config: HttpConfig,
     pub alt_svc: Option<String>,
@@ -111,7 +111,7 @@ impl HttpServer {
     pub fn new(
         addr: SocketAddr,
         router: Router,
-        waf: Arc<WafCore>,
+        waf: WafHandle,
         http_config: HttpConfig,
         shutdown_rx: broadcast::Receiver<()>,
         main_config: MainConfig,

@@ -160,17 +160,36 @@ pub enum CpuTaskPolicy {
     DegradeToInlineSmallOnly,
 }
 
+/// Identity marker for legacy static-content IPC requests that carried no location.
+/// Workers may resolve it only when the site has exactly one configured location.
+pub const LEGACY_LOCATION_IDENTITY: usize = usize::MAX;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CpuTaskPayload {
     Minify {
         site_id: String,
         path: String,
         encoding: Option<String>,
+        /// Matched index in the site's configured static locations.
+        ///
+        /// **Appended, never inserted.** IPC is encoded with Postcard, which is
+        /// positional and non-self-describing: struct fields are read in
+        /// declaration order with no names or lengths. Inserting a field in the
+        /// middle makes a payload from a different build decode into shifted,
+        /// still-well-typed values (a path length read as an index, and so on)
+        /// instead of failing. Appended, an older peer's payload ends where the
+        /// new field begins, so decoding fails closed. `serde(default)` covers
+        /// self-describing encoders only; it does not help Postcard.
+        #[serde(default)]
+        location_identity: usize,
     },
     GetCompressed {
         site_id: String,
         path: String,
         encoding: String,
+        /// Appended for the same reason as [`CpuTaskPayload::Minify`].
+        #[serde(default)]
+        location_identity: usize,
     },
     PoisonImage {
         site_id: String,
@@ -337,6 +356,8 @@ pub struct CpuOffloadStats {
     pub task_duration_ms: HashMap<String, TimingStatsPayload>,
     pub event_loop_lag_ms: u64,
     pub worker_rss_bytes: u64,
+    #[serde(default)]
+    pub minifier_compression_degraded: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -742,6 +763,8 @@ pub enum Message {
         worker_id: usize,
         success: bool,
     },
+    // Legacy static-content wire variants intentionally have no location
+    // identity; their compatibility payloads retain the location-0 default.
     MinifyRequest {
         request_id: u64,
         site_id: String,
@@ -780,6 +803,7 @@ pub enum Message {
         request_id: u64,
         error: String,
     },
+    // The legacy compressed request has no location semantics either.
     GetCompressedRequest {
         request_id: u64,
         site_id: String,
@@ -1582,6 +1606,7 @@ impl Message {
                         site_id,
                         path,
                         encoding,
+                        ..
                     } => {
                         check_str("CpuTaskPayload.Minify.site_id", site_id, MAX_STRING_LENGTH)?;
                         check_str("CpuTaskPayload.Minify.path", path, MAX_PATH_LENGTH)?;
@@ -1595,6 +1620,7 @@ impl Message {
                         site_id,
                         path,
                         encoding,
+                        ..
                     } => {
                         check_str(
                             "CpuTaskPayload.GetCompressed.site_id",
@@ -2317,6 +2343,8 @@ impl Message {
 
     /// Converts a legacy static-content request into the generic CPU worker task envelope.
     ///
+    /// Legacy requests have no location identity; this adapter marks them with
+    /// `LEGACY_LOCATION_IDENTITY` so workers can fail closed on ambiguous sites.
     /// Returns `(request, is_legacy_shape)` where `is_legacy_shape` indicates
     /// that the original message used one of the legacy `*Request` variants.
     #[allow(clippy::type_complexity)]
@@ -2373,6 +2401,7 @@ impl Message {
                 None,
                 CpuTaskPayload::Minify {
                     site_id,
+                    location_identity: LEGACY_LOCATION_IDENTITY,
                     path,
                     encoding,
                 },
@@ -2394,6 +2423,7 @@ impl Message {
                 None,
                 CpuTaskPayload::GetCompressed {
                     site_id,
+                    location_identity: LEGACY_LOCATION_IDENTITY,
                     path,
                     encoding,
                 },
@@ -2928,6 +2958,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn minify_payload_without_location_identity_defaults_to_zero() {
+        // Self-describing encoders only. Postcard cannot do this; see the next
+        // test for the deployed framing.
+        let payload: CpuTaskPayload = serde_json::from_str(
+            r#"{"Minify":{"site_id":"site-a","path":"asset.css","encoding":null}}"#,
+        )
+        .expect("legacy payload deserializes");
+        assert!(matches!(
+            payload,
+            CpuTaskPayload::Minify {
+                location_identity: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn minify_payload_round_trips_location_identity_through_postcard() {
+        // Postcard is the deployed IPC framing: positional, no field names.
+        let payload = CpuTaskPayload::Minify {
+            site_id: "site-a".to_string(),
+            path: "asset.css".to_string(),
+            encoding: Some("br".to_string()),
+            location_identity: 3,
+        };
+        let bytes = synvoid_utils::serialization::serialize(&payload).expect("encode");
+        let decoded: CpuTaskPayload =
+            synvoid_utils::serialization::deserialize(&bytes).expect("decode");
+        assert!(matches!(
+            decoded,
+            CpuTaskPayload::Minify {
+                location_identity: 3,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn legacy_location_sentinel_survives_postcard_round_trip() {
+        let payload = CpuTaskPayload::Minify {
+            site_id: "site-a".to_string(),
+            path: "asset.css".to_string(),
+            encoding: None,
+            location_identity: usize::MAX,
+        };
+        let bytes = synvoid_utils::serialization::serialize(&payload).expect("encode");
+        let decoded: CpuTaskPayload =
+            synvoid_utils::serialization::deserialize(&bytes).expect("decode sentinel");
+        assert!(matches!(
+            decoded,
+            CpuTaskPayload::Minify {
+                location_identity: usize::MAX,
+                ..
+            }
+        ));
+
+        let legacy = Message::MinifyRequest {
+            request_id: 11,
+            site_id: "site-a".to_string(),
+            path: "asset.css".to_string(),
+            encoding: None,
+        };
+        let converted = legacy
+            .into_cpu_task_request_compat()
+            .expect("legacy request conversion");
+        assert!(matches!(
+            converted.8,
+            CpuTaskPayload::Minify {
+                location_identity: usize::MAX,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn payload_from_a_pre_location_identity_build_fails_closed_on_postcard() {
+        // Same variant and field order as before `location_identity` existed.
+        #[derive(serde::Serialize)]
+        enum PreviousBuildPayload {
+            Minify {
+                site_id: String,
+                path: String,
+                encoding: Option<String>,
+            },
+        }
+
+        let previous = PreviousBuildPayload::Minify {
+            site_id: "site-a".to_string(),
+            path: "a-fairly-long-asset-name.css".to_string(),
+            encoding: None,
+        };
+        let bytes = synvoid_utils::serialization::serialize(&previous).expect("encode");
+        let decoded = synvoid_utils::serialization::deserialize::<CpuTaskPayload>(&bytes);
+
+        // An older peer's payload must be *rejected*, not decoded into shifted
+        // values: the appended field is simply absent, so Postcard reports the
+        // payload as invalid rather than reading the path length as an index.
+        assert!(
+            decoded.is_err(),
+            "a pre-D4 payload must fail to decode, got {decoded:?}"
+        );
+    }
+
+    #[test]
     fn test_worker_id() {
         let id = WorkerId(42);
         assert_eq!(id.0, 42);
@@ -3268,6 +3402,7 @@ mod tests {
             file_payload_path: None,
             payload: CpuTaskPayload::GetCompressed {
                 site_id: "site-a".to_string(),
+                location_identity: 0,
                 path: "/asset.js".to_string(),
                 encoding: "gzip".to_string(),
             },

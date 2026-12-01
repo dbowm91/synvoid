@@ -1,7 +1,9 @@
 use crate::utils::ip_to_slot;
 use crate::RunningFlag;
+use arc_swap::ArcSwap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 use synvoid_rate_limit::{
     AtomicSlidingWindow, IpRateLimiter, RateLimitResult, RateLimitStats, RateLimitStatsProvider,
@@ -131,7 +133,7 @@ pub struct GlobalRateLimiter {
     probe_backoff_secs: AtomicU32,
     consecutive_low_samples: AtomicU32,
 
-    config: GlobalRateLimitConfig,
+    config: ArcSwap<GlobalRateLimitConfig>,
 
     start_instant: Instant,
 }
@@ -146,12 +148,19 @@ impl GlobalRateLimiter {
             sample_rate: AtomicU32::new(1),
             probe_backoff_secs: AtomicU32::new(1),
             consecutive_low_samples: AtomicU32::new(0),
-            config,
+            config: ArcSwap::from_pointee(config),
             start_instant: Instant::now(),
         }
     }
 
+    pub fn update_config(&self, config: GlobalRateLimitConfig) {
+        self.config.store(Arc::new(config));
+    }
+
     pub fn check_and_increment(&self) -> RateLimitDecision {
+        // One policy snapshot per decision: `update_config` may publish a new
+        // policy concurrently with a reload.
+        let config = self.config.load();
         let now_ms = self.start_instant.elapsed().as_millis() as u64;
 
         let second_count = self.second_window.increment_at(now_ms);
@@ -166,36 +175,36 @@ impl GlobalRateLimiter {
             return self.handle_blackhole_mode(now_ms, second_count);
         }
 
-        let entry_threshold = self.config.blackhole_entry_threshold;
+        let entry_threshold = config.blackhole_entry_threshold;
 
-        if second_count > (self.config.per_second as f64 * entry_threshold) as u64 {
+        if second_count > (config.per_second as f64 * entry_threshold) as u64 {
             self.enter_blackhole();
             return RateLimitDecision::Blackholed;
         }
 
-        if minute_count > (self.config.per_minute as f64 * entry_threshold) as u64 {
+        if minute_count > (config.per_minute as f64 * entry_threshold) as u64 {
             self.enter_blackhole();
             return RateLimitDecision::Blackholed;
         }
 
-        if five_min_count > (self.config.per_5min as f64 * entry_threshold) as u64 {
+        if five_min_count > (config.per_5min as f64 * entry_threshold) as u64 {
             self.enter_blackhole();
             return RateLimitDecision::Blackholed;
         }
 
-        if second_count > self.config.per_second as u64 {
+        if second_count > config.per_second as u64 {
             return RateLimitDecision::Limited {
                 limit_type: "global_per_second",
             };
         }
 
-        if minute_count > self.config.per_minute as u64 {
+        if minute_count > config.per_minute as u64 {
             return RateLimitDecision::Limited {
                 limit_type: "global_per_minute",
             };
         }
 
-        if five_min_count > self.config.per_5min as u64 {
+        if five_min_count > config.per_5min as u64 {
             return RateLimitDecision::Limited {
                 limit_type: "global_per_5min",
             };
@@ -211,14 +220,15 @@ impl GlobalRateLimiter {
         let sample_counter = self.second_window.count_at(now_ms);
 
         if sample_counter.is_multiple_of(sample_rate as u64) {
+            let config = self.config.load();
             let exit_threshold =
-                (self.config.per_second as f64 * self.config.blackhole_exit_threshold) as u64;
+                (config.per_second as f64 * config.blackhole_exit_threshold) as u64;
             let estimated_rate = current_rate.saturating_mul(sample_rate as u64);
 
             if estimated_rate < exit_threshold {
                 let low_samples = self.consecutive_low_samples.fetch_add(1, Ordering::Relaxed) + 1;
 
-                if low_samples >= self.config.blackhole_exit_samples {
+                if low_samples >= config.blackhole_exit_samples {
                     self.exit_blackhole();
                     return RateLimitDecision::Allowed;
                 }
@@ -233,14 +243,15 @@ impl GlobalRateLimiter {
 
     fn enter_blackhole(&self) {
         self.blackhole_active.stop();
+        let config = self.config.load();
         self.sample_rate
-            .store(self.config.blackhole_sample_rate, Ordering::Relaxed);
+            .store(config.blackhole_sample_rate, Ordering::Relaxed);
         self.probe_backoff_secs.store(1, Ordering::Relaxed);
         self.consecutive_low_samples.store(0, Ordering::Relaxed);
 
         tracing::warn!(
             "Global rate limit exceeded - entering blackhole mode (sample rate: 1/{})",
-            self.config.blackhole_sample_rate
+            config.blackhole_sample_rate
         );
     }
 
@@ -257,10 +268,11 @@ impl GlobalRateLimiter {
 
     fn increase_backoff(&self) {
         let current = self.probe_backoff_secs.load(Ordering::Relaxed);
-        let next = std::cmp::min(current * 2, self.config.blackhole_max_backoff_secs);
+        let config = self.config.load();
+        let next = std::cmp::min(current * 2, config.blackhole_max_backoff_secs);
         self.probe_backoff_secs.store(next, Ordering::Relaxed);
 
-        let new_sample_rate = std::cmp::min(self.config.blackhole_sample_rate * next, u32::MAX / 2);
+        let new_sample_rate = std::cmp::min(config.blackhole_sample_rate * next, u32::MAX / 2);
         self.sample_rate.store(new_sample_rate, Ordering::Relaxed);
     }
 
@@ -360,8 +372,7 @@ pub struct SlottedIpRateLimiter {
     second_counters: CounterArray,
     minute_counters: CounterArray,
     five_min_counters: CounterArray,
-
-    config: IpRateLimitConfig,
+    config: ArcSwap<IpRateLimitConfig>,
 
     current_second: AtomicU64,
     current_minute: AtomicU64,
@@ -396,7 +407,7 @@ impl SlottedIpRateLimiter {
                     .collect::<Vec<_>>()
                     .into(),
             ),
-            config,
+            config: ArcSwap::from_pointee(config),
             current_second: AtomicU64::new(0),
             current_minute: AtomicU64::new(0),
             current_five_min: AtomicU64::new(0),
@@ -436,7 +447,7 @@ impl SlottedIpRateLimiter {
                 table: table.clone(),
                 region: SharedCounterRegion::FiveMin,
             },
-            config,
+            config: ArcSwap::from_pointee(config),
             current_second: AtomicU64::new(0),
             current_minute: AtomicU64::new(0),
             current_five_min: AtomicU64::new(0),
@@ -448,7 +459,14 @@ impl SlottedIpRateLimiter {
         }
     }
 
+    pub fn update_config(&self, config: IpRateLimitConfig) {
+        self.config.store(Arc::new(config));
+    }
+
     pub fn check_and_increment(&self, ip: IpAddr) -> RateLimitDecision {
+        // One policy snapshot per decision: `update_config` may publish a new
+        // policy concurrently with a reload.
+        let config = self.config.load();
         let slot = self.ip_to_slot(ip);
         let now_secs = self.start_instant.elapsed().as_secs();
 
@@ -463,7 +481,7 @@ impl SlottedIpRateLimiter {
 
         let second_count =
             self.second_counters.get_slice()[slot].fetch_add(1, Ordering::Relaxed) + 1;
-        if second_count > self.config.per_second {
+        if second_count > config.per_second {
             return RateLimitDecision::Limited {
                 limit_type: "ip_per_second",
             };
@@ -471,7 +489,7 @@ impl SlottedIpRateLimiter {
 
         let minute_count =
             self.minute_counters.get_slice()[slot].fetch_add(1, Ordering::Relaxed) + 1;
-        if minute_count > self.config.per_minute {
+        if minute_count > config.per_minute {
             return RateLimitDecision::Limited {
                 limit_type: "ip_per_minute",
             };
@@ -479,7 +497,7 @@ impl SlottedIpRateLimiter {
 
         let five_min_count =
             self.five_min_counters.get_slice()[slot].fetch_add(1, Ordering::Relaxed) + 1;
-        if five_min_count > self.config.per_5min {
+        if five_min_count > config.per_5min {
             return RateLimitDecision::Limited {
                 limit_type: "ip_per_5min",
             };
@@ -593,10 +611,11 @@ impl IpRateLimiter for SlottedIpRateLimiter {
 impl RateLimitStatsProvider for GlobalRateLimiter {
     fn get_stats(&self) -> Option<RateLimitStats> {
         let stats = GlobalRateLimiter::get_stats(self);
+        let config = self.config.load();
         Some(RateLimitStats {
             current_count: stats.per_second,
-            limit: self.config.per_second as u64,
-            remaining: (self.config.per_second as u64).saturating_sub(stats.per_second),
+            limit: config.per_second as u64,
+            remaining: (config.per_second as u64).saturating_sub(stats.per_second),
             reset_at: self.start_instant + std::time::Duration::from_secs(1),
         })
     }
@@ -606,10 +625,11 @@ impl RateLimitStatsProvider for SlottedIpRateLimiter {
     fn get_stats(&self) -> Option<RateLimitStats> {
         let slot = 0;
         let current_count = self.second_counters.get_slice()[slot].load(Ordering::Relaxed) as u64;
+        let config = self.config.load();
         Some(RateLimitStats {
             current_count,
-            limit: self.config.per_second as u64,
-            remaining: (self.config.per_second as u64).saturating_sub(current_count),
+            limit: config.per_second as u64,
+            remaining: (config.per_second as u64).saturating_sub(current_count),
             reset_at: self.start_instant + std::time::Duration::from_secs(1),
         })
     }

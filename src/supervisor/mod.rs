@@ -11,6 +11,7 @@ pub mod drain_manager;
 pub mod ipc;
 pub mod mesh;
 pub mod process;
+pub mod reload;
 pub mod shutdown;
 pub mod state;
 pub mod task_registry;

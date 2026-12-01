@@ -3,9 +3,82 @@ use crate::responses::HoneypotResponderRegistry;
 use crate::rotation::PortManager;
 use crate::PortHoneypotRunner;
 use parking_lot::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
+
+#[derive(Debug, thiserror::Error)]
+enum ControllerStopError {
+    #[error("honeypot runner aborted after stop timeout; state={state}")]
+    AbortedAfterTimeout { state: &'static str },
+}
+
+/// Restores controller state when the stop path exits, including when the
+/// `stop()` future itself is cancelled.
+///
+/// `Drop` is the only place cleanup is written now: success, timeout, abort and
+/// cancellation all reach it, so there is no exit path that can skip it. Each
+/// operation is idempotent, so a second `stop()` or a concurrent caller is
+/// unaffected.
+struct StopCleanup<'a> {
+    controller: &'a PortHoneypotController,
+}
+
+impl Drop for StopCleanup<'_> {
+    fn drop(&mut self) {
+        let controller = self.controller;
+        controller.runner.write().take();
+        controller.port_manager.resume();
+        *controller.pause_reason.write() = None;
+        *controller.pause_until.write() = None;
+        controller.record_command("stop", "admin");
+        controller.task_owned.store(false, Ordering::Release);
+    }
+}
+
+struct StopTaskGuard {
+    task: Option<JoinHandle<()>>,
+    task_owned: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl StopTaskGuard {
+    fn new(task: JoinHandle<()>, task_owned: Arc<AtomicBool>) -> Self {
+        Self {
+            task: Some(task),
+            task_owned,
+            armed: true,
+        }
+    }
+
+    fn handle_mut(&mut self) -> &mut JoinHandle<()> {
+        self.task.as_mut().expect("stop guard owns the task")
+    }
+
+    async fn abort_and_join(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
+    fn finish(&mut self) {
+        self.task.take();
+        self.armed = false;
+    }
+}
+
+impl Drop for StopTaskGuard {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        if self.armed {
+            self.task_owned.store(false, Ordering::Release);
+        }
+    }
+}
 
 /// Who last changed the honeypot state, for status and audit.
 ///
@@ -35,6 +108,8 @@ pub struct PortHoneypotController {
     /// creates and by the mesh facade.
     port_manager: Arc<PortManager>,
     task: Arc<RwLock<Option<JoinHandle<()>>>>,
+    task_owned: Arc<AtomicBool>,
+    stop_lock: Arc<tokio::sync::Mutex<()>>,
     config: Arc<RwLock<PortHoneypotConfig>>,
     init_error: Arc<RwLock<Option<String>>>,
     pause_reason: Arc<RwLock<Option<String>>>,
@@ -59,6 +134,8 @@ impl PortHoneypotController {
             runner: Arc::new(RwLock::new(None)),
             port_manager,
             task: Arc::new(RwLock::new(None)),
+            task_owned: Arc::new(AtomicBool::new(false)),
+            stop_lock: Arc::new(tokio::sync::Mutex::new(())),
             config: Arc::new(RwLock::new(config)),
             init_error: Arc::new(RwLock::new(None)),
             pause_reason: Arc::new(RwLock::new(None)),
@@ -75,6 +152,8 @@ impl PortHoneypotController {
             runner: Arc::new(RwLock::new(Some(runner))),
             port_manager,
             task: Arc::new(RwLock::new(None)),
+            task_owned: Arc::new(AtomicBool::new(false)),
+            stop_lock: Arc::new(tokio::sync::Mutex::new(())),
             config: Arc::new(RwLock::new(config)),
             init_error: Arc::new(RwLock::new(None)),
             pause_reason: Arc::new(RwLock::new(None)),
@@ -119,7 +198,7 @@ impl PortHoneypotController {
     /// "stopped and drained". Shutdown and admin paths use this to decide
     /// whether a stop still has a task to await.
     pub fn has_task(&self) -> bool {
-        self.task.read().is_some()
+        self.task_owned.load(Ordering::Acquire)
     }
 
     /// Adopt a runner task that the composition root spawned itself.
@@ -145,6 +224,7 @@ impl PortHoneypotController {
             task.abort();
             return;
         }
+        self.task_owned.store(true, Ordering::Release);
         *slot = Some(task);
     }
 
@@ -226,6 +306,7 @@ impl PortHoneypotController {
 
         *self.runner.write() = Some(runner.clone());
         *self.task.write() = Some(task);
+        self.task_owned.store(true, Ordering::Release);
         *self.init_error.write() = None;
 
         // Readiness: wait up to 2 s for a bound port or a recorded error.
@@ -250,26 +331,64 @@ impl PortHoneypotController {
 
     /// Stop the active runner and drain its writer.
     pub async fn stop(&self) -> Result<(), String> {
-        let runner = self.runner.write().take();
-        let task = self.task.write().take();
+        self.stop_with_timeout(Duration::from_secs(10))
+            .await
+            .map_err(|error| error.to_string())
+    }
 
-        if let Some(runner) = runner {
+    async fn stop_with_timeout(&self, timeout: Duration) -> Result<(), ControllerStopError> {
+        self.stop_with_timeout_and_gate(timeout, None).await
+    }
+
+    async fn stop_with_timeout_and_gate(
+        &self,
+        timeout: Duration,
+        started: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<(), ControllerStopError> {
+        let _stop = self.stop_lock.lock().await;
+        let runner = self.runner.read().clone();
+        if runner.is_none() && self.task.read().is_none() {
+            return Ok(());
+        }
+
+        // Cleanup must survive this future being dropped. `stop()` is awaited by
+        // admin handlers, so a client disconnecting cancels it mid-await; before
+        // this guard the runner was already aborted and the ports stayed paused
+        // because the cleanup lines below never ran. Every operation here is
+        // idempotent, so the guard also owns the normal path.
+        let _cleanup = StopCleanup { controller: self };
+
+        if let Some(runner) = runner.as_ref() {
             runner.stop();
         }
-        if let Some(task) = task {
-            if tokio::time::timeout(Duration::from_secs(10), task)
+        if let Some(started) = started {
+            let _ = started.send(());
+        }
+
+        let task = { self.task.write().take() };
+        let stop_error = if let Some(task) = task {
+            let mut task = StopTaskGuard::new(task, self.task_owned.clone());
+            if tokio::time::timeout(timeout, task.handle_mut())
                 .await
                 .is_err()
             {
-                return Err("honeypot did not stop within 10s".to_string());
+                task.abort_and_join().await;
+                metrics::counter!("honeypot_stop_timeout_total").increment(1);
+                Some(ControllerStopError::AbortedAfterTimeout {
+                    state: "runner task aborted",
+                })
+            } else {
+                task.finish();
+                None
             }
-        }
+        } else {
+            None
+        };
 
-        self.port_manager.resume();
-        *self.pause_reason.write() = None;
-        *self.pause_until.write() = None;
-        self.record_command("stop", "admin");
-        Ok(())
+        match stop_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Pause accepting connections while keeping the runner and storage alive.
@@ -415,14 +534,32 @@ pub struct ControllerStatus {
 
 #[cfg(test)]
 mod tests {
-    use super::PortHoneypotController;
+    use super::{ControllerStopError, PortHoneypotController};
     use crate::{
         config::{PortHoneypotConfig, ResponseModeConfig, StablePortConfig, StorageConfig},
         runner::RunnerLifecycle,
         PortHoneypotRunner,
     };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Sets a flag when dropped.
+    ///
+    /// A joined task has had its future dropped before the join returns, so
+    /// asserting this flag immediately after `stop` returns proves the stop
+    /// path *joined* the aborted task rather than only calling `abort()`. The
+    /// `StopTaskGuard` drop path also aborts, which is why the previous
+    /// assertion on `has_task()`/pause state alone passed with the join
+    /// removed.
+    struct DropSignal(Arc<AtomicBool>);
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
 
     #[tokio::test]
     async fn controller_from_runner_uses_the_runners_runtime_config() {
@@ -679,6 +816,135 @@ mod tests {
         controller.stop().await.expect("stop awaits the owned task");
         assert!(!controller.has_task());
         assert!(!controller.is_running());
+    }
+
+    #[tokio::test]
+    async fn stop_timeout_aborts_joins_and_always_clears_pause_state() {
+        let config = PortHoneypotConfig {
+            storage: StorageConfig {
+                database_path: ":memory:".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let controller = PortHoneypotController::new(config);
+        controller.port_manager.pause("maintenance");
+        *controller.pause_reason.write() = Some("maintenance".to_string());
+        *controller.pause_until.write() = Some(std::time::Instant::now());
+        controller.task_owned.store(true, Ordering::Release);
+
+        let joined = Arc::new(AtomicBool::new(false));
+        let signal = DropSignal(Arc::clone(&joined));
+        controller.attach_task(tokio::spawn(async move {
+            let _signal = signal;
+            std::future::pending::<()>().await;
+        }));
+        // Await the stop future directly, with no intermediate task: a spawn
+        // would give the runtime a scheduler turn in which the aborted task is
+        // dropped anyway, so this assertion would pass even if `stop` only
+        // called `abort()` and never joined.
+        let error = controller
+            .stop_with_timeout(Duration::from_millis(1))
+            .await
+            .expect_err("timeout is typed");
+        assert!(matches!(
+            error,
+            ControllerStopError::AbortedAfterTimeout { .. }
+        ));
+        assert!(!controller.has_task(), "timed-out task is no longer owned");
+        assert!(
+            joined.load(Ordering::Acquire),
+            "the timed-out task must be joined (and therefore dropped) before stop returns"
+        );
+        assert!(!controller.port_manager.is_paused());
+        assert_eq!(controller.pause_reason(), None);
+        assert!(controller.pause_until.read().is_none());
+    }
+
+    #[tokio::test]
+    async fn cancelled_stop_still_restores_pause_state() {
+        let config = PortHoneypotConfig {
+            storage: StorageConfig {
+                database_path: ":memory:".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let controller = PortHoneypotController::new(config);
+        controller.port_manager.pause("maintenance");
+        *controller.pause_reason.write() = Some("maintenance".to_string());
+        *controller.pause_until.write() = Some(std::time::Instant::now());
+        controller.task_owned.store(true, Ordering::Release);
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        controller.attach_task(tokio::spawn(async {
+            std::future::pending::<()>().await;
+        }));
+        let stopping = controller.clone();
+        let handle = tokio::spawn(async move {
+            stopping
+                .stop_with_timeout_and_gate(Duration::from_secs(60), Some(started_tx))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), started_rx)
+            .await
+            .expect("stop reached the injected seam")
+            .expect("stop start signal");
+
+        // Drop the stop future while it is still waiting on the runner task —
+        // this is the admin-client-disconnect path that previously skipped
+        // every cleanup statement.
+        handle.abort();
+        assert!(handle.await.expect_err("aborted task").is_cancelled());
+
+        assert!(
+            !controller.port_manager.is_paused(),
+            "a cancelled stop must still resume the port manager"
+        );
+        assert_eq!(controller.pause_reason(), None);
+        assert!(controller.pause_until.read().is_none());
+        assert!(!controller.has_task(), "the runner task is not left owned");
+    }
+
+    #[tokio::test]
+    async fn stop_is_idempotent_after_task_has_been_joined() {
+        let config = PortHoneypotConfig {
+            storage: StorageConfig {
+                database_path: ":memory:".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let controller = PortHoneypotController::new(config);
+
+        // A real task: the previous version of this test never started one, so
+        // a post-join regression (a second stop trying to re-take or re-await
+        // the joined handle) was unexercised.
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let joined = Arc::new(AtomicBool::new(false));
+        let signal = DropSignal(Arc::clone(&joined));
+        controller.attach_task(tokio::spawn(async move {
+            let _signal = signal;
+            let _ = wait.await;
+        }));
+        release.send(()).expect("task is waiting");
+        controller.stop().await.expect("first stop joins the task");
+        assert!(
+            joined.load(Ordering::Acquire),
+            "the first stop must join the task, not only abort it"
+        );
+        assert!(!controller.has_task());
+
+        controller
+            .stop()
+            .await
+            .expect("stop after a joined task is a no-op");
+        controller
+            .stop()
+            .await
+            .expect("repeated stop stays idempotent");
+        assert!(!controller.has_task());
+        assert!(!controller.is_paused());
     }
 
     #[tokio::test]

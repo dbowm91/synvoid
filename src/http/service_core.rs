@@ -27,7 +27,6 @@ use synvoid_proxy::{ForwardedProtocol, Router, UpstreamClientRegistry};
 
 /// Shared per-request context for the neutral pipeline. Cheap to assemble
 /// per request from server-owned Arcs; carries no transport state.
-#[derive(Clone)]
 pub struct NeutralServiceContext<W, D> {
     pub router: Arc<Router>,
     pub waf: Arc<W>,
@@ -58,6 +57,39 @@ pub struct NeutralServiceContext<W, D> {
     #[cfg(feature = "mesh")]
     pub mesh_proxy: Option<Arc<synvoid_mesh::MeshProxy>>,
     pub serverless_manager: Option<Arc<crate::serverless::manager::ServerlessManager>>,
+}
+
+// Manual impl: every field is an `Arc`, `Option`, or plain cloneable value, so
+// cloning needs neither `W: Clone` nor `D: Clone`. The derive added those
+// bounds, which is wrong here — `W` is a WAF trait object and `D` the drain
+// state, and a per-request context refresh must not require either to be
+// cloneable.
+impl<W, D> Clone for NeutralServiceContext<W, D> {
+    fn clone(&self) -> Self {
+        Self {
+            router: Arc::clone(&self.router),
+            waf: Arc::clone(&self.waf),
+            alt_svc: self.alt_svc.clone(),
+            main_config: Arc::clone(&self.main_config),
+            http_config: self.http_config.clone(),
+            metrics: self.metrics.clone(),
+            ipc: self.ipc.clone(),
+            worker_id: self.worker_id,
+            drain_state: self.drain_state.clone(),
+            listener_id: self.listener_id.clone(),
+            upstream_client_registry: Arc::clone(&self.upstream_client_registry),
+            connection_limit: Arc::clone(&self.connection_limit),
+            request_log_sink: self.request_log_sink.clone(),
+            app_servers: self.app_servers.clone(),
+            #[cfg(feature = "mesh")]
+            mesh_config: self.mesh_config.clone(),
+            #[cfg(feature = "mesh")]
+            mesh_transport: self.mesh_transport.clone(),
+            #[cfg(feature = "mesh")]
+            mesh_proxy: self.mesh_proxy.clone(),
+            serverless_manager: self.serverless_manager.clone(),
+        }
+    }
 }
 
 /// Run one neutral request through the canonical flow + postlude.

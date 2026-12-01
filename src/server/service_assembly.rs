@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::config::MainConfig;
 use crate::router::Router;
-use crate::waf::WafCore;
+use crate::waf::WafHandle;
 use synvoid_http::runtime::HttpRuntimeContext;
 
 use super::plugin_runtime::PluginRuntimeOwner;
@@ -121,7 +121,7 @@ pub(crate) fn assemble_router(
 /// are present. Returns `None` when either is absent (same semantics as the
 /// pre-Phase-04 inline block).
 pub(crate) fn assemble_http_runtime_context(
-    waf: &Arc<WafCore>,
+    waf: &WafHandle,
     router: &Arc<Router>,
     metrics: &Option<Arc<WorkerMetrics>>,
     drain: &Option<Arc<WorkerDrainState>>,
@@ -146,10 +146,10 @@ pub(crate) fn assemble_http_runtime_context(
 /// Register the threat-level auto-scale maintenance task when enabled.
 pub(crate) fn spawn_threat_autoscale(
     handles: &mut UnifiedServerRuntimeHandles,
-    waf: &Arc<WafCore>,
+    waf: &WafHandle,
     shutdown_tx: &tokio::sync::broadcast::Sender<()>,
 ) {
-    let threat_level = waf.threat_level.clone();
+    let threat_level = waf.load().threat_level.clone();
     if let Some(ref tl) = threat_level {
         let config = tl.get_legacy_config();
         if config.auto_scale {
@@ -220,57 +220,10 @@ mod tests {
 
     #[tokio::test]
     async fn http_context_absent_without_metrics_or_drain() {
-        use crate::config::defaults::{BlockedDefaults, BotDefaults};
-        use crate::config::limits::RateLimitMemoryConfig;
-        use crate::config::traffic::BandwidthConfig;
-        use crate::waf::{RateLimitConfigStore, WafCoreConfig};
-        use synvoid_waf::primitives::{TestModeConfig, WafConfig};
-
-        let waf = Arc::new(WafCore::new(WafCoreConfig {
-            rate_config: RateLimitConfigStore {
-                ip: crate::config::MainConfig::default_config()
-                    .defaults
-                    .ratelimit
-                    .ip
-                    .clone(),
-                global: crate::config::MainConfig::default_config()
-                    .defaults
-                    .ratelimit
-                    .global
-                    .clone(),
-                cleanup_interval_secs: 0,
-            },
-            memory_config: RateLimitMemoryConfig::default(),
-            bot_config: BotDefaults::default(),
-            endpoint_config: BlockedDefaults::default(),
-            waf_config: WafConfig::new(
-                false,
-                false,
-                false,
-                "/login".to_string(),
-                false,
-                false,
-                TestModeConfig::default(),
-                3600,
-            ),
-            whitelist: Vec::new(),
-            attack_detection_config: None,
-            auth_manager: None,
-            threat_level_config: None,
-            ip_feed_config: None,
-            probe_config: None,
-            suspicious_words_config: None,
-            upstream_errors_config: None,
-            traffic_shaping_config: None,
-            bandwidth_config: BandwidthConfig::default(),
-            asn_scraping_config: None,
-            geoip: None,
-            data_dir: None,
-            test_mode: TestModeConfig::default(),
-            tarpit_defaults: None,
-            error_pages: crate::config::defaults::ErrorPagesDefaults::default(),
-            error_page_theme: crate::theme::ThemeConfig::default(),
-        }));
+        let cfg = MainConfig::default_config();
+        let waf = crate::waf::WafHandle::new(crate::waf::WafCore::new(
+            crate::waf::waf_policy_parts_from(&cfg, None, None).into_core_config(),
+        ));
         let cfg = MainConfig::default_config();
         let mgr = Arc::new(crate::plugin::PluginManager::new());
         let router = Arc::new(assemble_router(&cfg, std::collections::HashMap::new(), mgr));

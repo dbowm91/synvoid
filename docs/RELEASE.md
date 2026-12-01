@@ -12,6 +12,14 @@ SynVoid follows [Semantic Versioning](https://semver.org/) (SemVer): `MAJOR.MINO
 | **MINOR** | New functionality added in a backward-compatible manner | `1.0.0` to `1.1.0` |
 | **PATCH** | Backward-compatible bug fixes, security patches, documentation corrections | `1.0.0` to `1.0.1` |
 
+### Static-file validator note
+
+Static-file ETags now validate the selected representation bytes rather than
+using one source-level validator for identity and compressed responses. Clients
+may perform one revalidation when transitioning from an older cached validator;
+a `HEAD` response retains GET-equivalent headers, while `206` identity ranges
+omit ETag.
+
 ### Pre-release identifiers
 
 Pre-release versions use a hyphen suffix:

@@ -243,6 +243,15 @@ pub struct WorkerConfig {
     pub supervisor_socket: PathBuf,
 }
 
+/// Delivery counts for a config reload broadcast. `sent` confirms successful
+/// IPC writes only; it does not acknowledge that a worker applied the reload.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigReloadDelivery {
+    pub sent: usize,
+    pub failed: usize,
+    pub unconnected: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProcessManagerConfig {
     pub min_workers: usize,
@@ -1448,6 +1457,22 @@ impl ProcessManager {
             .unwrap_or(false)
     }
 
+    /// Register a childless CPU-worker record for an adopted worker.
+    pub fn register_cpu_worker_record(&self, worker_id: usize) {
+        let mut cpu_worker = self.cpu_worker.write();
+        *cpu_worker = Some(CpuWorkerProcess {
+            worker_id,
+            base: BaseWorkerProcess {
+                pid: None,
+                status: WorkerStatus::Starting,
+                child: None,
+                started_at: Instant::now(),
+                last_heartbeat: Instant::now(),
+            },
+            ipc: None,
+        });
+    }
+
     pub fn set_cpu_worker_ipc(&self, ipc: IpcStream) {
         let mut cpu_worker = self.cpu_worker.write();
         if let Some(worker) = cpu_worker.as_mut() {
@@ -1822,36 +1847,63 @@ impl ProcessManager {
         self.latest_yara_rules.read().clone()
     }
 
-    pub async fn broadcast_config_reload(&self, config_path: PathBuf) {
+    pub async fn broadcast_config_reload(&self, config_path: PathBuf) -> ConfigReloadDelivery {
         let msg = Message::MasterConfigReload {
             config_path: config_path.to_string_lossy().to_string(),
         };
+        let mut delivery = ConfigReloadDelivery::default();
 
-        // Send to CPU worker
-        if let Some(ref ipc) = self.get_cpu_worker_ipc() {
-            let mut ipc = ipc.lock().await;
-            if let Err(e) = ipc.send(&msg) {
-                tracing::error!("Failed to send config reload to CPU worker: {}", e);
+        // Count the CPU worker only when it is registered. Its IPC can be
+        // absent during startup or reconnect, which is distinct from a failed
+        // write to an existing stream.
+        let cpu_worker_ipc = {
+            let cpu_worker = self.cpu_worker.read();
+            cpu_worker.as_ref().map(|worker| worker.ipc.clone())
+        };
+        if let Some(ipc) = cpu_worker_ipc {
+            if let Some(ipc) = ipc {
+                let mut ipc = ipc.lock().await;
+                if let Err(error) = ipc.send(&msg) {
+                    delivery.failed += 1;
+                    tracing::error!("Failed to send config reload to CPU worker: {}", error);
+                } else {
+                    delivery.sent += 1;
+                    tracing::info!("Broadcast config reload to CPU worker");
+                }
             } else {
-                tracing::info!("Broadcast config reload to CPU worker");
+                delivery.unconnected += 1;
             }
         }
 
-        // Send to all unified server workers
-        for ipc in self.get_all_unified_server_worker_ipc() {
-            let mut ipc = ipc.lock().await;
-            if let Err(e) = ipc.send(&msg) {
-                tracing::error!(
-                    "Failed to send config reload to unified server worker: {}",
-                    e
-                );
+        // Preserve per-send locking, taking a snapshot of registered worker
+        // IPCs so workers without a live stream can be counted as unconnected.
+        let unified_workers: Vec<_> = self
+            .unified_server_workers
+            .read()
+            .values()
+            .map(|worker| worker.ipc.clone())
+            .collect();
+        for ipc in unified_workers {
+            if let Some(ipc) = ipc {
+                let mut ipc = ipc.lock().await;
+                if let Err(error) = ipc.send(&msg) {
+                    delivery.failed += 1;
+                    tracing::error!(
+                        "Failed to send config reload to unified server worker: {}",
+                        error
+                    );
+                } else {
+                    delivery.sent += 1;
+                    tracing::info!("Broadcast config reload to unified server worker");
+                }
             } else {
-                tracing::info!("Broadcast config reload to unified server worker");
+                delivery.unconnected += 1;
             }
         }
 
-        // Note: Regular pool workers don't have direct IPC channels.
-        // They receive config reload via signal-based communication or will pick up on next request.
+        // Regular pool workers do not have direct config-reload IPC channels.
+        // Only CPU and unified-server workers are included in these counts.
+        delivery
     }
 
     pub async fn broadcast_cert_reload(&self) {

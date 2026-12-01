@@ -18,7 +18,7 @@ use crate::config::limits::RateLimitMemoryConfig;
 use crate::config::traffic::{BandwidthConfig, TrafficShapingConfig};
 use crate::config::{SuspiciousWordsConfig, UpstreamErrorsConfig};
 use crate::geoip::GeoIpManager;
-use crate::waf::asn_tracker::AsnTracker;
+use crate::waf::asn_tracker::{AsnTracker, ProviderIdentity};
 use crate::waf::attack_detection::{AttackDetectionConfig, AttackDetector};
 use crate::waf::bot::BotDetector;
 use crate::waf::endpoints::{EndpointBlockerManager, ErrorPageManager, SensitiveEndpointManager};
@@ -165,6 +165,7 @@ pub(crate) fn assemble_traffic_controls(
     bandwidth_config: &BandwidthConfig,
     asn_scraping_config: &Option<AsnScrapingConfig>,
     geoip: &Option<Arc<GeoIpManager>>,
+    provider_identity: &ProviderIdentity,
 ) -> TrafficBundle {
     let traffic_shaper = traffic_shaping_config.as_ref().map(|config| {
         Arc::new(GlobalTrafficShaper::new(
@@ -177,9 +178,45 @@ pub(crate) fn assemble_traffic_controls(
         .as_ref()
         .map(|config| ConnectionLimiter::new(config.connection_limits.clone()));
 
-    let asn_tracker = asn_scraping_config
-        .as_ref()
-        .map(|config| Arc::new(AsnTracker::new(config.clone(), geoip.clone())));
+    let asn_tracker = asn_scraping_config.as_ref().map(|config| {
+        let tracker = Arc::new(AsnTracker::new(
+            config.clone(),
+            geoip.clone(),
+            provider_identity.clone(),
+        ));
+        if config.enabled {
+            if geoip.is_none() {
+                tracing::warn!(
+                    "ASN scraping enforcement is enabled without a GeoIP provider; lookups cannot resolve, so thresholds cannot fire"
+                );
+            }
+            if tokio::runtime::Handle::try_current().is_ok() {
+                // owner: WafCore's AsnTracker generation. The task holds only a
+                // Weak handle, so a reload or worker shutdown that drops this
+                // tracker ends the loop at the next tick instead of pinning the
+                // discarded generation (and its per-ASN windows) alive.
+                let tracker = Arc::downgrade(&tracker);
+                tokio::spawn(async move {
+                    let mut cleanup_timer = tokio::time::interval(std::time::Duration::from_secs(60));
+                    loop {
+                        cleanup_timer.tick().await;
+                        let Some(tracker) = tracker.upgrade() else {
+                            break;
+                        };
+                        // Isolate each sweep so a panic is logged rather than ending the loop.
+                        if let Err(error) = tokio::spawn(async move {
+                            tracker.cleanup_unique_ips();
+                        })
+                        .await
+                        {
+                            tracing::error!("ASN cleanup task panicked: {}", error);
+                        }
+                    }
+                });
+            }
+        }
+        tracker
+    });
 
     TrafficBundle {
         traffic_shaper,
@@ -350,7 +387,13 @@ mod tests {
 
     #[test]
     fn disabled_traffic_config_yields_no_controls() {
-        let bundle = assemble_traffic_controls(&None, &BandwidthConfig::default(), &None, &None);
+        let bundle = assemble_traffic_controls(
+            &None,
+            &BandwidthConfig::default(),
+            &None,
+            &None,
+            &ProviderIdentity::default(),
+        );
         assert!(bundle.traffic_shaper.is_none());
         assert!(bundle.connection_limiter.is_none());
         assert!(bundle.asn_tracker.is_none());

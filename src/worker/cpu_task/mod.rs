@@ -9,7 +9,6 @@ pub mod state;
 pub mod yara;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,9 +26,9 @@ use synvoid_static_files::minifier;
 
 use self::connection::handle_minify_client_connection;
 use self::dispatch::process_cpu_task_request_sync;
-use self::metrics::{snapshot_static_cpu_offload_stats, STATIC_CPU_OFFLOAD_EVENT_LOOP_LAG_MS};
+use self::metrics::STATIC_CPU_OFFLOAD_EVENT_LOOP_LAG_MS;
 use self::payload::deadline_timeout_error;
-use self::state::{CompressionTask, CpuTaskLimiter, CpuTaskLimits, CpuWorkerState};
+use self::state::{CompressionQueue, CpuTaskLimiter, CpuTaskLimits, CpuWorkerState};
 use self::yara::build_yara_registry_from_main_config;
 
 pub use self::state::CpuWorkerArgs;
@@ -93,8 +92,8 @@ pub async fn run_cpu_worker(
     let minifier_caches: Arc<std::sync::RwLock<HashMap<String, Arc<minifier::MinifierCache>>>> =
         Arc::new(std::sync::RwLock::new(HashMap::new()));
 
-    let compression_queue: Arc<std::sync::RwLock<Vec<CompressionTask>>> =
-        Arc::new(std::sync::RwLock::new(Vec::new()));
+    let compression_queue = Arc::new(std::sync::RwLock::new(CompressionQueue::default()));
+    let compression_degraded = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cpu_task_limiter = Arc::new(CpuTaskLimiter::new(CpuTaskLimits {
         max_active_global: 128,
         max_queue_global: 1024,
@@ -112,6 +111,7 @@ pub async fn run_cpu_worker(
         config_manager: config_manager.clone(),
         minifier_caches,
         compression_queue,
+        compression_degraded,
         cpu_task_limiter: cpu_task_limiter.clone(),
         yara_registry: build_yara_registry_from_main_config(&main_config),
     };
@@ -332,22 +332,34 @@ pub async fn run_cpu_worker(
                             match payload {
                                 CpuTaskPayload::Minify {
                                     site_id,
+                                    location_identity,
                                     path,
                                     encoding,
                                 } => {
                                     response_builder::handle_minify_request(
-                                        &ipc_state, request_id, site_id, path, encoding,
+                                        &ipc_state,
+                                        request_id,
+                                        site_id,
+                                        location_identity,
+                                        path,
+                                        encoding,
                                     )
                                     .await;
                                     continue;
                                 }
                                 CpuTaskPayload::GetCompressed {
                                     site_id,
+                                    location_identity,
                                     path,
                                     encoding,
                                 } => {
                                     response_builder::handle_compressed_request(
-                                        &ipc_state, request_id, site_id, path, encoding,
+                                        &ipc_state,
+                                        request_id,
+                                        site_id,
+                                        location_identity,
+                                        path,
+                                        encoding,
                                     )
                                     .await;
                                     continue;
@@ -514,33 +526,6 @@ pub async fn run_cpu_worker(
                 crate::worker::common::collect_current_process_usage();
             next_heartbeat_at += watch_interval;
 
-            let file_watch_state = watch_state.clone();
-            tokio::task::spawn_blocking(move || {
-                if let Ok(config) = file_watch_state.config_manager.read() {
-                    for (site_id, site) in config.sites.iter() {
-                        let static_config = &site.r#static;
-                        if !static_config.enabled.unwrap_or(false) {
-                            continue;
-                        }
-
-                        if static_config.enable_file_watching.unwrap_or(true) {
-                            for location in &static_config.locations {
-                                let root = PathBuf::from(location.root.as_str());
-                                if root.exists() {
-                                    response_builder::check_and_invalidate_cache(
-                                        &file_watch_state,
-                                        site_id,
-                                        &root,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            })
-            .await
-            .ok();
-
             let (cache_hits, cache_misses) = watch_state.get_cache_stats();
 
             let mut ipc = watch_state.ipc.lock().await;
@@ -550,7 +535,13 @@ pub async fn run_cpu_worker(
                     timestamp: crate::process::current_timestamp(),
                     static_cache_hits: cache_hits,
                     static_cache_misses: cache_misses,
-                    cpu_offload_stats: snapshot_static_cpu_offload_stats(worker_rss_bytes),
+                    cpu_offload_stats:
+                        self::metrics::snapshot_static_cpu_offload_stats_with_compression_degraded(
+                            worker_rss_bytes,
+                            watch_state
+                                .compression_degraded
+                                .load(std::sync::atomic::Ordering::Relaxed),
+                        ),
                 })
                 .await;
         }
@@ -561,6 +552,7 @@ pub async fn run_cpu_worker(
     let stop_bg_for_reload = stop_background_tasks.clone();
     let caches_for_reload = state.minifier_caches.clone();
     let queue_for_reload = state.compression_queue.clone();
+    let compression_degraded_for_reload = state.compression_degraded.clone();
     let cpu_task_limiter_for_reload = state.cpu_task_limiter.clone();
     let reload_handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -604,6 +596,7 @@ pub async fn run_cpu_worker(
                     config_manager: Arc::new(std::sync::RwLock::new(cm)),
                     minifier_caches: caches_for_reload.clone(),
                     compression_queue: queue_for_reload.clone(),
+                    compression_degraded: compression_degraded_for_reload.clone(),
                     cpu_task_limiter: cpu_task_limiter_for_reload.clone(),
                     // The periodic reload path only refreshes minifier
                     // caches; it must not allocate a second rule registry.

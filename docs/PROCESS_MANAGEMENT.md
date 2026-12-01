@@ -296,8 +296,34 @@ What actually exists:
 | Mechanism | Where | Behavior |
 |-----------|-------|----------|
 | Worker supervision | `supervisor::process` | Bounded restart with `Restart=always`-style backoff (`max_restart_attempts`, `restart_cooldown_secs` in `[process_manager]`) |
-| Config reload | `POST /api/config/reload` or `synvoid --rehash` | Reloads `main.toml` and distributes it over signed IPC to running workers |
+| Fleet reload | `synvoid --rehash` / `systemctl reload` | Supervisor re-reads configuration, broadcasts to every registered worker, and reports sent/failed/unconnected delivery counts. Each worker applies through the shared reload path and reports its policy generation on `/health`. |
+| Local reload | `POST /api/config/reload` | Reloads this worker only with the shared generation semantics; other workers keep their current policy. Use the fleet route to reload every worker. |
 | Graceful drain | `synvoid --stop` / `__internal__/drain` | Loopback-only drain signalling; `GET /__internal__/health` then answers **503** with `{"status":"draining"}` |
+
+The supervisor gRPC control plane's `ReloadConfig` call is the same fleet
+route: it re-reads the supervisor's configuration and broadcasts through the
+shared reload helper, and its `success` field means "re-read cleanly and every
+send succeeded", not "every worker applied it".
+
+`POST /api/config/reload` returns an `AdminMutationResult<String>`; its message
+reports the local result, policy generation, restart-required keys, and failed
+site list when a partial reload succeeds. The internal typed `ReloadOutcome` is
+not the HTTP JSON response. A runtime-mesh refusal and an admin instance with no
+local WAF return `NoOpAlreadyAbsent`; an unreadable or invalid `main.toml` returns
+`Failed` and keeps the previous policy. Listener socket changes remain
+restart-required and are not rebound.
+
+A fleet reload reply reports **delivery**, not application acknowledgement:
+`sent` counts successful IPC writes, `failed` counts writes that returned an
+error, and `unconnected` counts registered CPU/unified-server workers without a
+live IPC stream. Failure to re-read the supervisor's own config is logged and
+included in the reply but does not block broadcast, because workers independently
+read the same files and may still load restart-required settings. A worker
+without a live IPC at broadcast time is not notified and applies the file on its
+next start. The local admin route reaches one worker
+only; with multiple workers, `SO_REUSEPORT` admin selection is platform-dependent,
+and where reuse-port is unavailable only the worker that bound the admin port
+serves it.
 
 ## Health Checks
 

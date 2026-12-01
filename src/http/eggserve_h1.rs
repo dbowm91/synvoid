@@ -718,6 +718,7 @@ impl futures::Stream for ResponseBridge {
 #[derive(Clone)]
 pub struct EggserveH1Service<W, D> {
     ctx: NeutralServiceContext<W, D>,
+    waf_refresh: Option<Arc<dyn Fn() -> Arc<W> + Send + Sync>>,
     conn_shutdown: ConnectionShutdown,
     ja4_hash: Option<String>,
     forwarded_protocol: ForwardedProtocol,
@@ -736,12 +737,18 @@ impl<W, D> EggserveH1Service<W, D> {
     ) -> Self {
         Self {
             ctx,
+            waf_refresh: None,
             conn_shutdown,
             ja4_hash,
             forwarded_protocol,
             local_addr_fallback,
             drain_guard_state,
         }
+    }
+
+    pub fn with_waf_refresh(mut self, refresh: Arc<dyn Fn() -> Arc<W> + Send + Sync>) -> Self {
+        self.waf_refresh = Some(refresh);
+        self
     }
 }
 
@@ -812,8 +819,13 @@ where
         let shutdown = self.conn_shutdown.clone();
         let request_drop: Arc<dyn Fn() + Send + Sync> = Arc::new(move || shutdown.shutdown());
 
+        let mut ctx = self.ctx.clone();
+        if let Some(refresh) = &self.waf_refresh {
+            ctx.waf = refresh();
+        }
+
         let response = super::service_core::handle_neutral_request(
-            &self.ctx,
+            &ctx,
             inbound,
             client_ip,
             local_addr,

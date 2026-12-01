@@ -1,6 +1,6 @@
 # Lifecycle Phase 03: Minifier Cache Identity, Disk Layout, and Metrics
 
-Status: **PLANNED** (2026-11-24). No code changes.
+Status: **IMPLEMENTED (2026-11-25, stage A; D4/F15 landed 2026-11-30)**.
 Audit: findings **F3**, **F7**, **F11**, **F14** (Medium/Low) and the
 **unverified** F15 of `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Registered in: `plans/roadmap.md`.
@@ -10,6 +10,21 @@ Predecessor: Phase 02 (same representation selection in
 Depends on: Phase 02 (same response path). Decisions **D3** (delete the
 worker's disk cache) and **D4** (pass the location identity) were signed off
 2026-11-24.
+
+**Evidence (implemented 2026-11-26; D4/F15 landed 2026-11-30).** Stage A
+shipped the source-version cache key (mtime, length, identity, content hash),
+deleted the worker's disk cache (D3), replaced create-once caches with reload
+reconciliation, added a byte budget and cold-miss accounting, and added the
+bounded startup sweep for the legacy double-nested tree. D4 followed on
+2026-11-30: the matched location index travels in
+`CpuTaskPayload::{Minify,GetCompressed}`, the worker resolves
+`locations.get(identity)` and fails closed with `UnknownLocation` plus
+`cpu_task_unknown_location_total`, the identity participates in
+`source_version`, and `PENDING_LOCATION_IDENTITY` is gone. The full evidence
+list (tests, counts, mutation-tested `minifier_cache_key_guard`) is in
+["Implementation evidence and closeout"](#implementation-evidence-and-closeout)
+below; this paragraph exists so the phase is recognisable as implemented from
+its metadata block alone.
 
 ## The findings
 
@@ -187,3 +202,51 @@ root by that identity instead of `locations.first()`
 - Changing the minifier fork or its parity tests.
 - Moving minification out of the CPU lane.
 - Compression level tuning.
+
+## Implementation evidence and closeout
+
+Phase 03 cache work is implemented (stage A): source content/version participates in
+identity and compressed cache keys; worker minification/compression uses the
+in-memory cache without disk writes; the bounded legacy-tree cleanup runs for all
+currently configured sites (including minification-disabled sites); cache configs
+are reconciled on reload; byte budgets and cold-miss/eviction metrics are covered.
+The obsolete watcher invalidation path was removed. Static-handler sidecar reads
+were left unchanged. Legacy cleanup is owned by
+`MinifierCache::remove_legacy_double_nested_tree` and removes the known per-site
+legacy subtree only.
+
+Validated:
+
+- `cargo test -p synvoid --profile ci --lib worker::response_builder::tests`
+  — 8 passed: `stale_source_gzip_variant_returns_bytes_from_new_content`,
+  `stale_source_brotli_variant_returns_bytes_from_new_content`,
+  `same_second_rewrite_with_different_size_changes_source_version`,
+  `worker_minify_request_does_not_write_cache_files_and_sweep_removes_legacy_file`,
+  `startup_sweep_removes_legacy_cache_for_disabled_site`,
+  `reload_replaces_changed_config_and_drops_removed_site_cache`,
+  `cache_byte_budget_evicts_to_bound_and_rejects_oversized_entry`, and
+  `cold_cache_miss_increments_miss_counter`.
+- `cargo test -p synvoid-static-files --profile ci --lib` — 29 passed.
+- `cargo fmt --all` and `cargo fmt --all -- --check` — passed.
+- `cargo check -p synvoid --profile ci --lib --tests` — passed.
+- `cargo clippy -p synvoid --profile ci --lib --tests -- -D warnings` — passed;
+  Cargo emitted the existing `mismatched_lifetime_syntaxes` warnings from
+  `third-party/minify-html-compat`.
+
+D4/F15 was deferred at stage A and **is now implemented (2026-11-30)**: the
+matched location index travels in `CpuTaskPayload::{Minify,GetCompressed}`
+(serde-defaulted to 0 for older senders, legacy `Message` variants untouched),
+`WafCore`-external call sites pass `NormalizedLocation.identity`, the worker
+resolves `locations.get(identity)` and fails closed with a typed
+`UnknownLocation` error plus `cpu_task_unknown_location_total` when the index is
+stale, the identity participates in `source_version`, and the compression-queue
+dedupe key carries it. `PENDING_LOCATION_IDENTITY` is gone. Proof: a
+second-location-only asset is served by identity 1 and missed by identity 0; an
+out-of-range index is rejected even though an existing file sits in the first
+root (so a `.first()` fallback would have served it); source versions separate
+identical bytes by index alone; the same relative path in two roots yields
+distinct cache entries; queue dedupe treats two locations as distinct; and a
+legacy JSON payload without the field defaults to 0. `minifier_cache_key_guard`
+rejects `.first()` and was mutation-tested (`worker source root must not fall
+back to locations.first()`). The Phase 04 insertion point noted below was
+implemented in Phase 04 as `resolve_under_root` applied to each resolved root.

@@ -1,6 +1,6 @@
 # Lifecycle Phase 02: Static Representation Truthfulness
 
-Status: **PLANNED** (2026-11-24). No code changes.
+Status: **IMPLEMENTED (2026-11-25)**.
 Audit: finding **F2** (High) of
 `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Registered in: `plans/roadmap.md`.
@@ -147,3 +147,65 @@ the phase a regression proof. Do not "fix" the header without this baseline.
 - The HTTP/1 writer's framing rules.
 - Precompressed sidecar **generation** (a separate operator workflow).
 - Minifier cache identity (Phase 03).
+
+**Evidence (implemented 2026-11-25).** `StaticFileHandler::serve_file`
+(`crates/synvoid-static-files/src/lib.rs`) no longer describes the source file
+and then returns something else. The source-derived `Content-Length` and `ETag`
+pushes are gone, and so are both pre-selection 304 blocks (the
+`If-None-Match` block and the `If-Modified-Since` block, which together answered
+conditional requests against a validator belonging to a different entity). The
+base header vector now carries only what stays true for every variant —
+`Content-Type`, `Last-Modified`, `Cache-Control` — and every branch hands the
+bytes it will actually send to one method, `finish`, which is the single place
+`Content-Length` and a validator are derived and the single place a 304 can be
+produced.
+
+`strong_etag` (D2) is `"sha256-<hex>"` over the served bytes, so two
+representations of one source cannot share a validator; `sha2` was already a
+dependency of the crate, so no crate was added. `Vary: Accept-Encoding` is set
+on every response whenever the handler can return more than one encoding
+(`enable_compression || gzip_on_the_fly || minifier_client.is_some()`), including
+the identity path — previously it was pushed only on the compressed branches,
+which let a shared cache hand a gzip body to a client that asked for identity.
+Conditional handling evaluates `If-None-Match` against the served
+representation's validator and, per RFC 9110 13.1.3, treats it as taking
+precedence over `If-Modified-Since`.
+
+Ranges stay identity-only and are now explicit about it: the 206 path already
+ran before variant selection, so it could never slice a gzip stream, but it
+inherited the source ETag. It no longer sends an `ETag` at all — a 206
+identifies the resource, and its validator would have to be the digest of the
+whole identity entity, which is not worth hashing per range request — and it now
+carries `Last-Modified` and `Vary`.
+
+Sidecars are validated for freshness: `read_fresh_sidecar` serves a `.br`/`.gz`
+sibling or a `minified_dir` sidecar only when it is not older than its source,
+and otherwise falls through to the next representation. Stale sidecars were
+previously served regardless, with a fresh validator over old bytes.
+
+HEAD is implemented. `StaticFileHandler::serve` took `_method` and ignored it,
+so a HEAD request received a full body; it now drops the body and keeps the
+headers a GET would produce, including the length that body would have.
+
+Tests added in the crate's `tests` module, all passing (29 passed, 0 failed):
+`identity_response_declares_the_length_it_serves` (the step-E baseline shape),
+`gzip_sidecar_declares_the_compressed_length` (the F2 regression test: declared
+length equals the compressed file length, and the compressed validator differs
+from the identity one),
+`conditional_uses_the_served_representation_validator` (an identity validator
+must not 304 a gzip request; the gzip validator does),
+`range_with_accept_encoding_serves_identity_bytes`,
+`stale_sidecar_is_not_served`, and `head_reports_the_length_it_would_send`,
+alongside the pre-existing `empty_files_do_not_panic_when_parsing_ranges`.
+Measured: `cargo test -p synvoid-static-files --profile ci --lib tests::` →
+29 passed. `cargo check -p synvoid-static-files --profile ci` clean.
+
+Limits, stated rather than claimed. The CPU-minified representations flow through
+the same `finish` path but have no dedicated test here, because exercising them
+needs a `MinifierClient`; that coverage belongs to Phase 03. The digest is
+computed per response rather than stored per generation — Phase 03 puts the
+source version in the cache key and moves the digest alongside it, as this plan
+anticipated. The `ETag` format changed from `"<len>-<mtime>"` to
+`"sha256-<hex>"`, so clients holding the old validator revalidate once; that is
+the normal consequence of correcting a validator and must be noted in
+`docs/RELEASE.md` by Phase 08.

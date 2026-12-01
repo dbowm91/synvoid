@@ -86,8 +86,9 @@ pub use ipc_transport::{
     IpcStream as AsyncIpcStream,
 };
 pub use manager::{
-    check_port_available, check_ports_available, start_health_monitor, ProcessEvent,
-    ProcessManager, ProcessManagerConfig, UnifiedServerWorkerTelemetrySnapshot, WorkerConfig,
+    check_port_available, check_ports_available, start_health_monitor, ConfigReloadDelivery,
+    ProcessEvent, ProcessManager, ProcessManagerConfig, UnifiedServerWorkerTelemetrySnapshot,
+    WorkerConfig,
 };
 pub use pidfile::{PidFileManager, SupervisorLockError, SupervisorLockFile};
 pub use socket_path::{

@@ -289,9 +289,34 @@ pub fn spawn_bandwidth_persist_task(
     })
 }
 
+/// Apply a supervisor `MasterConfigReload` to this worker.
+///
+/// The worker's own manager directory is the source of truth: a mismatched
+/// message path is a supervisor bug worth a warning, not a second
+/// `ConfigManager` with a divergent projection. Policy is applied through the
+/// shared `reload_waf_policy`, so worker-count scaling, the detector body-cap
+/// decision and the MIME table match startup and the admin route.
+async fn apply_supervisor_config_reload(
+    waf: &crate::waf::WafHandle,
+    shared_config: &Arc<tokio::sync::RwLock<crate::config::ConfigManager>>,
+    worker_count: usize,
+    config_path: &str,
+) -> crate::waf::ReloadOutcome {
+    let manager_dir = shared_config.read().await.config_dir.clone();
+    if std::path::Path::new(config_path) != manager_dir {
+        tracing::warn!(
+            requested = %config_path,
+            using = %manager_dir.display(),
+            "Config reload path differs from the worker's config directory; using the worker's"
+        );
+    }
+    crate::server::reload_waf_policy(waf, shared_config, worker_count).await
+}
+
 pub fn spawn_ipc_loop(
     state: UnifiedServerWorkerState,
     shared_config: Arc<tokio::sync::RwLock<crate::config::ConfigManager>>,
+    waf: crate::waf::WafHandle,
     registry: &mut crate::worker::task_registry::WorkerTaskRegistry,
 ) -> (usize, tokio::sync::mpsc::Receiver<LifecycleRequest>) {
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::channel::<LifecycleRequest>(4);
@@ -357,43 +382,44 @@ pub fn spawn_ipc_loop(
                         config_path
                     );
 
-                    if cfg!(feature = "mesh") {
-                        tracing::error!(
-                            "Config hot-reload is not supported when mesh feature is enabled. \
-                             Mesh, YARA rules, threat intel, and honeypot changes require full worker restart. \
-                             Please restart the worker to apply mesh-related configuration changes."
+                    // One reload implementation, shared with the admin route.
+                    let outcome = apply_supervisor_config_reload(
+                        &waf,
+                        &shared_config,
+                        state.unified_server.worker_count,
+                        &config_path,
+                    )
+                    .await;
+
+                    if let Some(reason) = outcome.hot_reload_unsupported.as_deref() {
+                        tracing::warn!(
+                            worker = %state.worker_id,
+                            reason,
+                            policy_generation = outcome.policy_generation,
+                            "Supervisor config reload refused"
                         );
-                        let mut ipc = state.ipc.lock().await;
-                        let _ = ipc
-                            .send(&Message::WorkerError {
-                                id: state.worker_id,
-                                error: "Config hot-reload not supported with mesh feature enabled"
-                                    .to_string(),
-                                severity: crate::process::ErrorSeverity::Warning,
-                                error_code: crate::process::ErrorCode::ConfigLoadFailed,
-                            })
-                            .await;
                         continue;
                     }
-
-                    let config_dir = std::path::Path::new(&config_path);
-                    let mut cm = crate::config::ConfigManager::new(config_dir.to_path_buf());
-                    let main_path = config_dir.join("main.toml");
-                    if cm.load_main(&main_path).is_ok() {
-                        cm.discover_sites();
-                        *shared_config.write().await = cm;
-
-                        tracing::info!(
-                            "Unified Server Worker {} config reloaded.",
-                            state.worker_id
+                    if !outcome.waf_rebuilt {
+                        tracing::error!(
+                            worker = %state.worker_id,
+                            policy_generation = outcome.policy_generation,
+                            failed = ?outcome.failed,
+                            "Supervisor config reload failed; the previous policy is still serving"
                         );
-                    } else {
-                        tracing::warn!(
-                            "Unified Server Worker {} failed to reload config from {}",
-                            state.worker_id,
-                            config_path
-                        );
+                        continue;
                     }
+                    tracing::info!(
+                        worker = %state.worker_id,
+                        policy_generation = outcome.policy_generation,
+                        main_reloaded = outcome.main_reloaded,
+                        restart_required = ?outcome.restart_required,
+                        failed = ?outcome.failed,
+                        mimes_reloaded = outcome.mimes_reloaded,
+                        mimes_error = ?outcome.mimes_error,
+                        detector_error = ?outcome.detector_error,
+                        "Unified Server Worker applied supervisor config reload"
+                    );
                 }
                 Some(Message::MasterHealthCheck { timestamp }) => {
                     let mut ipc = state.ipc.lock().await;
@@ -1222,5 +1248,112 @@ mod tests {
             .shutdown_and_join(Duration::from_secs(2), Duration::from_secs(2))
             .await;
         assert_eq!(registry.active_count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod supervisor_reload_tests {
+    use super::*;
+    use crate::waf::{WafCore, WafDecision, WafHandle};
+    use http::HeaderMap;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn probe_ip() -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(203, 0, 113, 31))
+    }
+
+    fn write_main_toml(dir: &std::path::Path, main: &crate::config::MainConfig) {
+        let content = toml::to_string_pretty(main).expect("main config serialises to TOML");
+        std::fs::write(dir.join("main.toml"), content).expect("write main.toml");
+        std::fs::create_dir_all(dir.join("sites")).expect("create sites dir");
+    }
+
+    fn core_from(main: &crate::config::MainConfig) -> WafCore {
+        WafCore::new(crate::waf::waf_policy_parts_from(main, None, None).into_core_config())
+    }
+
+    async fn decide(waf: &WafHandle, path: &str) -> WafDecision {
+        waf.load()
+            .check_request_full(
+                None,
+                probe_ip(),
+                "GET",
+                path,
+                None,
+                &HeaderMap::new(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+    }
+
+    fn worker_config(
+        dir: &std::path::Path,
+    ) -> Arc<tokio::sync::RwLock<crate::config::ConfigManager>> {
+        Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
+            dir.to_path_buf(),
+        )))
+    }
+
+    /// Phase 03's promised executable proof: a `MasterConfigReload` applied
+    /// through the worker's shared reload actually changes the policy served.
+    #[tokio::test]
+    async fn worker_applies_broadcast_reload() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut main = crate::config::MainConfig::default_config();
+        let blocked = "/phase03-ipc-probe";
+        assert!(!main.defaults.blocked.paths.iter().any(|p| p == blocked));
+        write_main_toml(dir.path(), &main);
+
+        let waf = WafHandle::new(core_from(&main));
+        let config = worker_config(dir.path());
+        assert!(
+            matches!(decide(&waf, blocked).await, WafDecision::Pass),
+            "baseline request must pass before the broadcast"
+        );
+
+        main.defaults.blocked.paths.push(blocked.to_string());
+        write_main_toml(dir.path(), &main);
+
+        let outcome =
+            apply_supervisor_config_reload(&waf, &config, 1, &dir.path().to_string_lossy()).await;
+
+        assert!(outcome.waf_rebuilt);
+        assert!(outcome.main_reloaded);
+        assert_eq!(outcome.policy_generation, 1);
+        assert!(
+            matches!(decide(&waf, blocked).await, WafDecision::Block(..)),
+            "the worker's policy must change after applying the supervisor reload"
+        );
+    }
+
+    /// The message path is not trusted: the worker's manager directory wins,
+    /// and the reload still applies (the mismatch is a logged warning).
+    #[tokio::test]
+    async fn worker_uses_its_own_config_directory_when_the_message_path_differs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut main = crate::config::MainConfig::default_config();
+        write_main_toml(dir.path(), &main);
+
+        let waf = WafHandle::new(core_from(&main));
+        let config = worker_config(dir.path());
+
+        let blocked = "/phase03-ipc-mismatch-probe";
+        main.defaults.blocked.paths.push(blocked.to_string());
+        write_main_toml(dir.path(), &main);
+
+        let outcome =
+            apply_supervisor_config_reload(&waf, &config, 1, "/tmp/not-the-worker-config").await;
+
+        assert!(outcome.waf_rebuilt);
+        assert_eq!(outcome.policy_generation, 1);
+        assert!(
+            matches!(decide(&waf, blocked).await, WafDecision::Block(..)),
+            "a mismatched message path must not defeat the reload"
+        );
     }
 }

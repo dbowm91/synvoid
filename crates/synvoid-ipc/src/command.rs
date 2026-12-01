@@ -268,7 +268,13 @@ impl CommandClient {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+// Not `#[serde(untagged)]`: `CommandResponse` crosses a Postcard frame
+// (`ipc_framing`), and Postcard is not self-describing, so an untagged enum
+// cannot be deserialized — `postcard::from_bytes` returns `WontImplement`
+// ("This is a feature that PostCard will never implement") and every supervisor
+// reply, including `synvoid --rehash`, failed with `CommandError::ReceiveFailed`.
+// The default externally-tagged representation writes a variant index that the
+// same client can read back.
 pub enum CommandResponse {
     Ok(String),
     Error(String),
@@ -309,3 +315,31 @@ impl std::fmt::Display for CommandError {
 }
 
 impl std::error::Error for CommandError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `CommandResponse` crosses a Postcard frame. An untagged enum cannot be
+    /// deserialized from a non-self-describing format, and the CLI reported
+    /// `ReceiveFailed("This is a feature that PostCard will never implement")`
+    /// for every supervisor reply — including `--rehash`. This pins the
+    /// discriminated representation the framing actually needs.
+    #[test]
+    fn command_response_round_trips_through_postcard() {
+        for response in [
+            CommandResponse::Ok("Config reload delivery: 1 sent".to_string()),
+            CommandResponse::Error("supervisor unavailable".to_string()),
+        ] {
+            let bytes = synvoid_utils::serialization::serialize(&response)
+                .expect("CommandResponse serializes to Postcard");
+            let decoded: CommandResponse =
+                synvoid_utils::serialization::deserialize(&bytes).expect("Postcard round-trip");
+            assert_eq!(
+                format!("{decoded:?}"),
+                format!("{response:?}"),
+                "the reply type must survive the IPC framing"
+            );
+        }
+    }
+}

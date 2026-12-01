@@ -115,7 +115,8 @@ pub(super) async fn run_accept_loop(
                         }
 
                         let router = runtime.router.clone();
-                        let waf = runtime.waf.clone();
+                        // Seed the connection context; production H1 refreshes
+                        // the WAF snapshot for each request.
                         let alt_svc = runtime.alt_svc.clone();
                         let main_config = runtime.main_config.clone();
                         let drain_state = runtime.drain_state.clone();
@@ -188,7 +189,7 @@ pub(super) async fn run_accept_loop(
 
                         let service_ctx = crate::http::service_core::NeutralServiceContext {
                             router,
-                            waf,
+                            waf: runtime.waf.load(),
                             alt_svc,
                             main_config,
                             http_config,
@@ -209,6 +210,7 @@ pub(super) async fn run_accept_loop(
                             mesh_proxy,
                             serverless_manager,
                         };
+                        let waf = runtime.waf.clone();
                         let service = crate::http::eggserve_h1::EggserveH1Service::new(
                             service_ctx,
                             conn_shutdown.clone(),
@@ -216,7 +218,8 @@ pub(super) async fn run_accept_loop(
                             synvoid_proxy::ForwardedProtocol::Http,
                             local_addr,
                             drain_state.clone(),
-                        );
+                        )
+                        .with_waf_refresh(Arc::new(move || waf.load()));
                         let policy = eggserve_policy.clone();
                         let state = eggserve_state.clone();
                         let context =

@@ -18,8 +18,9 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::SystemTime;
 
-use arc_swap::ArcSwapOption;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use async_trait::async_trait;
 use http::HeaderMap;
 use lru_time_cache::LruCache;
@@ -72,7 +73,7 @@ use crate::config::limits::RateLimitMemoryConfig;
 use crate::config::traffic::{BandwidthConfig, TrafficShapingConfig};
 pub use crate::config::{SuspiciousWordsConfig, UpstreamErrorsConfig};
 use crate::geoip::GeoIpManager;
-use crate::waf::asn_tracker::AsnTracker;
+use crate::waf::asn_tracker::{AsnCheckResult, AsnTracker};
 use crate::waf::attack_detection::AttackDetector;
 use crate::waf::bot::{BotDetectionResult, BotDetector};
 #[allow(unused_imports)]
@@ -93,6 +94,14 @@ pub use ratelimit::{RateLimitResult, RateLimiterManager};
 pub use crate::mesh::yara_rules::YaraRulesManager;
 
 pub use synvoid_waf::primitives::{TestModeConfig, WafConfig, WafDecision};
+
+#[cfg(test)]
+thread_local! {
+    static ENFORCEMENT_OUTCOME_RECORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ATTACK_INSPECTION_RECORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ASN_LOOKUP_FAILURE_RECORDS: std::cell::RefCell<std::collections::HashMap<&'static str, usize>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
 
 /// One staged policy outcome: the rendered directive plus its canonical
 /// candidate for deterministic reduction.
@@ -143,6 +152,8 @@ fn fold_outcome(best: Option<StagedOutcome>, next: Option<StagedOutcome>) -> Opt
 /// contract — never IPs, URLs, user agents, or rule text. The allow path
 /// emits nothing.
 fn record_enforcement_outcome(candidate: &synvoid_core::enforcement::EnforcementCandidate) {
+    #[cfg(test)]
+    ENFORCEMENT_OUTCOME_RECORDS.with(|records| records.set(records.get() + 1));
     metrics::counter!("synvoid_request_enforcement_source_total", "source" => candidate.source.as_str())
         .increment(1);
     metrics::counter!(
@@ -154,6 +165,13 @@ fn record_enforcement_outcome(candidate: &synvoid_core::enforcement::Enforcement
     .increment(1);
 }
 
+/// Rate-limit policy as carried by [`WafCoreConfig`].
+///
+/// NOTE: a second, structurally identical type lives at
+/// `src/waf/ratelimit.rs` for the limiter's own use. Both are kept because they
+/// are converted explicitly at the assembly boundary; unifying them is tracked
+/// as a finding in the phase closeout rather than changed here.
+#[derive(Clone)]
 pub struct RateLimitConfigStore {
     pub ip: crate::config::defaults::IpRateLimitConfig,
     pub global: crate::config::defaults::GlobalRateLimitConfig,
@@ -188,6 +206,9 @@ pub struct WafCoreConfig {
     pub bandwidth_config: BandwidthConfig,
     pub asn_scraping_config: Option<AsnScrapingConfig>,
     pub geoip: Option<Arc<GeoIpManager>>,
+    /// Identity of the provider source (`[geoip]`), carried into the ASN
+    /// tracker so a reload can tell whether the provider changed.
+    pub geoip_identity: crate::waf::asn_tracker::ProviderIdentity,
     pub data_dir: Option<PathBuf>,
     pub test_mode: TestModeConfig,
     pub tarpit_defaults: Option<crate::config::TarpitDefaults>,
@@ -220,6 +241,224 @@ const SITE_DETECTOR_CACHE_CAPACITY: usize = 64;
 
 /// Historical scanner ceiling when no per-request body cap is supplied.
 const DEFAULT_WAF_STREAMING_BODY_LIMIT: usize = 10 * 1024 * 1024;
+
+/// A process-local atomic WAF generation. Request entry points must call
+/// `load()` exactly once and thread that snapshot throughout the request, so
+/// an in-flight request cannot mix policy generations.
+#[derive(Clone)]
+pub struct WafHandle {
+    inner: Arc<ArcSwap<WafCore>>,
+    generation: Arc<AtomicU64>,
+    applied_at: Arc<arc_swap::ArcSwap<SystemTime>>,
+}
+
+impl WafHandle {
+    pub fn new(core: WafCore) -> Self {
+        Self {
+            inner: Arc::new(ArcSwap::from_pointee(core)),
+            generation: Arc::new(AtomicU64::new(0)),
+            applied_at: Arc::new(arc_swap::ArcSwap::from_pointee(SystemTime::now())),
+        }
+    }
+
+    pub fn load(&self) -> Arc<WafCore> {
+        self.inner.load_full()
+    }
+
+    pub fn store(&self, core: WafCore) -> u64 {
+        self.inner.store(Arc::new(core));
+        self.applied_at.store(Arc::new(SystemTime::now()));
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn applied_at(&self) -> SystemTime {
+        *self.applied_at.load_full()
+    }
+}
+
+/// Typed result of a configuration reload attempt.
+///
+/// Every field is derived from what actually happened: a reload that could not
+/// read `main.toml` reports `waf_rebuilt: false` and the parse error, a site
+/// file failure is listed in `failed`, and a detector rebuild failure is
+/// reported instead of only logged.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ReloadOutcome {
+    pub waf_rebuilt: bool,
+    pub policy_generation: u64,
+    pub restart_required: Vec<&'static str>,
+    /// Site files that failed to reload. The rest of the configuration was
+    /// still applied; the caller must surface these rather than report a clean
+    /// reload.
+    pub failed: Vec<(String, String)>,
+    /// `main.toml` was re-read and accepted.
+    pub main_reloaded: bool,
+    pub mimes_reloaded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mimes_error: Option<String>,
+    /// Set when the attack detector could not be recompiled from the installed
+    /// rule feed against the new policy. The core still serves; the reload
+    /// reports the failure rather than only logging it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detector_error: Option<String>,
+    /// Set when the reload was refused before any mutation (for example a
+    /// runtime-mesh worker, where policy is not hot-reloadable).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hot_reload_unsupported: Option<String>,
+}
+
+/// Exhaustive WAF policy projection. Its field list mirrors `WafCoreConfig`;
+/// additions to startup config must be wired here explicitly.
+pub struct WafPolicyParts {
+    pub rate_config: RateLimitConfigStore,
+    pub memory_config: RateLimitMemoryConfig,
+    pub bot_config: BotDefaults,
+    pub endpoint_config: BlockedDefaults,
+    pub waf_config: WafConfig,
+    pub whitelist: Vec<String>,
+    pub attack_detection_config: Option<AttackDetectionConfig>,
+    pub auth_manager: Option<Arc<AuthManager>>,
+    pub threat_level_config: Option<crate::config::ThreatLevelConfig>,
+    pub ip_feed_config: Option<crate::config::IpFeedConfig>,
+    pub probe_config: Option<crate::config::HoneypotProbingDefaults>,
+    pub suspicious_words_config: Option<SuspiciousWordsConfig>,
+    pub upstream_errors_config: Option<UpstreamErrorsConfig>,
+    pub traffic_shaping_config: Option<TrafficShapingConfig>,
+    pub bandwidth_config: BandwidthConfig,
+    pub asn_scraping_config: Option<AsnScrapingConfig>,
+    pub geoip: Option<Arc<GeoIpManager>>,
+    /// What the provider above was built from; a reload compares it before
+    /// carrying per-ASN window state.
+    pub geoip_identity: crate::waf::asn_tracker::ProviderIdentity,
+    pub data_dir: Option<PathBuf>,
+    pub test_mode: TestModeConfig,
+    pub tarpit_defaults: Option<crate::config::TarpitDefaults>,
+    pub error_pages: crate::config::defaults::ErrorPagesDefaults,
+    pub error_page_theme: crate::theme::ThemeConfig,
+}
+
+impl WafPolicyParts {
+    pub fn into_core_config(self) -> WafCoreConfig {
+        WafCoreConfig {
+            rate_config: self.rate_config,
+            memory_config: self.memory_config,
+            bot_config: self.bot_config,
+            endpoint_config: self.endpoint_config,
+            waf_config: self.waf_config,
+            whitelist: self.whitelist,
+            attack_detection_config: self.attack_detection_config,
+            auth_manager: self.auth_manager,
+            threat_level_config: self.threat_level_config,
+            ip_feed_config: self.ip_feed_config,
+            probe_config: self.probe_config,
+            suspicious_words_config: self.suspicious_words_config,
+            upstream_errors_config: self.upstream_errors_config,
+            traffic_shaping_config: self.traffic_shaping_config,
+            bandwidth_config: self.bandwidth_config,
+            asn_scraping_config: self.asn_scraping_config,
+            geoip: self.geoip,
+            geoip_identity: self.geoip_identity,
+            data_dir: self.data_dir,
+            test_mode: self.test_mode,
+            tarpit_defaults: self.tarpit_defaults,
+            error_pages: self.error_pages,
+            error_page_theme: self.error_page_theme,
+        }
+    }
+}
+
+/// Build the startup WAF's detector policy. Request body policy already owns
+/// the body ceiling, so the attack detector does not apply a duplicate cap.
+pub fn startup_attack_detection_config() -> AttackDetectionConfig {
+    let mut config = AttackDetectionConfig::default();
+    config.max_request_body_size = None;
+    config
+}
+
+/// Project persisted configuration into the exhaustive WAF policy shape.
+/// Optional overrides preserve startup-specific worker scaling and detector
+/// body-cap decisions while keeping every policy field in one projection.
+pub fn waf_policy_parts_from(
+    main_config: &crate::config::MainConfig,
+    rate_config: Option<RateLimitConfigStore>,
+    attack_detection_config: Option<AttackDetectionConfig>,
+) -> WafPolicyParts {
+    let data_dir = main_config.persistence.data_dir.as_ref().map(PathBuf::from);
+    // The pipeline and the DNS lookup share `[geoip]`. Without this projection
+    // the ASN tracker could never see a provider in production, and `/health`
+    // reported `no_geoip` for every configuration, including the ones that
+    // configured a database.
+    let projected_geoip =
+        crate::geoip::GeoIpManager::new(main_config.geoip.clone(), &[], None).map(Arc::new);
+    let projected_geoip_database_loaded = projected_geoip
+        .as_ref()
+        .is_some_and(|manager| manager.status().database_loaded);
+    let projected_geoip_identity = crate::waf::asn_tracker::ProviderIdentity::from_config(
+        &main_config.geoip,
+        projected_geoip_database_loaded,
+    );
+    if main_config.geoip.enabled {
+        // `GeoIpManager::new` returns `Some` for every enabled configuration,
+        // even when the database file is missing or unparseable (the geoip
+        // crate logs and falls back to an empty reader). Treat that as a load
+        // failure here too, or `waf.asn` would report `active` for a provider
+        // that can never resolve an ASN.
+        let load_failed = projected_geoip.is_none()
+            || (main_config.geoip.database_path.is_some() && !projected_geoip_database_loaded);
+        if load_failed {
+            tracing::warn!(
+                database_path = ?main_config.geoip.database_path,
+                "GeoIP is enabled but the provider has no usable database; ASN enforcement will report no_geoip"
+            );
+            metrics::counter!("synvoid_waf_asn_provider_load_failed_total").increment(1);
+        }
+    }
+    WafPolicyParts {
+        rate_config: rate_config.unwrap_or_else(|| RateLimitConfigStore {
+            ip: main_config.defaults.ratelimit.ip.clone(),
+            global: main_config.defaults.ratelimit.global.clone(),
+            cleanup_interval_secs: main_config.rate_limit_memory.cleanup_interval_secs,
+        }),
+        memory_config: main_config.rate_limit_memory.clone(),
+        bot_config: main_config.defaults.bot.clone(),
+        endpoint_config: main_config.defaults.blocked.clone(),
+        waf_config: WafConfig {
+            enable_css_honeypot: main_config.defaults.css_challenge.enabled,
+            enable_pow_challenge: main_config.defaults.pow_challenge.enabled,
+            enable_auth_challenge: main_config.defaults.auth.enabled,
+            auth_login_path: main_config.defaults.auth.login_path.clone(),
+            block_ai_crawlers: main_config.defaults.bot.block_ai_crawlers,
+            drop_blocked_requests: false,
+            test_mode: TestModeConfig::default(),
+            honeypot_ban_duration_secs: 86400,
+            css_exempt_paths: main_config.defaults.css_challenge.exempt_paths.clone(),
+        },
+        whitelist: Vec::new(),
+        attack_detection_config: Some(
+            attack_detection_config.unwrap_or_else(AttackDetectionConfig::default),
+        ),
+        auth_manager: None,
+        threat_level_config: Some(main_config.threat_level.clone()),
+        ip_feed_config: Some(main_config.ip_feeds.clone()),
+        probe_config: Some(main_config.defaults.honeypot_probe.clone()),
+        suspicious_words_config: Some(main_config.defaults.suspicious_words.clone()),
+        upstream_errors_config: Some(main_config.defaults.upstream_errors.clone()),
+        traffic_shaping_config: Some(main_config.traffic_shaping.clone()),
+        bandwidth_config: main_config.traffic_shaping.bandwidth.clone(),
+        asn_scraping_config: Some(main_config.defaults.asn_scraping.clone()),
+        geoip: projected_geoip,
+        geoip_identity: projected_geoip_identity,
+        data_dir,
+        test_mode: TestModeConfig::default(),
+        tarpit_defaults: Some(main_config.tarpit.clone()),
+        error_pages: main_config.defaults.error_pages.clone(),
+        error_page_theme: main_config.defaults.theme.clone().into(),
+    }
+}
 
 pub struct WafCore {
     pub rate_limiter: RateLimiterManager,
@@ -262,6 +501,73 @@ pub type AppWafConfig = WafCoreConfig;
 
 impl synvoid_proxy::protocol::trait_def::WafCoreBackend for WafCore {}
 
+#[derive(Clone)]
+pub struct ReloadingHttp3Waf {
+    handle: WafHandle,
+}
+
+impl ReloadingHttp3Waf {
+    pub fn new(handle: WafHandle) -> Self {
+        Self { handle }
+    }
+}
+
+#[async_trait]
+impl synvoid_http3::Http3RequestWaf for ReloadingHttp3Waf {
+    async fn check_request_full(
+        &self,
+        site_id: Option<&str>,
+        ip: IpAddr,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+        ua: Option<&str>,
+        ja4_hash: Option<&str>,
+        site_bot_config: Option<&synvoid_config::site::SiteBotConfig>,
+        site_attack_config: Option<&synvoid_config::site::SiteAttackDetectionConfig>,
+    ) -> synvoid_proxy::WafDecision {
+        self.handle
+            .load()
+            .check_request_full(
+                site_id,
+                ip,
+                method,
+                path,
+                query,
+                headers,
+                body,
+                ua,
+                ja4_hash,
+                site_bot_config,
+                site_attack_config,
+                None,
+            )
+            .await
+    }
+
+    fn generate_tarpit_response(&self, path: &str) -> String {
+        self.handle.load().generate_tarpit_response(path)
+    }
+}
+
+impl synvoid_waf::access::WafAccess for ReloadingHttp3Waf {
+    fn connection_limiter(&self) -> Option<Arc<ConnectionLimiter>> {
+        self.handle.load().connection_limiter()
+    }
+
+    fn is_over_bandwidth_limit(&self) -> bool {
+        self.handle.load().is_over_bandwidth_limit()
+    }
+
+    fn streaming(&self) -> Option<Box<dyn synvoid_core::streaming_waf::StreamingWafScanner>> {
+        self.handle.load().streaming().map(|scanner| {
+            Box::new(scanner) as Box<dyn synvoid_core::streaming_waf::StreamingWafScanner>
+        })
+    }
+}
+
 #[async_trait]
 impl synvoid_http3::Http3RequestWaf for WafCore {
     async fn check_request_full(
@@ -303,7 +609,143 @@ impl synvoid_http3::Http3RequestWaf for WafCore {
 
 pub use crate::worker::context::RequestServices;
 
+/// A core rebuilt across a reload, plus anything the rebuild could not do.
+///
+/// The core is still returned when the attack detector fails to recompile: the
+/// reload applies the rest of the policy, and the failure travels in
+/// [`ReloadOutcome`] instead of a log line only.
+pub struct RebuiltCore {
+    pub core: WafCore,
+    pub detector_error: Option<String>,
+}
+
 impl WafCore {
+    /// Rebuild WAF policy while preserving state-bearing runtime handles.
+    pub fn rebuild(policy: WafPolicyParts, previous: &WafCore) -> RebuiltCore {
+        let next_asn_config = policy.asn_scraping_config.clone();
+        let next_geoip_identity = policy.geoip_identity.clone();
+        // Carry ASN windows only when both the policy and the provider source
+        // are unchanged. The provider is rebuilt on every reload (a fresh
+        // `Arc<GeoIpManager>`), so comparing the `Arc`s would differ every
+        // time and reset the windows on a no-op reload.
+        let carry_asn_tracker = match (&previous.asn_tracker, &next_asn_config) {
+            (None, None) => true,
+            (Some(previous_tracker), Some(next_config)) => {
+                previous_tracker.config() == next_config
+                    && previous_tracker.provider_identity() == &next_geoip_identity
+            }
+            _ => false,
+        };
+        let WafPolicyParts {
+            rate_config,
+            memory_config,
+            bot_config,
+            endpoint_config,
+            waf_config,
+            whitelist,
+            attack_detection_config,
+            auth_manager,
+            threat_level_config,
+            ip_feed_config,
+            probe_config,
+            suspicious_words_config,
+            upstream_errors_config,
+            traffic_shaping_config,
+            bandwidth_config,
+            asn_scraping_config,
+            geoip,
+            geoip_identity,
+            data_dir,
+            test_mode,
+            tarpit_defaults,
+            error_pages,
+            error_page_theme,
+        } = policy;
+        let rate_limiter = RateLimiterManager::with_carried_state(
+            rate_config.ip.clone(),
+            rate_config.global.clone(),
+            rate_config.cleanup_interval_secs,
+            &previous.rate_limiter,
+        );
+        let mut rebuilt = Self::new_with_rate_limiter(
+            WafCoreConfig {
+                rate_config,
+                memory_config,
+                bot_config,
+                endpoint_config,
+                waf_config,
+                whitelist,
+                attack_detection_config,
+                auth_manager,
+                threat_level_config,
+                ip_feed_config,
+                probe_config,
+                suspicious_words_config,
+                upstream_errors_config,
+                traffic_shaping_config,
+                bandwidth_config,
+                asn_scraping_config,
+                geoip,
+                geoip_identity,
+                data_dir,
+                test_mode,
+                tarpit_defaults,
+                error_pages,
+                error_page_theme,
+            },
+            rate_limiter,
+        );
+        rebuilt
+            .error_page_manager
+            .adopt_theme_handle(Arc::clone(&previous.error_page_manager.theme_handle()));
+        // Carry only live state. The startup assembly owns the challenge
+        // config; rebuilding it here from a partial policy projection would
+        // silently change enablement/difficulty on reload (the audit found
+        // startup hardcodes the machinery off while this path enabled it).
+        rebuilt
+            .challenge_manager
+            .carry_state_from(&previous.challenge_manager);
+        rebuilt.auth_manager = Arc::clone(&previous.auth_manager);
+        rebuilt.threat_level = previous.threat_level.clone();
+        rebuilt.violation_tracker = previous.violation_tracker.clone();
+        rebuilt.ip_feed = previous.ip_feed.clone();
+        rebuilt.probe_tracker = previous.probe_tracker.clone();
+        rebuilt.suspicious_word_tracker = previous.suspicious_word_tracker.clone();
+        rebuilt.upstream_error_tracker = previous.upstream_error_tracker.clone();
+        rebuilt._tarpit_generator = Arc::clone(&previous._tarpit_generator);
+        rebuilt.honeypot_ban_duration_secs = previous.honeypot_ban_duration_secs;
+        rebuilt.request_services = ArcSwapOption::new(previous.request_services.load_full());
+        rebuilt.flood_protector = previous.flood_protector.clone();
+        if carry_asn_tracker {
+            rebuilt.asn_tracker = previous.asn_tracker.clone();
+        } else if previous.asn_tracker.is_some() || next_asn_config.is_some() {
+            tracing::info!(
+                "WAF reload reset ASN window state because the ASN policy or GeoIP provider changed"
+            );
+        }
+        rebuilt.trust_token_key = previous.trust_token_key;
+        rebuilt.site_detector_cache.lock().clear();
+        // Rebuild the live detector from the new attack policy plus the
+        // currently installed rule feed. A failure is returned rather than
+        // panicked: aborting here would leave the caller with no reload
+        // outcome at all, and the caller now reports it.
+        let detector_error = match rebuilt.reload_attack_detector() {
+            Ok(()) => None,
+            Err(error) => {
+                let message = error.to_string();
+                tracing::warn!(
+                    error = %message,
+                    "WAF reload: attack detector rebuild failed; the new core keeps no detector"
+                );
+                Some(message)
+            }
+        };
+        RebuiltCore {
+            core: rebuilt,
+            detector_error,
+        }
+    }
+
     pub fn generate_trust_token(&self, client_ip: IpAddr) -> String {
         use hmac::{Hmac, Mac};
         use sha2::Sha256;
@@ -329,10 +771,23 @@ impl WafCore {
     /// dependency order (rate limiter → threat → feeds → traffic → detectors
     /// → whitelist/auth/trust-key). Each stage lives in `assembly`; this
     /// constructor stays at one abstraction level and changes no behavior.
+    /// Build a WAF core from configuration with a freshly constructed rate
+    /// limiter.
     pub fn new(config: WafCoreConfig) -> Self {
+        let rate_config = config.rate_config.clone();
+        let memory_config = config.memory_config.clone();
+        let rate_limiter = assembly::assemble_rate_limiter(rate_config, memory_config);
+        Self::new_with_rate_limiter(config, rate_limiter)
+    }
+
+    /// Build a WAF core around a supplied rate limiter.
+    ///
+    /// A reload passes the carried-state limiter here so it does not allocate a
+    /// replacement state (and a cleanup task for it) that would be discarded.
+    pub fn new_with_rate_limiter(config: WafCoreConfig, rate_limiter: RateLimiterManager) -> Self {
         let WafCoreConfig {
-            rate_config,
-            memory_config,
+            rate_config: _,
+            memory_config: _,
             bot_config,
             endpoint_config,
             waf_config,
@@ -348,6 +803,7 @@ impl WafCore {
             bandwidth_config,
             asn_scraping_config,
             geoip,
+            geoip_identity,
             data_dir,
             test_mode,
             tarpit_defaults,
@@ -355,8 +811,7 @@ impl WafCore {
             error_page_theme,
         } = config;
 
-        // Stage 1: rate limiter (no dependencies).
-        let rate_limiter = assembly::assemble_rate_limiter(rate_config, memory_config);
+        // Stage 1 (rate limiter) is supplied by the caller.
 
         // Stage 2: threat-level + violation escalation.
         let threat_bundle = assembly::assemble_threat_services(&threat_level_config, &data_dir);
@@ -376,6 +831,7 @@ impl WafCore {
             &bandwidth_config,
             &asn_scraping_config,
             &geoip,
+            &geoip_identity,
         );
 
         // Stage 5: detector/policy setup (bot, endpoints, challenge, attack).
@@ -468,6 +924,7 @@ impl WafCore {
         // Stage 1: cheap local policy checks.
         best = fold_outcome(best, self.check_rate_limits(ip, site_id).await);
         best = fold_outcome(best, self.check_endpoint_block(path, method));
+        best = fold_outcome(best, self.check_asn(ip));
 
         // Stage 2: challenge/bot/rate/flood candidates.
         best = fold_outcome(best, self.check_honeypot(ip, path, method, ua));
@@ -534,6 +991,70 @@ impl WafCore {
             site_id, ip, method, path, None, &headers, None, ua, None, None, None, None,
         )
         .await
+    }
+
+    /// Report the current ASN enforcement capability to health surfaces.
+    pub fn asn_enforcement_state(&self) -> &'static str {
+        let Some(tracker) = self.asn_tracker.as_ref() else {
+            return "disabled";
+        };
+        if !tracker.config().enabled {
+            "disabled"
+        } else if !tracker.has_provider() || !tracker.provider_can_answer() {
+            // A configured database that did not load is `no_geoip` per D-R5,
+            // not `active`: thresholds cannot fire and lookups fail open.
+            // `asn_provider_database` still names the configured path.
+            "no_geoip"
+        } else {
+            "active"
+        }
+    }
+
+    /// Where the ASN provider came from, for `/health`: the database path, the
+    /// path with `(not loaded)`, or `list-only`. `None` when there is no
+    /// provider at all, so `asn_enforcement_state()` alone explains the state.
+    pub fn asn_provider_database(&self) -> Option<String> {
+        let tracker = self.asn_tracker.as_ref()?;
+        tracker
+            .has_provider()
+            .then(|| tracker.provider_identity().database_label())
+    }
+
+    fn check_asn(&self, ip: IpAddr) -> Option<StagedOutcome> {
+        let tracker = self.asn_tracker.as_ref()?;
+        if !tracker.config().enabled {
+            return None;
+        }
+
+        match tracker.check_request(ip) {
+            AsnCheckResult::Pass | AsnCheckResult::Disabled => None,
+            AsnCheckResult::NoProvider => {
+                #[cfg(test)]
+                ASN_LOOKUP_FAILURE_RECORDS.with(|records| {
+                    *records.borrow_mut().entry("no_provider").or_default() += 1;
+                });
+                metrics::counter!("synvoid_waf_asn_lookup_failed_total", "reason" => "no_provider")
+                    .increment(1);
+                None
+            }
+            AsnCheckResult::UnknownAsn => {
+                #[cfg(test)]
+                ASN_LOOKUP_FAILURE_RECORDS.with(|records| {
+                    *records.borrow_mut().entry("unknown_ip").or_default() += 1;
+                });
+                metrics::counter!("synvoid_waf_asn_lookup_failed_total", "reason" => "unknown_ip")
+                    .increment(1);
+                None
+            }
+            AsnCheckResult::Blocked { .. } => Some(StagedOutcome::new(
+                WafDecision::Drop,
+                EnforcementCandidate::new(
+                    EnforcementClass::Drop,
+                    EnforcementSource::AsnPolicy,
+                    EnforcementReason::AsnScrapingBlocked,
+                ),
+            )),
+        }
     }
 
     async fn check_rate_limits(&self, ip: IpAddr, site_id: Option<&str>) -> Option<StagedOutcome> {
@@ -634,6 +1155,8 @@ impl WafCore {
         body: Option<&[u8]>,
         site_attack_config: Option<&crate::config::site::SiteAttackDetectionConfig>,
     ) -> Option<StagedOutcome> {
+        #[cfg(test)]
+        ATTACK_INSPECTION_RECORDS.with(|records| records.set(records.get() + 1));
         let loaded = self.attack_detection_config.load();
         let fallback;
         let global: &AttackDetectionConfig = match loaded.as_ref() {
@@ -1107,6 +1630,17 @@ impl WafCore {
         };
 
         let merged = config_with_rule_feed_patterns(&base);
+        // The detector constructors fall back to the static patterns when the
+        // automaton cannot be built. An empty literal pattern matches every
+        // request, so installing the merged set would block all traffic while
+        // looking like a successful reload; reject it and let the reload
+        // report the failure instead.
+        if let Some(pattern) = first_unusable_pattern(&merged) {
+            return Err(format!(
+                "rule feed pattern {pattern:?} is empty or whitespace-only; \
+                 refusing to install a detector that would match every request"
+            ));
+        }
         let detector = Arc::new(AttackDetector::new(merged));
 
         self.attack_detector.store(Some(detector));
@@ -1365,6 +1899,33 @@ fn config_with_rule_feed_patterns(base: &AttackDetectionConfig) -> AttackDetecti
     config
 }
 
+/// First rule-feed pattern that cannot be installed safely.
+///
+/// The feed is operator-supplied data. An empty or whitespace-only literal
+/// pattern matches every request, so a detector built from it would deny all
+/// traffic while the reload reported success.
+fn first_unusable_pattern(config: &AttackDetectionConfig) -> Option<&str> {
+    let categories = [
+        &config.sqli.custom_patterns,
+        &config.xss.custom_patterns,
+        &config.cmd_injection.custom_patterns,
+        &config.path_traversal.custom_patterns,
+        &config.ssrf.custom_patterns,
+        &config.ssti.custom_patterns,
+        &config.open_redirect.custom_patterns,
+        &config.xxe.custom_patterns,
+        &config.rfi.custom_patterns,
+        &config.ldap_injection.custom_patterns,
+        &config.xpath_injection.custom_patterns,
+        &config.jwt.custom_patterns,
+    ];
+    categories
+        .into_iter()
+        .flat_map(|patterns| patterns.iter())
+        .find(|pattern| pattern.trim().is_empty())
+        .map(String::as_str)
+}
+
 pub static UPLOAD_VALIDATOR: std::sync::OnceLock<Arc<synvoid_upload::UploadValidator>> =
     std::sync::OnceLock::new();
 
@@ -1455,9 +2016,10 @@ mod enforcement_pipeline_tests {
     use super::*;
     use std::net::{IpAddr, Ipv4Addr};
 
-    use crate::config::defaults::{GlobalRateLimitConfig, IpRateLimitConfig};
+    use crate::config::defaults::{AsnScrapingConfig, GlobalRateLimitConfig, IpRateLimitConfig};
     use crate::config::limits::RateLimitMemoryConfig;
     use crate::config::traffic::BandwidthConfig;
+    use crate::waf::asn_tracker::{AsnTracker, ProviderIdentity};
 
     const NORMAL_UA: &str =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -1507,6 +2069,7 @@ mod enforcement_pipeline_tests {
             bandwidth_config: BandwidthConfig::default(),
             asn_scraping_config: None,
             geoip: None,
+            geoip_identity: crate::waf::asn_tracker::ProviderIdentity::default(),
             data_dir: Some(std::env::temp_dir().join("synvoid-enforcement-pipeline-test")),
             test_mode: TestModeConfig::default(),
             tarpit_defaults: None,
@@ -1540,6 +2103,207 @@ mod enforcement_pipeline_tests {
             ua.parse().expect("test UA must parse"),
         );
         headers
+    }
+
+    #[tokio::test]
+    async fn asn_stage_denies_with_distinct_provenance() {
+        let mut config = AsnScrapingConfig {
+            enabled: true,
+            requests_per_minute: 2,
+            violations_before_block: 1,
+            ..AsnScrapingConfig::default()
+        };
+        config.whitelisted_asns.clear();
+        let tracker = Arc::new(AsnTracker::new(config, None, ProviderIdentity::default()));
+        tracker.prime_asn_for_test(TEST_IP, 64510);
+        let mut core = test_waf_core(permissive_ip_rate());
+        core.asn_tracker = Some(tracker.clone());
+
+        assert!(core.check_asn(TEST_IP).is_none());
+        assert!(core.check_asn(TEST_IP).is_none());
+        // Inspect the exact staged candidate before `check_request_full` reduces
+        // and returns it; a final Drop short-circuits attack inspection.
+        let outcome = core.check_asn(TEST_IP).expect("threshold breach blocks");
+        assert_eq!(outcome.candidate.class, EnforcementClass::Drop);
+        assert_eq!(outcome.candidate.source.as_str(), "asn_policy");
+        assert_eq!(outcome.candidate.reason.as_str(), "asn_scraping_blocked");
+        assert!(matches!(outcome.decision, WafDecision::Drop));
+        assert!(matches!(
+            Some(outcome),
+            Some(ref staged) if staged.candidate.class == EnforcementClass::Drop
+        ));
+    }
+
+    #[tokio::test]
+    async fn asn_whitelist_passes_without_creating_window() {
+        let config = AsnScrapingConfig {
+            enabled: true,
+            requests_per_minute: 0,
+            whitelisted_asns: vec![64511],
+            ..AsnScrapingConfig::default()
+        };
+        let tracker = Arc::new(AsnTracker::new(config, None, ProviderIdentity::default()));
+        tracker.prime_asn_for_test(TEST_IP, 64511);
+        let mut core = test_waf_core(permissive_ip_rate());
+        core.asn_tracker = Some(tracker.clone());
+        assert!(core.check_asn(TEST_IP).is_none());
+        assert_eq!(tracker.tracked_asn_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn asn_disabled_and_health_states_are_truthful() {
+        let mut core = test_waf_core(permissive_ip_rate());
+        assert_eq!(core.asn_enforcement_state(), "disabled");
+        core.asn_tracker = Some(Arc::new(AsnTracker::new(
+            AsnScrapingConfig {
+                enabled: false,
+                ..AsnScrapingConfig::default()
+            },
+            None,
+            ProviderIdentity::default(),
+        )));
+        assert_eq!(core.asn_enforcement_state(), "disabled");
+        assert!(core.check_asn(TEST_IP).is_none());
+        core.asn_tracker = Some(Arc::new(AsnTracker::new(
+            AsnScrapingConfig {
+                enabled: true,
+                ..AsnScrapingConfig::default()
+            },
+            crate::geoip::GeoIpManager::new(
+                crate::config::geoip::GeoIpConfig {
+                    enabled: true,
+                    ..crate::config::geoip::GeoIpConfig::default()
+                },
+                &[],
+                None,
+            )
+            .map(Arc::new),
+            ProviderIdentity::default(),
+        )));
+        assert_eq!(core.asn_enforcement_state(), "active");
+    }
+
+    #[test]
+    fn asn_and_attack_fold_to_one_reduced_enforcement_record() {
+        use synvoid_core::enforcement as e;
+        let asn = StagedOutcome::new(
+            WafDecision::Drop,
+            e::EnforcementCandidate::new(
+                e::EnforcementClass::Drop,
+                e::EnforcementSource::AsnPolicy,
+                e::EnforcementReason::AsnScrapingBlocked,
+            ),
+        );
+        let attack = StagedOutcome::new(
+            WafDecision::Block(403, "attack".to_string()),
+            e::EnforcementCandidate::new(
+                e::EnforcementClass::Block,
+                e::EnforcementSource::AttackDetection,
+                e::EnforcementReason::AttackDetected,
+            ),
+        );
+        let winner = fold_outcome(Some(asn), Some(attack)).expect("winner");
+        assert_eq!(winner.candidate.class, e::EnforcementClass::Drop);
+        assert_eq!(winner.candidate.source, e::EnforcementSource::AsnPolicy);
+        ENFORCEMENT_OUTCOME_RECORDS.with(|records| records.set(0));
+        record_enforcement_outcome(&winner.candidate);
+        assert_eq!(ENFORCEMENT_OUTCOME_RECORDS.with(std::cell::Cell::get), 1);
+    }
+
+    #[tokio::test]
+    async fn asn_pipeline_returns_drop_after_configured_violations() {
+        let config = AsnScrapingConfig {
+            enabled: true,
+            requests_per_minute: 2,
+            violations_before_block: 1,
+            ..AsnScrapingConfig::default()
+        };
+        let tracker = Arc::new(AsnTracker::new(config, None, ProviderIdentity::default()));
+        tracker.prime_asn_for_test(TEST_IP, 64513);
+        let mut core = test_waf_core(permissive_ip_rate());
+        core.asn_tracker = Some(tracker);
+        // Two requests only increment the request window; the third breaches.
+        for _ in 0..2 {
+            assert!(matches!(
+                core.check_request_full(
+                    None,
+                    TEST_IP,
+                    "GET",
+                    "/",
+                    None,
+                    &headers(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None
+                )
+                .await,
+                WafDecision::Pass
+            ));
+        }
+        // Positive control: an allowed request does reach attack inspection.
+        // Without this the `== 0` assertion below would also pass if attack
+        // inspection were skipped for some unrelated reason, proving nothing
+        // about the ASN stage.
+        assert!(
+            ATTACK_INSPECTION_RECORDS.with(std::cell::Cell::get) > 0,
+            "attack inspection must run on allowed requests for the skip assertion to mean anything"
+        );
+        ATTACK_INSPECTION_RECORDS.with(|records| records.set(0));
+        assert!(matches!(
+            core.check_request_full(
+                None,
+                TEST_IP,
+                "GET",
+                "/",
+                None,
+                &headers(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            )
+            .await,
+            WafDecision::Drop
+        ));
+        assert_eq!(ATTACK_INSPECTION_RECORDS.with(std::cell::Cell::get), 0);
+    }
+
+    #[tokio::test]
+    async fn asn_reload_preserves_matching_tracker_and_resets_changed_policy() {
+        let mut main = crate::config::MainConfig::default_config();
+        main.defaults.asn_scraping.enabled = true;
+        main.defaults.asn_scraping.whitelisted_asns.clear();
+        let previous = WafCore::new(waf_policy_parts_from(&main, None, None).into_core_config());
+        let previous_tracker = previous
+            .asn_tracker
+            .as_ref()
+            .expect("configured tracker")
+            .clone();
+        previous_tracker.prime_asn_for_test(TEST_IP, 64514);
+        let mut unchanged = waf_policy_parts_from(&main, None, None);
+        unchanged.asn_scraping_config = Some(previous_tracker.config().clone());
+        let rebuilt = WafCore::rebuild(unchanged, &previous).core;
+        assert!(Arc::ptr_eq(
+            rebuilt.asn_tracker.as_ref().expect("carried tracker"),
+            &previous_tracker
+        ));
+        assert_eq!(
+            previous_tracker.check_request(TEST_IP),
+            AsnCheckResult::Pass
+        );
+        assert_eq!(previous_tracker.tracked_asn_count(), 1);
+
+        main.defaults.asn_scraping.requests_per_minute += 1;
+        let rebuilt = WafCore::rebuild(waf_policy_parts_from(&main, None, None), &previous).core;
+        assert!(!Arc::ptr_eq(
+            rebuilt.asn_tracker.as_ref().expect("new tracker"),
+            &previous_tracker
+        ));
     }
 
     #[tokio::test]
@@ -2219,6 +2983,610 @@ mod enforcement_pipeline_tests {
                 .check_violations(TEST_IP),
             0,
             "benign header variants must not accumulate violations"
+        );
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    //! Phase 01 (finding F1): a configuration reload must change the policy the
+    //! serving WAF enforces, and must never clear enforcement state.
+    use super::*;
+    use crate::waf::ratelimit::RateLimitResult;
+    use std::net::Ipv4Addr;
+
+    fn probe_ip() -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7))
+    }
+
+    fn core_from(main: &crate::config::MainConfig) -> WafCore {
+        WafCore::new(waf_policy_parts_from(main, None, None).into_core_config())
+    }
+
+    async fn decide(core: &WafCore, path: &str) -> WafDecision {
+        core.check_request_full(
+            None,
+            probe_ip(),
+            "GET",
+            path,
+            None,
+            &http::HeaderMap::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// The finding itself: a policy edit plus a reload changes the decision the
+    /// serving core makes, with no restart.
+    #[tokio::test]
+    async fn reload_applies_a_blocked_endpoint_without_restart() {
+        let mut main = crate::config::MainConfig::default_config();
+        let path = "/phase01-reload-probe";
+        assert!(
+            !main.defaults.blocked.paths.iter().any(|p| p == path),
+            "fixture path must not already be blocked by defaults"
+        );
+
+        let handle = WafHandle::new(core_from(&main));
+        assert!(
+            matches!(decide(&handle.load(), path).await, WafDecision::Pass),
+            "baseline request must pass before the policy edit"
+        );
+
+        main.defaults.blocked.paths.push(path.to_string());
+        let previous = handle.load();
+        let rebuilt = WafCore::rebuild(waf_policy_parts_from(&main, None, None), &previous).core;
+        let generation = handle.store(rebuilt);
+
+        assert_eq!(generation, 1, "one rebuild must advance generation by one");
+        assert!(
+            matches!(decide(&handle.load(), path).await, WafDecision::Block(..)),
+            "the reloaded policy must block the endpoint"
+        );
+    }
+
+    /// A widened limit applies immediately after a reload.
+    #[tokio::test]
+    async fn reload_applies_a_new_rate_limit_value() {
+        let mut main = crate::config::MainConfig::default_config();
+        main.defaults.ratelimit.ip.per_second = 2;
+        let handle = WafHandle::new(core_from(&main));
+
+        for _ in 0..2 {
+            assert!(matches!(
+                handle
+                    .load()
+                    .rate_limiter
+                    .check_rate_limit(None, probe_ip())
+                    .await,
+                RateLimitResult::Allowed
+            ));
+        }
+        assert!(matches!(
+            handle
+                .load()
+                .rate_limiter
+                .check_rate_limit(None, probe_ip())
+                .await,
+            RateLimitResult::Limited { .. }
+        ));
+
+        main.defaults.ratelimit.ip.per_second = 50;
+        let previous = handle.load();
+        handle.store(WafCore::rebuild(waf_policy_parts_from(&main, None, None), &previous).core);
+
+        assert!(
+            matches!(
+                handle
+                    .load()
+                    .rate_limiter
+                    .check_rate_limit(None, probe_ip())
+                    .await,
+                RateLimitResult::Allowed
+            ),
+            "the widened limit must apply without a restart"
+        );
+    }
+
+    /// D1: a reload carries enforcement state, so it cannot be used to clear an
+    /// active limit.
+    #[tokio::test]
+    async fn reload_preserves_spent_rate_limit_counters() {
+        let mut main = crate::config::MainConfig::default_config();
+        main.defaults.ratelimit.ip.per_second = 2;
+        let handle = WafHandle::new(core_from(&main));
+
+        for _ in 0..2 {
+            let _ = handle
+                .load()
+                .rate_limiter
+                .check_rate_limit(None, probe_ip())
+                .await;
+        }
+
+        let previous = handle.load();
+        handle.store(WafCore::rebuild(waf_policy_parts_from(&main, None, None), &previous).core);
+
+        assert!(
+            matches!(
+                handle
+                    .load()
+                    .rate_limiter
+                    .check_rate_limit(None, probe_ip())
+                    .await,
+                RateLimitResult::Limited { .. }
+            ),
+            "a reload must not clear spent rate-limit counters"
+        );
+    }
+
+    /// Generation is the operator-visible proof that a reload rebuilt policy.
+    ///
+    /// `tokio::test` because constructing a `RateLimiterManager` starts its
+    /// cleanup task, which requires a reactor.
+    #[tokio::test]
+    async fn generation_advances_once_per_rebuild() {
+        let main = crate::config::MainConfig::default_config();
+        let handle = WafHandle::new(core_from(&main));
+        assert_eq!(handle.generation(), 0);
+        assert_eq!(handle.store(core_from(&main)), 1);
+        assert_eq!(handle.store(core_from(&main)), 2);
+        assert_eq!(handle.generation(), 2);
+    }
+
+    /// Mutation guard for the reload path: if the rebuild+store is removed, the
+    /// served core is the same `Arc` and the generation does not move, so this
+    /// fails. A repo-level guard belongs to Phase 08.
+    #[tokio::test]
+    async fn reload_publishes_a_new_core() {
+        let main = crate::config::MainConfig::default_config();
+        let handle = WafHandle::new(core_from(&main));
+        let before = handle.load();
+        let generation_before = handle.generation();
+
+        let rebuilt = WafCore::rebuild(waf_policy_parts_from(&main, None, None), &before).core;
+        handle.store(rebuilt);
+
+        let after = handle.load();
+        assert!(
+            !Arc::ptr_eq(&before, &after),
+            "the reload path must publish a new core, not keep serving the old one"
+        );
+        assert_eq!(handle.generation(), generation_before + 1);
+    }
+
+    #[tokio::test]
+    async fn reload_preserves_the_live_theme_handle() {
+        let mut main = crate::config::MainConfig::default_config();
+        main.defaults.theme.dark_theme = "Nord".to_string();
+        let previous = core_from(&main);
+        let live_theme = previous.error_page_manager.theme_handle();
+        let rebuilt = WafCore::rebuild(waf_policy_parts_from(&main, None, None), &previous).core;
+
+        assert!(
+            Arc::ptr_eq(&live_theme, &rebuilt.error_page_manager.theme_handle()),
+            "reload must retain the live theme handle"
+        );
+
+        let mut runtime_theme = (*live_theme.load_full()).clone();
+        runtime_theme.dark_theme = "Dracula".to_string();
+        live_theme.store(Arc::new(runtime_theme));
+        assert_eq!(
+            rebuilt.error_page_manager.theme().dark_theme,
+            "Dracula",
+            "theme writes through the pre-reload handle must reach the rebuilt core"
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_preserves_challenge_attempts_without_changing_the_machinery() {
+        let mut main = crate::config::MainConfig::default_config();
+        main.defaults.bot.challenge_max_attempts = 2;
+        let previous = core_from(&main);
+        let ip = probe_ip();
+        previous.challenge_manager.record_attempt(&ip);
+        previous.challenge_manager.record_attempt(&ip);
+        assert!(previous.challenge_manager.is_rate_limited(&ip));
+        let previous_pow = previous.challenge_manager.pow_difficulty();
+        let previous_config = previous.challenge_manager.config().clone();
+
+        // A reload of a file that enables PoW must not silently switch the
+        // challenge machinery on: startup owns that decision, and a reload has
+        // to look like a restart with the same file.
+        main.defaults.pow_challenge.enabled = true;
+        main.defaults.bot.js_difficulty = 7;
+        let rebuilt = WafCore::rebuild(waf_policy_parts_from(&main, None, None), &previous).core;
+
+        assert!(
+            rebuilt.challenge_manager.is_rate_limited(&ip),
+            "the previous challenge attempt count must survive the reload"
+        );
+        assert_eq!(
+            rebuilt.challenge_manager.config().pow_enabled,
+            previous_config.pow_enabled,
+            "a reload must not enable challenge machinery the startup assembly left off"
+        );
+        assert_eq!(
+            rebuilt.challenge_manager.pow_difficulty(),
+            previous_pow,
+            "a reload must not change challenge difficulty behind the startup config"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // R2/R6: the reload input is the file the operator edited, and the outcome
+    // can express failure. Every test below drives the real
+    // `crate::server::reload_waf_policy`, so removing the disk read, the
+    // failure return, the listener diff or the report propagation fails it.
+    // -----------------------------------------------------------------------
+
+    fn write_main_toml(dir: &std::path::Path, main: &crate::config::MainConfig) {
+        let content = toml::to_string_pretty(main).expect("main config serialises to TOML");
+        std::fs::write(dir.join("main.toml"), content).expect("write main.toml");
+        std::fs::create_dir_all(dir.join("sites")).expect("create sites dir");
+    }
+
+    fn manager_for(
+        dir: &std::path::Path,
+    ) -> Arc<tokio::sync::RwLock<crate::config::ConfigManager>> {
+        Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
+            dir.to_path_buf(),
+        )))
+    }
+
+    /// A runtime-mesh worker refuses the reload: the outcome is typed, the
+    /// generation does not move, and nothing is rebuilt. Compiled only in a
+    /// mesh build (the field does not exist otherwise), but the decision is
+    /// runtime, not `cfg`-driven, so the same function runs in every profile.
+    #[cfg(feature = "mesh")]
+    #[tokio::test]
+    async fn reload_refuses_with_a_typed_outcome_when_mesh_is_enabled() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let main = crate::config::MainConfig::default_config();
+        write_main_toml(dir.path(), &main);
+
+        let handle = WafHandle::new(core_from(&main));
+        let config = manager_for(dir.path());
+        {
+            let mut cfg = config.write().await;
+            cfg.main.mesh = Some(crate::config::MeshConfig {
+                enabled: true,
+                ..crate::config::MeshConfig::default()
+            });
+        }
+        let generation = handle.generation();
+
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+
+        assert!(
+            !outcome.waf_rebuilt,
+            "a mesh runtime must refuse the reload"
+        );
+        assert!(
+            outcome.hot_reload_unsupported.is_some(),
+            "the refusal must be typed, not a success message"
+        );
+        assert_eq!(
+            outcome.policy_generation, generation,
+            "a refusal must not advance the policy generation"
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_reads_main_from_disk() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut main = crate::config::MainConfig::default_config();
+        let path = "/phase01-disk-probe";
+        assert!(
+            !main.defaults.blocked.paths.iter().any(|p| p == path),
+            "fixture path must not already be blocked by defaults"
+        );
+        write_main_toml(dir.path(), &main);
+
+        let handle = WafHandle::new(core_from(&main));
+        let config = manager_for(dir.path());
+        assert!(
+            matches!(decide(&handle.load(), path).await, WafDecision::Pass),
+            "baseline request must pass before the file edit"
+        );
+
+        main.defaults.blocked.paths.push(path.to_string());
+        write_main_toml(dir.path(), &main);
+
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+
+        assert!(outcome.waf_rebuilt, "a valid main.toml must apply");
+        assert!(
+            outcome.main_reloaded,
+            "the outcome must say main was re-read"
+        );
+        assert_eq!(outcome.policy_generation, 1);
+        assert!(outcome.failed.is_empty());
+        assert!(
+            matches!(decide(&handle.load(), path).await, WafDecision::Block(..)),
+            "the edited main.toml must change the decision"
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_keeps_the_previous_core_when_main_is_unreadable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut main = crate::config::MainConfig::default_config();
+        let path = "/phase01-blocked-before-break";
+        main.defaults.blocked.paths.push(path.to_string());
+        write_main_toml(dir.path(), &main);
+
+        let handle = WafHandle::new(core_from(&main));
+        let config = manager_for(dir.path());
+        let generation = handle.generation();
+
+        std::fs::write(dir.path().join("main.toml"), "this is not = [ valid toml").unwrap();
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+
+        assert!(!outcome.waf_rebuilt, "an invalid file must not rebuild");
+        assert_eq!(
+            outcome.policy_generation, generation,
+            "a failed reload must not bump the generation"
+        );
+        assert!(
+            outcome
+                .failed
+                .iter()
+                .any(|(file, _)| file.ends_with("main.toml")),
+            "the outcome must name the file: {:?}",
+            outcome.failed
+        );
+        assert!(
+            matches!(decide(&handle.load(), path).await, WafDecision::Block(..)),
+            "the previous core must keep serving"
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_reports_a_listener_change_after_main_reload() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut main = crate::config::MainConfig::default_config();
+        write_main_toml(dir.path(), &main);
+
+        let handle = WafHandle::new(core_from(&main));
+        let config = manager_for(dir.path());
+
+        main.http.listeners = vec![synvoid_config::HttpListenerConfig {
+            name: "phase01-declared".to_string(),
+            address: "127.0.0.1".to_string(),
+            port: 18099,
+            tls: false,
+            http2: false,
+            http3: false,
+            default_site: None,
+            ipv6_only: false,
+        }];
+        write_main_toml(dir.path(), &main);
+
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+
+        assert!(outcome.waf_rebuilt);
+        assert!(
+            outcome
+                .restart_required
+                .iter()
+                .any(|key| key.contains("listener")),
+            "a listener edit must be named as restart-required: {:?}",
+            outcome.restart_required
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_reports_site_failures_without_hiding_them() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let main = crate::config::MainConfig::default_config();
+        write_main_toml(dir.path(), &main);
+        std::fs::write(
+            dir.path().join("sites").join("broken.toml"),
+            "[site]\ndomains = []\n\n[site.upstream]\ndefault = \"http://localhost:3000\"\n",
+        )
+        .unwrap();
+
+        let handle = WafHandle::new(core_from(&main));
+        let config = manager_for(dir.path());
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+
+        assert!(
+            outcome.waf_rebuilt,
+            "one broken site file must not block the policy reload"
+        );
+        assert_eq!(outcome.policy_generation, 1);
+        assert!(
+            outcome.failed.iter().any(|(site, _)| site == "broken"),
+            "the outcome must name the failed site: {:?}",
+            outcome.failed
+        );
+    }
+
+    struct GlobalFeedReset;
+    impl Drop for GlobalFeedReset {
+        fn drop(&mut self) {
+            crate::waf::rule_feed::clear_global_patterns();
+        }
+    }
+
+    #[tokio::test]
+    async fn reload_detector_failure_is_reported() {
+        let _reset = GlobalFeedReset;
+        // An empty literal pattern matches every request; a detector built from
+        // it would deny all traffic. The reload must report the refusal rather
+        // than install it and log.
+        crate::waf::rule_feed::update_patterns_for_category("sqli", vec![String::new()]);
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let main = crate::config::MainConfig::default_config();
+        write_main_toml(dir.path(), &main);
+        let handle = WafHandle::new(core_from(&main));
+        let config = manager_for(dir.path());
+
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+
+        assert!(outcome.waf_rebuilt, "the rest of the policy still applies");
+        let error = outcome
+            .detector_error
+            .as_deref()
+            .expect("the detector failure must reach the outcome");
+        assert!(
+            error.contains("empty"),
+            "the error must name the cause, got: {error}"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // R8: the ASN provider is projected from `[geoip]`, and a reload carries
+    // per-ASN windows only while the provider source is unchanged.
+    // -----------------------------------------------------------------------
+
+    fn geoip_enabled_main(database: Option<&std::path::Path>) -> crate::config::MainConfig {
+        let mut main = crate::config::MainConfig::default_config();
+        main.geoip.enabled = true;
+        main.geoip.database_path = database.map(|path| path.to_string_lossy().into_owned());
+        main.defaults.asn_scraping.enabled = true;
+        main
+    }
+
+    #[test]
+    fn waf_policy_parts_from_projects_geoip_enabled_and_path() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let database = dir.path().join("asn.mmdb");
+        std::fs::write(&database, b"database-bytes").unwrap();
+        let main = geoip_enabled_main(Some(&database));
+
+        let parts = waf_policy_parts_from(&main, None, None);
+
+        assert!(
+            parts.geoip.is_some(),
+            "an enabled [geoip] must project a provider into the WAF policy"
+        );
+        assert_eq!(
+            parts.geoip_identity.database_label(),
+            format!("{} (not loaded)", database.display()),
+            "the projection must record the configured database and that it did not load"
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_but_unloadable_geoip_reports_no_geoip() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let database = dir.path().join("asn.mmdb");
+        // Not a MaxMind database: the geoip crate logs and falls back to an
+        // empty reader, so the provider exists but can never resolve an ASN.
+        std::fs::write(&database, b"database-bytes").unwrap();
+        let main = geoip_enabled_main(Some(&database));
+
+        let core = core_from(&main);
+        let expected = format!("{} (not loaded)", database.display());
+
+        assert_eq!(
+            core.asn_enforcement_state(),
+            "no_geoip",
+            "a configured database that did not load must not report `active`"
+        );
+        assert_eq!(
+            core.asn_provider_database().as_deref(),
+            Some(expected.as_str()),
+            "/health must name the unusable database and say it is not loaded"
+        );
+    }
+
+    #[tokio::test]
+    async fn asn_enabled_without_geoip_still_reports_no_geoip() {
+        let mut main = crate::config::MainConfig::default_config();
+        main.defaults.asn_scraping.enabled = true;
+
+        let core = core_from(&main);
+        let tracker = core.asn_tracker.as_ref().expect("tracker from asn config");
+
+        assert!(!main.geoip.enabled);
+        assert_eq!(core.asn_enforcement_state(), "no_geoip");
+        assert_eq!(core.asn_provider_database(), None);
+        assert_eq!(
+            tracker.check_request(probe_ip()),
+            AsnCheckResult::NoProvider,
+            "the decision stays fail-open with the explicit no-provider result"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_without_a_database_counts_unknown_asn() {
+        let main = geoip_enabled_main(None);
+
+        let core = core_from(&main);
+        let tracker = core.asn_tracker.as_ref().expect("tracker from asn config");
+
+        assert_eq!(core.asn_enforcement_state(), "active");
+        assert_eq!(core.asn_provider_database().as_deref(), Some("list-only"));
+        assert_eq!(
+            tracker.check_request(probe_ip()),
+            AsnCheckResult::UnknownAsn,
+            "a list-only provider must report an unknown ASN, never a silent allow"
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_carries_the_tracker_when_the_provider_is_unchanged() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let database = dir.path().join("asn.mmdb");
+        std::fs::write(&database, b"database-bytes").unwrap();
+        let main = geoip_enabled_main(Some(&database));
+
+        let previous = core_from(&main);
+        let previous_tracker = previous
+            .asn_tracker
+            .as_ref()
+            .expect("configured tracker")
+            .clone();
+        previous_tracker.prime_asn_for_test(probe_ip(), 64520);
+
+        let rebuilt = WafCore::rebuild(waf_policy_parts_from(&main, None, None), &previous).core;
+
+        assert!(
+            Arc::ptr_eq(
+                rebuilt.asn_tracker.as_ref().expect("carried tracker"),
+                &previous_tracker
+            ),
+            "an unchanged provider must not reset per-ASN windows on reload"
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_resets_windows_when_the_provider_source_changes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let first = dir.path().join("asn-1.mmdb");
+        let second = dir.path().join("asn-2.mmdb");
+        std::fs::write(&first, b"database-bytes").unwrap();
+        let mut main = geoip_enabled_main(Some(&first));
+
+        let previous = core_from(&main);
+        let previous_tracker = previous
+            .asn_tracker
+            .as_ref()
+            .expect("configured tracker")
+            .clone();
+
+        // A different configured source is a different provider identity even
+        // when neither file parses: the tracker must be rebuilt so windows
+        // from the old source cannot leak into the new one.
+        std::fs::write(&second, b"database-bytes").unwrap();
+        main.geoip.database_path = Some(second.to_string_lossy().into_owned());
+        let rebuilt = WafCore::rebuild(waf_policy_parts_from(&main, None, None), &previous).core;
+
+        assert!(
+            !Arc::ptr_eq(
+                rebuilt.asn_tracker.as_ref().expect("new tracker"),
+                &previous_tracker
+            ),
+            "a changed provider source must rebuild the tracker and reset windows"
         );
     }
 }

@@ -103,6 +103,19 @@ worker_pool_size = 4
 # long. This is not a whole-connection lifetime cap.
 idle_timeout_secs = 300
 
+# SYN-flood and new-connection thresholds. These live here, in the top-level
+# [tcp] table, because `MainConfig.tcp` is what feeds `FloodConfig`
+# (src/server/resources.rs). A `[defaults.flood]` table does not exist in this
+# schema — no `flood` field exists in `MainConfig` or `DefaultsConfig` — and the
+# `[defaults.tcp]` / `[defaults.udp]` surface is validated for schema parity but
+# never consumed, so values placed there have no effect.
+syn_rate_per_ip = 50              # SYN packets/sec per IP before flood control engages
+syn_rate_global = 10000           # Global SYN packets/sec
+connection_rate_per_ip = 100      # New connections/sec per IP
+connection_rate_global = 20000    # Global new connections/sec
+half_open_max = 1000              # Max half-open connections
+half_open_per_ip_max = 10         # Max half-open per IP
+
 # TCP protocol definitions. Each entry expands into one listener per port and
 # address family ([server] host, plus host_v6). {port} is the listener port.
 # Invalid upstreams, duplicate ports and empty port lists fail configtest.
@@ -252,29 +265,6 @@ max_backoff_secs = 30
 max_ips = 1000000
 # Cleanup interval in seconds
 cleanup_interval_secs = 60
-
-# =============================================================================
-# FLOOD PROTECTION DEFAULTS
-# =============================================================================
-
-[defaults.flood]
-# SYN flood protection
-syn_rate_per_ip = 50              # SYN packets/sec per IP
-syn_rate_global = 10000           # Global SYN packets/sec
-half_open_max = 1000              # Max half-open connections
-half_open_per_ip_max = 10         # Max half-open per IP
-
-# Connection rate limiting
-connection_rate_per_ip = 100      # New connections/sec per IP
-connection_rate_global = 20000    # Global new connections/sec
-
-# UDP flood protection
-udp_rate_per_ip = 1000            # UDP packets/sec per IP
-udp_rate_global = 100000          # Global UDP packets/sec
-
-# Blackhole settings
-blackhole_threshold = 0.9         # Enter blackhole at 90% capacity
-blackhole_duration_secs = 60      # Blackhole duration
 
 # =============================================================================
 # ATTACK DETECTION
@@ -560,6 +550,25 @@ enabled = true
 
 # Directory for persistent data
 data_dir = "/var/lib/synvoid"
+
+# ASN-based scraping policy defaults. Enforcement requires a GeoIP provider;
+# without one, enabling this section cannot enforce ASN limits.
+[defaults.asn_scraping]
+# ASN scraping needs a GeoIP provider. Set `[geoip] enabled = true` and point
+# `database_path` at a database that carries ASN data; the WAF builds its
+# provider from that same section. With no provider, `/health` reports
+# `waf.asn = "no_geoip"`, every lookup is counted, and no ASN threshold can
+# fire (the decision fails open by design).
+enabled = false
+requests_per_minute = 300
+requests_per_5min = 1000
+requests_per_hour = 5000
+unique_ips_threshold = 50
+unique_ips_window_secs = 300
+violations_before_block = 2
+ban_duration_secs = 3600
+cache_size = 10000
+whitelisted_asns = [15169, 13335, 8075, 32934, 14906, 20940, 16625, 13414, 14618, 16509, 3836, 7922]
 
 # =============================================================================
 # SECURITY

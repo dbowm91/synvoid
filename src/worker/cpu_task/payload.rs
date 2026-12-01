@@ -174,12 +174,19 @@ pub fn estimate_cpu_task_payload_size(payload: &CpuTaskPayload) -> usize {
             site_id,
             path,
             encoding,
-        } => site_id.len() + path.len() + encoding.as_ref().map_or(0, |v| v.len()),
+            ..
+        } => {
+            site_id.len()
+                + path.len()
+                + encoding.as_ref().map_or(0, |v| v.len())
+                + std::mem::size_of::<usize>()
+        }
         CpuTaskPayload::GetCompressed {
             site_id,
             path,
             encoding,
-        } => site_id.len() + path.len() + encoding.len(),
+            ..
+        } => site_id.len() + path.len() + encoding.len() + std::mem::size_of::<usize>(),
         CpuTaskPayload::PoisonImage {
             site_id,
             body,

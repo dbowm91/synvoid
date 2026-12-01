@@ -482,7 +482,7 @@ fn default_js_difficulty() -> u8 {
     1
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema, ToSchema)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema, ToSchema)]
 pub struct AsnScrapingConfig {
     #[serde(default)]
     pub enabled: bool,

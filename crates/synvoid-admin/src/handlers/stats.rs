@@ -282,6 +282,7 @@ pub struct CacheStats {
     pub cpu_offload_task_duration_ms: std::collections::HashMap<String, TimingStatsPayload>,
     pub cpu_offload_failed_total: u64,
     pub cpu_offload_worker_rss_bytes: u64,
+    pub minifier_compression: String,
 }
 
 #[utoipa::path(
@@ -358,6 +359,11 @@ pub async fn get_cache_stats<S: AdminStateProvider>(
         cpu_offload_task_duration_ms: cpu_worker_stats.task_duration_ms,
         cpu_offload_failed_total: cpu_worker_stats.failed_total,
         cpu_offload_worker_rss_bytes: cpu_worker_stats.worker_rss_bytes,
+        minifier_compression: if cpu_worker_stats.minifier_compression_degraded {
+            "degraded".to_string()
+        } else {
+            "healthy".to_string()
+        },
     };
 
     Ok(Json(stats))

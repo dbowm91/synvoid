@@ -173,6 +173,8 @@ pub(crate) async fn spawn_admin_service(
     // PUT /theme stores here, served block pages read here. Hoisted out of
     // the blocking closure (`server` is borrowed, not 'static).
     let error_page_theme = Some(server.get_waf().error_page_manager.theme_handle());
+    let waf_handle = Some(server.get_waf_handle());
+    let server_worker_count = server.worker_count.max(1);
     let admin_token = admin_config.resolve_token();
     let admin_cors = admin_config.cors.clone();
     let admin_rate_limit = admin_config.rate_limit.clone();
@@ -187,6 +189,8 @@ pub(crate) async fn spawn_admin_service(
             threat_level_manager,
             None,
             error_page_theme,
+            waf_handle,
+            server_worker_count,
             #[cfg(feature = "mesh")]
             None,
             #[cfg(feature = "icmp-filter")]

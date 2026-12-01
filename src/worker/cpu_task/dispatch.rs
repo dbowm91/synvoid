@@ -149,10 +149,16 @@ pub fn process_cpu_task_request_sync(
     let mut response = match payload {
         CpuTaskPayload::Minify {
             site_id,
+            location_identity,
             path,
             encoding,
         } => match response_builder::process_minify_request(
-            state, request_id, site_id, path, encoding,
+            state,
+            request_id,
+            site_id,
+            location_identity,
+            path,
+            encoding,
         ) {
             Ok(CpuTaskResult::Minify {
                 site_id,
@@ -206,10 +212,16 @@ pub fn process_cpu_task_request_sync(
         },
         CpuTaskPayload::GetCompressed {
             site_id,
+            location_identity,
             path,
             encoding,
         } => match response_builder::process_compressed_request(
-            state, request_id, site_id, path, encoding,
+            state,
+            request_id,
+            site_id,
+            location_identity,
+            path,
+            encoding,
         ) {
             Ok(CpuTaskResult::GetCompressed { content }) => {
                 let response = Message::CpuTaskResponse {

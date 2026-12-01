@@ -86,6 +86,7 @@ impl MinifierClient {
     pub fn request_minify(
         &self,
         site_id: &str,
+        location_identity: usize,
         path: &str,
         encoding: Option<&str>,
     ) -> Result<MinifyResult, MinifierClientError> {
@@ -108,6 +109,7 @@ impl MinifierClient {
             file_payload_path: None,
             payload: synvoid_ipc::CpuTaskPayload::Minify {
                 site_id: site_id.to_string(),
+                location_identity,
                 path: path.to_string(),
                 encoding: encoding.map(|s| s.to_string()),
             },
@@ -196,6 +198,7 @@ impl MinifierClient {
     pub fn get_compressed(
         &self,
         site_id: &str,
+        location_identity: usize,
         path: &str,
         encoding: &str,
     ) -> Result<Bytes, MinifierClientError> {
@@ -218,6 +221,7 @@ impl MinifierClient {
             file_payload_path: None,
             payload: synvoid_ipc::CpuTaskPayload::GetCompressed {
                 site_id: site_id.to_string(),
+                location_identity,
                 path: path.to_string(),
                 encoding: encoding.to_string(),
             },
@@ -471,6 +475,7 @@ impl AsyncMinifierClient {
     pub async fn request_minify(
         &self,
         site_id: &str,
+        location_identity: usize,
         path: &str,
         encoding: Option<&str>,
     ) -> Result<MinifyResult, MinifierClientError> {
@@ -496,6 +501,7 @@ impl AsyncMinifierClient {
             file_payload_path: None,
             payload: synvoid_ipc::CpuTaskPayload::Minify {
                 site_id: site_id.to_string(),
+                location_identity,
                 path: path.to_string(),
                 encoding: encoding.map(|s| s.to_string()),
             },
@@ -591,6 +597,7 @@ impl AsyncMinifierClient {
     pub async fn get_compressed(
         &self,
         site_id: &str,
+        location_identity: usize,
         path: &str,
         encoding: &str,
     ) -> Result<Bytes, MinifierClientError> {
@@ -616,6 +623,7 @@ impl AsyncMinifierClient {
             file_payload_path: None,
             payload: synvoid_ipc::CpuTaskPayload::GetCompressed {
                 site_id: site_id.to_string(),
+                location_identity,
                 path: path.to_string(),
                 encoding: encoding.to_string(),
             },
@@ -1320,6 +1328,10 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(&server_socket_path)
             .expect("failed to bind mock CPU task socket");
         let (first_request_seen_tx, first_request_seen_rx) = tokio::sync::oneshot::channel();
+        // Proves the client forwards the caller's location index rather than
+        // defaulting it: identity 0 on the wire would satisfy every other
+        // assertion in this test.
+        let (identities_tx, identities_rx) = tokio::sync::oneshot::channel();
 
         let client = AsyncMinifierClient::new_with_limits(
             client_socket_path.clone(),
@@ -1348,22 +1360,32 @@ mod tests {
                 .expect("failed to read second request")
                 .expect("second request missing");
 
-            let (first_id, first_path) = match first {
+            let (first_id, first_path, first_identity) = match first {
                 Message::CpuTaskRequest {
                     request_id,
                     task_kind: synvoid_ipc::CpuTaskKind::Minify,
-                    payload: synvoid_ipc::CpuTaskPayload::Minify { path, .. },
+                    payload:
+                        synvoid_ipc::CpuTaskPayload::Minify {
+                            path,
+                            location_identity,
+                            ..
+                        },
                     ..
-                } => (request_id, path),
+                } => (request_id, path, location_identity),
                 other => panic!("unexpected first request: {:?}", other),
             };
-            let (second_id, second_path) = match second {
+            let (second_id, second_path, second_identity) = match second {
                 Message::CpuTaskRequest {
                     request_id,
                     task_kind: synvoid_ipc::CpuTaskKind::Minify,
-                    payload: synvoid_ipc::CpuTaskPayload::Minify { path, .. },
+                    payload:
+                        synvoid_ipc::CpuTaskPayload::Minify {
+                            path,
+                            location_identity,
+                            ..
+                        },
                     ..
-                } => (request_id, path),
+                } => (request_id, path, location_identity),
                 other => panic!("unexpected second request: {:?}", other),
             };
 
@@ -1398,13 +1420,14 @@ mod tests {
             send_framed_async_cpu_task_message(&mut write_half, None, &response_for_first)
                 .await
                 .expect("failed to send first response");
+            let _ = identities_tx.send((first_identity, second_identity));
         });
 
         let (first_result, second_result) = tokio::time::timeout(Duration::from_secs(5), async {
             let first_handle = {
                 let client = client.clone();
                 tokio::spawn(
-                    async move { client.request_minify("site-a", "/first.css", None).await },
+                    async move { client.request_minify("site-a", 0, "/first.css", None).await },
                 )
             };
 
@@ -1414,9 +1437,11 @@ mod tests {
 
             let second_handle = {
                 let client = client.clone();
-                tokio::spawn(
-                    async move { client.request_minify("site-a", "/second.css", None).await },
-                )
+                tokio::spawn(async move {
+                    client
+                        .request_minify("site-a", 1, "/second.css", None)
+                        .await
+                })
             };
 
             let first_result = first_handle.await.expect("first request task panicked");
@@ -1425,6 +1450,13 @@ mod tests {
         })
         .await
         .expect("demux test timed out");
+
+        let identities = identities_rx.await.expect("server captured payloads");
+        assert_eq!(
+            identities,
+            (0, 1),
+            "the client must forward each caller's location index onto the wire"
+        );
 
         let first_result = first_result.expect("first request failed");
         let second_result = second_result.expect("second request failed");

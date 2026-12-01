@@ -241,6 +241,8 @@ pub struct CacheStats {
     pub static_cache_hits: u64,
     pub static_cache_misses: u64,
     pub static_cache_hit_rate: f64,
+    #[serde(default)]
+    pub minifier_compression: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

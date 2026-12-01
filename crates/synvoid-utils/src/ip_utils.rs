@@ -123,18 +123,38 @@ pub fn get_first_non_loopback_ip() -> Result<std::net::IpAddr, String> {
     Ok(local_addr.ip())
 }
 
-/// Compares two version strings, returns true if `new` > `current`.
-///
-/// Approximate ordering only — NOT real SemVer (Phase 35): compares numeric
-/// dot-separated prefixes, ignores pre-release/build metadata, and treats
-/// unparseable segments as absent. Do not advertise as SemVer; sufficient only
-/// for opportunistic feed-version gating where `"none"` sorts below any version.
+/// Compares two feed version strings with an approximate, total ordering (not SemVer).
+/// Numeric prefixes of dot-separated segments are compared first; if those vectors
+/// tie but the raw strings differ, lexical order breaks the tie. Consequently a
+/// prerelease suffix compares above the bare release (`1.1-beta` > `1.0`).
+/// Do not advertise this as SemVer; it exists for opportunistic feed-version gating.
+fn numeric_parts(version: &str) -> Vec<u32> {
+    version
+        .split('.')
+        .enumerate()
+        .filter_map(|(index, segment)| {
+            let segment = if index == 0 {
+                segment.trim_start_matches(['v', 'V'])
+            } else {
+                segment
+            };
+            let leading_digits: String = segment
+                .chars()
+                .take_while(|character| character.is_ascii_digit())
+                .collect();
+            (!leading_digits.is_empty())
+                .then(|| leading_digits.parse().ok())
+                .flatten()
+        })
+        .collect()
+}
+
 pub fn is_newer_version(new: &str, current: &str) -> bool {
     if new == current {
         return false;
     }
-    let new_parts: Vec<u32> = new.split('.').filter_map(|s| s.parse().ok()).collect();
-    let current_parts: Vec<u32> = current.split('.').filter_map(|s| s.parse().ok()).collect();
+    let new_parts = numeric_parts(new);
+    let current_parts = numeric_parts(current);
     for i in 0..new_parts.len().max(current_parts.len()) {
         let new_part = new_parts.get(i).unwrap_or(&0);
         let current_part = current_parts.get(i).unwrap_or(&0);
@@ -145,13 +165,22 @@ pub fn is_newer_version(new: &str, current: &str) -> bool {
             return false;
         }
     }
-    false
+    new > current
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ip_to_slot;
+    use super::{ip_to_slot, is_newer_version};
     use std::net::{IpAddr, Ipv6Addr};
+
+    #[test]
+    fn version_compare_handles_prerelease_and_date_forms() {
+        assert!(is_newer_version("1.10", "1.9"));
+        assert!(is_newer_version("1.1-beta", "1.0"));
+        assert!(is_newer_version("2026-11-25", "2026-11-24"));
+        assert!(!is_newer_version("1.0", "1.0"));
+        assert!(is_newer_version("v2", "v1"));
+    }
 
     /// Mirrors `synvoid-rate-limit`'s guard: the two `ip_to_slot` copies must
     /// stay behaviorally identical, and neither may collapse a /64.

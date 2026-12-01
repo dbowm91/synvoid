@@ -120,6 +120,23 @@ When a request arrives, it passes through these components in sequence within th
 8. Client Response
 ```
 
+### Static-File Representations and Bounded Minification
+
+Static responses derive `Content-Length` and strong ETag from the bytes of the
+representation actually selected for the response. Conditional requests are
+checked against that representation's validator; compressed and identity
+representations therefore have distinct validators. `HEAD` carries the headers
+of the corresponding GET without a body. `206` byte ranges use identity bytes
+and omit ETag. A site may declare several static locations; the matched
+location's index travels with the CPU task, so the worker resolves that exact
+root and rejects an unknown index rather than falling back to the first one. The
+index also participates in the cache version, so the same relative path under
+two locations cannot share an entry. The CPU lane limits source reads to
+100 MiB. Its background compression queue is bounded at 1024 tasks,
+deduplicates `(site_id, location_identity, path, encoding)` regardless of source
+version, and drops the newest task on overflow. Queue degradation is surfaced as
+`minifier_compression` on `/api/stats/cache`, not on `/health`.
+
 ### 2. WAF Protection Layers
 
 The WAF implements multiple protection layers, executed independently by each worker:

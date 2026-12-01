@@ -138,10 +138,6 @@ pub async fn update_main_config(
         }
     }
 
-    if let Some(ref pm) = state.process.process_manager {
-        pm.broadcast_config_reload(config_dir).await;
-    }
-
     let audit_id = uuid::Uuid::new_v4().to_string();
     let audit_event = AdminAuditEvent {
         audit_id: audit_id.clone(),
@@ -167,7 +163,7 @@ pub async fn update_main_config(
         propagation: PropagationStatus::NotApplicable,
         event_id: None,
         audit_id: Some(audit_id),
-        message: "Configuration updated and reloaded to workers.".to_string(),
+        message: "This worker's main.toml file and in-memory config manager were updated. Run `synvoid --rehash` to reload workers.".to_string(),
     }))
 }
 
@@ -202,119 +198,98 @@ pub async fn reload_config(
     State(state): State<Arc<AdminState>>,
     _auth: OptionalAuth,
 ) -> Result<Json<AdminMutationResult<String>>, StatusCode> {
-    #[cfg(feature = "mesh")]
-    {
-        let mesh_enabled = {
-            let config = state.process.config.read().await;
-            config
-                .main
-                .mesh
-                .as_ref()
-                .map(|m| m.enabled)
-                .unwrap_or(false)
-        };
+    let Some(waf) = state.waf_handle() else {
+        // No worker-local WAF on this admin instance: it cannot rebuild
+        // policy, so it must not report that it did.
+        return Ok(Json(AdminMutationResult::noop(
+            "config".to_string(),
+            "Configuration reload requested, but this admin instance has no \
+             worker-local WAF; no WAF policy was rebuilt. Listener definitions \
+             remain startup state.",
+        )));
+    };
 
-        if mesh_enabled {
-            return Ok(Json(config_mutation(
-                "Config hot-reload is not supported when mesh feature is enabled. Mesh, \
-                YARA rules, threat intel, and honeypot changes require full worker restart. \
-                Please restart the worker to apply mesh-related configuration changes.",
-            )));
-        }
-    }
+    let worker_count = state.process.worker_count;
+    let outcome = crate::server::reload_waf_policy(&waf, &state.process.config, worker_count).await;
 
-    #[cfg(not(feature = "mesh"))]
-    {
-        let _ = &state;
-        #[allow(unreachable_code)]
-        return Ok(Json(config_mutation(
-            "Configuration reload accepted. Listener definitions are startup state; \
-             restart the worker to apply [[http.listeners]]/TLS/H3 changes.",
+    if let Some(reason) = outcome.hot_reload_unsupported.as_deref() {
+        // Refusal, not acceptance: nothing was applied.
+        return Ok(Json(AdminMutationResult::noop(
+            "config".to_string(),
+            reason.to_string(),
         )));
     }
 
-    #[cfg(feature = "mesh")]
-    {
-        let mut config = state.process.config.write().await;
-        let listeners_before =
-            synvoid_config::normalize_http_listeners(&config.main, &config.sites).ok();
-        let results = config.reload_all();
-        let listeners_after =
-            synvoid_config::normalize_http_listeners(&config.main, &config.sites).ok();
-        let listener_changes_require_restart = listeners_before != listeners_after;
-
-        let loaded = results.iter().filter(|r| r.1.is_ok()).count();
-        let failed = results.iter().filter(|r| r.1.is_err()).count();
-
-        let mimes_config = &config.main.mimes;
-        let mut mimes_reloaded = false;
-        let mut mimes_error = None;
-
-        if mimes_config.enabled {
-            if let Some(ref mimes_file) = mimes_config.file {
-                match crate::mime::reload_mimes_from_file(mimes_file) {
-                    Ok(()) => {
-                        mimes_reloaded = true;
-                    }
-                    Err(e) => {
-                        mimes_error = Some(e.to_string());
-                    }
-                }
-            }
-        }
-
-        let broadcast_success = failed == 0;
-
-        drop(config);
-        if broadcast_success {
-            if let Some(ref pm) = state.process.process_manager {
-                let config_dir = state.process.config.read().await.config_dir.clone();
-                pm.broadcast_config_reload(config_dir).await;
-            }
-        }
-
-        let message = if listener_changes_require_restart {
+    if !outcome.waf_rebuilt {
+        // `main.toml` was unreadable or invalid. The previous core is still
+        // serving and the generation did not move, so the response must not
+        // claim one was applied.
+        let failure = outcome
+            .failed
+            .first()
+            .map(|(path, message)| format!("{path}: {message}"))
+            .unwrap_or_else(|| "configuration could not be read".to_string());
+        return Ok(Json(AdminMutationResult::failed(
+            "config".to_string(),
             format!(
-                "Configuration reloaded, but listener changes are restart-required;                  existing sockets were not rebound ({loaded} loaded, {failed} failed)"
-            )
-        } else if mimes_reloaded {
-            if broadcast_success {
-                format!(
-                "Hot reload applied: {} configs reloaded, {} failed, mimes reloaded, workers notified",
-                loaded, failed
-            )
-            } else {
-                format!(
-                    "Partial reload: {} configs reloaded, {} failed (workers not notified)",
-                    loaded, failed
-                )
-            }
-        } else if let Some(err) = mimes_error {
-            if broadcast_success {
-                format!(
-                "Hot reload applied: {} configs reloaded, {} failed, mimes reload failed: {}, workers notified",
-                loaded, failed, err
-            )
-            } else {
-                format!(
-                "Partial reload: {} configs reloaded, {} failed, mimes reload failed: {} (workers not notified)",
-                loaded, failed, err
-            )
-            }
-        } else if broadcast_success {
-            format!(
-                "Hot reload applied: {} configs reloaded, {} failed, workers notified",
-                loaded, failed
-            )
-        } else {
-            format!(
-                "Partial reload: {} configs reloaded, {} failed (workers not notified)",
-                loaded, failed
-            )
-        };
-
-        Ok(Json(config_mutation(message)))
+                "Configuration reload failed; the previous WAF policy is still serving. {failure}"
+            ),
+        )));
     }
+
+    Ok(Json(config_mutation(reload_success_message(
+        &outcome,
+        worker_count,
+    ))))
+}
+
+/// Operator-facing message for a successful worker-local reload.
+///
+/// Names the generation actually stored, every restart-required key, failed
+/// site files, MIME and detector outcomes, and — in a multi-worker deployment —
+/// the fact that this reload did not reach the other workers. Extracted so the
+/// wording is unit-testable without an `AdminState`.
+fn reload_success_message(outcome: &crate::waf::ReloadOutcome, worker_count: usize) -> String {
+    let mut details = Vec::new();
+    if !outcome.restart_required.is_empty() {
+        details.push(format!(
+            "Restart required: {}.",
+            outcome.restart_required.join("; ")
+        ));
+    }
+    if !outcome.failed.is_empty() {
+        let names: Vec<String> = outcome
+            .failed
+            .iter()
+            .map(|(site, error)| format!("{site}: {error}"))
+            .collect();
+        details.push(format!("Failed sites: {}.", names.join("; ")));
+    }
+    if let Some(error) = outcome.mimes_error.as_deref() {
+        details.push(format!("MIME reload failed: {error}."));
+    } else if outcome.mimes_reloaded {
+        details.push("MIME table reloaded.".to_string());
+    }
+    if let Some(error) = outcome.detector_error.as_deref() {
+        details.push(format!("Attack detector rebuild failed: {error}."));
+    }
+    if worker_count > 1 {
+        details.push(
+            "This reload is worker-local; other workers keep their current policy. \
+             Run `synvoid --rehash` to reload every worker."
+                .to_string(),
+        );
+    }
+
+    let suffix = if details.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", details.join(" "))
+    };
+    format!(
+        "Configuration reloaded; WAF policy generation {} applied to this worker.{suffix}",
+        outcome.policy_generation
+    )
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -830,10 +805,10 @@ pub async fn update_supervisor_config(
 
     let _guard = state.metrics.config_write_lock.write().await;
 
-    {
-        let mut config = state.process.config.write().await;
-        config.main.supervisor = req.config.clone();
-    }
+    // Do not touch the in-memory configuration until the file has been read,
+    // validated and written: a rejected request must leave memory and disk
+    // exactly as they were.
+    let supervisor_config = req.config;
 
     let main_config_path = {
         let cfg = state.process.config.read().await;
@@ -853,7 +828,7 @@ pub async fn update_supervisor_config(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
-    main_config.supervisor = req.config;
+    main_config.supervisor = supervisor_config.clone();
 
     main_config.validate().map_err(|e| {
         tracing::error!("Config validation failed: {}", e);
@@ -872,27 +847,16 @@ pub async fn update_supervisor_config(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
-    let reload_path = std::env::current_dir()
-        .map_err(|e| {
-            tracing::error!("Failed to get current dir: {}", e);
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-        .join(".worker_reload");
-
-    if let Err(e) = tokio::fs::write(&reload_path, "1").await {
-        tracing::warn!("Failed to write worker reload signal: {}", e);
-    } else {
-        tracing::info!("Worker reload signal written to {:?}", reload_path);
+    {
+        // Only now, after a successful write, mirror the change in memory.
+        let mut config = state.process.config.write().await;
+        config.main.supervisor = supervisor_config;
     }
 
-    if let Some(ref pm) = state.process.process_manager {
-        pm.reload_config();
-    }
-
-    tracing::info!("Supervisor config updated - reload signal sent to workers");
+    tracing::info!("Supervisor config file updated; workers were not reloaded");
 
     Ok(Json(config_mutation(
-        "Supervisor config updated and reload signal sent to workers.",
+        "Supervisor config file was written. Run `synvoid --rehash` to apply it to workers.",
     )))
 }
 
@@ -3975,6 +3939,64 @@ pub async fn update_asn_scraping_defaults(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reload_outcome(generation: u64) -> crate::waf::ReloadOutcome {
+        crate::waf::ReloadOutcome {
+            waf_rebuilt: true,
+            policy_generation: generation,
+            restart_required: Vec::new(),
+            failed: Vec::new(),
+            main_reloaded: true,
+            mimes_reloaded: false,
+            mimes_error: None,
+            detector_error: None,
+            hot_reload_unsupported: None,
+        }
+    }
+
+    /// Phase 03's promised handler test: the local reload names the generation
+    /// it stored, and only a multi-worker deployment is told about `--rehash`.
+    #[test]
+    fn local_admin_reload_message_names_the_worker_and_direction() {
+        let outcome = reload_outcome(7);
+
+        let single = reload_success_message(&outcome, 1);
+        assert!(single.contains("generation 7"), "{single}");
+        assert!(
+            single.contains("this worker"),
+            "the message must say the reload is worker-local: {single}"
+        );
+        assert!(
+            !single.contains("--rehash"),
+            "a single-worker deployment has no other worker to reload: {single}"
+        );
+
+        let multi = reload_success_message(&outcome, 4);
+        assert!(multi.contains("generation 7"), "{multi}");
+        assert!(multi.contains("--rehash"), "{multi}");
+        assert!(multi.contains("worker-local"), "{multi}");
+    }
+
+    #[test]
+    fn local_admin_reload_message_reports_partial_and_detector_failures() {
+        let mut outcome = reload_outcome(3);
+        outcome.restart_required = vec!["[tcp] flood and socket settings changed"];
+        outcome
+            .failed
+            .push(("broken.example".to_string(), "invalid domain".to_string()));
+        outcome.detector_error = Some("rule feed pattern \"\" is empty".to_string());
+
+        let message = reload_success_message(&outcome, 1);
+        assert!(message.contains("Restart required: [tcp]"), "{message}");
+        assert!(
+            message.contains("broken.example: invalid domain"),
+            "{message}"
+        );
+        assert!(
+            message.contains("Attack detector rebuild failed"),
+            "{message}"
+        );
+    }
 
     #[test]
     fn test_percent_decode_basic() {

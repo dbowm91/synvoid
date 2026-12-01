@@ -152,13 +152,28 @@ is no `src/admin/authority.rs`. See
 curl http://127.0.0.1:8081/health
 ```
 
-**Response:**
+The root health response always includes `status`. When this admin instance has
+an active worker-local WAF handle, it also includes `waf.policy_generation`,
+`waf.applied_at` (RFC 3339), `waf.asn` (`disabled`, `no_geoip`, or `active`),
+and `waf.asn_provider_database` (the `[geoip]` database path, the path with
+`(not loaded)`, `list-only`, or `null` when no provider exists). `waf.asn` is
+`active` only when the provider can answer (list-only, or a database that
+loaded); a configured database that failed to load reports `no_geoip`:
+
 ```json
 {
   "status": "ok",
-  "version": "1.0.0"
+  "waf": {
+    "policy_generation": 3,
+    "applied_at": "2026-11-26T19:40:27Z",
+    "asn": "active",
+    "asn_provider_database": "/var/lib/synvoid/geoip/GeoLite2-ASN.mmdb"
+  }
 }
 ```
+
+Without a WAF handle, `waf` is omitted. The example is illustrative; the
+policy generation and timestamp depend on the running process.
 
 There is no `/api/health` route; the admin `ApiService.health_check()` fetches root `/health` directly (it cannot go through the `/api`-prefixed client).
 
@@ -170,6 +185,7 @@ There is no `/api/health` route; the admin `ApiService.health_check()` fetches r
 |----------|--------|-------------|
 | `/api/stats/summary` | GET | System-wide statistics summary |
 | `/api/stats/sites` | GET | Per-site request and traffic statistics |
+| `/api/stats/cache` | GET | Proxy/static cache and CPU-offload statistics |
 
 ### /api/stats/summary
 
@@ -184,6 +200,17 @@ curl -H "Authorization: Bearer your-admin-token" \
 curl -H "Authorization: Bearer your-admin-token" \
   http://127.0.0.1:8081/api/stats/sites
 ```
+
+### /api/stats/cache
+
+```bash
+curl -H "Authorization: Bearer your-admin-token" \
+  http://127.0.0.1:8081/api/stats/cache
+```
+
+The cache response includes the `minifier_compression` field with value
+`"healthy"` or `"degraded"`. This degradation indicator is on `/api/stats/cache`,
+not on root `/health`.
 
 ---
 
@@ -282,7 +309,7 @@ curl -X POST \
 | `/api/config/main` | GET | Get main configuration |
 | `/api/config/main` | PUT | Update main configuration |
 | `/api/config/schema` | GET | Get configuration schema |
-| `/api/config/reload` | POST | Reload configuration from disk |
+| `/api/config/reload` | POST | Reload configuration from disk in the worker that receives the request (local only) |
 | `/api/config/log-level` | GET | Get current log level |
 | `/api/config/log-level` | PUT | Set log level dynamically |
 
@@ -319,6 +346,36 @@ curl -X POST \
   http://127.0.0.1:8081/api/config/reload
 ```
 
+```json
+{
+  "status": "applied",
+  "target": "config",
+  "local_store_mutated": true,
+  "propagation": "not_applicable",
+  "message": "Configuration reloaded; WAF policy generation 3 applied to this worker."
+}
+```
+
+The HTTP response is an `AdminMutationResult<String>` with fields `status`,
+`target`, `local_store_mutated`, `propagation`, optional `event_id` and
+`audit_id`, and `message`; the mutation status and message carry the outcome.
+The internal `ReloadOutcome` type (including `waf_rebuilt`, `policy_generation`,
+`restart_required`, and optional `hot_reload_unsupported`) is not serialized as
+this route's JSON body. In every build profile, a successful local reload
+rebuilds and swaps this worker's WAF policy and reports its generation;
+listener socket changes remain restart-required but do not prevent applying that
+policy. Runtime mesh returns a typed `NoOpAlreadyAbsent` refusal without
+rebuilding the WAF. A missing worker-local WAF is also a `NoOpAlreadyAbsent`
+result; an unreadable or invalid `main.toml` is `Failed` and keeps the previous
+policy. Partial reloads are `Applied` and name failed site files.
+
+This endpoint is worker-local: with multiple workers, the other workers keep
+their current policy. Use `synvoid --rehash` or `systemctl reload` for a fleet
+reload; the supervisor re-reads configuration and reports sent/failed/
+unconnected delivery counts. A worker without live IPC at broadcast time is not
+notified and applies the file on its next start. Fleet counts confirm IPC sends,
+not worker application; check each worker's `/health` policy generation.
+
 ### Change Log Level
 
 ```bash
@@ -330,6 +387,29 @@ curl -X PUT \
 ```
 
 Valid levels: `trace`, `debug`, `info`, `warn`, `error`
+
+---
+
+## Rule Feed Endpoints
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/api/rules/status` | GET | Current and pending rule-feed status |
+| `/api/rules/check` | POST | Check the feed and report whether rules changed or remain pending |
+| `/api/rules/apply` | POST | Apply the pending update (no-op when none is pending) |
+
+`GET /api/rules/status` returns `enabled`, `current_version`, `pending_version`,
+`last_update`, `last_check`, `last_error`, `has_pending_update`, `auto_apply`,
+and `url`. The version and error fields may be `null`.
+
+`POST /api/rules/check` returns `updated`, `current_version`, `new_version`,
+`pending`, and `changelog`. A no-change check has `updated: false`,
+`new_version: null`, `pending: false`, and an empty changelog. When a new
+version is fetched, `pending` is true if it was not auto-applied.
+
+`POST /api/rules/apply` returns `AdminMutationResult<String>`. If there is no
+pending update, it returns `NoOpAlreadyAbsent` with the message `No pending
+update to apply`; otherwise the mutation reports the applied version.
 
 ---
 

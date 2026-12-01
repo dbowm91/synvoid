@@ -1,6 +1,6 @@
 # Lifecycle Phase 07: Honeypot Shutdown Ownership and Worker Queue Bounds
 
-Status: **PLANNED** (2026-11-24). No code changes.
+Status: **IMPLEMENTED (2026-11-26)**.
 Audit: findings **F5**, **F6** (Medium) and **F13** (Low) of
 `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Registered in: `plans/roadmap.md`.
@@ -9,6 +9,100 @@ Predecessor: `plans/residual_phase_04_honeypot_task_ownership.md` (that phase
 made the runner owned and drainable; this one closes the two gaps it left).
 Depends on: nothing. Decision **D6** (bounded wait, then a distinct drop
 reason) was signed off 2026-11-24.
+
+**Evidence (implemented 2026-11-26).** Listeners now track handlers instead of
+detaching them. `admit_and_spawn` installs an `ActiveConnectionGuard` — an RAII
+counter released even on panic — *before* `tokio::spawn`, so a handler queued on
+a saturated runtime is already visible to a waiting shutdown. Admission is
+guarded by an `RwLock<()>` whose read side is held only across the synchronous
+count-and-spawn section, and `shutdown` takes the write side before broadcasting,
+so no handler can start once the wait begins; rejected connections are counted
+as `honeypot_connections_rejected_shutdown_total`. `shutdown()` then calls
+`drain_shutdown_handlers`, which waits on a `Notify` (`notified()` enabled before
+the counter is read, so a completion between the read and registration cannot be
+missed) for `min(connection_timeout_ms + 1s, 5s)`, records
+`honeypot_shutdown_handlers_drained` per handler that finished in time and
+`honeypot_shutdown_handlers_abandoned` for the count still running when the
+bound expired, and deduplicates the outcome across concurrent callers. The
+untruthful drop message is gone: `try_write_record`'s `TrySendError` is now
+matched, so `honeypot_storage_drops_total{reason="queue_full"}` and
+`{reason="writer_closed"}` are separable; the legacy unlabelled
+`honeypot_storage_drops` counter is kept alongside them so existing dashboards
+keep their total.
+
+This phase deliberately changes a public signature: `PortHoneypotListener::shutdown`
+is now `async`. A drain placed only inside `start_on_ports` would never run,
+because the runner's `biased` `select!` drops that future when shutdown wins the
+race; the drain therefore lives in `shutdown()`, which `runner.rs` now awaits in
+all three arms (shutdown, pause, rotation). Root crates were re-checked for the
+signature change. The drain is mutation-verified rather than assumed: the test
+asserts that `shutdown` has **not** returned while a tracked handler is still
+held at a barrier (50 ms bound, handler cannot proceed before release), and
+removing the drain from `shutdown()` makes it fail with "shutdown must not
+return while a tracked handler is still running". The first version of this test
+passed without the drain — it only proved the counter and the record, not the
+wait — so the lead strengthened it; the plan's "fails today" claim is only true
+of the strengthened form.
+
+`HoneypotController::stop` no longer takes ownership it may fail to honour. A
+`stop_lock` serializes concurrent stops; an empty controller returns `Ok`
+without touching state, which is the idempotence case. The runner is cloned and
+signalled, never `take()`n before the outcome is known; the task handle moves
+into a `StopTaskGuard` whose `Drop` aborts a still-owned task (so cancellation
+cannot detach it). On a timeout the task is aborted *and awaited*,
+`honeypot_stop_timeout_total` is incremented, and the typed
+`ControllerStopError::AbortedAfterTimeout` is returned after — not instead of —
+cleanup: `port_manager.resume()`, clearing `pause_reason`/`pause_until`, and
+`record_command` run on success, timeout, and abort alike. The public `stop()`
+keeps its `Result<(), String>` boundary and converts the typed error there.
+That residual is now closed (2026-11-30). If the *stop future itself* is
+cancelled mid-await (an admin request dropped by its client), the cleanup runs
+anyway: `runner.take()`, `port_manager.resume()`, pause-state clearing,
+`record_command` and the ownership flag all live in a `StopCleanup` guard whose
+`Drop` covers success, timeout, abort and cancellation alike, so there is no
+exit path that can skip them. `cancelled_stop_still_restores_pause_state` aborts
+the stop future while it waits on the runner and asserts the port manager is
+resumed and pause state cleared; removing the guard's body makes it fail with
+"a cancelled stop must still resume the port manager".
+
+The compression queue is bounded and observable. `CompressionQueue` holds a
+`VecDeque` plus a dedupe set keyed by `(site_id, location_identity, path,
+encoding)` and
+`max_compression_queue` (default 1024, asserted by test); both worker enqueue
+sites and the drain route through one helper, so production and tests exercise
+the same logic. Overflow drops the **newest** task
+(`minifier_compression_queue_dropped_total{reason="full"}`) and leaves the
+queued work in place; a duplicate collapses
+(`minifier_compression_queue_deduplicated_total`). A poisoned queue lock no
+longer returns silently: it logs at error naming the lock, increments
+`minifier_compression_degraded`, and sets an `AtomicBool` carried through
+`CpuWorkerState` — including across the reload path — into `CpuOffloadStats`.
+Consequence of the plan's own dedupe key: a newer `source_version` queued while
+an older entry for the same asset is pending is collapsed, and the older entry
+may miss its minified-cache lookup and be skipped; the asset re-queues on its
+next request, so this self-heals within a drain interval.
+
+Deviation from the plan's wording: `minifier.compression = "degraded"` is **not**
+in `/health`. The queue lives in the CPU worker process and the admin `/health`
+endpoint is served by a process with no handle to it — adding the field there
+would create a key that can never be set. It is instead reported as
+`minifier_compression` (`"healthy"`/`"degraded"`) by `/stats/cache`, fed by the
+worker's existing heartbeat; the IPC field carries `#[serde(default)]` and the
+admin-ui type defaults too, so an older worker does not break the response. The
+counter is named `minifier_compression_degraded` without a `_total` suffix
+because the plan names it that way.
+
+Validation: `cargo test -p synvoid-honeypot --profile ci` and the same with
+`--features mesh` both reported 235 lib + 2 + 9 + 5 integration, 0 doc tests
+(as measured when this phase landed; the 2026-11-30 stop-guard closure added
+one controller test, so the lib total is now 236);
+`cargo test -p synvoid --lib honeypot` 27, `minifier` 24, `response_builder` 15,
+`cpu_task::state` 4; `cargo check -p synvoid --profile ci --lib --tests` clean
+(it also proves the async `shutdown` change reaches root callers); scoped
+`cargo clippy -p synvoid-honeypot --all-targets` clean with `-D warnings`;
+`cargo fmt --all -- --check` clean. No dependency was added; the wait uses
+`tokio::sync::Notify`, not `tokio-util`. The existing Phase 04 drain test is
+unchanged and still passes.
 
 ## The findings
 
@@ -94,7 +188,8 @@ the wait for a silent loss.
 
 - Replace `Vec<CompressionTask>` with a `VecDeque` plus
   `max_compression_queue` (default 1024) and a dedupe set keyed by
-  `(site_id, path, encoding)`, so a request storm on one asset cannot queue
+  `(site_id, location_identity, path, encoding)`, so a request storm on one
+  asset cannot queue
   thousands of identical tasks.
 - On overflow, drop the **newest** request with
   `minifier_compression_queue_dropped_total{reason="full"}`; the asset is

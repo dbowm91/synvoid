@@ -41,6 +41,13 @@ pub static CPU_TASK_DURATION_SAMPLES: LazyLock<Mutex<HashMap<&'static str, VecDe
 pub const CPU_TASK_DURATION_SAMPLE_SIZE: usize = 1000;
 
 pub fn snapshot_static_cpu_offload_stats(worker_rss_bytes: u64) -> CpuOffloadStats {
+    snapshot_static_cpu_offload_stats_with_compression_degraded(worker_rss_bytes, false)
+}
+
+pub fn snapshot_static_cpu_offload_stats_with_compression_degraded(
+    worker_rss_bytes: u64,
+    compression_degraded: bool,
+) -> CpuOffloadStats {
     CpuOffloadStats {
         queued_minify: CPU_TASK_QUEUED_MINIFY.load(Ordering::Relaxed),
         queued_get_compressed: CPU_TASK_QUEUED_GET_COMPRESSED.load(Ordering::Relaxed),
@@ -70,6 +77,7 @@ pub fn snapshot_static_cpu_offload_stats(worker_rss_bytes: u64) -> CpuOffloadSta
         task_duration_ms: summarize_cpu_task_durations(),
         event_loop_lag_ms: STATIC_CPU_OFFLOAD_EVENT_LOOP_LAG_MS.load(Ordering::Relaxed),
         worker_rss_bytes,
+        minifier_compression_degraded: compression_degraded,
     }
 }
 

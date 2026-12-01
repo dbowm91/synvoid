@@ -188,7 +188,11 @@ pub struct ConfigManager {
 - `load_main()` - loads server-wide configuration
 - `load_site()` - loads a single domain config
 - `discover_sites()` - auto-discovers all `*.toml` in `sites/` directory, returns `Vec<(String, Result<SiteConfig, String>)>` with site ID and result
-- `reload_site()` / `reload_all()` - hot-reload support (uses `site_filenames` to find source files)
+- `reload_from_disk()` - the configuration hot-reload used by the admin route and
+  the supervisor: re-reads `main.toml`, re-discovers sites, drops a removed or
+  re-keyed site, and reports per-file failures
+- `reload_site()` / `reload_all()` - re-read site files only (no `main.toml`);
+  used where a caller deliberately wants sites without a full config reload
 - `get_site()` - domain-based lookup
 
 ### ConfigManager Load Sequence

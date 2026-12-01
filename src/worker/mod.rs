@@ -114,16 +114,19 @@ mod minifier_tests {
             site_id: Arc::from("site1"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
         let key2 = CacheKey {
             site_id: Arc::from("site1"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
         let key3 = CacheKey {
             site_id: Arc::from("site2"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
 
         assert_eq!(key1, key2);
@@ -136,11 +139,13 @@ mod minifier_tests {
             site_id: Arc::from("site1"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
         let key2 = CacheKey {
             site_id: Arc::from("site1"),
             path: Arc::from("/index.html"),
             encoding: Encoding::Gzip,
+            source_version: 0,
         };
 
         assert_ne!(key1, key2);
@@ -155,11 +160,13 @@ mod minifier_tests {
             site_id: Arc::from("site1"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
         let key2 = CacheKey {
             site_id: Arc::from("site1"),
             path: Arc::from("/index.html"),
             encoding: Encoding::Gzip,
+            source_version: 0,
         };
 
         map.insert(key1.clone(), 1);
@@ -246,6 +253,7 @@ mod minifier_tests {
             minified_dir: std::env::temp_dir().join("synvoid-test-cache"),
             enable_cache: true,
             cache_max_entries: 100,
+            cache_max_bytes: 256 * 1024 * 1024,
             cache_ttl_secs: 3600,
         };
 
@@ -255,6 +263,7 @@ mod minifier_tests {
             site_id: Arc::from("test-site"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
 
         let entry = CacheEntry {
@@ -286,6 +295,7 @@ mod minifier_tests {
             minified_dir: std::env::temp_dir().join("synvoid-test-cache"),
             enable_cache: true,
             cache_max_entries: 100,
+            cache_max_bytes: 256 * 1024 * 1024,
             cache_ttl_secs: 3600,
         };
 
@@ -295,6 +305,7 @@ mod minifier_tests {
             site_id: Arc::from("nonexistent"),
             path: Arc::from("/missing.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
 
         assert!(cache.get(&key).is_none());
@@ -315,6 +326,7 @@ mod minifier_tests {
             minified_dir: std::env::temp_dir().join("synvoid-test-cache"),
             enable_cache: true,
             cache_max_entries: 100,
+            cache_max_bytes: 256 * 1024 * 1024,
             cache_ttl_secs: 3600,
         };
 
@@ -324,6 +336,7 @@ mod minifier_tests {
             site_id: Arc::from("test-site"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
 
         assert!(cache.get(&key).is_none());
@@ -344,6 +357,7 @@ mod minifier_tests {
             minified_dir: std::env::temp_dir().join("synvoid-test-cache"),
             enable_cache: true,
             cache_max_entries: 100,
+            cache_max_bytes: 256 * 1024 * 1024,
             cache_ttl_secs: 3600,
         };
 
@@ -353,6 +367,7 @@ mod minifier_tests {
             site_id: Arc::from("test-site"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
 
         let entry = CacheEntry {
@@ -384,6 +399,7 @@ mod minifier_tests {
             minified_dir: std::env::temp_dir().join("synvoid-test-cache"),
             enable_cache: true,
             cache_max_entries: 100,
+            cache_max_bytes: 256 * 1024 * 1024,
             cache_ttl_secs: 3600,
         };
 
@@ -393,16 +409,19 @@ mod minifier_tests {
             site_id: Arc::from("test-site"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
         let key2 = CacheKey {
             site_id: Arc::from("test-site"),
             path: Arc::from("/style.css"),
             encoding: Encoding::None,
+            source_version: 0,
         };
         let key3 = CacheKey {
             site_id: Arc::from("other-site"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
 
         let entry = CacheEntry {
@@ -442,6 +461,7 @@ mod minifier_tests {
             minified_dir: std::env::temp_dir().join("synvoid-test-cache"),
             enable_cache: true,
             cache_max_entries: 100,
+            cache_max_bytes: 256 * 1024 * 1024,
             cache_ttl_secs: 3600,
         };
 
@@ -453,6 +473,7 @@ mod minifier_tests {
             site_id: Arc::from("test-site"),
             path: Arc::from("/index.html"),
             encoding: Encoding::None,
+            source_version: 0,
         };
 
         let entry = CacheEntry {

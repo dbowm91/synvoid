@@ -117,6 +117,13 @@ bind_address = "127.0.0.1"  # Default: loopback only
 
 ### MIME Types
 
+MIME types can be reloaded without restarting in every build profile. Use
+`synvoid --rehash` (or `systemctl reload`) for a fleet reload; the supervisor
+re-reads configuration and broadcasts to registered workers. `POST
+/api/config/reload` reloads only the worker that receives the request. Runtime
+mesh is a typed refusal for hot reload and does not rebuild the WAF policy; use
+a full worker restart for that configuration.
+
 SynVoid includes a built-in list of common MIME types for file extension lookup (used by static file serving and upload detection). You can customize this by providing an nginx-style `mime.types` file.
 
 ```toml
@@ -149,12 +156,45 @@ See `config/mimes/mime.types` for a complete example.
 
 #### Reloading MIME Types
 
-MIME types can be reloaded without restarting the server:
+Reloading MIME types follows the same fleet/local split as policy reloads:
 
-- **CLI**: `synvoid --rehash`
-- **Admin API**: `POST /api/config/reload`
+- **Fleet**: `synvoid --rehash` or `systemctl reload` makes the supervisor
+  re-read configuration and broadcast to every registered worker.
+- **Local**: `POST /api/config/reload` reloads only the worker that handles the
+  request; other workers retain their current policy. Use the fleet route for
+  all workers.
 
-This is useful when you've added new MIME type mappings and want to apply them without downtime.
+A fleet response counts successful sends, failed sends, and registered workers
+without live IPC. A worker without live IPC at broadcast time is not notified
+and reads the file on its next start. Runtime mesh returns a typed refusal
+without rebuilding the WAF policy; use a full worker restart.
+
+Static-file `Content-Length` and strong ETag values are derived from the selected
+representation’s bytes (identity or compressed), and conditional requests are
+checked against that representation’s validator. `HEAD` returns GET-equivalent
+headers without a body. `206 Partial Content` ranges serve identity bytes and
+omit ETag.
+
+### Static Files and Minifier Bounds
+
+Static-file cache settings are configured per site under `[static]` in
+`config/sites/<domain>.toml`:
+
+```toml
+[static]
+enable_file_cache = true
+cache_max_entries = 10000          # default
+cache_ttl_seconds = 3600           # default
+cache_max_bytes = 268435456        # default: 256 MiB per cache
+```
+
+`cache_max_entries`, `cache_ttl_seconds` and `cache_max_bytes` are per-site
+minifier cache limits. Omitting `cache_max_bytes` uses 256 MiB; a changed value
+replaces the cache on reload (the cache identity includes the limits). The
+CPU-lane source reader keeps a fixed 100 MiB limit. The background compression
+work queue is fixed at 1024 entries, deduplicates by
+`(site_id, location_identity, path, encoding)` (not source version), and drops
+the newest task when full. Those two bounds are not configurable keys.
 
 ### HTTP Settings
 
@@ -205,6 +245,49 @@ compression) keep the buffered path.
 [fallback]
 mode = "return_404"  # or "proxy" with upstream setting
 ```
+
+## ASN Scraping Defaults
+
+The ASN scraping policy is configurable under `[defaults.asn_scraping]`:
+
+```toml
+[defaults.asn_scraping]
+enabled = false
+requests_per_minute = 300
+requests_per_5min = 1000
+requests_per_hour = 5000
+unique_ips_threshold = 50
+unique_ips_window_secs = 300
+violations_before_block = 2
+ban_duration_secs = 3600
+cache_size = 10000
+whitelisted_asns = [15169, 13335, 8075, 32934, 14906, 20940, 16625, 13414, 14618, 16509, 3836, 7922]
+```
+
+With `enabled = true`, ASN scraping uses the GeoIP provider built from
+`[geoip]`: set `[geoip] enabled = true` and point `database_path` at a database
+that carries ASN data.
+
+```toml
+[geoip]
+enabled = true
+database_path = "/var/lib/synvoid/geoip/GeoLite2-ASN.mmdb"
+```
+
+The WAF reports `waf.asn = "active"` only when the provider can answer: a
+list-only provider (`[geoip] enabled = true` with no `database_path`), or a
+configured database that actually loaded. A configured database that is
+missing or unparseable reports `no_geoip` — the geoip crate logs and falls back
+to an empty reader, so `active` would otherwise claim thresholds that can never
+fire. `waf.asn_provider_database` names the source either way: the database
+path, the path with `(not loaded)`, or `list-only`. Every unresolved lookup is
+counted and fails open.
+
+ASN enforcement is hot-reloadable: a reload with an unchanged database and
+policy carries the per-ASN windows, while a changed `[geoip]` path, file
+identity (length or mtime) or country list rebuilds the tracker and resets the
+windows (logged). A `violations_before_block` value of `0` blocks on the first
+limit breach; the default of `2` waits for two violations.
 
 ## Attack Detection Configuration
 
@@ -289,43 +372,55 @@ scan = ["x-app-user"]           # extra user-controlled headers to inspect
 skip = ["x-internal-trace"]     # never payload-scan these (wins over scan)
 ```
 
-On-disk configuration changes apply on restart. Rule-feed pattern updates are
-merged into the detector and applied through the control-plane reload path
-without a restart.
+A disk reload can rebuild and swap the WAF policy in every build profile;
+listener socket changes remain restart-required and do not block that policy
+swap. Runtime mesh is a typed hot-reload refusal and does not rebuild the WAF
+policy. `synvoid --rehash` / `systemctl reload` is the fleet route; it reports
+successful IPC sends, failed sends, and registered workers without live IPC. A
+worker without live IPC at broadcast time is not notified and applies the file
+on its next start. `POST /api/config/reload` is local to the worker handling the
+request; other workers keep their current policy. Rule-feed pattern changes are
+applied through their feed callback without a full process restart. Other
+settings that affect startup-owned resources (including listener definitions)
+require a restart.
 
 ## Flood Protection Configuration
 
-Flood limits live under the top-level **`[tcp]`** section (`TcpDefaults`), not
-under `[defaults.flood]`, which does not exist. The keys below are the real
-`[tcp]` fields:
+Flood thresholds are read from the **top-level `[tcp]`** table: they are taken
+from `MainConfig.tcp` and passed to `FloodConfig` in
+`src/server/resources.rs`. The six threshold keys and built-in defaults are:
 
 ```toml
 [tcp]
-enabled = true
-worker_pool_size = 4           # accept loops per bound TCP listener
-idle_timeout_secs = 300        # close a proxied connection with no traffic
-syn_rate_per_ip = 50           # SYN packets per second per IP
-syn_rate_global = 10000        # Global SYN rate limit
-connection_rate_per_ip = 100   # Connections per second per IP
-connection_rate_global = 20000 # Global connection rate
-half_open_max = 1000          # Max half-open connections
-half_open_per_ip_max = 10     # Max half-open per IP
-
-[udp]
-enabled = true
-rate_per_ip = 1000       # UDP packets per second per IP
-rate_global = 100000     # Global UDP rate
-max_packet_size = 4096   # largest client datagram accepted
-max_flows = 4096         # concurrent request/response flows per listener
-flow_idle_timeout_secs = 60  # reap a flow with no traffic for this long
+syn_rate_per_ip = 50              # SYN packets/sec per IP
+syn_rate_global = 10000           # Global SYN packets/sec
+connection_rate_per_ip = 100      # New connections/sec per IP
+connection_rate_global = 20000    # Global new connections/sec
+half_open_max = 1000              # Max half-open connections
+half_open_per_ip_max = 10         # Max half-open per IP
 ```
 
-> An explicit `[tcp]`/`[udp]` table that omits `protocols` still receives the
-> built-in default protocol map (SMTP/IMAP/POP3/MySQL/Postgres for TCP, DNS for
-> UDP). If you only want the flood-limit keys, keep the section disabled or
-> declare the ports you actually want. `configtest` rejects an explicitly
-> **empty** protocol map, an empty port list, port `0`, duplicate ports and an
-> invalid upstream.
+**Important:** the `[defaults.tcp]` / `[defaults.udp]` surface is validated for
+schema parity but is not consumed (`MainConfig::validate`), so values set there
+have no runtime effect. `[defaults.flood]` does not exist in this schema at all
+— no `flood` field is present in `MainConfig` or `DefaultsConfig` — and
+`config/main.toml.example` keeps these thresholds in the top-level `[tcp]` table
+where they are read. Use the top-level `[tcp]`/`[udp]` tables.
+
+UDP rate limits are read from the top-level `[udp]` table and use the keys
+`rate_per_ip` (default `1000`) and `rate_global` (default `100000`); the names
+are not `udp_rate_per_ip` or `udp_rate_global`:
+
+```toml
+[udp]
+rate_per_ip = 1000
+rate_global = 100000
+```
+
+The same top-level `[tcp]` and `[udp]` tables define the runtime listeners; when
+their `protocols` map is omitted, the built-in TCP or DNS map is used. An
+explicitly empty map, empty port list, port `0`, duplicate port, or invalid
+upstream fails configuration validation.
 
 **There is no `blackhole_threshold` or `blackhole_duration_secs` config key.**
 No `[tcp]`, `[udp]`, or `[defaults]` field by those names exists anywhere in

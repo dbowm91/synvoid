@@ -1,12 +1,85 @@
 # Lifecycle Phase 05: Rule-Feed State Truthfulness
 
-Status: **PLANNED** (2026-11-24). No code changes.
+Status: **IMPLEMENTED (2026-11-25)**.
 Audit: findings **F8**, **F9**, **F10** (Medium) of
 `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Registered in: `plans/roadmap.md`.
 Campaign: `plans/waf_static_lifecycle_corrective_roadmap.md`.
 Predecessor: none.
 Depends on: nothing; no decision needed.
+
+**Evidence (implemented 2026-11-25).** One transition owns the state.
+`apply_pending()` (`src/waf/rule_feed.rs:667`) reads the pending generation
+once, applies exactly that value, and writes `current_version` and
+`last_update` from the same value (`:705-706`) before returning an
+`AppliedGeneration { version, rule_count, applied_at, patterns }`; the callback
+receives the version and patterns that were applied. The separate `apply_rules`
+path that could diverge from what it recorded no longer exists — the auto-apply
+path in `refresh()` routes through the same transition. As a second line of
+defence `apply_pending` compares the pending version it read against the slot at
+write time and returns `ApplyError::Superseded { expected, actual }` rather than
+recording a version it did not apply.
+
+`refresh()` returns `CheckOutcome::{ NoChange { current }, Fetched { version,
+applied } }` (`:58`) instead of `Option<String>`, so the caller is told what was
+fetched rather than what was installed: `Fetched` carries the fetched version and
+whether it was applied, `NoChange` carries the installed version for context.
+`last_check` is written at the top of `refresh()` (`:536`), so it advances on
+every attempt including a failed fetch, and remains distinct from `last_update`,
+which only moves on a successful apply. A `tokio::sync::Mutex<()>`
+`refresh_guard` (`:361`, acquired `:535`) is held across fetch, record and
+optional apply, and is acquired by both the periodic task and the admin
+endpoint, so two refreshes cannot interleave their generations.
+
+The status surface now reports `pending_version`, `last_error` and
+`has_pending_update` alongside `current_version`/`last_apply`, and the check
+response reports `updated`, `current_version`, `new_version` and `pending`, so
+"nothing new" and "new but not applied" are distinguishable. `discard_pending()`
+clears the slot and returns the version it dropped. The `utoipa::ToSchema`
+derives on `RuleFeedStatusResponse`, `RuleFeedCheckResponse` and
+`RuleFeedApplyResponse` were updated with the new fields in the same change.
+
+Tests added in `src/waf/rule_feed.rs`, all passing (29 passed, 0 failed in the
+module): `manual_apply_records_and_returns_applied_generation` (F8),
+`check_no_change_reports_installed_version_without_update` (F9),
+`check_reports_pending_version_when_auto_apply_is_disabled`,
+`concurrent_refreshes_apply_each_serialized_generation` and
+`apply_rejects_superseded_pending_generation` (F10),
+`auto_apply_reports_applied_and_clears_pending`,
+`applied_version_and_patterns_survive_manager_reconstruction` (persistence), and
+`failed_fetch_records_error_without_mutating_active_generation`. They run through
+an injectable in-memory fetch seam (`set_test_fetch`), so no port is bound and no
+external network is touched.
+
+**Defect found while implementing, fixed and recorded rather than absorbed.**
+`is_newer_version` (`crates/synvoid-utils/src/ip_utils.rs:132`) split a version
+on `.` and kept only segments that parsed as `u32`. For `"v2"` against `"v1"`
+both sides therefore produced an *empty* vector, the comparison loop ran zero
+times, and the function answered "not newer" for every `v`-prefixed pair. The
+effect was the mirror of F9 and worse than it: a feed publishing `v`-prefixed
+versions would never update at all, while `last_check` kept advancing and
+`/health` looked healthy. Three of this phase's tests failed on exactly that
+before the fix. `numeric_parts()` now strips a leading `v`/`V` from the first
+segment; `src/waf/rule_feed.rs` is the only consumer. This is recorded as a new
+finding for the Phase 08 closeout, and the `rule_feed_apply_guard.rs` guard
+should assert the comparator as well as the apply transition.
+
+A second defect, in the same seam: `fetch_rules` held a `parking_lot` read guard
+across `.await` (`let Some(fetch) = self.test_fetch.read().clone()`), which makes
+the future non-`Send` and broke both the spawned refresh task and the axum
+`Handler` bound for `POST /rules/check` — a failure that appears only in the
+`--lib` test build, not under `cargo check`. The clone is now bound to a local
+before the await.
+
+Measured 2026-11-25: `cargo test -p synvoid --profile ci --lib waf::rule_feed` →
+29 passed; `cargo test -p synvoid --profile ci --lib waf::` → all passed;
+`cargo check -p synvoid --profile ci --lib --tests` clean.
+
+Limit, stated rather than claimed: `docs/API_REFERENCE.md` was **not** updated in
+this phase, although the plan asked for it here. The response shapes are
+described by the `utoipa` schemas above, and Phase 08 already owns
+`docs/API_REFERENCE.md` for "rule-feed check/apply response shape", so the prose
+documentation is deferred there rather than duplicated.
 
 ## The findings
 

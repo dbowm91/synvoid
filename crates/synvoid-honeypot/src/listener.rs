@@ -1,12 +1,12 @@
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{broadcast, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time;
 
 use crate::config::PortHoneypotConfig;
@@ -61,6 +61,53 @@ impl Drop for IpConnGuard {
     }
 }
 
+/// RAII accounting for a handler, released even when the handler panics.
+struct ActiveConnectionGuard {
+    active: Arc<AtomicUsize>,
+    idle_notify: Arc<Notify>,
+    shutdown_state: Arc<parking_lot::Mutex<ShutdownHandlerState>>,
+    shutting_down: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct ShutdownHandlerState {
+    grace_expired: bool,
+    drain_result_recorded: bool,
+}
+
+impl ActiveConnectionGuard {
+    fn new(
+        active: Arc<AtomicUsize>,
+        idle_notify: Arc<Notify>,
+        shutdown_state: Arc<parking_lot::Mutex<ShutdownHandlerState>>,
+        shutting_down: Arc<AtomicBool>,
+    ) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        Self {
+            active,
+            idle_notify,
+            shutdown_state,
+            shutting_down,
+        }
+    }
+}
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        let shutdown_state = self.shutdown_state.lock();
+        let previous = self.active.fetch_sub(1, Ordering::AcqRel);
+        if self.shutting_down.load(Ordering::Acquire) && !shutdown_state.grace_expired {
+            metrics::counter!("honeypot_shutdown_handlers_drained").increment(1);
+        }
+        drop(shutdown_state);
+        if previous == 1 {
+            // `notify_one` retains a permit if the waiter is between checking
+            // the count and registering, so wait_idle cannot miss the edge.
+            self.idle_notify.notify_one();
+        }
+    }
+}
+
 pub struct PortHoneypotListener {
     config: Arc<PortHoneypotConfig>,
     writer: Arc<HoneypotWriter>,
@@ -68,6 +115,10 @@ pub struct PortHoneypotListener {
     current_port: Arc<RwLock<u16>>,
     active_ports: Arc<RwLock<Vec<u16>>>,
     active_connections: Arc<AtomicUsize>,
+    handlers_idle: Arc<Notify>,
+    shutting_down: Arc<AtomicBool>,
+    admission_gate: Arc<RwLock<()>>,
+    shutdown_handler_state: Arc<parking_lot::Mutex<ShutdownHandlerState>>,
     shutdown_tx: broadcast::Sender<()>,
     ip_connection_counts: Arc<RwLock<HashMap<IpAddr, usize>>>,
     global_semaphore: Arc<Semaphore>,
@@ -105,6 +156,12 @@ impl PortHoneypotListener {
             current_port: Arc::new(RwLock::new(0)),
             active_ports: Arc::new(RwLock::new(Vec::new())),
             active_connections: Arc::new(AtomicUsize::new(0)),
+            handlers_idle: Arc::new(Notify::new()),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            admission_gate: Arc::new(RwLock::new(())),
+            shutdown_handler_state: Arc::new(parking_lot::Mutex::new(
+                ShutdownHandlerState::default(),
+            )),
             shutdown_tx,
             ip_connection_counts: Arc::new(RwLock::new(HashMap::new())),
             global_semaphore: Arc::new(Semaphore::new(max_concurrent)),
@@ -198,6 +255,15 @@ impl PortHoneypotListener {
         self: &Arc<Self>,
         ports: &[PortResponderBinding],
     ) -> Result<Vec<u16>, std::io::Error> {
+        // A listener is reused across pause/rotation cycles. Those cycles only
+        // reopen admission after the previous accept loops and handler drain
+        // have completed.
+        {
+            let _admission = self.admission_gate.write();
+            self.shutdown_handler_state.lock().grace_expired = false;
+            self.shutdown_handler_state.lock().drain_result_recorded = false;
+            self.shutting_down.store(false, Ordering::Release);
+        }
         let mut bound: Vec<BoundPort> = Vec::with_capacity(ports.len());
         let mut first_error: Option<std::io::Error> = None;
         *self.last_bind_error.write() = None;
@@ -264,10 +330,51 @@ impl PortHoneypotListener {
         }
 
         while join_set.join_next().await.is_some() {}
+
+        self.drain_shutdown_handlers().await;
+
         self.active_ports.write().clear();
         *self.current_port.write() = 0;
         metrics::gauge!("honeypot_running").set(0.0);
         Ok(bound_ports)
+    }
+
+    /// Wait until every accepted handler has dropped its RAII accounting guard.
+    /// Registering the notification before checking the counter prevents a
+    /// completion between the count read and waiter registration from being
+    /// missed. `true` means idle; `false` means the bound expired.
+    async fn wait_idle(&self, timeout: Duration) -> bool {
+        let wait = async {
+            loop {
+                let notified = self.handlers_idle.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.active_connections.load(Ordering::Acquire) == 0 {
+                    return;
+                }
+                notified.await;
+            }
+        };
+
+        tokio::time::timeout(timeout, wait).await.is_ok()
+    }
+
+    /// Test seam for deterministic admission/accounting assertions.
+    #[cfg(test)]
+    pub(crate) async fn test_admit_and_spawn(
+        self: &Arc<Self>,
+        stream: TcpStream,
+        remote_addr: SocketAddr,
+        local_port: u16,
+        responder: Option<&Arc<dyn HoneypotResponder>>,
+    ) {
+        self.admit_and_spawn(stream, remote_addr, local_port, responder)
+            .await;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
     }
 
     /// Apply the shared admission budget to one accepted connection.
@@ -283,8 +390,9 @@ impl PortHoneypotListener {
     ) {
         let ip_key = remote_addr.ip();
 
-        // Cheapest rejection first: an over-limit source must not consume a
-        // global or per-IP permit or spawn a handler task.
+        // Check again after any awaited rate-limit operation. The read gate is
+        // held until the handler is counted and spawned, so shutdown's write
+        // gate closes admission before the idle wait begins.
         let limiter = self.rate_limiter.read().clone();
         if let Some(limiter) = limiter {
             let decision = limiter.check_rate_limit(&ip_key.to_string()).await;
@@ -297,6 +405,14 @@ impl PortHoneypotListener {
                 drop(stream);
                 return;
             }
+        }
+
+        let _admission = self.admission_gate.read();
+        if self.shutting_down.load(Ordering::Acquire) {
+            metrics::counter!("honeypot_connections_rejected_shutdown_total").increment(1);
+            tracing::debug!(remote_ip = %remote_addr.ip(), "Honeypot connection rejected: shutdown");
+            drop(stream);
+            return;
         }
 
         let global_permit = match Arc::clone(&self.global_semaphore).try_acquire_owned() {
@@ -336,17 +452,22 @@ impl PortHoneypotListener {
         }
 
         let ip_guard = IpConnGuard::new(Arc::clone(&self.ip_connection_counts), ip_key);
+        let active_guard = ActiveConnectionGuard::new(
+            self.active_connections.clone(),
+            self.handlers_idle.clone(),
+            self.shutdown_handler_state.clone(),
+            self.shutting_down.clone(),
+        );
         let config = self.config.clone();
         let writer = self.writer.clone();
         let detector = self.detector.clone();
-        let active = self.active_connections.clone();
         let ai_budget = self.ai_budget.clone();
         let responder = responder.cloned();
 
         metrics::counter!("honeypot_connections_accepted").increment(1);
 
         tokio::spawn(async move {
-            active.fetch_add(1, Ordering::Relaxed);
+            let _active_guard = active_guard;
             handle_connection(
                 stream,
                 remote_addr,
@@ -360,11 +481,17 @@ impl PortHoneypotListener {
                 ai_budget.as_ref(),
             )
             .await;
-            active.fetch_sub(1, Ordering::Relaxed);
         });
     }
 
-    pub fn shutdown(&self) {
+    /// Close admission, broadcast to accept loops, and wait for active handlers
+    /// within the configured bounded grace period. Concurrent callers share the
+    /// same shutdown/drain outcome.
+    pub async fn shutdown(&self) {
+        {
+            let _admission = self.admission_gate.write();
+            self.shutting_down.store(true, Ordering::Release);
+        }
         let _ = self.shutdown_tx.send(());
         // A cancelled `start_on_ports` future never reaches its own cleanup,
         // so clear the published state here. The accept tasks exit on the
@@ -372,6 +499,45 @@ impl PortHoneypotListener {
         self.active_ports.write().clear();
         *self.current_port.write() = 0;
         metrics::gauge!("honeypot_running").set(0.0);
+        self.drain_shutdown_handlers().await;
+    }
+
+    async fn drain_shutdown_handlers(&self) {
+        {
+            let state = self.shutdown_handler_state.lock();
+            if state.drain_result_recorded {
+                return;
+            }
+        }
+        let grace = Duration::from_millis(self.config.connection_timeout_ms.saturating_add(1_000))
+            .min(Duration::from_secs(5));
+        let drained = self.wait_idle(grace).await;
+        let abandoned = {
+            let mut state = self.shutdown_handler_state.lock();
+            if state.drain_result_recorded {
+                return;
+            }
+            let active = self.active_connections.load(Ordering::Acquire);
+            if !drained && active > 0 {
+                state.grace_expired = true;
+            }
+            state.drain_result_recorded = true;
+            if drained {
+                0
+            } else {
+                active
+            }
+        };
+        if abandoned == 0 {
+            tracing::debug!(?grace, "Honeypot handlers drained during shutdown");
+        } else {
+            metrics::counter!("honeypot_shutdown_handlers_abandoned").increment(abandoned as u64);
+            tracing::warn!(
+                abandoned,
+                ?grace,
+                "Honeypot handlers abandoned after shutdown grace"
+            );
+        }
     }
 }
 
@@ -631,8 +797,19 @@ pub(crate) async fn handle_connection(
         payload_length: None,
     };
 
-    if let Err(e) = writer.try_write_record(record) {
-        tracing::warn!("Honeypot record dropped (queue full): {}", e);
+    if let Err(error) = writer.try_write_record(record) {
+        match error {
+            tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                tracing::warn!("Honeypot record dropped: writer queue full");
+                metrics::counter!("honeypot_storage_drops_total", "reason" => "queue_full")
+                    .increment(1);
+            }
+            tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                tracing::warn!("Honeypot record dropped: writer closed");
+                metrics::counter!("honeypot_storage_drops_total", "reason" => "writer_closed")
+                    .increment(1);
+            }
+        }
         metrics::counter!("honeypot_storage_drops").increment(1);
     }
 

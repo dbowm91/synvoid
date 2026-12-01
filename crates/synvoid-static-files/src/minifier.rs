@@ -1,16 +1,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use bytes::Bytes;
-use parking_lot::RwLock;
+use metrics::counter;
+use parking_lot::{Mutex, RwLock};
 use thiserror::Error;
 
 use synvoid_config::site::SiteStaticConfig;
-
-use tokio::fs as async_fs;
 
 #[derive(Error, Debug)]
 pub enum MinifierError {
@@ -115,6 +114,7 @@ pub struct CacheKey {
     pub site_id: Arc<str>,
     pub path: Arc<str>,
     pub encoding: Encoding,
+    pub source_version: u64,
 }
 
 #[derive(Clone)]
@@ -138,7 +138,129 @@ pub struct MinifierConfig {
     pub minified_dir: PathBuf,
     pub enable_cache: bool,
     pub cache_max_entries: usize,
+    pub cache_max_bytes: usize,
     pub cache_ttl_secs: u64,
+}
+
+impl PartialEq for MinifierConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.enabled == other.enabled
+            && self.enable_html == other.enable_html
+            && self.enable_css == other.enable_css
+            && self.enable_js == other.enable_js
+            && self.enable_svg == other.enable_svg
+            && self.enable_gzip == other.enable_gzip
+            && self.enable_brotli == other.enable_brotli
+            && self.gzip_level == other.gzip_level
+            && self.brotli_level == other.brotli_level
+            && self.minified_dir == other.minified_dir
+            && self.enable_cache == other.enable_cache
+            && self.cache_max_entries == other.cache_max_entries
+            && self.cache_max_bytes == other.cache_max_bytes
+            && self.cache_ttl_secs == other.cache_ttl_secs
+    }
+}
+
+impl Eq for MinifierConfig {}
+
+/// Compact source identity used in every representation cache key. It combines
+/// nanosecond mtime, file length, configured location identity, and the bytes
+/// already read for minification; including content prevents same-size rewrites
+/// on filesystems with coarse timestamps from aliasing an earlier revision.
+pub fn source_version(
+    mtime: SystemTime,
+    file_len: u64,
+    location_identity: usize,
+    content: &[u8],
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    mtime
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        .hash(&mut hasher);
+    file_len.hash(&mut hasher);
+    location_identity.hash(&mut hasher);
+    content.hash(&mut hasher);
+    hasher.finish()
+}
+
+const SWEEP_MAX_ENTRIES: usize = 4096;
+const DEFAULT_CACHE_MAX_BYTES: usize = 256 * 1024 * 1024;
+
+/// Removes files from the legacy `<minified-site-dir>/<site-id>` subtree left
+/// by the old worker writer. The walk is deliberately confined to that known
+/// site-specific directory and never follows symlinks.
+pub fn remove_legacy_double_nested_tree(
+    minified_site_dir: &Path,
+    site_id: &str,
+) -> std::io::Result<usize> {
+    remove_legacy_tree_with_bound(
+        minified_site_dir,
+        site_id,
+        SWEEP_MAX_ENTRIES,
+        |path, bound| tracing::warn!(path = %path.display(), bound, "Legacy minifier sweep reached its entry bound"),
+    )
+}
+
+fn remove_legacy_tree_with_bound<F>(
+    minified_site_dir: &Path,
+    site_id: &str,
+    entry_bound: usize,
+    mut on_overflow: F,
+) -> std::io::Result<usize>
+where
+    F: FnMut(&Path, usize),
+{
+    let legacy_root = minified_site_dir.join(site_id);
+    match std::fs::symlink_metadata(&legacy_root) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    }
+
+    let entry_bound = entry_bound.min(SWEEP_MAX_ENTRIES);
+    let mut entries = Vec::with_capacity(entry_bound);
+    let mut overflow = false;
+    for entry in walkdir::WalkDir::new(&legacy_root).follow_links(false) {
+        let entry = entry.map_err(|error| std::io::Error::other(error.to_string()))?;
+        if entries.len() == entry_bound {
+            overflow = true;
+            break;
+        }
+        entries.push(entry.into_path());
+    }
+    if overflow {
+        on_overflow(&legacy_root, entry_bound);
+    }
+
+    entries.sort_by_key(|path| {
+        std::cmp::Reverse(
+            path.strip_prefix(&legacy_root)
+                .map_or(0, |p| p.components().count()),
+        )
+    });
+
+    let mut removed_files = 0;
+    for path in entries {
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if metadata.file_type().is_dir() {
+            if path != legacy_root {
+                let _ = std::fs::remove_dir(&path);
+            }
+        } else {
+            std::fs::remove_file(&path)?;
+            removed_files += 1;
+        }
+    }
+    let _ = std::fs::remove_dir(&legacy_root);
+    Ok(removed_files)
 }
 
 impl MinifierConfig {
@@ -163,6 +285,7 @@ impl MinifierConfig {
             minified_dir,
             enable_cache: config.enable_file_cache.unwrap_or(true),
             cache_max_entries: config.cache_max_entries.unwrap_or(10000),
+            cache_max_bytes: config.cache_max_bytes.unwrap_or(DEFAULT_CACHE_MAX_BYTES),
             cache_ttl_secs: config.cache_ttl_seconds.unwrap_or(3600),
         }
     }
@@ -170,20 +293,30 @@ impl MinifierConfig {
 
 pub struct MinifierCache {
     entries: RwLock<HashMap<CacheKey, CacheEntry>>,
+    lru: Mutex<HashMap<CacheKey, u64>>,
+    current_bytes: AtomicUsize,
+    next_access: AtomicU64,
     config: MinifierConfig,
     generator: MinifierGenerator,
     cache_hits: AtomicU64,
     cache_misses: AtomicU64,
+    cache_evictions: AtomicU64,
+    cache_entry_too_large: AtomicU64,
 }
 
 impl MinifierCache {
     pub fn new(config: MinifierConfig) -> Self {
         Self {
             entries: RwLock::new(HashMap::new()),
+            lru: Mutex::new(HashMap::new()),
+            current_bytes: AtomicUsize::new(0),
+            next_access: AtomicU64::new(0),
             config,
             generator: MinifierGenerator::new(),
             cache_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
+            cache_evictions: AtomicU64::new(0),
+            cache_entry_too_large: AtomicU64::new(0),
         }
     }
 
@@ -197,21 +330,51 @@ impl MinifierCache {
 
     pub fn get(&self, key: &CacheKey) -> Option<CacheEntry> {
         if !self.config.enabled || !self.config.enable_cache {
-            self.cache_misses.fetch_add(1, Ordering::Relaxed);
+            self.record_miss();
             return None;
         }
 
-        let entries = self.entries.read();
-        let entry = entries.get(key)?;
+        let entry = self.entries.read().get(key).cloned();
+        let Some(entry) = entry else {
+            self.record_miss();
+            return None;
+        };
 
-        let age = entry.generated_at.elapsed().as_secs();
-        if age > self.config.cache_ttl_secs {
-            self.cache_misses.fetch_add(1, Ordering::Relaxed);
+        if entry.generated_at.elapsed().as_secs() > self.config.cache_ttl_secs {
+            let mut entries = self.entries.write();
+            self.remove_entry(&mut entries, key);
+            self.record_miss();
             return None;
         }
 
+        let access = self.next_access.fetch_add(1, Ordering::Relaxed) + 1;
+        self.lru.lock().insert(key.clone(), access);
         self.cache_hits.fetch_add(1, Ordering::Relaxed);
-        Some(entry.clone())
+        Some(entry)
+    }
+
+    fn record_miss(&self) {
+        self.cache_misses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn set_cache_bytes_metric(&self, site_id: &str) {
+        metrics::gauge!("minifier_cache_bytes", "site" => site_id.to_string())
+            .set(self.cache_bytes() as f64);
+    }
+
+    fn remove_entry(
+        &self,
+        entries: &mut HashMap<CacheKey, CacheEntry>,
+        key: &CacheKey,
+    ) -> Option<CacheEntry> {
+        let removed = entries.remove(key);
+        if let Some(entry) = removed.as_ref() {
+            self.current_bytes
+                .fetch_sub(entry.content.len(), Ordering::Relaxed);
+            self.lru.lock().remove(key);
+            self.set_cache_bytes_metric(&key.site_id);
+        }
+        removed
     }
 
     pub fn insert(&self, key: CacheKey, entry: CacheEntry) {
@@ -219,13 +382,34 @@ impl MinifierCache {
             return;
         }
 
+        let entry_bytes = entry.content.len();
         let mut entries = self.entries.write();
+        self.remove_entry(&mut entries, &key);
 
-        if entries.len() >= self.config.cache_max_entries {
-            self.evict_lru(&mut entries);
+        if entry_bytes > self.config.cache_max_bytes {
+            self.cache_entry_too_large.fetch_add(1, Ordering::Relaxed);
+            counter!("minifier_cache_entry_too_large_total").increment(1);
+            return;
         }
 
-        entries.insert(key, entry);
+        while entries.len() >= self.config.cache_max_entries
+            || self.cache_bytes().saturating_add(entry_bytes) > self.config.cache_max_bytes
+        {
+            let reason = if entries.len() >= self.config.cache_max_entries {
+                "entries"
+            } else {
+                "bytes"
+            };
+            if !self.evict_lru(&mut entries, reason) {
+                return;
+            }
+        }
+
+        entries.insert(key.clone(), entry);
+        self.current_bytes.fetch_add(entry_bytes, Ordering::Relaxed);
+        let access = self.next_access.fetch_add(1, Ordering::Relaxed) + 1;
+        self.lru.lock().insert(key.clone(), access);
+        self.set_cache_bytes_metric(&key.site_id);
     }
 
     pub fn invalidate(&self, site_id: &str, path: &str) {
@@ -239,7 +423,7 @@ impl MinifierCache {
             .collect();
 
         for key in keys {
-            entries.remove(&key);
+            self.remove_entry(&mut entries, &key);
         }
     }
 
@@ -253,22 +437,27 @@ impl MinifierCache {
             .collect();
 
         for key in keys {
-            entries.remove(&key);
+            self.remove_entry(&mut entries, &key);
         }
     }
 
-    fn evict_lru(&self, entries: &mut HashMap<CacheKey, CacheEntry>) {
-        if entries.is_empty() {
-            return;
-        }
-
-        let oldest_key = entries
+    fn evict_lru(&self, entries: &mut HashMap<CacheKey, CacheEntry>, reason: &str) -> bool {
+        let oldest_key = self
+            .lru
+            .lock()
             .iter()
-            .min_by_key(|(_, v)| v.generated_at)
-            .map(|(k, _)| k.clone());
+            .min_by_key(|(_, access)| *access)
+            .map(|(key, _)| key.clone());
 
-        if let Some(key) = oldest_key {
-            entries.remove(&key);
+        let Some(key) = oldest_key else {
+            return false;
+        };
+        if self.remove_entry(entries, &key).is_some() {
+            self.cache_evictions.fetch_add(1, Ordering::Relaxed);
+            counter!("minifier_cache_evictions_total", "reason" => reason.to_string()).increment(1);
+            true
+        } else {
+            false
         }
     }
 
@@ -281,6 +470,7 @@ impl MinifierCache {
     }
 
     pub fn cache_hit_rate(&self) -> f64 {
+        // Hits / (hits + misses), including cold and expired-entry misses.
         let hits = self.cache_hits.load(Ordering::Relaxed);
         let misses = self.cache_misses.load(Ordering::Relaxed);
         let total = hits + misses;
@@ -291,12 +481,25 @@ impl MinifierCache {
         }
     }
 
+    pub fn cache_bytes(&self) -> usize {
+        self.current_bytes.load(Ordering::Relaxed)
+    }
+
+    pub fn cache_evictions(&self) -> u64 {
+        self.cache_evictions.load(Ordering::Relaxed)
+    }
+
+    pub fn cache_entries_too_large(&self) -> u64 {
+        self.cache_entry_too_large.load(Ordering::Relaxed)
+    }
+
     pub fn minify_and_cache(
         &self,
         site_id: &str,
         path: &str,
         original_content: &[u8],
         mtime: SystemTime,
+        source_version: u64,
     ) -> Result<CacheEntry, MinifierError> {
         if !self.config.enabled {
             return Err(MinifierError::Cache("Minification disabled".to_string()));
@@ -366,6 +569,7 @@ impl MinifierCache {
             site_id: Arc::from(site_id),
             path: Arc::from(path),
             encoding: Encoding::None,
+            source_version,
         };
         self.insert(key, entry.clone());
 
@@ -378,6 +582,7 @@ impl MinifierCache {
         path: &str,
         content: &[u8],
         encoding: &Encoding,
+        source_version: u64,
     ) -> Result<Bytes, MinifierError> {
         if !self.config.enabled {
             return Err(MinifierError::Cache("Minification disabled".to_string()));
@@ -401,6 +606,7 @@ impl MinifierCache {
             site_id: Arc::from(site_id),
             path: Arc::from(path),
             encoding: encoding.clone(),
+            source_version,
         };
 
         let entry = CacheEntry {
@@ -420,6 +626,7 @@ impl MinifierCache {
         path: &str,
         minified_content: &[u8],
         encoding: &str,
+        source_version: u64,
     ) -> Result<Bytes, String> {
         let enc = match encoding {
             "gzip" => Encoding::Gzip,
@@ -431,6 +638,7 @@ impl MinifierCache {
             site_id: Arc::from(site_id),
             path: Arc::from(path),
             encoding: enc.clone(),
+            source_version,
         };
 
         if let Some(entry) = self.get(&key) {
@@ -438,263 +646,10 @@ impl MinifierCache {
         }
 
         let content = self
-            .generate_compressed(site_id, path, minified_content, &enc)
+            .generate_compressed(site_id, path, minified_content, &enc, source_version)
             .map_err(|e| format!("{} compression failed: {}", encoding, e))?;
 
         Ok(content)
-    }
-
-    pub fn write_to_disk(
-        &self,
-        site_id: &str,
-        path: &str,
-        content: &[u8],
-        _mtime: SystemTime,
-    ) -> Result<PathBuf, MinifierError> {
-        let _key = CacheKey {
-            site_id: Arc::from(site_id),
-            path: Arc::from(path),
-            encoding: Encoding::None,
-        };
-
-        let site_dir = self.config.minified_dir.join(site_id);
-        std::fs::create_dir_all(&site_dir)?;
-
-        let relative_path = path.trim_start_matches('/');
-        let minified_path = site_dir.join(relative_path);
-
-        if let Some(parent) = minified_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        std::fs::write(&minified_path, content)?;
-
-        tracing::debug!("Wrote minified file: {}", minified_path.display());
-
-        Ok(minified_path)
-    }
-
-    pub fn write_compressed_to_disk(
-        &self,
-        site_id: &str,
-        path: &str,
-        content: &[u8],
-        encoding: &Encoding,
-    ) -> Result<PathBuf, MinifierError> {
-        let site_dir = self.config.minified_dir.join(site_id);
-        std::fs::create_dir_all(&site_dir)?;
-
-        let relative_path = path.trim_start_matches('/');
-        let extension = Path::new(relative_path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
-
-        let new_extension = if encoding.extension().is_empty() {
-            extension.to_string()
-        } else if extension.is_empty() {
-            encoding.extension().to_string()
-        } else {
-            format!("{}.{}", extension, encoding.extension())
-        };
-
-        let compressed_path = site_dir.join(Path::new(relative_path).with_extension(new_extension));
-
-        if let Some(parent) = compressed_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        std::fs::write(&compressed_path, content)?;
-
-        tracing::debug!("Wrote compressed file: {}", compressed_path.display());
-
-        Ok(compressed_path)
-    }
-
-    pub async fn write_to_disk_async(
-        &self,
-        site_id: &str,
-        path: &str,
-        content: &[u8],
-        _mtime: SystemTime,
-    ) -> Result<PathBuf, MinifierError> {
-        let site_dir = self.config.minified_dir.join(site_id);
-        async_fs::create_dir_all(&site_dir).await?;
-
-        let relative_path = path.trim_start_matches('/');
-        let minified_path = site_dir.join(relative_path);
-
-        if let Some(parent) = minified_path.parent() {
-            async_fs::create_dir_all(parent).await?;
-        }
-
-        async_fs::write(&minified_path, content).await?;
-
-        tracing::debug!("Wrote minified file: {}", minified_path.display());
-
-        Ok(minified_path)
-    }
-
-    pub async fn write_compressed_to_disk_async(
-        &self,
-        site_id: &str,
-        path: &str,
-        content: &[u8],
-        encoding: &Encoding,
-    ) -> Result<PathBuf, MinifierError> {
-        let site_dir = self.config.minified_dir.join(site_id);
-        async_fs::create_dir_all(&site_dir).await?;
-
-        let relative_path = path.trim_start_matches('/');
-        let extension = Path::new(relative_path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
-
-        let new_extension = if encoding.extension().is_empty() {
-            extension.to_string()
-        } else if extension.is_empty() {
-            encoding.extension().to_string()
-        } else {
-            format!("{}.{}", extension, encoding.extension())
-        };
-
-        let compressed_path = site_dir.join(Path::new(relative_path).with_extension(new_extension));
-
-        if let Some(parent) = compressed_path.parent() {
-            async_fs::create_dir_all(parent).await?;
-        }
-
-        async_fs::write(&compressed_path, content).await?;
-
-        tracing::debug!("Wrote compressed file: {}", compressed_path.display());
-
-        Ok(compressed_path)
-    }
-
-    pub fn get_minified_path(&self, site_id: &str, path: &str) -> PathBuf {
-        let relative_path = path.trim_start_matches('/');
-        self.config.minified_dir.join(site_id).join(relative_path)
-    }
-
-    pub fn get_compressed_path(&self, site_id: &str, path: &str, encoding: &Encoding) -> PathBuf {
-        let relative_path = path.trim_start_matches('/');
-        let extension = Path::new(relative_path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
-
-        let new_extension = if encoding.extension().is_empty() {
-            extension.to_string()
-        } else if extension.is_empty() {
-            encoding.extension().to_string()
-        } else {
-            format!("{}.{}", extension, encoding.extension())
-        };
-
-        self.config
-            .minified_dir
-            .join(site_id)
-            .join(Path::new(relative_path).with_extension(new_extension))
-    }
-
-    pub fn check_and_invalidate(&self, site_id: &str, path: &str) -> bool {
-        let minified_path = self.get_minified_path(site_id, path);
-
-        if !minified_path.exists() {
-            let original_path = PathBuf::from(path);
-            if !original_path.exists() {
-                tracing::warn!("Original file not found for {}: {}", site_id, path);
-                self.invalidate(site_id, path);
-                self.delete_minified_files(site_id, path);
-                return true;
-            }
-        }
-
-        false
-    }
-
-    pub fn delete_minified_files(&self, site_id: &str, path: &str) {
-        let base_path = self.get_minified_path(site_id, path);
-
-        let paths_to_delete = vec![
-            base_path.clone(),
-            base_path.with_extension("css.gz"),
-            base_path.with_extension("css.br"),
-            base_path.with_extension("js.gz"),
-            base_path.with_extension("js.br"),
-            base_path.with_extension("html.gz"),
-            base_path.with_extension("html.br"),
-            base_path.with_extension("svg.gz"),
-            base_path.with_extension("svg.br"),
-        ];
-
-        for path in paths_to_delete {
-            if path.exists() {
-                if let Err(e) = std::fs::remove_file(&path) {
-                    tracing::warn!("Failed to delete minified file {}: {}", path.display(), e);
-                } else {
-                    tracing::debug!("Deleted minified file: {}", path.display());
-                }
-            }
-        }
-    }
-
-    pub fn scan_existing(
-        &self,
-        site_id: &str,
-        _source_root: &Path,
-    ) -> Result<usize, MinifierError> {
-        if !self.config.minified_dir.exists() {
-            return Ok(0);
-        }
-
-        let site_dir = self.config.minified_dir.join(site_id);
-        if !site_dir.exists() {
-            return Ok(0);
-        }
-
-        let mut count = 0;
-        for entry in walkdir::WalkDir::new(&site_dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-        {
-            if let Ok(metadata) = entry.metadata() {
-                let path = entry.path();
-                let relative = path
-                    .strip_prefix(&site_dir)
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-
-                if !relative.is_empty() {
-                    let key = CacheKey {
-                        site_id: Arc::from(site_id),
-                        path: Arc::from(format!("/{}", relative)),
-                        encoding: Encoding::None,
-                    };
-
-                    let entry = CacheEntry {
-                        content: Bytes::from(std::fs::read(path)?),
-                        mtime: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                        generated_at: Instant::now(),
-                        content_type: ContentType::from_extension(
-                            path.extension().and_then(|e| e.to_str()).unwrap_or(""),
-                        ),
-                    };
-
-                    self.insert(key, entry);
-                    count += 1;
-                }
-            }
-        }
-
-        tracing::info!(
-            "Scanned {} existing minified files for site {}",
-            count,
-            site_id
-        );
-        Ok(count)
     }
 }
 
@@ -793,5 +748,66 @@ impl MinifierGenerator {
 impl Default for MinifierGenerator {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::{remove_legacy_tree_with_bound, DEFAULT_CACHE_MAX_BYTES};
+    #[test]
+    fn sweep_stops_at_the_entry_bound() {
+        let root = tempfile::tempdir().expect("sweep root");
+        let legacy = root.path().join("site");
+        std::fs::create_dir_all(&legacy).expect("legacy root");
+        for index in 0..8 {
+            std::fs::write(legacy.join(format!("entry-{index}")), b"legacy").expect("legacy entry");
+        }
+        let mut warning = None;
+
+        let removed = remove_legacy_tree_with_bound(root.path(), "site", 4, |path, bound| {
+            warning = Some((path.to_path_buf(), bound));
+        })
+        .expect("bounded sweep");
+
+        assert_eq!(
+            removed, 3,
+            "root counts toward the bound, four entries visited"
+        );
+        assert_eq!(warning, Some((legacy.clone(), 4)));
+        let remaining = std::fs::read_dir(&legacy)
+            .expect("unvisited residue remains for a future bounded sweep")
+            .count();
+        assert_eq!(remaining, 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_removes_symlink_residue() {
+        let root = tempfile::tempdir().expect("sweep root");
+        let outside = tempfile::tempdir().expect("outside target");
+        let legacy = root.path().join("site");
+        std::fs::create_dir_all(&legacy).expect("legacy root");
+        std::fs::write(outside.path().join("protected"), b"outside").expect("outside file");
+        std::os::unix::fs::symlink(outside.path(), legacy.join("linked-dir"))
+            .expect("directory symlink");
+        std::os::unix::fs::symlink(outside.path().join("protected"), legacy.join("linked-file"))
+            .expect("file symlink");
+
+        let removed =
+            remove_legacy_tree_with_bound(root.path(), "site", 8, |_, _| {}).expect("sweep");
+
+        assert_eq!(removed, 2, "both symlinks are removed as files");
+        assert!(!legacy.exists());
+        assert_eq!(
+            std::fs::read(outside.path().join("protected")).expect("outside file survives"),
+            b"outside"
+        );
+    }
+
+    #[test]
+    fn default_byte_budget_is_256_mib() {
+        let config = synvoid_config::site::SiteStaticConfig::default();
+        let minifier = super::MinifierConfig::from_site_config("site", &config);
+        assert_eq!(minifier.cache_max_bytes, DEFAULT_CACHE_MAX_BYTES);
     }
 }

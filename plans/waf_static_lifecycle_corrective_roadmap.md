@@ -1,9 +1,17 @@
 # WAF, Static Serving, and Worker Lifecycle Corrective Roadmap
 
-Status: **PLANNED** (2026-11-24). No code has been written. This campaign is
-registered so that the read-only review findings are tracked, ordered work.
-Baseline: `260eacc6` (all line references in this campaign are against that
-commit).
+Status: **REOPENED (2026-11-30)**. Seven of the eight phases remain
+implemented and verified; Phase 01 (F1, High) does not hold for the default
+build, for the documented `synvoid --rehash` workflow, or for a multi-worker
+deployment, and its shared reload rebuilds from an in-memory `main` snapshot
+that `reload_all()` never re-reads. A read-only audit on 2026-11-30 established
+this against the current tree and recorded it as findings R1–R11 in
+`plans/waf_reload_truthfulness_corrective_roadmap.md`, the registered
+successor. The original closeout remains the historical record for Phases
+02–08 and is corrected by pointer in Phase 07 of the successor, not rewritten:
+`architecture/waf_static_lifecycle_corrective_closeout.md`. The review that
+opened this campaign ran against baseline `260eacc6`; all original line
+references are against that commit.
 Audit: read-only review of the WAF, the minification worker, and the
 concurrency/task-ownership model on 2026-11-24. The review ran no builds, no
 tests, and no live traffic; every finding below was re-verified line by line
@@ -45,7 +53,7 @@ shutdown.
 
 | ID | Sev | System | Finding | Phase |
 |---|---|---|---|---|
-| F1 | High | WAF | Config reload swaps `ConfigManager`; the serving `Arc<WafCore>` retains startup policy. Reload logs success. (`src/server/mod.rs:98`, `:808-822`; `src/worker/unified_server/lifecycle.rs:382-389`) | 01 |
+| F1 | High | WAF | Config reload swaps `ConfigManager`; the serving `Arc<WafCore>` retains startup policy. Reload logs success. (`src/server/mod.rs:98`, `:808-822`; `src/worker/unified_server/lifecycle.rs:382-389`) | 01 (reopened 2026-11-30; R2, R6; route gating is R1 in successor Phase 02) |
 | F2 | High | Static | `Content-Length`/`ETag` derive from the source file, then minified or `.br`/`.gz` bytes are returned with those headers; dispatch copies them verbatim. (`crates/synvoid-static-files/src/lib.rs:541-542`, `:565-576`, `:659-663`; `crates/synvoid-http/src/static_backend_dispatch.rs:51-56`; compression default `lib.rs:153`) | 02 |
 | F3 | Medium | Minify | gzip/br cache entries are reused without a source-version check, though identity entries are mtime-checked. Stale until TTL (3600 s default). (`src/worker/response_builder.rs:57` vs `:86-88`, `:116-117`; `crates/synvoid-static-files/src/minifier.rs:207-211`) | 03 |
 | F4 | Medium | WAF | `AsnTracker` is assembled and stored but never called by the request pipeline. (`src/waf/mod.rs:248`, `:422`, `:451-520`; `src/waf/asn_tracker.rs:84` has no caller) | 06 |
@@ -59,7 +67,7 @@ shutdown.
 | F12 | Medium | Worker | The CPU lane joins the requested path to the source root and reads/writes it with no containment check. The HTTP handler canonicalises; the IPC boundary does not. (`src/worker/response_builder.rs:41`, `:316`) | 04 |
 | F13 | Low | Worker | The compression queue is an uncapped `Vec`; a poisoned lock silently disables it. (`src/worker/cpu_task/state.rs:34`; `response_builder.rs:159`, `:601-605`) | 07 |
 | F14 | Low | Minify | Cold cache misses are not counted (`entries.get(key)?` returns before the counter), so the reported hit rate is inflated. (`minifier.rs:204-213`) | 03 |
-| F15 | Unverified | Minify | The worker always uses `locations.first()` as its source root while the handler sends a location-relative path. Whether a multi-location site can actually mismatch is not established. (`src/worker/response_builder.rs:36`) | 03 |
+| F15 | Resolved | Minify | The worker always uses `locations.first()` as its source root while the handler sends a location-relative path. Whether a multi-location site can actually mismatch is not established. (`src/worker/response_builder.rs:36`) — resolved by D4 (landed 2026-11-30); evidence in the closeout and the reload/cache tests | 03 |
 
 ## Resolved decisions
 
@@ -79,14 +87,14 @@ open gates in the roadmap's first draft.
 
 | Phase | Plan | Closes | Depends on | Status |
 |---|---|---|---|---|
-| 01 | `waf_static_lifecycle_phase_01_waf_policy_reload.md` | F1 | — | Planned |
-| 02 | `waf_static_lifecycle_phase_02_static_representations.md` | F2 | — | Planned |
-| 03 | `waf_static_lifecycle_phase_03_minifier_cache_identity.md` | F3, F7, F11, F14, F15 | 02 (same response path) | Planned |
-| 04 | `waf_static_lifecycle_phase_04_worker_path_containment.md` | F12 | 03 (same worker files) | Planned |
-| 05 | `waf_static_lifecycle_phase_05_rule_feed_truth.md` | F8, F9, F10 | — | Planned |
-| 06 | `waf_static_lifecycle_phase_06_asn_enforcement.md` | F4 | — | Planned |
-| 07 | `waf_static_lifecycle_phase_07_worker_lifecycle.md` | F5, F6, F13 | — | Planned |
-| 08 | `waf_static_lifecycle_phase_08_guards_docs_closeout.md` | All; closeout | 01–07 | Planned |
+| 01 | `waf_static_lifecycle_phase_01_waf_policy_reload.md` | F1 | — | Reopened (R1, R2, R6) |
+| 02 | `waf_static_lifecycle_phase_02_static_representations.md` | F2 | — | Implemented |
+| 03 | `waf_static_lifecycle_phase_03_minifier_cache_identity.md` | F3, F7, F11, F14, F15 | 02 (same response path) | Implemented |
+| 04 | `waf_static_lifecycle_phase_04_worker_path_containment.md` | F12 | 03 (same worker files) | Implemented |
+| 05 | `waf_static_lifecycle_phase_05_rule_feed_truth.md` | F8, F9, F10 | — | Implemented |
+| 06 | `waf_static_lifecycle_phase_06_asn_enforcement.md` | F4 | — | Implemented |
+| 07 | `waf_static_lifecycle_phase_07_worker_lifecycle.md` | F5, F6, F13 | — | Implemented |
+| 08 | `waf_static_lifecycle_phase_08_guards_docs_closeout.md` | All; closeout | 01–07 | Implemented |
 
 Phase 01 and Phase 02 are the High findings and should run first. They touch
 disjoint files (`src/server`, `src/worker/unified_server/lifecycle.rs` versus

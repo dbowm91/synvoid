@@ -191,6 +191,9 @@ impl ConfigManager {
     pub fn discover_sites(&mut self) -> Vec<(String, Result<SiteConfig, String>)>
     pub fn get_site(&self, domain: &str) -> Option<&SiteConfig>
     pub fn reload_site(&mut self, domain: &str) -> Result<(), String>
+    /// Re-read main.toml + every site file; the reload path for policy.
+    pub fn reload_from_disk(&mut self) -> Result<ReloadReport, ReloadError>
+    /// Re-read site files only (no main.toml). Not a config hot-reload.
     pub fn reload_all(&mut self) -> Vec<(String, Result<(), String>)>
 }
 ```
