@@ -1885,6 +1885,137 @@ mod anomaly_decision_tests {
         );
     }
 
+    #[derive(Default)]
+    struct ThresholdCounterRecorder {
+        score_threshold: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    struct ThresholdCounter(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+    impl metrics::CounterFn for ThresholdCounter {
+        fn increment(&self, value: u64) {
+            self.0
+                .fetch_add(value, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn absolute(&self, value: u64) {
+            self.0
+                .fetch_max(value, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    impl metrics::Recorder for ThresholdCounterRecorder {
+        fn describe_counter(
+            &self,
+            _key: metrics::KeyName,
+            _unit: Option<metrics::Unit>,
+            _description: metrics::SharedString,
+        ) {
+        }
+
+        fn describe_gauge(
+            &self,
+            _key: metrics::KeyName,
+            _unit: Option<metrics::Unit>,
+            _description: metrics::SharedString,
+        ) {
+        }
+
+        fn describe_histogram(
+            &self,
+            _key: metrics::KeyName,
+            _unit: Option<metrics::Unit>,
+            _description: metrics::SharedString,
+        ) {
+        }
+
+        fn register_counter(
+            &self,
+            key: &metrics::Key,
+            _metadata: &metrics::Metadata<'_>,
+        ) -> metrics::Counter {
+            let is_threshold_counter = key.name() == "synvoid_waf_anomaly_enforced_total"
+                && key
+                    .labels()
+                    .any(|label| label.key() == "reason" && label.value() == "score_threshold");
+            if is_threshold_counter {
+                metrics::Counter::from_arc(std::sync::Arc::new(ThresholdCounter(
+                    self.score_threshold.clone(),
+                )))
+            } else {
+                metrics::Counter::noop()
+            }
+        }
+
+        fn register_gauge(
+            &self,
+            _key: &metrics::Key,
+            _metadata: &metrics::Metadata<'_>,
+        ) -> metrics::Gauge {
+            metrics::Gauge::noop()
+        }
+
+        fn register_histogram(
+            &self,
+            _key: &metrics::Key,
+            _metadata: &metrics::Metadata<'_>,
+        ) -> metrics::Histogram {
+            metrics::Histogram::noop()
+        }
+    }
+
+    #[test]
+    fn default_config_resolves_to_telemetry() {
+        let detector = AttackDetector::new(AttackDetectionConfig::default());
+        assert_eq!(detector.anomaly_mode, AnomalyMode::Telemetry);
+        assert_eq!(
+            detector
+                .config
+                .anomaly_scoring
+                .resolved_mode()
+                .gauge_value(),
+            1
+        );
+    }
+
+    #[test]
+    fn enforce_blocks_at_the_configured_threshold_end_to_end() {
+        let recorder = ThresholdCounterRecorder::default();
+        metrics::with_local_recorder(&recorder, || {
+            // Libinjection-only SQLi is a Medium-confidence hit. Discover its
+            // score with a threshold just above it, then use that exact score
+            // as the configured threshold for the enforcing detector.
+            let query = Some("q=1 AND 2=2");
+            let (below, score) = detect(
+                &detector(AnomalyMode::Enforce, 1000),
+                &http::HeaderMap::new(),
+                query,
+            );
+            assert!(score > 0, "the medium-confidence hit must score points");
+            assert!(
+                below.is_none(),
+                "a score below the configured threshold passes"
+            );
+
+            let (at_threshold, enforced_score) = detect(
+                &detector(AnomalyMode::Enforce, score),
+                &http::HeaderMap::new(),
+                query,
+            );
+            let hit = at_threshold.expect("the configured score threshold blocks");
+            assert_eq!(hit.attack_type, AttackType::Sqli);
+            assert_eq!(hit.confidence(), AttackConfidence::Medium);
+            assert!(enforced_score >= score);
+            assert_eq!(
+                recorder
+                    .score_threshold
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                1,
+                "score_threshold enforcement must increment its labeled counter"
+            );
+        });
+    }
+
     #[test]
     fn anomaly_mode_enforce_still_blocks_a_high_confidence_hit_below_threshold() {
         let detector = detector(AnomalyMode::Enforce, 100);
@@ -2070,14 +2201,8 @@ mod body_scanning_tests {
             max_request_body_size: None,
             ..Default::default()
         });
-        let (result, _) = app_detector.check_request_sync(
-            TEST_IP,
-            "/upload",
-            None,
-            &headers,
-            Some(body),
-            &[],
-        );
+        let (result, _) =
+            app_detector.check_request_sync(TEST_IP, "/upload", None, &headers, Some(body), &[]);
         assert!(
             result
                 .as_ref()

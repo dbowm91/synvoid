@@ -116,9 +116,20 @@ pub fn build_websocket_response(headers: &http::HeaderMap) -> BoxBodyResponse {
 }
 
 pub fn format_secure_http_only_cookie(name: &str, value: &str, max_age_secs: u64) -> String {
+    format_http_only_cookie(name, value, max_age_secs, true)
+}
+
+/// Format a challenge cookie with a `Secure` attribute only for TLS requests.
+pub(crate) fn format_http_only_cookie(
+    name: &str,
+    value: &str,
+    max_age_secs: u64,
+    is_tls: bool,
+) -> String {
+    let secure = if is_tls { "; Secure" } else { "" };
     format!(
-        "{}={}; path=/; max-age={}; Secure; SameSite=Strict; HttpOnly",
-        name, value, max_age_secs
+        "{}={}; path=/; max-age={}{}; SameSite=Strict; HttpOnly",
+        name, value, max_age_secs, secure
     )
 }
 
@@ -187,6 +198,19 @@ mod tests {
         assert!(cookie.contains("sid=abc"));
         assert!(cookie.contains("Secure"));
         assert!(cookie.contains("HttpOnly"));
+    }
+
+    #[test]
+    fn pow_cookie_is_secure_only_over_tls() {
+        let plaintext = format_http_only_cookie("pow", "proof", 60, false);
+        let tls = format_http_only_cookie("pow", "proof", 60, true);
+
+        assert!(!plaintext.contains("Secure"), "{plaintext}");
+        assert!(tls.contains("Secure"), "{tls}");
+        for cookie in [plaintext, tls] {
+            assert!(cookie.contains("SameSite=Strict"), "{cookie}");
+            assert!(cookie.contains("HttpOnly"), "{cookie}");
+        }
     }
 
     #[test]

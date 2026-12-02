@@ -104,9 +104,20 @@ pub struct SiteLogSink {
     site_id: String,
     spec: SiteLogSpec,
     state: Mutex<SinkState>,
-    tx: mpsc::Sender<String>,
+    /// `None` once [`SiteLogSink::close`] has taken it.
+    ///
+    /// The writer task holds an `Arc<Self>`, so while the sink also kept a
+    /// sender the task was an owner of the channel it reads from and
+    /// `recv()` could never observe closure. Putting the sender behind the
+    /// lock is what makes the explicit close possible (audit finding C5).
+    tx: Mutex<Option<mpsc::Sender<String>>>,
     dropped: AtomicU64,
     write_errors: AtomicU64,
+    rotations: AtomicU64,
+    rotation_failures: AtomicU64,
+    /// Test-only proof that the writer task drained and left its loop.
+    #[cfg(test)]
+    writer_finished: std::sync::atomic::AtomicBool,
 }
 
 fn unix_day() -> u64 {
@@ -116,11 +127,18 @@ fn unix_day() -> u64 {
         .unwrap_or(0)
 }
 
-fn unix_secs() -> u64 {
+fn unix_nanos() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0)
+}
+
+/// Per-process tie-breaker for rotations that land on the same nanosecond
+/// (or on a clock whose granularity is coarser than a nanosecond).
+fn next_rotation_sequence() -> u64 {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    SEQUENCE.fetch_add(1, Ordering::Relaxed)
 }
 
 fn open_append(path: &Path) -> std::io::Result<BufWriter<File>> {
@@ -133,10 +151,34 @@ fn open_append(path: &Path) -> std::io::Result<BufWriter<File>> {
     Ok(BufWriter::new(file))
 }
 
-fn rotated_path(path: &Path, stamp: u64) -> PathBuf {
+/// `<path>.<unix_nanos>.<sequence>`.
+fn rotated_path(path: &Path, stamp_nanos: u128, sequence: u64) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".{stamp}"));
+    name.push(format!(".{stamp_nanos}.{sequence}"));
     PathBuf::from(name)
+}
+
+/// The first free name at or after `candidate`.
+///
+/// `rename(2)` replaces its target on Unix, so a rotation that reused a name
+/// would silently destroy the previous segment (audit finding C10). The
+/// nanosecond stamp plus the sequence keeps two rotations distinct; this
+/// probe keeps them distinct even when that name is already taken on disk.
+fn unique_rotated_path(candidate: PathBuf) -> PathBuf {
+    if !candidate.exists() {
+        return candidate;
+    }
+    let base = candidate.as_os_str().to_os_string();
+    let mut attempt: u32 = 0;
+    loop {
+        attempt += 1;
+        let mut name = base.clone();
+        name.push(format!(".{attempt}"));
+        let next = PathBuf::from(name);
+        if !next.exists() {
+            return next;
+        }
+    }
 }
 
 impl SiteLogSink {
@@ -153,9 +195,13 @@ impl SiteLogSink {
                 bytes: 0,
                 day: unix_day(),
             }),
-            tx,
+            tx: Mutex::new(Some(tx)),
             dropped: AtomicU64::new(0),
             write_errors: AtomicU64::new(0),
+            rotations: AtomicU64::new(0),
+            rotation_failures: AtomicU64::new(0),
+            #[cfg(test)]
+            writer_finished: std::sync::atomic::AtomicBool::new(false),
         });
         Self::spawn_writer(Arc::clone(&sink), rx);
         Ok(sink)
@@ -172,6 +218,11 @@ impl SiteLogSink {
                 }
             }
             sink.flush();
+            // The sender is gone and the queue is drained, so this task will
+            // never be woken again. Tests observe this flag to prove that a
+            // removed or re-pathed site released its task.
+            #[cfg(test)]
+            sink.writer_finished.store(true, Ordering::SeqCst);
         });
     }
 
@@ -197,20 +248,58 @@ impl SiteLogSink {
         self.write_errors.load(Ordering::Relaxed)
     }
 
+    /// Successful rotations: segments created by this process.
+    pub fn rotations(&self) -> u64 {
+        self.rotations.load(Ordering::Relaxed)
+    }
+
+    /// Rotations that could not rename the live file or could not reopen it.
+    pub fn rotation_failures(&self) -> u64 {
+        self.rotation_failures.load(Ordering::Relaxed)
+    }
+
+    /// True once the writer task drained its queue and left the loop.
+    ///
+    /// Test-only: production proves the same thing through the closed
+    /// channel, which is what lets `recv()` return `None`.
+    #[cfg(test)]
+    pub(crate) fn writer_finished(&self) -> bool {
+        self.writer_finished.load(Ordering::SeqCst)
+    }
+
     /// Queue a line. Never blocks: a full or closed channel increments
     /// `synvoid_site_log_dropped_total{site}` and returns false.
     pub fn enqueue(&self, line: &str) -> bool {
-        if self.tx.capacity() == 0 {
+        let sender = self.tx.lock();
+        let Some(sender) = sender.as_ref() else {
+            self.record_drop();
+            return false;
+        };
+        if sender.capacity() == 0 {
             self.record_drop();
             return false;
         }
-        match self.tx.try_send(line.to_string()) {
+        match sender.try_send(line.to_string()) {
             Ok(()) => true,
             Err(_) => {
                 self.record_drop();
                 false
             }
         }
+    }
+
+    /// Stop accepting lines and let the writer task end.
+    ///
+    /// Taking the sender is what unblocks `rx.recv()`: the task holds an
+    /// `Arc` of this sink, so while the sink also kept a sender the channel
+    /// could never close (audit finding C5) and the task plus its file
+    /// descriptor outlived the site. Lines already queued are still drained
+    /// and flushed by the task before it exits, so closing right after the
+    /// last `enqueue` does not lose them.
+    pub fn close(&self) {
+        let sender = self.tx.lock().take();
+        drop(sender);
+        self.flush();
     }
 
     fn record_drop(&self) {
@@ -227,16 +316,21 @@ impl SiteLogSink {
 
     fn write_line(&self, line: &str) {
         let mut state = self.state.lock();
-        let written = match state.writer.as_mut() {
-            Some(writer) => writer
-                .write_all(line.as_bytes())
-                .and_then(|_| writer.write_all(b"\n"))
-                .is_ok(),
-            None => return,
-        };
-        if !written {
+        let Some(writer) = state.writer.as_mut() else {
+            // Unreachable through `open`/`rotate`: a failed write or reopen
+            // now keeps the previous handle. Count rather than discard.
             self.record_write_error();
-            state.writer = None;
+            return;
+        };
+        if writer
+            .write_all(line.as_bytes())
+            .and_then(|_| writer.write_all(b"\n"))
+            .is_err()
+        {
+            // Keep the handle: the next line retries and counts again. Turning
+            // the sink off here discarded every later line with no metric
+            // (audit finding C10).
+            self.record_write_error();
             return;
         }
         state.bytes += line.len() as u64 + 1;
@@ -255,17 +349,64 @@ impl SiteLogSink {
     /// mid-rotation leaves either the whole previous segment or the whole new
     /// one, never a half-written log.
     fn rotate_locked(&self, state: &mut SinkState) {
+        let candidate = rotated_path(&self.spec.path, unix_nanos(), next_rotation_sequence());
+        self.rotate_locked_to(state, candidate);
+    }
+
+    /// [`Self::rotate_locked`] with the first segment name supplied, so a
+    /// test can reserve that exact name and prove the rotation steps aside
+    /// instead of overwriting it.
+    fn rotate_locked_to(&self, state: &mut SinkState, candidate: PathBuf) {
         if let Some(writer) = state.writer.as_mut() {
             let _ = writer.flush();
             let _ = writer.get_ref().sync_all();
         }
-        state.writer = None;
-        let rotated = rotated_path(&self.spec.path, unix_secs());
-        let _ = std::fs::rename(&self.spec.path, &rotated);
-        state.writer = open_append(&self.spec.path).ok();
+        match std::fs::rename(&self.spec.path, unique_rotated_path(candidate)) {
+            Ok(()) => {
+                self.rotations.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("synvoid_site_log_rotations_total", "site" => self.site_id.clone())
+                    .increment(1);
+                // The rename moved the live file; reopen the configured path
+                // so the next line starts a fresh segment.
+                match open_append(&self.spec.path) {
+                    Ok(writer) => state.writer = Some(writer),
+                    Err(error) => {
+                        // Keep the handle the rename moved: lines still land
+                        // in the rotated segment instead of being discarded.
+                        self.record_rotation_failure(
+                            &error,
+                            "rotated, but the live path could not be reopened",
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                // Leave the current file open and writable. The sink keeps
+                // serving and the failure is counted instead of parking it.
+                self.record_rotation_failure(&error, "could not rename the live file");
+            }
+        }
         state.bytes = 0;
         state.day = unix_day();
         self.prune_rotated();
+    }
+
+    /// Count a rotation that did not produce a usable fresh segment.
+    ///
+    /// The caller resets the size counter so a persistently failing rotation
+    /// retries after the next `max_size_mb` of lines instead of emitting one
+    /// error per line.
+    fn record_rotation_failure(&self, error: &std::io::Error, context: &str) {
+        self.rotation_failures.fetch_add(1, Ordering::Relaxed);
+        metrics::counter!("synvoid_site_log_rotation_failures_total", "site" => self.site_id.clone())
+            .increment(1);
+        self.record_write_error();
+        tracing::error!(
+            site = %self.site_id,
+            path = %self.spec.path.display(),
+            %error,
+            "{context}"
+        );
     }
 
     fn prune_rotated(&self) {
@@ -314,11 +455,22 @@ impl SiteLogSink {
             let _ = writer.flush();
             let _ = writer.get_ref().sync_all();
         }
-        state.writer = open_append(&self.spec.path).ok();
-        state.bytes = match std::fs::metadata(&self.spec.path) {
-            Ok(meta) => meta.len(),
-            Err(_) => 0,
-        };
+        match open_append(&self.spec.path) {
+            Ok(writer) => {
+                state.writer = Some(writer);
+                state.bytes = match std::fs::metadata(&self.spec.path) {
+                    Ok(meta) => meta.len(),
+                    Err(_) => 0,
+                };
+            }
+            Err(error) => {
+                // Keep the previous handle: the lines still land in the file
+                // it points at, and the failure is counted. Setting the
+                // writer to `None` here turned every later line into a silent
+                // discard (audit finding C10).
+                self.record_rotation_failure(&error, "site access log could not be reopened");
+            }
+        }
     }
 
     /// Flush and fsync without reopening.
@@ -387,9 +539,13 @@ impl SiteLogRegistry {
     ///
     /// A changed path opens the replacement first and only then swaps, so a
     /// failed open leaves the site on its previous file instead of losing it.
+    /// Superseded sinks are closed *after* the swap: removing the map entry
+    /// drops one owner and `close` drops the sender, so the writer task can
+    /// drain, exit and release its descriptor (audit finding C5).
     pub fn reconcile(&self, desired: &HashMap<String, SiteLogSpec>) -> ReconcileOutcome {
         let mut outcome = ReconcileOutcome::default();
         let mut open: HashMap<String, Arc<SiteLogSink>> = HashMap::new();
+        let mut retired: Vec<Arc<SiteLogSink>> = Vec::new();
 
         for (site_id, spec) in desired {
             let existing = self.sink(site_id);
@@ -401,7 +557,7 @@ impl SiteLogRegistry {
                 other => match SiteLogSink::open(site_id, spec.clone()) {
                     Ok(sink) => {
                         if let Some(previous) = other {
-                            previous.flush();
+                            retired.push(previous);
                         }
                         outcome.opened.push(site_id.clone());
                         open.insert(site_id.clone(), sink);
@@ -422,14 +578,24 @@ impl SiteLogRegistry {
             }
         }
 
-        for (site_id, sink) in self.sinks.read().iter() {
-            if !desired.contains_key(site_id) {
-                sink.flush();
-                outcome.closed.push(site_id.clone());
+        {
+            let sinks = self.sinks.read();
+            for (site_id, sink) in sinks.iter() {
+                if !desired.contains_key(site_id) {
+                    retired.push(Arc::clone(sink));
+                    outcome.closed.push(site_id.clone());
+                }
             }
         }
 
         *self.sinks.write() = open;
+
+        // Closed last: a request that already cloned a retired sink still
+        // sees a live channel until the registry points at the replacement.
+        for sink in retired {
+            sink.close();
+        }
+
         outcome.opened.sort();
         outcome.closed.sort();
         outcome
@@ -678,5 +844,243 @@ mod site_log_registry_tests {
         assert_eq!(outcome.kept, 0);
         let sink = registry.sink("shop").expect("shop sink");
         assert!(sink.path().ends_with("shop-2.log"), "{:?}", sink.path());
+    }
+
+    /// Segments this process rotated aside, matching `<stem>.*`.
+    fn rotated_segments(dir: &Path, stem: &str) -> Vec<PathBuf> {
+        let prefix = format!("{stem}.");
+        let mut segments: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("read temp dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|candidate| {
+                candidate
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with(&prefix))
+                    .unwrap_or(false)
+            })
+            .collect();
+        segments.sort();
+        segments
+    }
+
+    /// C5: removing a site must end its writer task, not just flush it. The
+    /// task holds an `Arc` of the sink, so only dropping the sink's sender can
+    /// unblock `recv()` and release the descriptor.
+    #[tokio::test]
+    async fn removed_site_closes_its_sink_and_the_task_exits() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("blog.access.log");
+        let registry = SiteLogRegistry::new();
+        registry.reconcile(&desired(&[("blog", path.clone())]));
+        let sink = registry.sink("blog").expect("blog sink");
+        registry.dispatch("blog", "last-line-of-a-removed-site");
+
+        let outcome = registry.reconcile(&HashMap::new());
+        assert_eq!(outcome.closed, vec!["blog".to_string()]);
+        assert_eq!(registry.len(), 0, "a removed site leaves no entry behind");
+        assert!(!registry.has_sink("blog"));
+
+        for _ in 0..400 {
+            if sink.writer_finished() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            sink.writer_finished(),
+            "the writer task must exit once the site is gone; it still owns the channel"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read the closed log"),
+            "last-line-of-a-removed-site\n",
+            "the line queued before the close is drained, not dropped"
+        );
+    }
+
+    /// C5: a re-pathed site opens the replacement and closes the previous
+    /// file; the previous file keeps the lines written before the move.
+    #[tokio::test]
+    async fn replaced_sink_closes_the_previous_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let first = dir.path().join("blog.access.log");
+        let second = dir.path().join("blog.access.log.moved");
+        let registry = SiteLogRegistry::new();
+        registry.reconcile(&desired(&[("blog", first.clone())]));
+        let previous = registry.sink("blog").expect("first sink");
+        registry.dispatch("blog", "before-the-path-changed");
+        wait_for(&first, "before-the-path-changed").await;
+
+        let outcome = registry.reconcile(&desired(&[("blog", second.clone())]));
+        assert_eq!(outcome.opened, vec!["blog".to_string()]);
+        assert_eq!(registry.len(), 1);
+        let current = registry.sink("blog").expect("second sink");
+        assert!(current.path().ends_with("blog.access.log.moved"));
+        assert!(
+            !Arc::ptr_eq(&previous, &current),
+            "the registry must serve the replacement"
+        );
+
+        for _ in 0..400 {
+            if previous.writer_finished() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            previous.writer_finished(),
+            "the replaced sink's writer task must exit, releasing the old file"
+        );
+
+        registry.dispatch("blog", "after-the-path-changed");
+        wait_for(&second, "after-the-path-changed").await;
+        let previous_text = std::fs::read_to_string(&first).expect("read the previous log");
+        assert_eq!(previous_text, "before-the-path-changed\n");
+    }
+
+    /// C5: reloading a re-pathed site must not accumulate descriptors. Only
+    /// descriptors pointing inside this test's temp directory are counted, so
+    /// tests that run in parallel in the same binary cannot skew the delta.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn reload_loop_does_not_grow_open_descriptors() {
+        fn descriptors_under(dir: &Path) -> usize {
+            std::fs::read_dir("/proc/self/fd")
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+                        .filter(|target| target.starts_with(dir))
+                        .count()
+                })
+                .unwrap_or(0)
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let a = dir.path().join("site-a.access.log");
+        let b = dir.path().join("site-b.access.log");
+        let registry = SiteLogRegistry::new();
+        registry.reconcile(&desired(&[("blog", a.clone())]));
+        registry.dispatch("blog", "warm-up");
+        wait_for(&a, "warm-up").await;
+
+        let before = descriptors_under(dir.path());
+        for index in 0..8 {
+            let path = if index % 2 == 0 { b.clone() } else { a.clone() };
+            registry.reconcile(&desired(&[("blog", path)]));
+            registry.dispatch("blog", &format!("line-{index}"));
+        }
+
+        let mut after = descriptors_under(dir.path());
+        for _ in 0..400 {
+            after = descriptors_under(dir.path());
+            if after <= before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            after <= before,
+            "reloads leaked file descriptors: {before} -> {after}"
+        );
+    }
+
+    /// C10: two rotations inside one wall-clock second must produce two
+    /// segments. The old stamp was `unix_secs`, so the second rename replaced
+    /// the first segment.
+    #[tokio::test]
+    async fn rotation_stamp_is_unique_within_one_second() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("blog.access.log");
+        let mut sized = spec(path.clone());
+        sized.rotation = SiteLogRotation::Size;
+        sized.max_size_bytes = 1;
+        let sink = SiteLogSink::open("blog", sized).expect("open sink");
+
+        sink.write_line("first-segment");
+        sink.write_line("second-segment");
+        sink.flush();
+
+        let segments = rotated_segments(dir.path(), "blog.access.log");
+        assert_eq!(
+            segments.len(),
+            2,
+            "two rotations inside one second must keep two segments: {segments:?}"
+        );
+        let mut contents: Vec<String> = segments
+            .iter()
+            .map(|segment| std::fs::read_to_string(segment).expect("read segment"))
+            .collect();
+        contents.sort();
+        assert_eq!(contents, vec!["first-segment\n", "second-segment\n"]);
+        assert_eq!(sink.rotations(), 2);
+    }
+
+    /// C10: a rotation must never rename over an existing segment. The test
+    /// reserves the name the rotation would pick first, then checks the live
+    /// file landed beside it instead of replacing it.
+    #[tokio::test]
+    async fn rotation_does_not_overwrite_an_existing_segment() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("blog.access.log");
+        let sink = SiteLogSink::open("blog", spec(path.clone())).expect("open sink");
+        sink.write_line("live-line");
+        sink.flush();
+
+        let candidate = rotated_path(&path, 1, 1);
+        std::fs::write(&candidate, "existing-segment\n").expect("write the older segment");
+
+        let mut state = sink.state.lock();
+        sink.rotate_locked_to(&mut state, candidate.clone());
+        drop(state);
+
+        assert_eq!(
+            std::fs::read_to_string(&candidate).expect("read the older segment"),
+            "existing-segment\n",
+            "rotation must not overwrite a segment that already exists"
+        );
+        let segments = rotated_segments(dir.path(), "blog.access.log");
+        assert_eq!(
+            segments.len(),
+            2,
+            "the older segment and the new one must coexist: {segments:?}"
+        );
+        let written = segments
+            .iter()
+            .find(|segment| **segment != candidate)
+            .expect("new segment");
+        assert_eq!(std::fs::read_to_string(written).expect("read the new segment"), "live-line\n");
+        assert!(path.exists(), "the live path is reopened for the next line");
+        assert_eq!(sink.rotations(), 1);
+    }
+
+    /// C10: a reopen that fails must keep the previous handle and count the
+    /// failure. The old code set `writer = None`, so every later line vanished
+    /// with no metric.
+    #[tokio::test]
+    async fn reopen_failure_keeps_writing_and_counts() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("blog.access.log");
+        let moved = dir.path().join("blog.moved.access.log");
+        let sink = SiteLogSink::open("blog", spec(path.clone())).expect("open sink");
+
+        // An operator moved the file and something else now occupies the
+        // configured path, so reopening it fails.
+        std::fs::rename(&path, &moved).expect("move the live file aside");
+        std::fs::create_dir(&path).expect("occupy the configured path");
+
+        sink.reopen();
+        assert_eq!(sink.write_errors(), 1, "a failed reopen must be counted");
+
+        sink.write_line("after-the-failed-reopen");
+        sink.flush();
+
+        let text = std::fs::read_to_string(&moved).expect("read the still-open file");
+        assert_eq!(
+            text,
+            "after-the-failed-reopen\n",
+            "the previous handle keeps writing instead of discarding lines"
+        );
     }
 }

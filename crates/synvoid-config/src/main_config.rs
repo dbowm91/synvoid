@@ -71,6 +71,92 @@ pub use super::tunnel::{
     VpnAccessLevel as MainVpnAccessLevel, WireGuardPeerConfig as MainWireGuardPeerConfig,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnomalyModeName {
+    Off,
+    Telemetry,
+    Enforce,
+}
+
+impl AnomalyModeName {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Telemetry => "telemetry",
+            Self::Enforce => "enforce",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct MainAnomalyScoringConfig {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_anomaly_mode_name")]
+    pub mode: Option<AnomalyModeName>,
+    #[serde(default = "default_anomaly_threshold")]
+    pub threshold: u32,
+}
+
+fn default_anomaly_threshold() -> u32 {
+    100
+}
+
+fn deserialize_anomaly_mode_name<'de, D>(
+    deserializer: D,
+) -> Result<Option<AnomalyModeName>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    value
+        .map(|value| match value.as_str() {
+            "off" => Ok(AnomalyModeName::Off),
+            "telemetry" => Ok(AnomalyModeName::Telemetry),
+            "enforce" => Ok(AnomalyModeName::Enforce),
+            _ => Err(<D::Error as serde::de::Error>::custom(format!(
+                "invalid value {value:?} for field attack_detection.anomaly_scoring.mode; expected off, telemetry, or enforce"
+            ))),
+        })
+        .transpose()
+}
+
+impl Default for MainAnomalyScoringConfig {
+    fn default() -> Self {
+        Self {
+            enabled: None,
+            mode: None,
+            threshold: default_anomaly_threshold(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+pub struct MainAttackDetectionConfig {
+    #[serde(default)]
+    pub anomaly_scoring: MainAnomalyScoringConfig,
+}
+
+impl MainAnomalyScoringConfig {
+    fn validate(&self) -> Result<(), ConfigValidationError> {
+        const FIELD: &str = "attack_detection.anomaly_scoring";
+        if self.enabled.is_some() && self.mode.is_some() {
+            return Err(ConfigValidationError {
+                field: FIELD.to_string(),
+                message: "both enabled and mode are set; keep only one".to_string(),
+            });
+        }
+        if self.mode == Some(AnomalyModeName::Enforce) && self.threshold == 0 {
+            return Err(ConfigValidationError {
+                field: format!("{FIELD}.threshold"),
+                message: "threshold must be greater than zero when mode is enforce".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct MainConfig {
     pub server: ServerConfig,
@@ -87,6 +173,8 @@ pub struct MainConfig {
     #[serde(default)]
     pub http3: Http3Config,
     pub defaults: DefaultsConfig,
+    #[serde(default)]
+    pub attack_detection: MainAttackDetectionConfig,
     #[serde(default)]
     pub threat_level: ThreatLevelConfig,
     #[serde(default)]
@@ -310,6 +398,7 @@ impl MainConfig {
         self.metrics.validate()?;
         self.security.validate()?;
         self.defaults.validate()?;
+        self.attack_detection.anomaly_scoring.validate()?;
         crate::validate_honeypot_port(&self.honeypot_port)?;
         // The runtime listener definitions live in the top-level [tcp]/[udp]
         // sections (the duplicate [defaults.tcp]/[defaults.udp] surface is
@@ -425,6 +514,7 @@ impl MainConfig {
             rule_feed: RuleFeedConfig::default(),
             yara_feed: YaraRuleFeedConfig::default(),
             defaults: DefaultsConfig::default(),
+            attack_detection: MainAttackDetectionConfig::default(),
             rate_limit_memory: RateLimitMemoryConfig::default(),
             proxy_limits: ProxyLimitsConfig::default(),
             blocklist_limits: BlocklistLimitsConfig::default(),
@@ -499,6 +589,79 @@ mod tests {
     fn from_toml_str_accepts_valid_config() {
         let parsed = MainConfig::from_toml_str(&valid_toml()).expect("valid TOML must parse");
         assert_eq!(parsed.server.port, 8080);
+    }
+
+    #[test]
+    fn main_config_parses_anomaly_scoring_mode_and_threshold() {
+        let mut config = MainConfig::default_config();
+        config.admin.token = TEST_TOKEN.to_string();
+        config.admin.token_env_var = None;
+        config.attack_detection.anomaly_scoring.mode = Some(AnomalyModeName::Enforce);
+        config.attack_detection.anomaly_scoring.threshold = 37;
+
+        let text = toml::to_string(&config).expect("main config must serialize");
+        let parsed = MainConfig::from_toml_str(&text).expect("documented anomaly table must parse");
+        assert_eq!(
+            parsed.attack_detection.anomaly_scoring.mode,
+            Some(AnomalyModeName::Enforce)
+        );
+        assert_eq!(parsed.attack_detection.anomaly_scoring.threshold, 37);
+    }
+
+    #[test]
+    fn unknown_anomaly_mode_is_a_config_error() {
+        let mut text = valid_toml();
+        let table = "[attack_detection.anomaly_scoring]";
+        assert!(
+            text.contains(table),
+            "serialized defaults include the table"
+        );
+        text = text.replacen(table, &format!("{table}\nmode = \"enforc\""), 1);
+
+        let error = MainConfig::from_toml_str(&text).expect_err("unknown mode must be rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("attack_detection.anomaly_scoring.mode"),
+            "error must name the invalid field, got: {error}"
+        );
+    }
+
+    #[test]
+    fn configtest_rejects_both_enabled_and_mode() {
+        let mut config = MainConfig::default_config();
+        config.admin.token = TEST_TOKEN.to_string();
+        config.admin.token_env_var = None;
+        config.attack_detection.anomaly_scoring.enabled = Some(true);
+        config.attack_detection.anomaly_scoring.mode = Some(AnomalyModeName::Enforce);
+        let text = toml::to_string(&config).expect("main config must serialize");
+
+        let error = MainConfig::from_toml_str(&text).expect_err("both aliases must be rejected");
+        assert!(
+            error
+                .to_string()
+                .contains("attack_detection.anomaly_scoring"),
+            "error must name the anomaly scoring section, got: {error}"
+        );
+    }
+
+    #[test]
+    fn configtest_rejects_zero_threshold_in_enforce() {
+        let mut config = MainConfig::default_config();
+        config.admin.token = TEST_TOKEN.to_string();
+        config.admin.token_env_var = None;
+        config.attack_detection.anomaly_scoring.mode = Some(AnomalyModeName::Enforce);
+        config.attack_detection.anomaly_scoring.threshold = 0;
+        let text = toml::to_string(&config).expect("main config must serialize");
+
+        let error =
+            MainConfig::from_toml_str(&text).expect_err("zero threshold is invalid in enforce");
+        assert!(
+            error
+                .to_string()
+                .contains("attack_detection.anomaly_scoring.threshold"),
+            "error must name the threshold field, got: {error}"
+        );
     }
 
     #[test]

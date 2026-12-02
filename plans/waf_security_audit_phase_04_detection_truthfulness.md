@@ -10,6 +10,14 @@ Predecessor: `plans/waf_security_audit_phase_03_request_body_coverage.md`
 worked concurrently).
 Depends on: nothing. Decisions **D-A4** and **D-A5** are the plan's defaults.
 
+**Corrective open (2026-12-01).** The post-implementation review found that
+the `enforce` mode this phase introduced is not reachable from configuration:
+the table documented in `docs/ATTACK_DETECTION.md` is not a field of
+`MainConfig`, unknown top-level keys are ignored, and
+`startup_attack_detection_config()` builds defaults only. The type-level work
+stands; the operator surface is scheduled in
+`plans/waf_security_audit_corrective_phase_01_anomaly_mode_reachability.md`.
+
 **Evidence (implemented 2026-12-01).**
 A: `AnomalyMode { Off, Telemetry, Enforce }`
 (`crates/synvoid-waf/src/attack_detection/config.rs:41`, `as_str`/`gauge_value`

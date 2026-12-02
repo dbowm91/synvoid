@@ -515,6 +515,9 @@ async fn health_check(
             // `off`). Per-site `challenge_type` selection is a request
             // decision, so this reports what the process can issue at all.
             "challenge": core.challenge_mode_state(),
+            // Read from the installed policy snapshot, not the raw config file.
+            "anomaly_mode": core.anomaly_mode_state(),
+            "synvoid_waf_anomaly_mode": core.anomaly_mode_gauge_value(),
             // Where the ASN provider came from: the `[geoip]` database path
             // (with `(not loaded)` when the file is missing) or `list-only`.
             // `asn` alone cannot say why thresholds cannot fire.
@@ -567,15 +570,21 @@ async fn health_check(
         // M3 design D: the tenancy cost, visible before it bites. `server_configs`
         // is the deduplicated count of per-policy `ServerConfig` allocations, so a
         // reader can tell "40 sites" from "40 handshake configs".
-        let sites_with_own_log = config
-            .sites
-            .values()
-            .filter(|site| site.logging.has_own_path())
-            .count();
+        //
+        // Corrective phase 04 (design E): `sites_with_own_log` is the registry's
+        // length, not the number of `[logging] path` declarations. A sink exists
+        // only once `reconcile` opened it, and `reconcile` now closes the sink of
+        // a removed or re-pathed site, so this is the descriptor count the process
+        // actually pays and it drops on the reload that removes the site.
+        let sites_with_own_log = state.site_log_sink().len();
+        // Corrective phase 02 (exit criteria): this counts requirements that are
+        // actually enforced, not declarations. `enabled = true, require = false`
+        // asks for a certificate without requiring one, so it is not a
+        // protected site and must not be counted as one.
         let sites_with_client_auth = config
             .sites
             .values()
-            .filter(|site| site.tls.client_auth.enabled)
+            .filter(|site| site.tls.client_auth.enabled && site.tls.client_auth.require)
             .count();
         body["tenancy"] = serde_json::json!({
             "sites_with_own_log": sites_with_own_log,
@@ -756,5 +765,69 @@ mod ocsp_health_tests {
         }
         let (_, Json(body)) = health_check(State(state)).await;
         assert_eq!(body["tls"]["ocsp"], serde_json::json!("active"));
+    }
+}
+
+#[cfg(test)]
+mod tenancy_health_tests {
+    use super::*;
+
+    fn site_with_own_log(domain: &str, path: &str) -> crate::config::site::SiteConfig {
+        crate::config::site::SiteConfig::from_toml_str(&format!(
+            "[site]\ndomains = [\"{domain}\"]\n\n[site.upstream]\ndefault = \"http://localhost:3000\"\n\n[logging]\npath = \"{path}\"\n"
+        ))
+        .expect("valid site config")
+    }
+
+    /// Corrective phase 04, design E: `/health` reports the sinks the process
+    /// opened, not the paths the file declares. The config below declares two
+    /// paths while only one sink is reconciled, so a declaration count and a
+    /// registry count disagree and the test can tell them apart.
+    #[tokio::test]
+    async fn sites_with_own_log_matches_the_registry() {
+        let dir = tempfile::tempdir().expect("temp config dir");
+        let mut manager = crate::config::ConfigManager::new(dir.path().to_path_buf());
+        manager.sites.insert(
+            "declared-a".to_string(),
+            site_with_own_log("declared-a", "/var/log/synvoid/declared-a.log"),
+        );
+        manager.sites.insert(
+            "declared-b".to_string(),
+            site_with_own_log("declared-b", "/var/log/synvoid/declared-b.log"),
+        );
+        let config = Arc::new(tokio::sync::RwLock::new(manager));
+        let state = Arc::new(AdminState::new(config, "test_admin_token".to_string()));
+
+        let sink_dir = tempfile::tempdir().expect("temp sink dir");
+        let registry = state.site_log_sink();
+        // The registry is process-wide; start and end from a known empty set.
+        registry.reconcile(&std::collections::HashMap::new());
+        let mut desired = std::collections::HashMap::new();
+        desired.insert(
+            "declared-a".to_string(),
+            crate::log_controller::SiteLogSpec {
+                path: sink_dir.path().join("declared-a.log"),
+                rotation: crate::config::site::SiteLogRotation::None,
+                max_size_bytes: 0,
+                keep: 1,
+                format: "combined".to_string(),
+            },
+        );
+        let outcome = registry.reconcile(&desired);
+        assert_eq!(outcome.opened, vec!["declared-a".to_string()]);
+
+        let (_, Json(body)) = health_check(State(state.clone())).await;
+        assert_eq!(
+            body["tenancy"]["sites_with_own_log"].as_u64(),
+            Some(registry.len() as u64),
+            "/health must report the registry length: {body}"
+        );
+        assert_eq!(
+            body["tenancy"]["sites_with_own_log"].as_u64(),
+            Some(1),
+            "the second site only declares a path; it has no sink: {body}"
+        );
+
+        registry.reconcile(&std::collections::HashMap::new());
     }
 }

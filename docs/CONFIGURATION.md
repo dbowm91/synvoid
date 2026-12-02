@@ -100,10 +100,14 @@ retention_days = 5
 
 #### Per-site access logs
 
-A site can write its own file instead of the global sink:
+A site can write its own file instead of the global sink. The table sits at the
+root of the site file (beside `[blocked]` and `[tls]`), not under `[site]` —
+`[site]` holds only `domains` / `listeners` / `upstream`, and unknown keys are
+ignored, so a `[site.logging]` spelling parses and silently leaves the site on
+the global sink:
 
 ```toml
-[site.logging]
+[logging]
 enabled = true
 format = "json"              # or "combined"
 path = "/var/log/synvoid/blog.access.log"
@@ -120,8 +124,23 @@ keep = 7                     # rotated files retained
   full channel drops the line and increments `synvoid_log_dropped_total{site}`
   rather than blocking a response.
 - `SIGHUP` and rotation reopen the file through a temp-file + fsync + rename,
-  so a reader never sees a half-written log.
-- A reload opens new sinks first, then swaps, then closes removed ones.
+  so a reader never sees a half-written log. A rotated segment is named
+  `<path>.<unix-nanos>.<sequence>` and an existing name is stepped aside, so two
+  rotations inside one second cannot overwrite each other.
+- **Two sites may not declare the same `path`.** Per-site validation cannot see
+  the collision, so the assembled table is checked at load, on reload and by
+  `--configtest`: the config is rejected with a message naming both site ids and
+  the path, rather than letting two writers interleave lines in one file. Use a
+  distinct path per site.
+- A reload opens new sinks first, then swaps, then closes removed ones — the
+  removed or re-pathed site's writer task drains its queue, exits, and releases
+  its file descriptor. A reload loop therefore does not accumulate tasks or
+  descriptors.
+- If a sink cannot be reopened after rotation it keeps writing through its
+  current handle and increments `synvoid_site_log_rotation_failures_total{site}`;
+  a rotation that cannot rename does the same. Lines are never discarded
+  silently: a dropped line increments `synvoid_site_log_dropped_total{site}` and a
+  write failure increments `synvoid_site_log_write_errors_total{site}`.
 
 ### Metrics
 
@@ -502,7 +521,14 @@ js_difficulty = 3
 > The challenge *engine* (`[defaults.pow_challenge]`, `[defaults.css_challenge]`
 > and `[defaults.bot] enable_css_honeypot`) is assembled at startup and owns
 > process-global state; changing it is restart-required and a reload only
-> carries that state forward. Per-site selection through
+> carries that state forward. Four `[defaults.bot]` keys feed that engine and
+> are **restart-required**: `challenge_cookie_name`,
+> `challenge_max_attempts`, `challenge_rate_limit_window_secs` and
+> `enable_css_honeypot`. A reload that changes one of them reports success and
+> names it in the restart-required list rather than applying it silently. The
+> rest of `[defaults.bot]` (for example `block_ai_crawlers`) feeds the rebuilt
+> bot detector and *does* take effect on reload, so it never produces a
+> restart-required entry. Per-site selection through
 > `[site.bot] challenge_type` (`"pow"`, `"css"`, `"mesh_pow"`, `"none"`) is
 > live. See `docs/BOT_PROTECTION.md` for the selection table and the
 > verification-cookie rules.
@@ -801,7 +827,7 @@ staging = false  # Use Let's Encrypt staging for testing
 
 ### TLS Client Authentication (mTLS)
 
-Process-wide default:
+Process-wide default (`config/main.toml`):
 
 ```toml
 [tls.client_auth]
@@ -810,30 +836,64 @@ ca_cert_path = "/etc/synvoid/certs/ca.crt"
 require = true               # false = request a certificate, do not require one
 ```
 
-Per site and per listener overrides:
+Per-site override (`config/sites/internal.example.com.toml`). The table sits at
+the root of the site file, beside `[logging]` and `[blocked]`: `[site]` holds
+only `domains` / `listeners` / `upstream`, and unknown keys are ignored there,
+so a `[site.tls.client_auth]` spelling parses cleanly and silently leaves the
+site on the global policy.
 
 ```toml
 # config/sites/internal.example.com.toml
-[site.tls.client_auth]
+[tls.client_auth]
 enabled = true
 ca_cert_path = "/etc/synvoid/tenant-ca.pem"
 require = true
-
-# config/main.toml
-[[http.listeners]]
-name = "internal"
-tls.client_auth = { enabled = true, ca_cert_path = "/etc/synvoid/tenant-ca.pem", require = true }
 ```
 
-Resolution order is listener override, then site override for the SNI, then
-the global default. Each distinct policy gets its own deduplicated
-`ServerConfig` at startup, so sites sharing a policy share the handshake state;
-`/health` reports the resulting `tenancy.server_configs` count. A listener or
-site that declares neither keeps the global pointer and allocates nothing.
+Resolution order is **the site override for the SNI, then the global
+default**. There is no listener tier: `[[http.listeners]] tls` is a boolean,
+so listener-level TLS client-auth policy is **not expressible yet**. A
+`tls.client_auth = { ... }` entry on a listener is a type error (a table where
+`tls` is a `bool`) and the config is rejected at load. Adding the tier would
+be a public schema change and is a separate decision.
+
+Each distinct policy gets its own deduplicated `ServerConfig` at startup, so
+sites sharing a policy share the handshake state; `/health` reports the
+resulting `tenancy.server_configs` count. A site that declares neither keeps
+the global pointer and allocates nothing.
 
 A missing or unreadable `ca_cert_path` **fails startup** naming the site and
 the path; it never downgrades to "no client auth". Client-auth changes are
 restart-required and are reported with the site name by the reload diff.
+
+#### What a `require = true` site enforces
+
+A site with `enabled = true` and `require = true` is bound to the TLS
+handshake that actually reached it, on **every request** — an HTTP/2
+connection can coalesce several `:authority` values, so a connection-level
+check would be insufficient. Both of these must hold:
+
+- the connection presented a client certificate that verified against the
+  site's `ca_cert_path`;
+- the negotiated SNI canonicalizes to the same host as the request's `Host`
+  / `:authority` (lowercase, no port, no trailing dot; the same
+  canonicalizer routing uses).
+
+When either half fails — no TLS at all, no client certificate, no SNI, or a
+foreign SNI sent alongside a matching `Host` — the request is rejected with
+**`421 Misdirected Request`**, `synvoid_tls_site_auth_mismatch_total{site}` is
+incremented, and the mismatch is logged once per connection with the
+negotiated SNI. A client that omits SNI, sends an SNI no site declares, or
+fragments the ClientHello therefore never reaches a protected site, even
+though its handshake completed against the process-wide `ServerConfig`.
+
+Consequence: a site that requires client auth and is also served on a
+plaintext listener returns 421 on that listener. That is the intended
+fail-closed outcome; do not list such a site on a plaintext listener.
+
+`require = false` (request a certificate, accept an anonymous client) keeps
+its previous behaviour: a certificate is requested and verified when
+presented, but a request without one is served.
 
 ## Traffic Shaping
 

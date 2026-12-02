@@ -256,6 +256,7 @@ impl PowManager {
     const cookieName = "{cookie_name}";
     const windowSecs = {window_secs};
     const timeout_ms = {timeout_ms};
+    const secureAttribute = location.protocol === 'https:' ? '; Secure' : '';
     {css_fallback_decl}
 
     function updateProgress(msg) {{
@@ -307,7 +308,7 @@ impl PowManager {
 
             if (nonce !== null && nonce !== undefined) {{
                 updateProgress('Solution found!');
-                document.cookie = cookieName + '=' + nonce + ':' + challenge + '; path=/; max-age=' + windowSecs + '; Secure; SameSite=Strict';
+                document.cookie = cookieName + '=' + nonce + ':' + challenge + '; path=/; max-age=' + windowSecs + secureAttribute + '; SameSite=Strict';
                 setTimeout(() => location.reload(), 100);
                 return;
             }}
@@ -320,7 +321,7 @@ impl PowManager {
 
         if (nonce) {{
             updateProgress('Solution found!');
-            document.cookie = cookieName + '=' + nonce + ':' + challenge + '; path=/; max-age=' + windowSecs + '; Secure; SameSite=Strict';
+            document.cookie = cookieName + '=' + nonce + ':' + challenge + '; path=/; max-age=' + windowSecs + secureAttribute + '; SameSite=Strict';
             setTimeout(() => location.reload(), 100);{css_fallback_action}
 </script>
 
@@ -435,6 +436,26 @@ mod tests {
             }
         }
         panic!("no invalid nonce found for challenge");
+    }
+
+    #[test]
+    fn plaintext_challenge_page_does_not_emit_a_secure_cookie() {
+        let manager = PowManager::new(4, 300, 60, "test_cookie".to_string());
+        let html = manager.generate_challenge_page("");
+
+        assert!(html.contains("location.protocol === 'https:' ? '; Secure' : ''"));
+        assert!(html.contains("+ secureAttribute + '; SameSite=Strict'"));
+        assert!(!html.contains("windowSecs + '; Secure; SameSite=Strict'"));
+    }
+
+    #[test]
+    fn https_challenge_page_still_emits_a_secure_cookie() {
+        let manager = PowManager::new(4, 300, 60, "test_cookie".to_string());
+        let html = manager.generate_challenge_page("");
+
+        assert!(html.contains("location.protocol === 'https:' ? '; Secure' : ''"));
+        assert!(html.contains("+ secureAttribute + '; SameSite=Strict'"));
+        assert!(!html.contains("windowSecs + '; Secure; SameSite=Strict'"));
     }
 
     #[test]

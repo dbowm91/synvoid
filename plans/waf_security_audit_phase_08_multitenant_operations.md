@@ -8,6 +8,17 @@ surface for the listener-level defaults of design C is **not** implemented:
 `crates/synvoid-config/src/listener.rs` still models listener `tls` as a bare
 `bool`.
 
+**Corrective open (2026-12-01).** The post-implementation review found that
+the per-site client-auth requirement is selected by SNI and therefore opt-in by
+the client: a handshake with no or foreign SNI receives the global
+`ServerConfig`, routing follows `Host`, and `TlsInfo` is hardcoded
+unauthenticated, so `require = true` can be reached without a certificate. It
+also found that the documented listener-level mTLS example cannot parse and
+that `reconcile` leaks a task and a file descriptor per removed or re-pathed
+site. These are scheduled in
+`plans/waf_security_audit_corrective_phase_02_handshake_site_binding.md` and
+`plans/waf_security_audit_corrective_phase_04_site_log_lifecycle.md`.
+
 **Evidence (implemented 2026-12-01).** `SiteLogRegistry` / `SiteLogSink`
 (`src/log_controller.rs`) own one `BufWriter<File>` per site that declares a
 `path`, behind a bounded 8192-line `mpsc` that the request path reaches only

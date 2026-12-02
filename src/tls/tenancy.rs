@@ -38,6 +38,13 @@ pub fn tenant_config_plan(
 ) -> TenantConfigPlan {
     let mut plan = TenantConfigPlan {
         global: HandshakePolicy::from_global_config(global),
+        // Corrective phase 02 (audit finding C3): the listener tier is
+        // deliberately empty and stays that way. `[[http.listeners]] tls` is a
+        // bool, not a table, so a listener-level client-auth policy is not
+        // expressible; the only tiers that exist are the global default and
+        // the per-site override keyed by SNI. `docs/CONFIGURATION.md` now says
+        // so instead of showing an example that cannot parse. Adding the tier
+        // is a public schema change and out of scope for this phase.
         listeners: Vec::new(),
         sites: Vec::new(),
     };

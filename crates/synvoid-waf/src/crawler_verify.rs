@@ -198,6 +198,16 @@ pub struct ReverseRecord {
     pub forward: Vec<IpAddr>,
 }
 
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(ipv6) => ipv6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(ipv6)),
+        ipv4 => ipv4,
+    }
+}
+
 impl ReverseRecord {
     pub fn new(ptr: impl Into<String>, forward: Vec<IpAddr>) -> Self {
         Self {
@@ -217,7 +227,10 @@ impl ReverseRecord {
         {
             return false;
         }
-        self.forward.contains(&ip)
+        let ip = normalize_ip(ip);
+        self.forward
+            .iter()
+            .any(|forward| normalize_ip(*forward) == ip)
     }
 }
 
@@ -260,7 +273,8 @@ pub struct CrawlerVerificationSettings {
     pub queue_capacity: usize,
     /// Number of resolver tasks allowed to run at once.
     pub concurrency: usize,
-    /// Per-lookup ceiling.
+    /// Slow-lookup threshold. Exceeding it records a metric but does not cancel
+    /// the resolver or release its concurrency permit.
     pub lookup_timeout: Duration,
 }
 
@@ -352,6 +366,8 @@ impl Inner {
     }
 
     fn verify(&self, ip: IpAddr, ua: &str) -> CrawlerIdentity {
+        // Normalize once before any cache, in-flight, or queue access.
+        let ip = normalize_ip(ip);
         let Some(family) = family_for_ua(ua) else {
             // No published rDNS recipe for this claimed bot: never invent one.
             metrics::counter!(
@@ -402,6 +418,7 @@ impl Inner {
     }
 
     fn record(&self, ip: IpAddr, outcome: ReverseLookup) {
+        let ip = normalize_ip(ip);
         match outcome {
             ReverseLookup::Found(record) => {
                 metrics::counter!("synvoid_waf_crawler_lookup_total", "result" => "resolved")
@@ -456,15 +473,20 @@ impl Inner {
                     let _permit = permit;
                     let resolver = Arc::clone(&task_inner.resolver);
                     let timeout = task_inner.settings.lookup_timeout;
-                    let outcome = match tokio::time::timeout(
-                        timeout,
-                        tokio::task::spawn_blocking(move || resolver.resolve(ip)),
-                    )
-                    .await
-                    {
-                        Ok(Ok(outcome)) => outcome,
-                        // Join error or timeout: no answer, never a negative.
-                        Ok(Err(_)) | Err(_) => ReverseLookup::Failed,
+                    let mut resolve = tokio::task::spawn_blocking(move || resolver.resolve(ip));
+                    // This timeout is measurement only: dropping a JoinHandle
+                    // does not stop spawn_blocking, so the permit must remain
+                    // held until the resolver closure actually returns.
+                    let joined = match tokio::time::timeout(timeout, &mut resolve).await {
+                        Ok(joined) => joined,
+                        Err(_) => {
+                            metrics::counter!("synvoid_waf_crawler_lookup_slow_total").increment(1);
+                            resolve.await
+                        }
+                    };
+                    let outcome = match joined {
+                        Ok(outcome) => outcome,
+                        Err(_) => ReverseLookup::Failed,
                     };
                     task_inner.record(ip, outcome);
                     task_inner.in_flight.lock().remove(&ip);
@@ -544,7 +566,97 @@ impl std::fmt::Debug for CachedCrawlerVerifier {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+    use std::sync::atomic::Ordering;
     use std::time::Instant;
+
+    type CounterStore = Arc<std::sync::Mutex<Vec<(String, Arc<std::sync::atomic::AtomicU64>)>>>;
+
+    #[derive(Clone)]
+    struct TestRecorder {
+        counters: CounterStore,
+    }
+
+    impl TestRecorder {
+        fn new() -> (Self, CounterStore) {
+            let counters = Arc::new(std::sync::Mutex::new(Vec::new()));
+            (
+                Self {
+                    counters: Arc::clone(&counters),
+                },
+                counters,
+            )
+        }
+    }
+
+    impl metrics::Recorder for TestRecorder {
+        fn describe_counter(
+            &self,
+            _: metrics::KeyName,
+            _: Option<metrics::Unit>,
+            _: metrics::SharedString,
+        ) {
+        }
+        fn describe_gauge(
+            &self,
+            _: metrics::KeyName,
+            _: Option<metrics::Unit>,
+            _: metrics::SharedString,
+        ) {
+        }
+        fn describe_histogram(
+            &self,
+            _: metrics::KeyName,
+            _: Option<metrics::Unit>,
+            _: metrics::SharedString,
+        ) {
+        }
+
+        fn register_counter(
+            &self,
+            key: &metrics::Key,
+            _: &metrics::Metadata<'_>,
+        ) -> metrics::Counter {
+            let labels = key
+                .labels()
+                .map(|label| format!("{}={}", label.key(), label.value()))
+                .collect::<Vec<_>>()
+                .join(",");
+            let name = if labels.is_empty() {
+                key.name().to_string()
+            } else {
+                format!("{}|{labels}", key.name())
+            };
+            let mut counters = self.counters.lock().expect("counter store lock");
+            if let Some((_, counter)) = counters.iter().find(|(stored, _)| stored == &name) {
+                return metrics::Counter::from_arc(Arc::clone(counter));
+            }
+            let counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            counters.push((name, Arc::clone(&counter)));
+            metrics::Counter::from_arc(counter)
+        }
+
+        fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+            metrics::Gauge::noop()
+        }
+
+        fn register_histogram(
+            &self,
+            _: &metrics::Key,
+            _: &metrics::Metadata<'_>,
+        ) -> metrics::Histogram {
+            metrics::Histogram::noop()
+        }
+    }
+
+    fn read_counter(counters: &CounterStore, name: &str) -> u64 {
+        counters
+            .lock()
+            .expect("counter store lock")
+            .iter()
+            .find(|(stored, _)| stored == name)
+            .map(|(_, counter)| counter.load(Ordering::Relaxed))
+            .unwrap_or(0)
+    }
 
     const GOOGLEBOT_UA: &str =
         "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
@@ -564,6 +676,280 @@ mod tests {
 
     fn verifier(settings: CrawlerVerificationSettings) -> CachedCrawlerVerifier {
         CachedCrawlerVerifier::new(Arc::new(UnusedResolver), settings)
+    }
+
+    struct GatedResolver {
+        started: std::sync::mpsc::Sender<IpAddr>,
+        gates: std::collections::HashMap<IpAddr, Arc<std::sync::Barrier>>,
+        active: Arc<std::sync::atomic::AtomicUsize>,
+        max_active: Arc<std::sync::atomic::AtomicUsize>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl CrawlerResolver for GatedResolver {
+        fn resolve(&self, ip: IpAddr) -> ReverseLookup {
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(active, Ordering::SeqCst);
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let _ = self.started.send(ip);
+            self.gates.get(&ip).expect("gate for every test IP").wait();
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            ReverseLookup::NotFound
+        }
+    }
+
+    type ResolverStartReceiver = Arc<std::sync::Mutex<std::sync::mpsc::Receiver<IpAddr>>>;
+    type ResolverGates = std::collections::HashMap<IpAddr, Arc<std::sync::Barrier>>;
+
+    fn gated_resolver(
+        addresses: &[IpAddr],
+    ) -> (Arc<GatedResolver>, ResolverStartReceiver, ResolverGates) {
+        let (started, receiver) = std::sync::mpsc::channel();
+        let gates: std::collections::HashMap<_, _> = addresses
+            .iter()
+            .copied()
+            .map(|ip| (ip, Arc::new(std::sync::Barrier::new(2))))
+            .collect();
+        let resolver = Arc::new(GatedResolver {
+            started,
+            gates: gates.clone(),
+            active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            max_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        (resolver, Arc::new(std::sync::Mutex::new(receiver)), gates)
+    }
+
+    async fn wait_for_resolver_start(
+        receiver: Arc<std::sync::Mutex<std::sync::mpsc::Receiver<IpAddr>>>,
+        timeout: Duration,
+    ) -> Option<IpAddr> {
+        tokio::task::spawn_blocking(move || {
+            receiver
+                .lock()
+                .expect("receiver lock")
+                .recv_timeout(timeout)
+                .ok()
+        })
+        .await
+        .expect("started-channel wait task")
+    }
+
+    async fn release_resolver(gate: Arc<std::sync::Barrier>) {
+        tokio::task::spawn_blocking(move || gate.wait())
+            .await
+            .expect("resolver release task");
+    }
+
+    #[tokio::test]
+    async fn timed_out_lookup_still_holds_a_permit_until_the_resolver_returns() {
+        let first = ip(101);
+        let second = ip(102);
+        let (resolver, receiver, gates) = gated_resolver(&[first, second]);
+        let settings = CrawlerVerificationSettings {
+            concurrency: 1,
+            queue_capacity: 2,
+            lookup_timeout: Duration::from_millis(30),
+            ..CrawlerVerificationSettings::default()
+        };
+        let verifier = CachedCrawlerVerifier::new(resolver, settings);
+        assert!(verifier.start_consumer());
+        assert_eq!(
+            verifier.verify(first, GOOGLEBOT_UA),
+            CrawlerIdentity::Unknown
+        );
+        assert_eq!(
+            wait_for_resolver_start(Arc::clone(&receiver), Duration::from_secs(1)).await,
+            Some(first)
+        );
+        assert_eq!(
+            verifier.verify(second, GOOGLEBOT_UA),
+            CrawlerIdentity::Unknown
+        );
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let started_while_first_blocked =
+            wait_for_resolver_start(Arc::clone(&receiver), Duration::from_millis(40)).await;
+
+        // Always release blocking closures before asserting so this regression
+        // test also exits cleanly when run against the reverted implementation.
+        release_resolver(Arc::clone(&gates[&first])).await;
+        let second_started = if started_while_first_blocked.is_some() {
+            started_while_first_blocked
+        } else {
+            wait_for_resolver_start(Arc::clone(&receiver), Duration::from_secs(1)).await
+        };
+        if second_started == Some(second) {
+            release_resolver(Arc::clone(&gates[&second])).await;
+        }
+        assert_eq!(
+            started_while_first_blocked, None,
+            "a slow resolver keeps the only permit; second lookup must not start before return"
+        );
+        assert_eq!(second_started, Some(second));
+    }
+
+    #[tokio::test]
+    async fn slow_resolver_never_exceeds_concurrency_outstanding() {
+        let addresses = [ip(111), ip(112), ip(113), ip(114)];
+        let (resolver, receiver, gates) = gated_resolver(&addresses);
+        let settings = CrawlerVerificationSettings {
+            concurrency: 2,
+            queue_capacity: addresses.len(),
+            lookup_timeout: Duration::from_millis(20),
+            ..CrawlerVerificationSettings::default()
+        };
+        let verifier =
+            CachedCrawlerVerifier::new(Arc::clone(&resolver) as Arc<dyn CrawlerResolver>, settings);
+        assert!(verifier.start_consumer());
+        for address in addresses {
+            assert_eq!(
+                verifier.verify(address, GOOGLEBOT_UA),
+                CrawlerIdentity::Unknown
+            );
+        }
+
+        let mut started = Vec::new();
+        for _ in 0..2 {
+            started.push(
+                wait_for_resolver_start(Arc::clone(&receiver), Duration::from_secs(1))
+                    .await
+                    .expect("first concurrency slots start"),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        loop {
+            let Some(address) =
+                wait_for_resolver_start(Arc::clone(&receiver), Duration::from_millis(40)).await
+            else {
+                break;
+            };
+            started.push(address);
+        }
+        let started_before_release = started.len();
+        for address in started {
+            release_resolver(Arc::clone(&gates[&address])).await;
+        }
+        for _ in started_before_release..addresses.len() {
+            let address = wait_for_resolver_start(Arc::clone(&receiver), Duration::from_secs(1))
+                .await
+                .expect("queued lookup starts after a permit is returned");
+            release_resolver(Arc::clone(&gates[&address])).await;
+        }
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while resolver.active.load(Ordering::SeqCst) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("all resolver closures returned");
+        assert_eq!(
+            started_before_release, 2,
+            "only concurrency slots may start while blocked"
+        );
+        assert_eq!(resolver.max_active.load(Ordering::SeqCst), 2);
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), addresses.len());
+    }
+
+    #[test]
+    fn ipv4_mapped_crawler_confirms_against_a_v4_forward_set() {
+        let family = family_for_ua(GOOGLEBOT_UA).expect("googlebot family");
+        let mapped: IpAddr = "::ffff:66.249.66.1".parse().expect("mapped v4 address");
+        let record = ReverseRecord::new("crawl-66-249-66-1.googlebot.com", vec![ip(1)]);
+        assert!(record.confirms(mapped, family));
+    }
+
+    struct CountingResolver {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl CrawlerResolver for CountingResolver {
+        fn resolve(&self, _ip: IpAddr) -> ReverseLookup {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            ReverseLookup::Found(ReverseRecord::new(
+                "crawl-66-249-66-1.googlebot.com",
+                vec![ip(1)],
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn mapped_and_unmapped_forms_share_one_cache_entry() {
+        let mapped: IpAddr = "::ffff:66.249.66.1".parse().expect("mapped v4 address");
+        let address = ip(1);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resolver = Arc::new(CountingResolver {
+            calls: Arc::clone(&calls),
+        });
+        let verifier = CachedCrawlerVerifier::new(resolver, CrawlerVerificationSettings::default());
+        assert!(verifier.start_consumer());
+        assert_eq!(
+            verifier.verify(mapped, GOOGLEBOT_UA),
+            CrawlerIdentity::Unknown
+        );
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while verifier.inner.resolved.get(&address).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("one mapped lookup populates the canonical v4 cache entry");
+
+        assert_eq!(
+            verifier.verify(address, GOOGLEBOT_UA),
+            CrawlerIdentity::Verified("googlebot")
+        );
+        assert_eq!(
+            verifier.verify(mapped, GOOGLEBOT_UA),
+            CrawlerIdentity::Verified("googlebot")
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "both spellings share one lookup"
+        );
+        assert_eq!(
+            verifier.queue_depth(),
+            0,
+            "two cache hits enqueue no more lookups"
+        );
+    }
+
+    #[test]
+    fn queue_full_records_unknown_and_increments_the_metric() {
+        let verifier = CachedCrawlerVerifier::new(
+            Arc::new(UnusedResolver),
+            CrawlerVerificationSettings {
+                queue_capacity: 1,
+                ..CrawlerVerificationSettings::default()
+            },
+        );
+        let (recorder, counters) = TestRecorder::new();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        verifier.inner.request_lookup(ip(1));
+
+        assert_eq!(
+            verifier.verify(ip(2), GOOGLEBOT_UA),
+            CrawlerIdentity::Unknown
+        );
+        assert_eq!(
+            verifier.inner.unresolved.get(&ip(2)),
+            Some(NegativeAnswer::Unknown)
+        );
+        let queue_full_count = read_counter(
+            &counters,
+            "synvoid_waf_crawler_lookup_total|result=queue_full",
+        );
+        assert_eq!(
+            queue_full_count, 1,
+            "queue saturation increments the queue_full series"
+        );
+        assert_eq!(
+            verifier.queue_depth(),
+            1,
+            "the original queued lookup is retained"
+        );
     }
 
     #[test]

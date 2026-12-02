@@ -25,6 +25,7 @@ pub mod security;
 pub mod server;
 pub mod serverless;
 pub mod site;
+pub mod site_log_paths;
 pub mod theme;
 pub mod tls;
 pub mod traffic;
@@ -68,7 +69,9 @@ pub use listener::{
 pub use logging::{
     ElasticsearchConfig, LogExporterConfig, LoggingConfig, LokiConfig, RequestBodyLoggingConfig,
 };
-pub use main_config::MainConfig;
+pub use main_config::{
+    AnomalyModeName, MainAnomalyScoringConfig, MainAttackDetectionConfig, MainConfig,
+};
 pub use network::{
     TarpitDefaults, TcpDefaults, TcpProtocolConfig, TcpSocketConfig, UdpDefaults,
     UdpProtocolConfig, UdpSocketConfig,
@@ -154,6 +157,18 @@ impl ConfigManager {
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let config = SiteConfig::from_file(&path)?;
         let site_id = config.site_id();
+        // Reject a second site on the same `[logging] path` before it enters
+        // the table (corrective phase 04, decision D-C4 = A): two writers on
+        // one file interleave lines. The check needs the assembled table, so
+        // it lives in `site_log_paths`, not in per-site validation.
+        if config.logging.has_own_path() {
+            let mut candidate = self.sites.clone();
+            candidate.insert(site_id.clone(), config.clone());
+            if let Some(message) = crate::site_log_paths::first_duplicate_site_log_path(&candidate)
+            {
+                return Err(message.into());
+            }
+        }
         self.sites.insert(site_id.clone(), config);
         self.site_filenames
             .insert(site_id.clone(), path.as_ref().to_path_buf());
@@ -210,6 +225,28 @@ impl ConfigManager {
             }
         }
 
+        // Two sites declaring one `[logging] path` are rejected rather than
+        // served: per-site validation cannot see the collision, and two
+        // writers on one file interleave lines and overwrite each other's
+        // rotated segments (corrective phase 04, decision D-C4 = A). Both
+        // sites leave the table and are reported, so a reload cannot
+        // silently pick a winner.
+        for duplicate in crate::site_log_paths::duplicate_site_log_paths(&self.sites) {
+            let message = duplicate.message();
+            tracing::error!("{}", message);
+            for site_id in &duplicate.sites {
+                self.sites.remove(site_id);
+                self.site_filenames.remove(site_id);
+                match results
+                    .iter_mut()
+                    .find(|(id, _)| id.as_str() == site_id.as_str())
+                {
+                    Some((_, result)) => *result = Err(message.clone()),
+                    None => results.push((site_id.clone(), Err(message.clone()))),
+                }
+            }
+        }
+
         results
     }
 
@@ -233,6 +270,15 @@ impl ConfigManager {
             if path.exists() {
                 match SiteConfig::from_file(&path) {
                     Ok(new_config) => {
+                        // The table must keep exactly one writer per path
+                        // (corrective phase 04, decision D-C4 = A).
+                        let mut candidate = self.sites.clone();
+                        candidate.insert(site_id.clone(), new_config.clone());
+                        if let Some(message) =
+                            crate::site_log_paths::first_duplicate_site_log_path(&candidate)
+                        {
+                            return Err(message);
+                        }
                         self.sites.insert(site_id.clone(), new_config);
                         tracing::info!("Reloaded site: {}", site_id);
                         Ok(())
@@ -361,7 +407,10 @@ impl ConfigManager {
 /// the live theme handle (which survives reloads and is edited at runtime
 /// through `PUT /theme`), and the `[defaults.pow_challenge]` /
 /// `[defaults.css_challenge]` machinery, of which only live attempt state
-/// survives a reload.
+/// survives a reload. `[defaults.bot]` is the exception: the table is mostly
+/// reloadable (it feeds the bot detector that a reload rebuilds), so only the
+/// four keys that feed the same challenge engine are compared — see
+/// [`bot_challenge_restart_changes`].
 /// Per-site TLS client-auth and minimum-version changes that require a
 /// restart, each entry naming the site (audit finding M3, design B).
 ///
@@ -412,6 +461,65 @@ pub fn tls_client_auth_restart_changes(
     changes
 }
 
+/// The four `[defaults.bot]` keys that feed the process-global challenge
+/// engine.
+///
+/// `challenge_config_from` in the root composition (`src/waf/assembly.rs`)
+/// copies exactly these keys into `ChallengeConfig`, which is assembled once at
+/// startup; `WafCore::rebuild` keeps the previous manager across a reload. The
+/// rest of `[defaults.bot]` feeds the bot detector, which *is* rebuilt from the
+/// new configuration, so a change there does apply on reload. Comparing this
+/// projection rather than the whole table is therefore what keeps a live
+/// bot-detector edit from being reported as restart-required (audit finding
+/// C7, decision D-C6 = A).
+///
+/// The crate boundary forbids `synvoid-config` from depending on
+/// `synvoid-waf`, so the projection is spelled out here. Each field is pinned
+/// by a test in `tests/bot_challenge_reload_truth.rs`; dropping one from the
+/// struct fails that test rather than silently losing the key from the report.
+#[derive(Debug, PartialEq, Eq)]
+struct BotChallengeProjection<'a> {
+    challenge_cookie_name: &'a str,
+    challenge_max_attempts: u32,
+    enable_css_honeypot: bool,
+    challenge_rate_limit_window_secs: u64,
+}
+
+impl<'a> BotChallengeProjection<'a> {
+    fn of(defaults: &'a BotDefaults) -> Self {
+        Self {
+            challenge_cookie_name: defaults.challenge_cookie_name.as_str(),
+            challenge_max_attempts: defaults.challenge_max_attempts,
+            enable_css_honeypot: defaults.enable_css_honeypot,
+            challenge_rate_limit_window_secs: defaults.challenge_rate_limit_window_secs,
+        }
+    }
+}
+
+/// Names the `[defaults.bot]` change when a key that feeds the startup-assembled
+/// challenge engine differs between the serving configuration and a reload.
+///
+/// A reload reports success and keeps the previous `ChallengeManager`, so
+/// without this entry an operator who tightens
+/// `challenge_max_attempts` (or renames the cookie, or changes the rate
+/// window) would be told the new policy is in force while the old one keeps
+/// running.
+///
+/// Only the four fields of [`BotChallengeProjection`] are compared: every other
+/// `[defaults.bot]` key is applied by the reload, and naming the whole table
+/// would produce a false restart-required notice for them.
+pub fn bot_challenge_restart_changes(
+    before: &ConfigManager,
+    after: &ConfigManager,
+) -> Vec<&'static str> {
+    if BotChallengeProjection::of(&before.main.defaults.bot)
+        == BotChallengeProjection::of(&after.main.defaults.bot)
+    {
+        return Vec::new();
+    }
+    vec!["[defaults.bot] challenge settings changed; restart the worker to apply them"]
+}
+
 pub fn restart_required_diff(before: &ConfigManager, after: &ConfigManager) -> Vec<&'static str> {
     fn snapshot<T: serde::Serialize>(value: &T) -> Option<toml::Value> {
         toml::Value::try_from(value).ok()
@@ -450,6 +558,10 @@ pub fn restart_required_diff(before: &ConfigManager, after: &ConfigManager) -> V
     {
         required.push("[defaults.css_challenge] changed; restart the worker to apply it");
     }
+    // Four `[defaults.bot]` keys feed that same engine
+    // (`challenge_config_from`); the rest of the table is rebuilt on reload, so
+    // only the projection is compared (audit finding C7).
+    required.extend(bot_challenge_restart_changes(before, after));
     // M3 designs B and C: the client verifier and protocol floor are fields of
     // the `ServerConfig` a listener builds at startup, so a change here needs a
     // restart rather than appearing applied.

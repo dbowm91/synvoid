@@ -12,10 +12,11 @@ use std::sync::{Mutex, OnceLock};
 
 use synvoid_challenge::css::{AssetRequestResult, CssAssetAction};
 use synvoid_challenge::honeypot::HONEYPOT_PREFIX;
+use synvoid_config::listener::canonical_authority;
 use synvoid_config::MainConfig;
 
 use crate::response_builder::{build_response_with_alt_svc, fallback_error_boxed};
-use crate::response_helpers::format_secure_http_only_cookie;
+use crate::response_helpers::{format_http_only_cookie, format_secure_http_only_cookie};
 
 /// Narrow capability consumed by challenge-path dispatch.
 ///
@@ -85,11 +86,41 @@ pub fn maybe_handle_challenge_paths<W>(
     path: &str,
     client_ip: IpAddr,
     waf: &W,
+    honeypot_ban_duration_secs: u64,
+    parts: &http::request::Parts,
+    body: Option<&[u8]>,
+    main_config: &MainConfig,
+    alt_svc: &Option<String>,
+    on_log: impl FnMut(u16, bool),
+) -> Option<Response<BoxBody<Bytes, Infallible>>>
+where
+    W: ChallengePathWaf + ?Sized,
+{
+    maybe_handle_challenge_paths_with_scheme(
+        path,
+        client_ip,
+        waf,
+        honeypot_ban_duration_secs,
+        parts,
+        body,
+        main_config,
+        alt_svc,
+        false,
+        on_log,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn maybe_handle_challenge_paths_with_scheme<W>(
+    path: &str,
+    client_ip: IpAddr,
+    waf: &W,
     _honeypot_ban_duration_secs: u64,
     parts: &http::request::Parts,
     body: Option<&[u8]>,
     main_config: &MainConfig,
     alt_svc: &Option<String>,
+    is_tls: bool,
     mut on_log: impl FnMut(u16, bool),
 ) -> Option<Response<BoxBody<Bytes, Infallible>>>
 where
@@ -118,6 +149,7 @@ where
             body,
             main_config,
             alt_svc,
+            is_tls,
             &mut on_log,
         ));
     }
@@ -242,8 +274,11 @@ where
             CssAssetAction::RedirectWithCookie => {
                 let verified_cookie_name = waf.css_verified_cookie_name();
                 let window_secs = waf.css_window_secs();
-                let cookie =
-                    format_secure_http_only_cookie(&verified_cookie_name, "verified", window_secs);
+                let cookie = format_secure_http_only_cookie(
+                    &verified_cookie_name,
+                    "verified",
+                    window_secs,
+                );
                 let response = Response::builder()
                     .status(http::StatusCode::FOUND)
                     .header(http::header::LOCATION, "/")
@@ -349,6 +384,7 @@ const POW_VERIFY_BODY_LIMIT: usize = 4 * 1024;
 /// `verify_pow` is stateless (SHA-256 leading zeros over the server-signed
 /// challenge), so this is not a one-time token: the cookie is the durable
 /// proof and it expires with `pow_window_secs`.
+#[allow(clippy::too_many_arguments)]
 fn handle_pow_verify<W>(
     client_ip: IpAddr,
     waf: &W,
@@ -356,6 +392,7 @@ fn handle_pow_verify<W>(
     body: Option<&[u8]>,
     main_config: &MainConfig,
     alt_svc: &Option<String>,
+    is_tls: bool,
     on_log: &mut dyn FnMut(u16, bool),
 ) -> Response<BoxBody<Bytes, Infallible>>
 where
@@ -438,10 +475,11 @@ where
     counter!("synvoid.waf.pow_verify_success").increment(1);
     let cookie_name = waf.pow_verified_cookie_name();
     let cookie_value = format!("{}:{}", nonce, challenge);
-    let cookie = format_secure_http_only_cookie(
+    let cookie = format_http_only_cookie(
         &cookie_name,
         &cookie_value,
         waf.pow_cookie_window_secs(),
+        is_tls,
     );
     on_log(303, true);
     Response::builder()
@@ -455,8 +493,9 @@ where
 
 /// Redirect back into the site when the `Referer` is same-origin, else `/`.
 ///
-/// A challenge solve must not become an open redirect, so the authority of
-/// the referer is compared against the request `Host`.
+/// Canonical authority comparison includes ports. The path is separately
+/// checked to prevent browser normalization from turning it into an external
+/// scheme-relative URL.
 fn verify_redirect_target(parts: &http::request::Parts) -> String {
     let Some(referer) = parts
         .headers
@@ -472,6 +511,9 @@ fn verify_redirect_target(parts: &http::request::Parts) -> String {
     else {
         return "/".to_string();
     };
+    let Some(request_authority) = canonical_authority(host) else {
+        return "/".to_string();
+    };
     let rest = referer
         .strip_prefix("https://")
         .or_else(|| referer.strip_prefix("http://"));
@@ -482,10 +524,25 @@ fn verify_redirect_target(parts: &http::request::Parts) -> String {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, "/"),
     };
-    if authority.eq_ignore_ascii_case(host) {
-        path.to_string()
+    let Some(referer_authority) = canonical_authority(authority) else {
+        return "/".to_string();
+    };
+    if request_authority != referer_authority {
+        return "/".to_string();
+    }
+    safe_referer_path(path).unwrap_or_else(|| "/".to_string())
+}
+
+/// Accept only a root-relative path that cannot normalize into another origin.
+fn safe_referer_path(path: &str) -> Option<String> {
+    if path.starts_with("/")
+        && !path.starts_with("//")
+        && !path.starts_with("/\\")
+        && !path.chars().any(char::is_control)
+    {
+        Some(path.to_string())
     } else {
-        "/".to_string()
+        None
     }
 }
 
@@ -629,8 +686,18 @@ mod pow_route_tests {
         body: Option<&[u8]>,
         parts: &http::request::Parts,
     ) -> Option<Response<BoxBody<Bytes, Infallible>>> {
+        dispatch_with_scheme(waf, path, body, parts, false)
+    }
+
+    fn dispatch_with_scheme(
+        waf: &StubWaf,
+        path: &str,
+        body: Option<&[u8]>,
+        parts: &http::request::Parts,
+        is_tls: bool,
+    ) -> Option<Response<BoxBody<Bytes, Infallible>>> {
         let config = MainConfig::default_config();
-        maybe_handle_challenge_paths(
+        maybe_handle_challenge_paths_with_scheme(
             path,
             "127.0.0.1".parse().expect("loopback"),
             waf,
@@ -639,6 +706,7 @@ mod pow_route_tests {
             body,
             &config,
             &None,
+            is_tls,
             |_status, _handled| {},
         )
     }
@@ -692,6 +760,62 @@ mod pow_route_tests {
         // `static/pow.wasm` is a build artifact: present or 404, never 500.
         let wasm = status(&enabled, "/_waf_pow.wasm", None);
         assert!(wasm == 200 || wasm == 404, "unexpected wasm status {wasm}");
+    }
+
+    #[test]
+    fn pow_redirect_rejects_protocol_relative_and_backslash_paths() {
+        for referer in [
+            "https://example.test//evil",
+            "https://example.test/\\evil",
+            "https://evil.test/landing",
+            "https://example.test:8443/landing",
+        ] {
+            let parts = parts("example.test", Some(referer));
+            assert_eq!(verify_redirect_target(&parts), "/", "{referer}");
+        }
+
+        let with_port = parts("site:8443", Some("https://SITE:8443/landing"));
+        assert_eq!(verify_redirect_target(&with_port), "/landing");
+        assert_eq!(safe_referer_path("https://evil.test/landing"), None);
+    }
+
+    #[test]
+    fn pow_redirect_keeps_a_normal_same_origin_path() {
+        let parts = parts("example.test", Some("https://example.test/landing?x=1"));
+        assert_eq!(verify_redirect_target(&parts), "/landing?x=1");
+    }
+
+    #[test]
+    fn pow_redirect_rejects_control_characters() {
+        assert_eq!(safe_referer_path("/landing\nnext"), None);
+        assert_eq!(safe_referer_path("/landing\u{7f}next"), None);
+    }
+
+    #[test]
+    fn challenge_round_trip_over_plaintext_sets_a_readable_cookie() {
+        let waf = StubWaf::enabled();
+        let parts = parts("example.test", Some("http://example.test/landing"));
+        let response = dispatch_with_scheme(
+            &waf,
+            "/_waf_pow_verify",
+            Some(b"c=chal&n=good"),
+            &parts,
+            false,
+        )
+        .expect("challenge verify is handled");
+        assert_eq!(response.status().as_u16(), 303);
+        let cookie = response
+            .headers()
+            .get(http::header::SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .expect("verified cookie is set");
+        assert!(cookie.starts_with("waf_challenge=good:chal;"), "{cookie}");
+        assert!(
+            !cookie.contains("Secure"),
+            "plaintext cookie must be readable: {cookie}"
+        );
+        assert!(cookie.contains("HttpOnly"), "{cookie}");
+        assert!(cookie.contains("SameSite=Strict"), "{cookie}");
     }
 
     #[test]

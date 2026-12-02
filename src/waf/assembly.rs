@@ -238,6 +238,15 @@ pub(crate) fn assemble_traffic_controls(
 /// The mapping is field-for-field: every value the operator can set is a value
 /// the engine reads. Per-site configuration selects which assembled mechanism
 /// a request is shown; it never builds a second manager.
+///
+/// A reload does not re-enter this function: `WafCore::rebuild` keeps the
+/// previous manager, so the four `[defaults.bot]` keys read here
+/// (`challenge_cookie_name`, `enable_css_honeypot`,
+/// `challenge_max_attempts`, `challenge_rate_limit_window_secs`) cannot take
+/// effect without a restart. `synvoid_config::bot_challenge_restart_changes`
+/// names changes to exactly those keys; a new bot key read here must be added
+/// to its projection, and a bot key *not* read here must not be, or a
+/// reloadable field would be reported as restart-required.
 pub(crate) fn challenge_config_from(
     bot: &BotDefaults,
     pow: &PowChallengeDefaults,
@@ -297,6 +306,7 @@ impl CrawlerResolver for DnsCrawlerResolver {
         // Loopback, private, link-local and documentation addresses have no
         // public crawler namespace. Reporting "no answer" keeps internal
         // health checks and test fixtures on today's allow path.
+        let ip = normalize_ip(ip);
         if !is_public_address(ip) {
             return ReverseLookup::Failed;
         }
@@ -325,6 +335,17 @@ impl CrawlerResolver for DnsCrawlerResolver {
     }
 }
 
+/// Convert an IPv4-mapped IPv6 address to its canonical IPv4 form.
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(ipv6) => ipv6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(ipv6)),
+        ipv4 => ipv4,
+    }
+}
+
 /// `2001:db8::/32` (TEST-NET-6).
 ///
 /// Written by hand because `Ipv6Addr::is_documentation` is still unstable.
@@ -335,25 +356,10 @@ fn is_documentation_v6(address: std::net::Ipv6Addr) -> bool {
 
 /// Public (forward-resolvable) address test for the crawler resolver.
 fn is_public_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            !(v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_multicast())
-        }
-        IpAddr::V6(v6) => {
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local()
-                || v6.is_multicast()
-                || is_documentation_v6(v6))
-        }
-    }
+    let ip = normalize_ip(ip);
+    !synvoid_core::net::is_restricted_ip(&ip)
+        && !matches!(ip, IpAddr::V4(v4) if v4.is_documentation())
+        && !matches!(ip, IpAddr::V6(v6) if is_documentation_v6(v6))
 }
 
 /// Classify a failed PTR lookup.
@@ -602,6 +608,14 @@ mod tests {
             &CssChallengeDefaults::default(),
             &crate::theme::ThemeConfig::default(),
         )
+    }
+
+    #[test]
+    fn ipv4_mapped_private_address_is_not_public() {
+        let mapped: IpAddr = "::ffff:10.20.30.40"
+            .parse()
+            .expect("mapped private address");
+        assert!(!is_public_address(mapped));
     }
 
     #[test]

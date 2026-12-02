@@ -3117,7 +3117,10 @@ for the outcome hook; 07 is terminal.
 
 ## WAF security and multi-service audit follow-up (2026-12-01)
 
-Status: **PROPOSED** — not started.
+Status: **IMPLEMENTED** (2026-12-01) for Phases 01–06 and 08, with
+Phase 07 partial and Phase 09 proposed. A post-implementation review of the
+same day reopened two claims below; the corrective is registered in the next
+section.
 Roadmap: `plans/waf_security_multiservice_audit_followup_roadmap.md`.
 Predecessor: `plans/waf_reload_truthfulness_corrective_roadmap.md` (implemented
 2026-11-30, follow-up 2026-12-01). This campaign consumes that campaign's
@@ -3153,3 +3156,45 @@ sign-off before Phase 01 starts. D-A2 through D-A9 are the plans' defaults.
 Phase 01 and Phase 02 are the two user-visible defects and should go first;
 Phase 07 follows Phase 03 because both rewrite `normalize_all`; Phase 09 is
 gated on measurement and may close WONTFIX.
+
+## WAF security audit follow-up corrective (2026-12-01)
+
+Status: **IMPLEMENTED (2026-12-02)** — all six phases closed, each with its own
+Evidence block and its named `--profile ci` tests passing. Phases 03 and 06 were
+closed with a full revert-guard matrix (7/7 and 6/6); phases 01, 02, 04 and 05
+were closed with one executed reversal each plus inspection of the rest, and
+their Evidence says exactly which reversal ran. The campaign roadmap carries
+the per-phase detail.
+Roadmap: `plans/waf_security_audit_followup_corrective_roadmap.md`.
+Predecessor: `plans/waf_security_multiservice_audit_followup_roadmap.md`
+(implemented 2026-12-01). This corrective consumes that campaign's decisions
+(D-A1, D-A3) rather than reopening them.
+Phase plans:
+
+- `plans/waf_security_audit_corrective_phase_01_anomaly_mode_reachability.md`
+- `plans/waf_security_audit_corrective_phase_02_handshake_site_binding.md`
+- `plans/waf_security_audit_corrective_phase_03_challenge_route_hardening.md`
+- `plans/waf_security_audit_corrective_phase_04_site_log_lifecycle.md`
+- `plans/waf_security_audit_corrective_phase_05_crawler_bounds.md`
+- `plans/waf_security_audit_corrective_phase_06_bot_table_reload_truth.md`
+
+The load-bearing findings: the anomaly mode the closed campaign documented is
+not a `MainConfig` table, so `enforce` is unreachable and the threshold still
+decides nothing; per-site `[tls] client_auth` is selected by the ClientHello
+SNI, and a client that omits or mismatches it receives the global config, so
+`require = true` can be reached unauthenticated; the documented listener-level
+mTLS example cannot parse; the PoW 303 can be turned into a scheme-relative
+redirect; the site-log registry leaks a task and a file descriptor per reload
+change; the crawler semaphore releases its permit on timeout while the
+blocking resolve continues; four `[defaults.bot]` challenge keys are silently
+dropped by a reload; challenge cookies are always `Secure`, so a plaintext
+listener can never pass; and IPv4-mapped peers can never verify. All six
+phases are implemented and closed; the campaign roadmap carries the per-phase
+Evidence and the revert-guard results.
+
+Decisions D-C1 (a global `[attack_detection.anomaly_scoring]` table, variant
+A1) and D-C2 (per-request handshake binding, option A) were **signed off
+2026-12-02**; D-C3–D-C6 were signed off the same day as their option A
+(scheme-aware challenge cookies; reject duplicate log paths; hold the resolver
+permit; name the four `[defaults.bot]` fields). Phases 01–06 are independent;
+Phase 02 and Phase 05 both edit `src/waf/` and must not run concurrently.

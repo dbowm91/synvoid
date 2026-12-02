@@ -14,6 +14,16 @@ assumed, without reopening the reload contract.
 Depends on: nothing in code. Decision **D-A1** is option A (wire the
 machinery), resolved 2026-12-01.
 
+**Corrective open (2026-12-01).** The post-implementation review found two
+defects in this phase's surface: `verify_redirect_target`
+(`crates/synvoid-http/src/challenge_paths.rs:460-489`) returns a same-origin
+referer path beginning `//` or `/\` verbatim, so the 303 can become a
+scheme-relative redirect; and `format_secure_http_only_cookie`
+(`crates/synvoid-http/src/response_helpers.rs:118-123`) plus the page script
+(`crates/synvoid-challenge/src/manager_pow.rs:305-310`) always set `Secure`, so
+a plaintext listener can never complete a challenge. Both are scheduled in
+`plans/waf_security_audit_corrective_phase_03_challenge_route_hardening.md`.
+
 **Evidence (implemented 2026-12-01).**
 
 - **A — one startup projection.** `challenge_config_from(bot, pow, css, theme)`

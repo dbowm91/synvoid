@@ -421,11 +421,29 @@ impl WafPolicyParts {
     }
 }
 
-/// Build the startup WAF's detector policy. Request body policy already owns
-/// the body ceiling, so the attack detector does not apply a duplicate cap.
-pub fn startup_attack_detection_config() -> AttackDetectionConfig {
+/// Build the detector policy from the process-wide `main.toml` settings.
+/// Request body policy already owns the body ceiling, so the attack detector
+/// does not apply a duplicate cap.
+pub fn startup_attack_detection_config(
+    main_config: &crate::config::MainConfig,
+) -> AttackDetectionConfig {
     let mut config = AttackDetectionConfig::default();
     config.max_request_body_size = None;
+    config.anomaly_scoring.enabled = main_config.attack_detection.anomaly_scoring.enabled;
+    config.anomaly_scoring.mode = main_config
+        .attack_detection
+        .anomaly_scoring
+        .mode
+        .map(|mode| match mode {
+            crate::config::AnomalyModeName::Off => synvoid_waf::attack_detection::AnomalyMode::Off,
+            crate::config::AnomalyModeName::Telemetry => {
+                synvoid_waf::attack_detection::AnomalyMode::Telemetry
+            }
+            crate::config::AnomalyModeName::Enforce => {
+                synvoid_waf::attack_detection::AnomalyMode::Enforce
+            }
+        });
+    config.anomaly_scoring.threshold = main_config.attack_detection.anomaly_scoring.threshold;
     config
 }
 
@@ -500,7 +518,7 @@ pub fn waf_policy_parts_from(
         challenge_config,
         whitelist: Vec::new(),
         attack_detection_config: Some(
-            attack_detection_config.unwrap_or_else(AttackDetectionConfig::default),
+            attack_detection_config.unwrap_or_else(|| startup_attack_detection_config(main_config)),
         ),
         auth_manager: None,
         threat_level_config: Some(main_config.threat_level.clone()),
@@ -1543,6 +1561,24 @@ impl WafCore {
         )
     }
 
+    /// Report the process-wide anomaly mode resolved from the installed policy.
+    pub fn anomaly_mode_state(&self) -> &'static str {
+        self.attack_detection_config
+            .load()
+            .as_ref()
+            .map(|config| config.anomaly_scoring.resolved_mode().as_str())
+            .unwrap_or("telemetry")
+    }
+
+    /// Stable 0/1/2 value exported by `synvoid_waf_anomaly_mode`.
+    pub fn anomaly_mode_gauge_value(&self) -> u8 {
+        self.attack_detection_config
+            .load()
+            .as_ref()
+            .map(|config| config.anomaly_scoring.resolved_mode().gauge_value())
+            .unwrap_or(1)
+    }
+
     /// Report the assembled challenge engine (not the per-site selection).
     pub fn challenge_mode_state(&self) -> &'static str {
         if self.challenge_manager.mesh_pow_enabled() {
@@ -2287,8 +2323,7 @@ mod enforcement_pipeline_tests {
     use crate::config::traffic::BandwidthConfig;
     use crate::waf::asn_tracker::{AsnTracker, ProviderIdentity};
 
-    const NORMAL_UA: &str =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+    const NORMAL_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
     const TEST_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
 
     fn test_waf_core(ip_rate: IpRateLimitConfig) -> WafCore {
@@ -3973,7 +4008,7 @@ mod reload_tests {
         write_main_toml(dir.path(), &main);
         let previous = core_from(&main);
 
-        let mut attack = crate::waf::startup_attack_detection_config();
+        let mut attack = crate::waf::startup_attack_detection_config(&main);
         attack.sqli.custom_patterns.push(String::new());
         let parts = waf_policy_parts_from(&main, None, Some(attack));
 
@@ -3999,6 +4034,36 @@ mod reload_tests {
         main.geoip.database_path = database.map(|path| path.to_string_lossy().into_owned());
         main.defaults.asn_scraping.enabled = true;
         main
+    }
+
+    #[tokio::test]
+    async fn startup_policy_carries_the_configured_mode() {
+        let mut main = crate::config::MainConfig::default_config();
+        main.attack_detection.anomaly_scoring.mode = Some(crate::config::AnomalyModeName::Enforce);
+        main.attack_detection.anomaly_scoring.threshold = 37;
+
+        let parts = waf_policy_parts_from(&main, None, None);
+        let core = WafCore::new(parts.into_core_config());
+
+        assert_eq!(
+            core.attack_detection_config
+                .load()
+                .as_ref()
+                .expect("detector config installed")
+                .anomaly_scoring
+                .resolved_mode(),
+            synvoid_waf::attack_detection::AnomalyMode::Enforce
+        );
+        assert_eq!(core.anomaly_mode_gauge_value(), 2);
+        assert_eq!(
+            core.attack_detection_config
+                .load()
+                .as_ref()
+                .expect("detector config installed")
+                .anomaly_scoring
+                .threshold,
+            37
+        );
     }
 
     #[test]

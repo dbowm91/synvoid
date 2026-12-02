@@ -237,13 +237,15 @@ pub fn handle_configtest(config_path: &Option<PathBuf>) -> Result<(), Box<dyn st
             println!("✓ main.toml is valid");
 
             let sites_dir = config_dir.join("sites");
+            let mut loaded_sites = std::collections::HashMap::new();
             if sites_dir.exists() {
                 for entry in std::fs::read_dir(&sites_dir)? {
                     let entry = entry?;
                     let path = entry.path();
                     if path.extension().map(|e| e == "toml").unwrap_or(false) {
                         match crate::config::site::SiteConfig::from_file(&path) {
-                            Ok(_) => {
+                            Ok(site) => {
+                                loaded_sites.insert(site.site_id(), site);
                                 println!(
                                     "✓ {} is valid",
                                     path.file_name()
@@ -264,6 +266,15 @@ pub fn handle_configtest(config_path: &Option<PathBuf>) -> Result<(), Box<dyn st
                         }
                     }
                 }
+            }
+
+            // Two sites on one `[logging] path` would interleave lines
+            // through two writers (corrective phase 04, decision D-C4 = A).
+            if let Some(duplicate) = synvoid_config::site_log_paths::first_duplicate_site_log_path(
+                &loaded_sites,
+            ) {
+                eprintln!("✗ {}", duplicate);
+                std::process::exit(1);
             }
 
             println!("\nAll configuration files are valid");

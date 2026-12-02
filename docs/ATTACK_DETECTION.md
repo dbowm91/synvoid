@@ -346,8 +346,10 @@ action = "block"  # "block" (default), "stall", or "log"
   escalation violation
 
 Per-path rules (`[[attack_detection.per_path]]` with `action = "log"`) override
-the site action. CLI/config changes to attack detection apply on restart;
-rule-feed pattern updates are applied through the control-plane reload path.
+the site action. Anomaly scoring is process-wide and applies from `main.toml`;
+other attack detection policy remains per site where its schema provides a
+site-level setting. Rule-feed pattern updates are applied through the
+control-plane reload path.
 
 With `action = "block"`, a detected SQLi, XSS, or path-traversal payload returns
 **HTTP 403** with the body `Attack Detected`; a clean request is forwarded upstream
@@ -355,8 +357,10 @@ and returns its normal response.
 
 ### Anomaly Scoring Modes
 
-`[attack_detection.anomaly_scoring]` selects how much of the detector set runs
-and whether the accumulated score can decide on its own:
+`[attack_detection.anomaly_scoring]` in the top level of `main.toml` selects
+how much of the detector set runs and whether the accumulated score can decide
+on its own. This is a process-wide mode; a similarly named `[site.*]` table is
+ignored and does not enable per-site anomaly scoring:
 
 ```toml
 [attack_detection.anomaly_scoring]

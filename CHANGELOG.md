@@ -32,7 +32,11 @@ WAF, bot-protection and multi-service audit follow-up (`plans/waf_security_multi
   epoch.
 - **Detection is truthful about itself (W2/W3/W5a).** `anomaly_scoring` is a
   mode (`off`/`telemetry`/`enforce`) instead of a boolean whose threshold was
-  never read; `enabled` remains as an alias. The HTTP/2 smuggling call no
+  never read; `enabled` remains as an alias. The top-level
+  `[attack_detection.anomaly_scoring]` table in `main.toml` now controls the
+  process-wide detector. Existing config files that carried this documented but
+  previously ignored table will apply its mode and threshold after upgrading,
+  without a config edit; `/health` reports the resolved mode. The HTTP/2 smuggling call no
   longer claims an empty pseudo-header slice, so the unreachable
   pseudo-header branch is documented as unavailable at this layer instead of
   pretending to run. Libinjection honours `[attack_detection.header_scan]`
@@ -87,6 +91,69 @@ WAF, bot-protection and multi-service audit follow-up (`plans/waf_security_multi
   process default; an unreadable CA fails startup naming the site and path.
   `/health` reports `tenancy { sites_with_own_log, sites_with_client_auth,
   server_configs }` so the handshake and file-descriptor cost is visible.
+
+WAF security audit follow-up corrective
+(`plans/waf_security_audit_followup_corrective_roadmap.md`) — the defects the
+read-only review of the campaign above found in it.
+
+- **`enforce` is reachable (C1).** `[attack_detection.anomaly_scoring]` is now a
+  real `MainConfig` table with a validated `mode` (`off`/`telemetry`/`enforce`)
+  and `threshold`, projected onto the process-wide detector at startup and on
+  reload. An unknown `mode` fails the config with the field name, `enabled` plus
+  `mode` is rejected, and `threshold = 0` with `enforce` is rejected. As noted
+  above, a config that already carried the documented-but-ignored table starts
+  applying it after upgrading, without a config edit — the startup log and
+  `/health`'s `anomaly_mode` both report the resolved mode.
+- **Per-site client authentication is no longer opt-in by the client (C2).**
+  `TlsInfo` now reports the negotiated SNI, whether a client certificate was
+  verified, and the chain, in both the H1 and H2 lanes; previously all three
+  were hardcoded unauthenticated. A site with `[tls] client_auth = { enabled =
+  true, require = true }` rejects, **per request**, any connection whose
+  verified certificate or negotiated SNI does not match the routed host, with
+  `421 Misdirected Request`, `synvoid_tls_site_auth_mismatch_total{site}`, and a
+  once-per-connection log naming the SNI. A client that omits SNI, sends a
+  foreign SNI, or fragments the hello can no longer reach a protected site by
+  sending its `Host`.
+- **Listener-level TLS client auth was never expressible (C3).** The docs
+  showed `[[http.listeners]] tls.client_auth = { ... }`, but `tls` is a
+  boolean; the example is removed and the resolution order corrected to "site
+  override for the SNI, then the global default". The site-table spelling was
+  also corrected to root-level `[tls.client_auth]` (`[site.tls.client_auth]`
+  parsed and was silently ignored).
+- **The PoW solve can no longer leave the origin (C4).** The 303 target accepts
+  the `Referer` path only when it is root-relative and cannot normalize into
+  another origin — `//host`, `/\host`, control characters, a non-canonical
+  authority and a mismatched origin all fall back to `/`.
+- **Challenge cookies work on plaintext listeners (C8).** `Secure` is emitted
+  only when the connection is TLS, by the response header **and** by the page
+  script (`location.protocol`), so a browser on an `http` listener solves once
+  and passes instead of looping. `docs/BOT_PROTECTION.md` states that a PoW
+  cookie is proof of work, not a secret, and is observable and replayable over
+  plaintext.
+- **A removed or re-pathed site log no longer leaks its task and descriptor
+  (C5), and a rotation cannot overwrite a segment (C10).** The sink's sender is
+  now `Mutex<Option<Sender>>` behind a `close()` that drains, flushes and lets
+  the writer task exit; `reconcile` closes both replaced and removed sinks, so a
+  reload loop accumulates neither tasks nor descriptors. Rotated segments are
+  named `<path>.<unix-nanos>.<sequence>` with a collision probe, rename and
+  reopen failures keep the current handle, and every rotation and failure is
+  counted. Two sites declaring one `[logging] path` are rejected at load, on
+  reload and by `--configtest`, naming both sites and the path.
+- **The crawler concurrency bound bounds work, not waiters (C6), and
+  IPv4-mapped peers verify (C9).** The resolver permit is held until the
+  blocking resolve actually returns; the 2-second threshold only increments
+  `synvoid_waf_crawler_lookup_slow_total`. `to_ipv4_mapped()` is normalized at
+  the boundary, so a dual-stack listener confirms a real crawler exactly as a v4
+  listener does and a mapped private address no longer passes the public gate;
+  the public/private decision delegates to `synvoid_core::net::is_restricted_ip`.
+  The queue's fail-open is unchanged and now documented with the
+  `result="queue_full"` alerting threshold.
+- **Four `[defaults.bot]` challenge keys are restart-truthful (C7).**
+  `challenge_cookie_name`, `challenge_max_attempts`,
+  `challenge_rate_limit_window_secs` and `enable_css_honeypot` feed the
+  startup-assembled challenge engine, so a reload now names them in the
+  restart-required list instead of silently dropping the change. The rest of
+  `[defaults.bot]` feeds the rebuilt bot detector and still applies on reload.
 
 ## [1.1.0] - 2026-07-12 (Release Candidate)
 

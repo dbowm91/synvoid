@@ -185,6 +185,19 @@ issuing another challenge. The PoW route `POST /_waf_pow_verify` and its assets
 from the bundled `static/` directory; a missing `pow.wasm` (a build artifact) is
 a 404 rather than a broken page.
 
+The verification cookie is a proof of work, not a secret. On a TLS listener both
+the response cookie and the page script set `Secure`; on a plaintext listener
+neither does, because a browser discards a `Secure` cookie set over `http` and
+the client would solve the challenge and then be challenged again forever.
+`Secure` is therefore not unconditional. Over plaintext the cookie is observable
+and replayable on the wire, so a plaintext challenge is a speed bump only — it
+raises the cost of automation, it does not authenticate the client. Terminate
+TLS at SynVoid, or accept that boundary, when the challenge is load-bearing.
+
+A solve redirects to the `Referer` path only when that path is root-relative and
+cannot normalize into another origin (`//host`, `/\host`, control characters and
+cross-origin referers all fall back to `/`).
+
 ### Crawler identity verification
 
 A `User-Agent` that names an allowlisted crawler is no longer identity by
@@ -201,11 +214,22 @@ Confirmation is forward-confirmed reverse DNS: the address's PTR name must end
 with the crawler family's domain (`googlebot.com`/`google.com`,
 `search.msn.com`, `yandex.com`, `applebot.apple.com`, `duckduckgo.com`, ...) and
 a forward lookup of that name must return the address. Lookups run on a bounded
-background pool (8 concurrent, 2 s ceiling), never on the request path: the
-first request from a new address is `Unknown` and is allowed, and the result is
-cached. `crawler_cache_secs` (3600) is the positive TTL,
-`crawler_negative_cache_secs` (600) the negative one, and a full queue or a
-resolver failure resolves to `Unknown` (allow) rather than a stall.
+background consumer (8 concurrent), never on the request path. The invariant
+is at most 8 outstanding resolver calls, including calls that exceed the
+2-second slow-lookup threshold: that threshold emits
+`synvoid_waf_crawler_lookup_slow_total` but does not cancel a blocking resolver
+or release its semaphore permit. The OS resolver budget bounds blocking work;
+a stuck resolver occupies one of the 8 slots and queue depth can rise.
+
+The first request from a new address is `Unknown` and is allowed, and the result
+is cached. `crawler_cache_secs` (3600) is the positive TTL,
+`crawler_negative_cache_secs` (600) the negative one. The pending queue is
+bounded (1024 entries by default); when full, new verification results stay
+`Unknown` (allow) rather than blocking or changing policy. Monitor
+`synvoid_waf_crawler_lookup_total{result="queue_full"}` and alert when it is
+non-zero over a sustained 5-minute window; any increase in that window
+indicates saturation requiring investigation. A resolver failure also
+resolves to `Unknown` (allow).
 
 rDNS is not authentication: an attacker who controls both the PTR and the
 forward zone can still spoof a crawler. It raises the cost from one header to

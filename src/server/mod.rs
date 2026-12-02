@@ -965,8 +965,8 @@ pub async fn reload_waf_policy(
 
     // Startup scales each worker's local limits by the worker count; the reload
     // path must use the same scaling or a reload would silently change every
-    // limit. `startup_attack_detection_config` likewise matches startup's
-    // decision not to impose a second body cap.
+    // limit. The anomaly-scoring policy is projected from this same main-config
+    // snapshot and likewise avoids imposing a second body cap.
     let policy = crate::waf::waf_policy_parts_from(
         &main,
         Some(crate::waf::RateLimitConfigStore {
@@ -980,7 +980,7 @@ pub async fn reload_waf_policy(
             ),
             cleanup_interval_secs: main.rate_limit_memory.cleanup_interval_secs,
         }),
-        Some(crate::waf::startup_attack_detection_config()),
+        Some(crate::waf::startup_attack_detection_config(&main)),
     );
 
     // The MIME table is a process-global static and used to be reloaded only by

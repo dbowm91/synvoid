@@ -29,6 +29,14 @@ three defects and one documentation gap; all four are closed:
    tarpits, and `docs/BOT_PROTECTION.md` states the distinction and the
    `exempt_paths` remedy.
 
+**Corrective open (2026-12-01).** The post-implementation review found that
+the permit is released when `lookup_timeout` fires while the `spawn_blocking`
+resolve keeps running, so `concurrency` bounds awaiters rather than outstanding
+DNS work; and that IPv4-mapped peers are never verified because
+`is_public_address` and `ReverseRecord::confirms` compare exact addresses. Both
+are scheduled in
+`plans/waf_security_audit_corrective_phase_05_crawler_bounds.md`.
+
 **Evidence (implemented 2026-12-01).** Design A is
 `crates/synvoid-waf/src/crawler_verify.rs`: `CrawlerIdentity` (`:60`),
 `CrawlerVerifier` (`:86`), `ReverseRecord::confirms` (`:211` — label-boundary

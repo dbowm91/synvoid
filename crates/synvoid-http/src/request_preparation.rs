@@ -16,7 +16,7 @@ use synvoid_waf::ConnectionLimiter;
 
 use crate::body_policy::RequestBodyWaf;
 use crate::body_policy::collect_and_scan_request_body;
-use crate::challenge_paths::maybe_handle_challenge_paths;
+use crate::challenge_paths::maybe_handle_challenge_paths_with_scheme;
 use crate::challenge_paths::ChallengePathWaf;
 use crate::inbound::{InboundBody, InboundRequest, UpgradeCapability};
 use crate::request_parse::{extract_request_metadata, should_skip_waf_from_trust_cookie};
@@ -26,6 +26,133 @@ use crate::streaming_request_fast_path::{
 };
 use crate::streaming_waf_decision::{maybe_handle_streaming_waf_decision, TarpitStream};
 use crate::traffic_control::ConnectionTokenGuard;
+
+#[derive(Clone)]
+struct ChallengeRequestScheme(bool);
+
+/// TLS facts observed on the connection that carried this request
+/// (corrective phase 02, audit finding C2).
+///
+/// Every TLS lane inserts one after its handshake completes; the plaintext
+/// lanes insert nothing. Presence is load-bearing: a site with
+/// `tls.client_auth = { enabled = true, require = true }` must never be served
+/// from a connection that produced no facts, because that is exactly the
+/// SNI-less / fragmented-hello shape that used to select the global
+/// `ServerConfig` and then route by `Host`.
+#[derive(Debug, Clone)]
+pub struct ConnectionTlsFacts {
+    /// The SNI the client sent; `None` when it sent none.
+    pub server_name: Option<String>,
+    /// A client certificate was presented and verified.
+    pub client_authenticated: bool,
+    /// A verified peer certificate chain is present.
+    pub peer_certificates_present: bool,
+    /// Whether the per-connection rejection log has already fired.
+    ///
+    /// Shared by every request on one connection, so an HTTP/2 connection that
+    /// coalesces several authorities logs a mismatch once rather than once per
+    /// stream.
+    mismatch_logged: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ConnectionTlsFacts {
+    pub fn new(
+        server_name: Option<String>,
+        client_authenticated: bool,
+        peer_certificates_present: bool,
+    ) -> Self {
+        Self {
+            server_name,
+            client_authenticated,
+            peer_certificates_present,
+            mismatch_logged: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Share the first-mismatch log gate with another facts value taken from
+    /// the same connection.
+    pub fn with_mismatch_log_gate(
+        mut self,
+        gate: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.mismatch_logged = gate;
+        self
+    }
+
+    /// The log gate for this connection, so per-request clones share it.
+    pub fn mismatch_log_gate(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.mismatch_logged)
+    }
+
+    /// `true` the first time a mismatch is observed on this connection.
+    fn first_mismatch(&self) -> bool {
+        !self
+            .mismatch_logged
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Why a `require = true` site refused a request (D-C2 option A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteClientAuthMismatch {
+    /// No TLS facts at all: a plaintext listener, or a lane that does not
+    /// report its handshake. Fails closed by design.
+    NoTls,
+    /// TLS, but no verified client certificate.
+    NoClientCertificate,
+    /// TLS with a client certificate, but the client sent no SNI.
+    MissingSni,
+    /// The negotiated SNI names a different host than the routed authority.
+    SniMismatch,
+}
+
+impl SiteClientAuthMismatch {
+    /// Stable label for logs and tests.
+    pub fn reason(self) -> &'static str {
+        match self {
+            SiteClientAuthMismatch::NoTls => "no_tls",
+            SiteClientAuthMismatch::NoClientCertificate => "no_client_certificate",
+            SiteClientAuthMismatch::MissingSni => "missing_sni",
+            SiteClientAuthMismatch::SniMismatch => "sni_mismatch",
+        }
+    }
+}
+
+/// Decide whether `site` may serve this request (corrective phase 02, C2).
+///
+/// Both halves are required: an authenticated peer *and* a negotiated SNI that
+/// names the routed host. Checking only the certificate would let a client
+/// authenticate against one site's CA and then address another site on the
+/// same listener; checking only the SNI would trust an unauthenticated name.
+/// `require = false` (request a certificate, accept an anonymous client) keeps
+/// the pre-existing behaviour and is not gated here.
+pub fn site_client_auth_mismatch(
+    site: &synvoid_config::site::SiteConfig,
+    routed_host: &str,
+    facts: Option<&ConnectionTlsFacts>,
+) -> Option<SiteClientAuthMismatch> {
+    let client_auth = &site.tls.client_auth;
+    if !(client_auth.enabled && client_auth.require) {
+        return None;
+    }
+    let Some(facts) = facts else {
+        return Some(SiteClientAuthMismatch::NoTls);
+    };
+    if !facts.client_authenticated {
+        return Some(SiteClientAuthMismatch::NoClientCertificate);
+    }
+    let Some(sni) = facts.server_name.as_deref() else {
+        return Some(SiteClientAuthMismatch::MissingSni);
+    };
+    // One canonicalizer for both sides: the phase-02 rules (lowercase, no
+    // port, no trailing dot, no IPv6 brackets). Do not add a second one.
+    let sni_host = synvoid_config::listener::canonical_host_name(sni);
+    let routed = synvoid_config::listener::canonical_host_name(routed_host);
+    match (sni_host, routed) {
+        (Some(sni_host), Some(routed)) if sni_host == routed => None,
+        _ => Some(SiteClientAuthMismatch::SniMismatch),
+    }
+}
 
 pub struct RequestPreflight {
     pub upgrade: Option<Box<dyn UpgradeCapability>>,
@@ -58,6 +185,24 @@ pub fn request_headers_ingress_size(headers: &http::HeaderMap) -> usize {
         .sum()
 }
 
+fn challenge_listener_is_tls(main_config: &MainConfig, listener_id: Option<&str>) -> bool {
+    let Some(listener_id) = listener_id else {
+        return false;
+    };
+    if let Some(listener) = main_config
+        .http
+        .listeners
+        .iter()
+        .find(|listener| listener.name.eq_ignore_ascii_case(listener_id))
+    {
+        return listener.tls;
+    }
+    matches!(
+        listener_id,
+        "default-https" | "default-https-v6" | "default-http3" | "default-http3-v6"
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn prepare_request_preflight<W, LogFn, DropFn>(
     req: InboundRequest,
@@ -80,10 +225,12 @@ where
     // The transport adapter already classified upgrade eligibility and
     // captured the handoff; preflight consumes the neutral request as-is.
     let InboundRequest {
-        parts,
+        mut parts,
         body,
         upgrade,
     } = req;
+    let is_tls = challenge_listener_is_tls(main_config.as_ref(), listener_id);
+    parts.extensions.insert(ChallengeRequestScheme(is_tls));
     // Phase 02: one extraction, one canonical host. Routing keys, logs and
     // the WAF decision all see the same lowercase, port-free host.
     let crate::request_parse::RequestMetadata {
@@ -224,6 +371,53 @@ where
             ));
         }
     };
+
+    // Corrective phase 02 (audit finding C2), decision D-C2 = A: a site that
+    // requires client authentication is bound to the handshake that actually
+    // reached it. The handshake alone cannot decide this because the SNI is
+    // attacker-supplied and absent/unknown/fragmented hellos fall back to the
+    // global config; routing then follows `Host`. The check is per request, not
+    // per connection, because one HTTP/2 connection can coalesce several
+    // `:authority` values.
+    let tls_facts = parts.extensions.get::<ConnectionTlsFacts>();
+    if let Some(mismatch) = site_client_auth_mismatch(&target.site_config, &host, tls_facts) {
+        counter!(
+            "synvoid_tls_site_auth_mismatch_total",
+            "site" => target.site_id.to_string()
+        )
+        .increment(1);
+        // Log once per connection, naming the SNI the client negotiated (or
+        // its absence) so an operator can tell the bypass shapes apart.
+        if tls_facts.map(ConnectionTlsFacts::first_mismatch).unwrap_or(true) {
+            tracing::warn!(
+                client_ip = %client_ip,
+                site = %target.site_id,
+                host = %host,
+                negotiated_sni = tls_facts
+                    .and_then(|facts| facts.server_name.as_deref())
+                    .unwrap_or("<none>"),
+                reason = mismatch.reason(),
+                "Rejecting request for a site that requires client authentication"
+            );
+        }
+        on_log(
+            421,
+            &host,
+            false,
+            method.as_str(),
+            &path,
+            user_agent.as_deref(),
+        );
+        return Ok(RequestPreflightOutcome::Respond(
+            crate::response_builder::build_response_with_alt_svc(
+                421,
+                "Misdirected Request".to_string(),
+                "text/plain",
+                &alt_svc,
+                main_config.as_ref(),
+            ),
+        ));
+    }
 
     Ok(RequestPreflightOutcome::Continue(Box::new(
         RequestPreflight {
@@ -419,7 +613,7 @@ where
         }
     }
 
-    if let Some(response) = maybe_handle_challenge_paths(
+    if let Some(response) = maybe_handle_challenge_paths_with_scheme(
         &path,
         client_ip,
         waf.as_ref(),
@@ -432,6 +626,10 @@ where
         },
         main_config.as_ref(),
         &alt_svc,
+        parts
+            .extensions
+            .get::<ChallengeRequestScheme>()
+            .is_some_and(|scheme| scheme.0),
         &mut on_log,
     ) {
         return Ok(RequestPreparationOutcome::Respond(response));

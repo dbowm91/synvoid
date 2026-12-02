@@ -16,6 +16,11 @@ Every finding below was re-verified against the current sources by the lead.
 The one finding the review first recorded wrongly (admin XFF trust) is
 replaced in place by the real defect it hid: the YARA limiter's IP key (S1).
 Registered in: `plans/roadmap.md`.
+**Successor:** the follow-up corrective
+`plans/waf_security_audit_followup_corrective_roadmap.md` (implemented
+2026-12-02) closes the ten defects its audit found in this campaign, including
+the two that reopened a claim registered here as closed (anomaly `enforce`
+reachability and per-site client authentication).
 Predecessor: `plans/waf_reload_truthfulness_corrective_roadmap.md` (implemented
 2026-11-30, follow-up 2026-12-01). This campaign consumes its reload contract —
 challenges stay startup-assembled and a reload carries state only — rather

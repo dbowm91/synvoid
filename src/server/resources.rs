@@ -326,7 +326,7 @@ impl UnifiedServerResources {
                     global: global_limit.clone(),
                     cleanup_interval_secs: main_config.rate_limit_memory.cleanup_interval_secs,
                 }),
-                Some(crate::waf::startup_attack_detection_config()),
+                Some(crate::waf::startup_attack_detection_config(main_config)),
             )
             .into_core_config(),
         )

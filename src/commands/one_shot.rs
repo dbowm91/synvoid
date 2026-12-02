@@ -255,6 +255,15 @@ fn execute_config_test(config_path: Option<PathBuf>) -> Result<OneShotOutcome, O
         }
     }
 
+    // Two sites on one `[logging] path` would interleave lines through two
+    // writers; per-site validation cannot see the collision, so the assembled
+    // table is checked here (corrective phase 04, decision D-C4 = A).
+    if let Some(duplicate) = synvoid_config::site_log_paths::first_duplicate_site_log_path(
+        &loaded_sites,
+    ) {
+        return Err(OneShotError::ConfigInvalid(duplicate));
+    }
+
     synvoid_config::normalize_http_listeners(&main_config, &loaded_sites)
         .map_err(|e| OneShotError::ConfigInvalid(format!("{}: {}", e.field, e.message)))?;
 

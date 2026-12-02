@@ -724,6 +724,10 @@ pub struct EggserveH1Service<W, D> {
     forwarded_protocol: ForwardedProtocol,
     local_addr_fallback: Option<SocketAddr>,
     drain_guard_state: Option<Arc<crate::worker::drain_state::WorkerDrainState>>,
+    /// The handshake facts of the TLS connection that carries this service
+    /// (corrective phase 02, C2). `None` on a plaintext listener, which is
+    /// load-bearing: a site that requires client auth must fail closed there.
+    tls_facts: Option<synvoid_http::request_preparation::ConnectionTlsFacts>,
 }
 
 impl<W, D> EggserveH1Service<W, D> {
@@ -743,11 +747,25 @@ impl<W, D> EggserveH1Service<W, D> {
             forwarded_protocol,
             local_addr_fallback,
             drain_guard_state,
+            tls_facts: None,
         }
     }
 
     pub fn with_waf_refresh(mut self, refresh: Arc<dyn Fn() -> Arc<W> + Send + Sync>) -> Self {
         self.waf_refresh = Some(refresh);
+        self
+    }
+
+    /// Attach the TLS handshake facts for this connection.
+    ///
+    /// Called by the HTTPS lane only. The value is shared across every
+    /// request on the connection so the 421 mismatch log fires once per
+    /// connection.
+    pub fn with_tls_facts(
+        mut self,
+        facts: synvoid_http::request_preparation::ConnectionTlsFacts,
+    ) -> Self {
+        self.tls_facts = Some(facts);
         self
     }
 }
@@ -788,7 +806,13 @@ where
         tunnel: Option<eggserve_server::tunnel::TunnelCapability>,
     ) -> Result<EggserveResponse, eggserve_server::service::ServiceError> {
         use eggserve_server::service::ServiceError;
-        let (parts, inbound_body, client_ip, local_addr) = convert_request(request)?;
+        let (mut parts, inbound_body, client_ip, local_addr) = convert_request(request)?;
+        // Phase 02 (C2): the canonical preflight decides whether a
+        // `require = true` site may be served from this connection, so the
+        // negotiated facts must travel with every request on it.
+        if let Some(facts) = &self.tls_facts {
+            parts.extensions.insert(facts.clone());
+        }
         let local_addr = local_addr.or(self.local_addr_fallback);
         let is_head = parts.method == http::Method::HEAD;
 

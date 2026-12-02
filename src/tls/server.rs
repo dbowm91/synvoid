@@ -43,6 +43,15 @@ pub(crate) struct HttpsConnection {
     io: Mutex<Option<TokioIo<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>>>,
     drop_requested: RunningFlag,
     ja4_hash: Mutex<Option<String>>,
+    /// The handshake the peer actually completed (corrective phase 02, C2).
+    ///
+    /// Snapshotted once, before the stream is handed to a driver, so both the
+    /// H1 `TlsInfo` and the H2 request extension report the same negotiated
+    /// facts instead of asserting "no SNI, unauthenticated".
+    handshake: synvoid_tls::tenant::HandshakeFacts,
+    /// Shared by every request on this connection so the 421 mismatch log
+    /// fires once per connection rather than once per coalesced stream.
+    tls_mismatch_log_gate: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl HttpsConnection {
@@ -50,11 +59,30 @@ impl HttpsConnection {
         let client_hello_bytes = extract_client_hello_bytes_from_stream(&stream);
         let ja4_hash =
             client_hello_bytes.and_then(|bytes| synvoid_tls::sni_peek::compute_ja4(&bytes));
+        let handshake =
+            synvoid_tls::tenant::HandshakeFacts::from_server_connection(stream.get_ref().1);
         Self {
             io: Mutex::new(Some(TokioIo::new(stream))),
             drop_requested: RunningFlag::new(),
             ja4_hash: Mutex::new(ja4_hash),
+            handshake,
+            tls_mismatch_log_gate: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// The negotiated handshake facts (SNI, client certificate, ALPN).
+    pub(crate) fn handshake_facts(&self) -> &synvoid_tls::tenant::HandshakeFacts {
+        &self.handshake
+    }
+
+    /// Per-request TLS facts carrying this connection's shared log gate.
+    pub(crate) fn tls_facts(&self) -> synvoid_http::request_preparation::ConnectionTlsFacts {
+        synvoid_http::request_preparation::ConnectionTlsFacts::new(
+            self.handshake.server_name.clone(),
+            self.handshake.client_authenticated,
+            self.handshake.peer_certificates_present,
+        )
+        .with_mismatch_log_gate(Arc::clone(&self.tls_mismatch_log_gate))
     }
 
     pub(crate) fn request_drop(&self) {
@@ -691,21 +719,20 @@ impl HttpsServer {
                                                 local_addr,
                                                 drain_state_h1.clone(),
                                             )
-                                            .with_waf_refresh(Arc::new(move || waf_refresh_handle.load()));
+                                            .with_waf_refresh(Arc::new(move || waf_refresh_handle.load()))
+                                            // Phase 02 (C2): the request path must
+                                            // see the handshake this connection
+                                            // actually completed.
+                                            .with_tls_facts(https_conn.tls_facts());
                                             let policy = eggserve_policy_conn;
                                             let state = eggserve_state_conn;
                                             let context =
                                                 crate::http::eggserve_h1::h1_connection_context(
                                                     local_addr,
                                                     client_addr,
-                                                    Some(eggserve_primitives::TlsInfo {
-                                                        protocol_version: None,
-                                                        server_name: None,
-                                                        alpn: Some("http/1.1".to_string()),
-                                                        client_authenticated: false,
-                                                        peer_certificates_present: false,
-                                                        peer_certificate_chain: None,
-                                                    }),
+                                                    Some(tls_info_from_handshake(
+                                                        https_conn.handshake_facts(),
+                                                    )),
                                                 );
                                             let worker_shutdown =
                                                 shutdown_rx_h1.resubscribe();
@@ -794,7 +821,7 @@ impl HttpsServer {
 
     #[allow(clippy::too_many_arguments, unused_variables)]
     async fn handle_request_with_cache(
-        req: hyper::Request<hyper::body::Incoming>,
+        mut req: hyper::Request<hyper::body::Incoming>,
         client_addr: SocketAddr,
         local_addr: Option<SocketAddr>,
         listener_id: Option<String>,
@@ -888,6 +915,10 @@ impl HttpsServer {
         }
 
         let start = Instant::now();
+        // Phase 02 (C2): hand the canonical request path the TLS facts this
+        // connection actually negotiated. The enforcement stays per request,
+        // because one HTTP/2 connection can coalesce several authorities.
+        req.extensions_mut().insert(http_conn.tls_facts());
         let ja4_hash = http_conn.get_ja4();
         let request_drop: Arc<dyn Fn() + Send + Sync> = {
             let http_conn = http_conn.clone();
@@ -1037,6 +1068,28 @@ fn extract_client_hello_bytes_from_stream(
     }
 }
 
+/// Render the negotiated handshake facts as the EggServe H1 connection
+/// `TlsInfo`.
+///
+/// The literal this replaces claimed "no SNI, unauthenticated" for every
+/// session, which is why a `require = true` site could not tell an mTLS peer
+/// from an anonymous one. `peer_certificate_chain` stays `None`: the EggServe
+/// contract makes it opt-in (`tls_expose_peer_chain`) and SynVoid exposes no
+/// such switch, so populating it would allocate DER per connection for a
+/// field documented as absent unless enabled.
+fn tls_info_from_handshake(
+    facts: &synvoid_tls::tenant::HandshakeFacts,
+) -> eggserve_primitives::TlsInfo {
+    eggserve_primitives::TlsInfo {
+        protocol_version: facts.protocol_version.clone(),
+        server_name: facts.server_name.clone(),
+        alpn: facts.alpn.clone(),
+        client_authenticated: facts.client_authenticated,
+        peer_certificates_present: facts.peer_certificates_present,
+        peer_certificate_chain: None,
+    }
+}
+
 pub fn create_tls_acceptor(
     _config: &InternalTlsConfig,
     cert_resolver: &CertResolver,
@@ -1157,5 +1210,843 @@ mod tests {
         assert!(HTTP_VALID_METHODS.contains(&"PATCH"));
         assert!(HTTP_VALID_METHODS.contains(&"CONNECT"));
         assert!(HTTP_VALID_METHODS.contains(&"TRACE"));
+    }
+
+    // ------------------------------------------------------------------
+    // Corrective phase 02 (finding C2, decision D-C2 = A)
+    //
+    // Every test below completes a real rustls handshake and then hands the
+    // facts that handshake produced to the canonical preflight. None of them
+    // builds a TlsInfo or ConnectionTlsFacts literal: the finding was that
+    // the transport asserted "no SNI, unauthenticated" instead of reporting
+    // the handshake, so a literal would reproduce the bug rather than test it.
+    // ------------------------------------------------------------------
+
+    use std::io::{Read, Write};
+    use std::sync::mpsc;
+
+    use rustls::client::danger::{
+        HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
+    };
+    use rustls::crypto::CryptoProvider;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+    use rustls::{
+        ClientConfig, ClientConnection, DigitallySignedStruct, Error as TlsError, ServerConfig,
+        SignatureScheme, StreamOwned,
+    };
+    use synvoid_config::site::SiteConfig;
+    use synvoid_config::tls::ClientAuthConfig;
+    use synvoid_http::inbound::{InboundBody, InboundRequest};
+    use synvoid_http::request_preparation::{
+        site_client_auth_mismatch, ConnectionTlsFacts, SiteClientAuthMismatch,
+    };
+    use synvoid_http::{
+        prepare_request_preflight, BufferedRequestWaf, ChallengePathWaf, EarlyWafHooks,
+        RequestBodyWaf, RequestPreflightOutcome,
+    };
+    use synvoid_tls::tenant::HandshakeFacts;
+    use synvoid_tls::{ClientAuthPolicy, HandshakePolicy, TenantConfigPlan, TenantServerConfigs};
+
+    const MTLS_HOST: &str = "mtls.example.com";
+    const OTHER_HOST: &str = "other.example.com";
+    const PERMISSIVE_HOST: &str = "permissive.example.com";
+    const PUBLIC_HOST: &str = "public.example.com";
+
+    fn crypto_provider() -> Arc<CryptoProvider> {
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    }
+
+    /// Accepts whatever certificate the listener presents.
+    ///
+    /// These tests assert on the client's authentication, not the server's, so
+    /// a pinned server chain would add fixture noise without covering anything
+    /// the certification suites do not already cover.
+    struct AcceptAnyServerCert {
+        provider: Arc<CryptoProvider>,
+    }
+
+    impl std::fmt::Debug for AcceptAnyServerCert {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("AcceptAnyServerCert").finish_non_exhaustive()
+        }
+    }
+
+    impl ServerCertVerifier for AcceptAnyServerCert {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, TlsError> {
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, TlsError> {
+            rustls::crypto::verify_tls12_signature(
+                message,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, TlsError> {
+            rustls::crypto::verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.provider
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    /// A client identity: the DER the client presents and the PKCS#8 key.
+    struct ClientIdentity {
+        cert: CertificateDer<'static>,
+        key: Vec<u8>,
+    }
+
+    /// One CA plus one leaf it signed.
+    ///
+    /// The CA is written to disk because ca_cert_path is a path; the leaf stays
+    /// in DER because rustls takes it that way. Both halves come from the same
+    /// generation, so the handshake and the tenant builder agree by
+    /// construction.
+    struct Phase02Pki {
+        /// Keeps the fixture directory alive for the whole test.
+        _dir: tempfile::TempDir,
+        server_cert_path: std::path::PathBuf,
+        server_key_path: std::path::PathBuf,
+        site_ca_path: std::path::PathBuf,
+        site_client: ClientIdentity,
+        foreign_client: ClientIdentity,
+    }
+
+    fn ca_and_leaf(name: &str) -> (String, ClientIdentity) {
+        let ca_key = rcgen::KeyPair::generate().expect("generate CA key");
+        let ca = rcgen::CertificateParams::new(Vec::<String>::new())
+            .expect("CA parameters")
+            .self_signed(&ca_key)
+            .expect("self-signed CA");
+        let leaf_key = rcgen::KeyPair::generate().expect("generate leaf key");
+        let leaf = rcgen::CertificateParams::new(vec![name.to_string()])
+            .expect("leaf parameters")
+            .signed_by(&leaf_key, &ca, &ca_key)
+            .expect("CA-signed leaf");
+        (
+            ca.pem(),
+            ClientIdentity {
+                cert: leaf.der().clone(),
+                key: leaf_key.serialize_der(),
+            },
+        )
+    }
+
+    fn phase02_pki(label: &str) -> Phase02Pki {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("synvoid-phase02-{label}-"))
+            .tempdir()
+            .expect("fixture directory");
+        let server = rcgen::generate_simple_self_signed(vec![MTLS_HOST.to_string()])
+            .expect("server certificate");
+        let server_cert_path = dir.path().join("default.pem");
+        let server_key_path = dir.path().join("default.key");
+        std::fs::write(&server_cert_path, server.cert.pem()).expect("write server cert");
+        std::fs::write(&server_key_path, server.key_pair.serialize_pem())
+            .expect("write server key");
+
+        let (site_ca_pem, site_client) = ca_and_leaf("phase02-site-client.invalid");
+        let site_ca_path = dir.path().join("ca.pem");
+        std::fs::write(&site_ca_path, site_ca_pem).expect("write site CA");
+        // A second, unrelated CA signs the client that must be refused.
+        let (foreign_ca_pem, foreign_client) = ca_and_leaf("phase02-foreign-client.invalid");
+        std::fs::write(dir.path().join("foreign-ca.pem"), foreign_ca_pem)
+            .expect("write foreign CA");
+
+        Phase02Pki {
+            _dir: dir,
+            server_cert_path,
+            server_key_path,
+            site_ca_path,
+            site_client,
+            foreign_client,
+        }
+    }
+
+    fn requiring_client_auth(ca: &std::path::Path) -> HandshakePolicy {
+        HandshakePolicy {
+            client_auth: ClientAuthPolicy {
+                enabled: true,
+                ca_cert_path: Some(ca.to_path_buf()),
+                require: true,
+            },
+            floor: None,
+        }
+    }
+
+    fn optional_client_auth(ca: &std::path::Path) -> HandshakePolicy {
+        HandshakePolicy {
+            client_auth: ClientAuthPolicy {
+                enabled: true,
+                ca_cert_path: Some(ca.to_path_buf()),
+                require: false,
+            },
+            floor: None,
+        }
+    }
+
+    /// The tenant map the listener really builds: one policy per site, then the
+    /// process-wide default.
+    fn tenant_configs(pki: &Phase02Pki, global: HandshakePolicy) -> TenantServerConfigs {
+        let resolver = CertResolver::new(InternalTlsConfig {
+            enabled: true,
+            cert_path: Some(pki.server_cert_path.clone()),
+            key_path: Some(pki.server_key_path.clone()),
+            watch_dir: None,
+            prefer_post_quantum: false,
+            tls_1_3_only: true,
+            enable_tls_12_fallback: false,
+            ocsp_stapling_enabled: false,
+            ..Default::default()
+        });
+        resolver
+            .load_certificates()
+            .expect("fixture certificate loads");
+        let plan = TenantConfigPlan {
+            global,
+            // The listener tier is deliberately empty: [[http.listeners]] tls
+            // is a bool, so no listener policy can be expressed (finding C3).
+            listeners: Vec::new(),
+            sites: vec![
+                (
+                    "mtls".to_string(),
+                    vec![MTLS_HOST.to_string()],
+                    requiring_client_auth(&pki.site_ca_path),
+                ),
+                (
+                    "other".to_string(),
+                    vec![OTHER_HOST.to_string()],
+                    requiring_client_auth(&pki.site_ca_path),
+                ),
+                (
+                    "permissive".to_string(),
+                    vec![PERMISSIVE_HOST.to_string()],
+                    optional_client_auth(&pki.site_ca_path),
+                ),
+            ],
+        };
+        TenantServerConfigs::build(&resolver, &[], &plan).expect("tenant configs build")
+    }
+
+    fn client_auth_config(path: &std::path::Path, require: bool) -> ClientAuthConfig {
+        ClientAuthConfig {
+            enabled: true,
+            ca_cert_path: Some(path.to_string_lossy().into_owned()),
+            require,
+        }
+    }
+
+    fn routed_site(domain: &str, client_auth: Option<(&std::path::Path, bool)>) -> SiteConfig {
+        let mut site = SiteConfig::default_fallback_site("http://127.0.0.1:9".to_string());
+        site.site.domains = vec![domain.to_string()];
+        if let Some((path, require)) = client_auth {
+            site.tls.client_auth = client_auth_config(path, require);
+        }
+        site
+    }
+
+    fn mtls_site(pki: &Phase02Pki) -> SiteConfig {
+        routed_site(MTLS_HOST, Some((&pki.site_ca_path, true)))
+    }
+
+    fn routed_sites(pki: &Phase02Pki) -> std::collections::HashMap<String, SiteConfig> {
+        let mut sites = std::collections::HashMap::new();
+        sites.insert("mtls".to_string(), mtls_site(pki));
+        sites.insert(
+            "other".to_string(),
+            routed_site(OTHER_HOST, Some((&pki.site_ca_path, true))),
+        );
+        sites.insert(
+            "permissive".to_string(),
+            routed_site(PERMISSIVE_HOST, Some((&pki.site_ca_path, false))),
+        );
+        sites.insert("public".to_string(), routed_site(PUBLIC_HOST, None));
+        sites
+    }
+
+    const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    fn bound(socket: &std::net::TcpStream) {
+        socket
+            .set_read_timeout(Some(IO_TIMEOUT))
+            .expect("read timeout is settable");
+        socket
+            .set_write_timeout(Some(IO_TIMEOUT))
+            .expect("write timeout is settable");
+    }
+
+    struct Negotiated {
+        /// The facts the server derived from the completed handshake, or the
+        /// reason no handshake completed.
+        facts: Result<HandshakeFacts, String>,
+        /// The client's own view, kept so a hang is reported as a failure.
+        #[allow(dead_code)]
+        client: Result<(), String>,
+    }
+
+    /// Accept one connection, complete the server handshake, snapshot the
+    /// negotiated facts, then echo four bytes.
+    ///
+    /// The facts are snapshotted before the echo, mirroring
+    /// HttpsConnection::new, which snapshots before handing the stream to a
+    /// driver.
+    fn drive_server(
+        listener: &std::net::TcpListener,
+        config: Arc<ServerConfig>,
+    ) -> Result<HandshakeFacts, String> {
+        let (socket, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
+        bound(&socket);
+        let connection =
+            rustls::ServerConnection::new(config).map_err(|e| format!("server connection: {e}"))?;
+        let mut stream = StreamOwned::new(connection, socket);
+        {
+            let StreamOwned { conn, sock } = &mut stream;
+            conn.complete_io(sock)
+                .map_err(|e| format!("server io: {e}"))?;
+        }
+        let facts = HandshakeFacts::from_server_connection(&stream.conn);
+        let mut buf = [0u8; 4];
+        stream
+            .read_exact(&mut buf)
+            .map_err(|e| format!("server read: {e}"))?;
+        stream
+            .write_all(&buf)
+            .map_err(|e| format!("server write: {e}"))?;
+        Ok(facts)
+    }
+
+    /// Run one real handshake. The server side is driven on its own thread so
+    /// both termination paths - a server-side rejection and a client-side
+    /// success - are observable, which TLS 1.3 requires because the client's
+    /// certificate arrives after the client considers the handshake finished.
+    fn negotiate(
+        server_config: Arc<ServerConfig>,
+        sni: Option<&str>,
+        identity: Option<&ClientIdentity>,
+    ) -> Negotiated {
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(drive_server(&listener, server_config));
+        });
+
+        let builder = ClientConfig::builder_with_provider(crypto_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3 is compiled in")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert {
+                provider: crypto_provider(),
+            }));
+        let mut config = match identity {
+            Some(identity) => builder
+                .with_client_auth_cert(
+                    vec![identity.cert.clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.key.clone())),
+                )
+                .expect("the client identity is usable"),
+            None => builder.with_no_client_auth(),
+        };
+        // The load-bearing line for the omitted-SNI case: the name still
+        // verifies the server, but no SNI extension is sent.
+        config.enable_sni = sni.is_some();
+
+        let name = ServerName::try_from(sni.unwrap_or(MTLS_HOST).to_string()).expect("server name");
+        let socket = TcpStream::connect(addr).expect("connect loopback");
+        bound(&socket);
+        let mut stream = StreamOwned::new(
+            ClientConnection::new(Arc::new(config), name).expect("client connection"),
+            socket,
+        );
+        let client = {
+            let StreamOwned { conn, sock } = &mut stream;
+            match conn.complete_io(sock) {
+                Ok(_) => {
+                    // Best effort: a rejected client certificate turns this
+                    // into an alert rather than a reply.
+                    let _ = stream.write_all(b"ping");
+                    let _ = stream.flush();
+                    let mut buf = [0u8; 4];
+                    let _ = stream.read_exact(&mut buf);
+                    Ok(())
+                }
+                Err(error) => Err(format!("client io: {error}")),
+            }
+        };
+
+        let facts = rx
+            .recv_timeout(IO_TIMEOUT)
+            .unwrap_or_else(|_| Err("server thread did not report in time".to_string()));
+        Negotiated { facts, client }
+    }
+
+    /// The negotiated facts carried as the request extension the H2 lane
+    /// inserts. This mirrors HttpsConnection::tls_facts; each request gets its
+    /// own log gate, which is irrelevant to the decisions asserted here.
+    fn facts_extension(facts: &HandshakeFacts) -> ConnectionTlsFacts {
+        ConnectionTlsFacts::new(
+            facts.server_name.clone(),
+            facts.client_authenticated,
+            facts.peer_certificates_present,
+        )
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Verdict {
+        Continued,
+        Rejected(u16),
+    }
+
+    struct Phase02Waf;
+
+    impl EarlyWafHooks for Phase02Waf {
+        fn verify_trust_token(&self, _client_ip: std::net::IpAddr, _token: &str) -> bool {
+            false
+        }
+    }
+
+    impl RequestBodyWaf for Phase02Waf {
+        fn streaming(&self) -> Option<Box<dyn synvoid_http::shared_handler::StreamingWafScanner>> {
+            None
+        }
+
+        fn check_request_body(&self, _chunk: &[u8]) -> (bool, Option<synvoid_proxy::WafDecision>) {
+            (true, None)
+        }
+    }
+
+    impl ChallengePathWaf for Phase02Waf {
+        fn generate_challenge_page(
+            &self,
+            _ip: &std::net::IpAddr,
+            _app_path: Option<&str>,
+        ) -> (String, Option<String>) {
+            (String::new(), None)
+        }
+
+        fn css_enabled(&self) -> bool {
+            false
+        }
+
+        fn css_session_cookie_name(&self) -> String {
+            String::new()
+        }
+
+        fn record_css_asset_request(
+            &self,
+            _session_id: &str,
+            _asset_name: &str,
+        ) -> (
+            synvoid_challenge::css::AssetRequestResult,
+            synvoid_challenge::css::CssAssetAction,
+        ) {
+            (
+                synvoid_challenge::css::AssetRequestResult::UnknownAsset,
+                synvoid_challenge::css::CssAssetAction::DropConnection,
+            )
+        }
+
+        fn css_verified_cookie_name(&self) -> String {
+            String::new()
+        }
+
+        fn css_window_secs(&self) -> u64 {
+            0
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl BufferedRequestWaf for Phase02Waf {
+        fn error_page_theme(&self) -> Arc<synvoid_config::theme::ThemeConfig> {
+            Arc::new(synvoid_config::theme::ThemeConfig::default())
+        }
+
+        fn render_page_with_theme(
+            &self,
+            _status: u16,
+            _message: Option<&str>,
+            _override_theme: Option<&synvoid_config::theme::ThemeConfig>,
+        ) -> String {
+            String::new()
+        }
+
+        fn connection_limiter(&self) -> Option<Arc<synvoid_waf::ConnectionLimiter>> {
+            None
+        }
+
+        fn is_over_bandwidth_limit(&self) -> bool {
+            false
+        }
+
+        fn honeypot_ban_duration_secs(&self) -> u64 {
+            0
+        }
+
+        fn stream_tarpit(
+            &self,
+            _path: &str,
+            _user_agent: Option<&str>,
+        ) -> synvoid_http::streaming_waf_decision::TarpitStream {
+            Box::pin(futures::stream::empty())
+        }
+
+        fn generate_tarpit_response(&self, _path: &str) -> String {
+            String::new()
+        }
+
+        async fn check_request_full(
+            &self,
+            _site_id: Option<&str>,
+            _ip: std::net::IpAddr,
+            _method: &str,
+            _path: &str,
+            _query: Option<&str>,
+            _headers: &http::HeaderMap,
+            _body: Option<&[u8]>,
+            _ua: Option<&str>,
+            _ja4_hash: Option<&str>,
+            _site_bot_config: Option<&synvoid_config::site::SiteBotConfig>,
+            _site_attack_config: Option<&synvoid_config::site::SiteAttackDetectionConfig>,
+        ) -> synvoid_proxy::WafDecision {
+            synvoid_proxy::WafDecision::Pass
+        }
+
+        async fn check_request_full_owned(
+            self: Arc<Self>,
+            _site_id: Option<String>,
+            _ip: std::net::IpAddr,
+            _method: String,
+            _path: String,
+            _query: Option<String>,
+            _headers: http::HeaderMap,
+            _body: Option<bytes::Bytes>,
+            _ua: Option<String>,
+            _ja4_hash: Option<String>,
+            _site_bot_config: Option<synvoid_config::site::SiteBotConfig>,
+            _site_attack_config: Option<synvoid_config::site::SiteAttackDetectionConfig>,
+        ) -> synvoid_proxy::WafDecision
+        where
+            Self: Sync,
+        {
+            synvoid_proxy::WafDecision::Pass
+        }
+    }
+
+    /// Drive the canonical preflight exactly as both TLS lanes do: an inbound
+    /// request whose parts carry the connection's TLS facts.
+    async fn verdict_for(
+        host: &str,
+        facts: Option<ConnectionTlsFacts>,
+        pki: &Phase02Pki,
+    ) -> Verdict {
+        let main_config = Arc::new(MainConfig::default());
+        let router = Arc::new(Router::new(&main_config, routed_sites(pki)));
+        let request = hyper::Request::builder()
+            .method("GET")
+            .uri("/")
+            .header("host", host)
+            .body(())
+            .expect("request builds");
+        let (parts, _) = request.into_parts();
+        let mut inbound = InboundRequest {
+            parts,
+            body: InboundBody::empty(),
+            upgrade: None,
+        };
+        if let Some(facts) = facts {
+            inbound.parts.extensions.insert(facts);
+        }
+        let http_config = HttpConfig::default();
+        let outcome = prepare_request_preflight(
+            inbound,
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            None,
+            None,
+            router,
+            Arc::new(Phase02Waf),
+            None,
+            main_config,
+            &http_config,
+            |_status, _site, _bypassed, _method, _path, _ua| {},
+            || {},
+        )
+        .await
+        .expect("preflight never fails for a well-framed request");
+        match outcome {
+            RequestPreflightOutcome::Continue(_) => Verdict::Continued,
+            RequestPreflightOutcome::Respond(response) => {
+                Verdict::Rejected(response.status().as_u16())
+            }
+        }
+    }
+
+    /// Design A: the transport reports the handshake instead of asserting it.
+    #[tokio::test]
+    async fn tls_info_reports_the_negotiated_sni_and_client_certificate() {
+        let pki = phase02_pki("tls-info");
+        let tenants = tenant_configs(&pki, HandshakePolicy::default());
+        let negotiated = negotiate(
+            tenants.select(None, Some(MTLS_HOST)),
+            Some(MTLS_HOST),
+            Some(&pki.site_client),
+        );
+        negotiated
+            .client
+            .as_ref()
+            .unwrap_or_else(|error| panic!("client handshake must succeed: {error}"));
+        let facts = negotiated
+            .facts
+            .expect("the TLS 1.3 handshake must complete");
+
+        // H1 lane: the TlsInfo the EggServe service now reports.
+        let info = tls_info_from_handshake(&facts);
+        assert_eq!(info.server_name.as_deref(), Some(MTLS_HOST));
+        assert!(info.client_authenticated);
+        assert!(info.peer_certificates_present);
+        assert_eq!(info.protocol_version.as_deref(), Some("TLSv1.3"));
+        assert_eq!(
+            info.peer_certificate_chain, None,
+            "the chain stays opt-in; SynVoid exposes no tls_expose_peer_chain surface"
+        );
+
+        // H2 lane: the same facts travel as a request extension, which is what
+        // the preflight reads. Continue proves the extension decided the
+        // outcome, because the control below has no extension at all.
+        assert_eq!(
+            verdict_for(MTLS_HOST, Some(facts_extension(&facts)), &pki).await,
+            Verdict::Continued,
+            "the request extension must carry the authenticated handshake to the site check"
+        );
+        assert_eq!(
+            verdict_for(MTLS_HOST, None, &pki).await,
+            Verdict::Rejected(421),
+            "without the extension the same request must fail closed"
+        );
+    }
+
+    /// C2: the trigger that made the requirement opt-in by the client.
+    #[tokio::test]
+    async fn mutual_tls_site_rejects_a_connection_that_omitted_sni() {
+        let pki = phase02_pki("omitted-sni");
+        let tenants = tenant_configs(&pki, HandshakePolicy::default());
+
+        // The bypass shape from the finding: no SNI selects the process-wide
+        // config, which requests no certificate, so the request arrives
+        // anonymous while its Host names the protected site.
+        let global = tenants.select(None, None);
+        assert!(
+            !tenants.requires_client_auth(&global),
+            "precondition: an SNI-less handshake falls back to a config with no client verifier"
+        );
+        let negotiated = negotiate(global, None, None);
+        let facts = negotiated
+            .facts
+            .expect("the global handshake must still complete");
+        assert_eq!(facts.server_name, None);
+        assert!(!facts.client_authenticated);
+        assert_eq!(
+            site_client_auth_mismatch(&mtls_site(&pki), MTLS_HOST, Some(&facts_extension(&facts))),
+            Some(SiteClientAuthMismatch::NoClientCertificate)
+        );
+        assert_eq!(
+            verdict_for(MTLS_HOST, Some(facts_extension(&facts)), &pki).await,
+            Verdict::Rejected(421),
+            "a matching Host must not be enough on its own"
+        );
+
+        // The same shape with a certificate: even an authenticated client that
+        // sent no SNI must not be bound to a site by Host alone.
+        let strict = tenant_configs(&pki, requiring_client_auth(&pki.site_ca_path));
+        let negotiated = negotiate(strict.select(None, None), None, Some(&pki.site_client));
+        let facts = negotiated
+            .facts
+            .expect("a global policy that requires client auth still completes");
+        assert_eq!(facts.server_name, None);
+        assert!(
+            facts.client_authenticated,
+            "the global policy did request and verify a certificate"
+        );
+        assert_eq!(
+            site_client_auth_mismatch(&mtls_site(&pki), MTLS_HOST, Some(&facts_extension(&facts))),
+            Some(SiteClientAuthMismatch::MissingSni)
+        );
+        assert_eq!(
+            verdict_for(MTLS_HOST, Some(facts_extension(&facts)), &pki).await,
+            Verdict::Rejected(421)
+        );
+    }
+
+    /// C2: domain fronting - authenticate elsewhere, then address this site.
+    #[tokio::test]
+    async fn mutual_tls_site_rejects_a_foreign_sni_with_a_matching_host() {
+        let pki = phase02_pki("foreign-sni");
+        let tenants = tenant_configs(&pki, HandshakePolicy::default());
+        assert_eq!(tenants.site_for_sni(OTHER_HOST), Some("other"));
+
+        let negotiated = negotiate(
+            tenants.select(None, Some(OTHER_HOST)),
+            Some(OTHER_HOST),
+            Some(&pki.site_client),
+        );
+        let facts = negotiated
+            .facts
+            .expect("the neighbouring site policy must complete");
+        assert_eq!(facts.server_name.as_deref(), Some(OTHER_HOST));
+        assert!(
+            facts.client_authenticated,
+            "the certificate verified against the same CA, which is exactly why Host alone was unsafe"
+        );
+
+        assert_eq!(
+            site_client_auth_mismatch(&mtls_site(&pki), MTLS_HOST, Some(&facts_extension(&facts))),
+            Some(SiteClientAuthMismatch::SniMismatch)
+        );
+        assert_eq!(
+            verdict_for(MTLS_HOST, Some(facts_extension(&facts)), &pki).await,
+            Verdict::Rejected(421),
+            "an authenticated name must not be reused for another site"
+        );
+        // Control: the same connection facts serve the site they name.
+        assert_eq!(
+            verdict_for(OTHER_HOST, Some(facts_extension(&facts)), &pki).await,
+            Verdict::Continued
+        );
+    }
+
+    /// Design B positive path.
+    #[tokio::test]
+    async fn mutual_tls_site_accepts_a_confirmed_client_certificate() {
+        let pki = phase02_pki("confirmed");
+        let tenants = tenant_configs(&pki, HandshakePolicy::default());
+        let negotiated = negotiate(
+            tenants.select(None, Some(MTLS_HOST)),
+            Some(MTLS_HOST),
+            Some(&pki.site_client),
+        );
+        let facts = negotiated.facts.expect("the mTLS handshake must complete");
+        assert!(facts.client_authenticated);
+        assert!(facts.peer_certificates_present);
+        assert_eq!(
+            verdict_for(MTLS_HOST, Some(facts_extension(&facts)), &pki).await,
+            Verdict::Continued
+        );
+        // Both sides canonicalize: a Host carrying a port and a different case
+        // names the same site, because the SNI never carries either.
+        assert_eq!(
+            verdict_for("MTLS.Example.COM:8443", Some(facts_extension(&facts)), &pki).await,
+            Verdict::Continued,
+            "the SNI/Host comparison must use the phase 02 canonicalizer"
+        );
+    }
+
+    /// The site CA is enforced at the handshake, so no request exists to reject.
+    #[tokio::test]
+    async fn mutual_tls_site_rejects_a_certificate_from_another_ca() {
+        let pki = phase02_pki("foreign-ca");
+        let tenants = tenant_configs(&pki, HandshakePolicy::default());
+
+        let refused = negotiate(
+            tenants.select(None, Some(MTLS_HOST)),
+            Some(MTLS_HOST),
+            Some(&pki.foreign_client),
+        );
+        assert!(
+            refused.facts.is_err(),
+            "a certificate signed by another CA must fail the handshake"
+        );
+
+        // No request exists on a failed handshake, so the 421 counter cannot
+        // fire. What a rejection would be labelled with is the site that owns
+        // the SNI, which is the label the counter carries.
+        assert_eq!(tenants.site_for_sni(MTLS_HOST), Some("mtls"));
+
+        // Control: the CA the site declares admits the same client shape, so
+        // the refusal above is the CA and not the fixture.
+        let admitted = negotiate(
+            tenants.select(None, Some(MTLS_HOST)),
+            Some(MTLS_HOST),
+            Some(&pki.site_client),
+        );
+        assert!(
+            admitted.facts.is_ok(),
+            "the site CA must admit its own leaf"
+        );
+    }
+
+    /// Regression: only require = true is gated.
+    #[tokio::test]
+    async fn site_without_client_auth_is_unaffected() {
+        let pki = phase02_pki("unaffected");
+        let tenants = tenant_configs(&pki, HandshakePolicy::default());
+
+        // A site that declares no client auth is served on every handshake
+        // shape, including the anonymous SNI-less one from the finding.
+        let negotiated = negotiate(tenants.select(None, None), None, None);
+        let facts = negotiated
+            .facts
+            .expect("the global handshake must still complete");
+        assert_eq!(
+            verdict_for(PUBLIC_HOST, Some(facts_extension(&facts)), &pki).await,
+            Verdict::Continued
+        );
+        assert_eq!(
+            verdict_for(PUBLIC_HOST, None, &pki).await,
+            Verdict::Continued
+        );
+
+        // require = false still requests a certificate and still admits an
+        // anonymous client.
+        let permissive = negotiate(
+            tenants.select(None, Some(PERMISSIVE_HOST)),
+            Some(PERMISSIVE_HOST),
+            None,
+        );
+        let facts = permissive
+            .facts
+            .expect("require = false must admit an anonymous client");
+        assert_eq!(facts.server_name.as_deref(), Some(PERMISSIVE_HOST));
+        assert!(!facts.client_authenticated);
+        assert_eq!(
+            site_client_auth_mismatch(
+                &routed_site(PERMISSIVE_HOST, Some((&pki.site_ca_path, false))),
+                PERMISSIVE_HOST,
+                Some(&facts_extension(&facts)),
+            ),
+            None
+        );
+        assert_eq!(
+            verdict_for(PERMISSIVE_HOST, Some(facts_extension(&facts)), &pki).await,
+            Verdict::Continued
+        );
     }
 }

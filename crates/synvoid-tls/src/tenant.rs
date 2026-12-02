@@ -141,6 +141,64 @@ pub fn canonical_sni(name: &str) -> String {
     name.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// The TLS facts a completed handshake actually negotiated (corrective phase
+/// 02, audit finding C2).
+///
+/// This is the single source for both transport views: the H1 lane renders it
+/// as `eggserve_primitives::TlsInfo` and the request path receives it as
+/// `synvoid_http::request_preparation::ConnectionTlsFacts`. Both previously
+/// asserted `server_name: None` / `client_authenticated: false` regardless of
+/// the session, which made a `require = true` site's protection invisible to
+/// the request layer.
+///
+/// Nothing here comes from configuration: `server_name` is the SNI the client
+/// actually sent (never the routed `Host`), and `client_authenticated` is true
+/// only when rustls retained a peer chain after verifying it against the
+/// client verifier of the `ServerConfig` that accepted the handshake.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HandshakeFacts {
+    /// Negotiated protocol version label, e.g. `TLSv1.3`.
+    pub protocol_version: Option<String>,
+    /// The SNI the client sent, if any.
+    pub server_name: Option<String>,
+    /// Negotiated ALPN identifier, e.g. `h2` or `http/1.1`.
+    pub alpn: Option<String>,
+    /// A client certificate was presented and verified.
+    pub client_authenticated: bool,
+    /// A verified peer certificate chain is present.
+    pub peer_certificates_present: bool,
+}
+
+impl HandshakeFacts {
+    /// Snapshot the negotiated facts from a completed server connection.
+    ///
+    /// Must be called after the handshake completes. Before that every field
+    /// is `None`/`false`, which callers must treat as "no TLS facts" rather
+    /// than as a negative answer about the peer.
+    pub fn from_server_connection(connection: &rustls::ServerConnection) -> Self {
+        let peer_certificates = connection.peer_certificates();
+        Self {
+            protocol_version: connection.protocol_version().map(protocol_version_label),
+            server_name: connection.server_name().map(str::to_string),
+            alpn: connection
+                .alpn_protocol()
+                .map(|protocol| String::from_utf8_lossy(protocol).into_owned()),
+            // rustls aborts the handshake when a presented chain fails the
+            // configured verifier, so a retained chain is a verified chain.
+            client_authenticated: peer_certificates.is_some(),
+            peer_certificates_present: peer_certificates.is_some(),
+        }
+    }
+}
+
+fn protocol_version_label(version: rustls::ProtocolVersion) -> String {
+    match version {
+        rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3".to_string(),
+        rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2".to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
 impl TenantServerConfigs {
     /// Build the deduplicated config map.
     ///
