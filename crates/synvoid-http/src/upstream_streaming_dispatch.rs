@@ -17,6 +17,14 @@ use synvoid_proxy::{apply_response_size_limit, filter_response_headers_buf, Rout
 use crate::response_helpers::apply_security_headers;
 use crate::{reason_phrase, response_builder::build_response_with_alt_svc};
 
+pub(crate) fn is_event_stream(headers: &http::HeaderMap) -> bool {
+    headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_streaming_upstream_response<B>(
     request_result: anyhow::Result<Response<B>>,
@@ -85,7 +93,10 @@ where
                 main_config.security.global_security_headers,
             );
 
-            let should_zero_copy = body_len > ZERO_COPY_THRESHOLD || (body_len == 0 && is_chunked);
+            let should_zero_copy = (target.site_config.proxy.stream_event_responses
+                && is_event_stream(&resp_parts.headers))
+                || body_len > ZERO_COPY_THRESHOLD
+                || (body_len == 0 && is_chunked);
             if should_zero_copy {
                 if body_len > 0
                     && max_response_size
@@ -184,3 +195,80 @@ where
 }
 
 const ZERO_COPY_THRESHOLD: u64 = 1024 * 1024;
+
+#[cfg(test)]
+mod event_stream_tests {
+    use super::is_event_stream;
+    use http::{header::CONTENT_TYPE, HeaderMap, HeaderValue};
+
+    #[test]
+    fn mime_type_selects_sse_independent_of_framing() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_event_stream(&headers));
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("Text/Event-Stream; charset=utf-8"),
+        );
+        assert!(is_event_stream(&headers));
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        assert!(!is_event_stream(&headers));
+    }
+
+    #[tokio::test]
+    async fn enabled_sse_returns_first_frame_before_eof_without_http1_framing_headers() {
+        use super::*;
+        use futures::StreamExt;
+        use http_body::Frame;
+        use http_body_util::StreamBody;
+        use std::time::Duration;
+
+        let mut site = synvoid_config::site::SiteConfig::default();
+        site.proxy.stream_event_responses = true;
+        let target = RouteTarget {
+            site_id: "fixture".into(),
+            upstream: "http://127.0.0.1:8000".into(),
+            site_config: Arc::new(site),
+            static_handler: None,
+            backend_type: synvoid_proxy::BackendType::Upstream,
+            backend_socket: None,
+            backend_plugin: None,
+            tunnel_peer: None,
+            tunnel_port: None,
+            serverless_function: None,
+            php_location_config: None,
+            spin_app_name: None,
+        };
+        let first = Bytes::from_static(b"data: hello\n\n");
+        let body = StreamBody::new(
+            futures::stream::iter([Ok::<_, Infallible>(Frame::data(first.clone()))])
+                .chain(futures::stream::pending()),
+        );
+        let upstream = Response::builder()
+            .version(http::Version::HTTP_2)
+            .header(CONTENT_TYPE, "text/event-stream")
+            .body(body)
+            .unwrap();
+        let mut response = tokio::time::timeout(
+            Duration::from_secs(1),
+            handle_streaming_upstream_response(
+                Ok(upstream),
+                target,
+                "fixture".into(),
+                2,
+                AHashSet::new(),
+                None,
+                None,
+                Arc::new(MainConfig::default()),
+                None,
+                || {},
+                || {},
+                |_| {},
+            ),
+        )
+        .await
+        .expect("SSE response must not await upstream EOF")
+        .unwrap();
+        let frame = response.body_mut().frame().await.unwrap().unwrap();
+        assert_eq!(frame.into_data().unwrap(), first);
+    }
+}

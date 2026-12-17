@@ -10,7 +10,7 @@ use http_body_util::BodyExt;
 use http_body_util::Full;
 
 use synvoid_config::MainConfig;
-use synvoid_http_client::eggfetch_transport::EggfetchUpstreamClient;
+use synvoid_http_client::eggfetch_transport::{native_to_httpresponse, EggfetchUpstreamClient};
 #[cfg(feature = "mesh")]
 use synvoid_mesh::mesh::transport::MeshTransportManager;
 use synvoid_metrics::bandwidth::{BandwidthProtocol, EgressDirection};
@@ -24,6 +24,7 @@ use crate::response_helpers::apply_security_headers_for_origin;
 use crate::upstream_response_transform::{
     rewrite_upstream_cookies_if_enabled, transform_upstream_response,
 };
+use crate::upstream_streaming_dispatch::{handle_streaming_upstream_response, is_event_stream};
 
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_buffered_upstream_request<MarkImageRightsFn, MarkImageRightsFut>(
@@ -93,6 +94,46 @@ where
             Some(upstream_timeout),
         )
         .await
+    } else if target.site_config.proxy.stream_event_responses {
+        // Keep the inbound body buffered and its prior WAF pass intact. Only
+        // upstream response headers decide whether to start an SSE stream.
+        let result: anyhow::Result<_> = async {
+            let req = http::Request::builder()
+                .method(method.clone())
+                .uri(&upstream_url)
+                .body(Full::new(full_body_arc.as_ref().clone()))?;
+            let (mut req_parts, body) = req.into_parts();
+            req_parts.headers = forward_headers;
+            Ok(forwarding_client
+                .execute(
+                    http::Request::from_parts(req_parts, body),
+                    Some(upstream_timeout),
+                    None,
+                )
+                .await?)
+        }
+        .await;
+        match result {
+            Ok(response) if is_event_stream(response.headers()) => {
+                return handle_streaming_upstream_response(
+                    Ok(response),
+                    target,
+                    site_id,
+                    request_body_size,
+                    headers_to_filter,
+                    upstream_max_response_size,
+                    alt_svc,
+                    main_config,
+                    metrics,
+                    on_upstream_success,
+                    on_upstream_failure,
+                    on_error_egress,
+                )
+                .await;
+            }
+            Ok(response) => Ok(native_to_httpresponse(response, None).await),
+            Err(error) => Err(error),
+        }
     } else {
         // Phase 60: eggfetch lane. `max_response_size` stays enforced by the
         // post-hoc `apply_response_size_limit` check below (→502), exactly

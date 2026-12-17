@@ -50,6 +50,10 @@ pub struct SiteProxyConfig {
     #[serde(default)]
     pub streaming_threshold_bytes: Option<usize>,
 
+    /// Forward upstream SSE incrementally, independent of request buffering.
+    #[serde(default)]
+    pub stream_event_responses: bool,
+
     /// Per-site request-body cap. Overrides the global
     /// `[http] max_streaming_body_size` for this site. A body above the
     /// resolved cap is rejected with HTTP 413 before it reaches an upstream.
@@ -205,6 +209,10 @@ fn default_wasm_on_error() -> WasmOnError {
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
 pub struct ProxyHeadersConfig {
+    /// Send only the resolved client IP in X-Forwarded-For, not a proxy chain.
+    #[serde(default)]
+    pub single_client_ip: bool,
+
     #[serde(default)]
     pub clear: Vec<String>,
 

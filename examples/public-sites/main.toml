@@ -1,0 +1,26 @@
+# Loopback starter. Configure TLS and review the deployment guide before exposure.
+[server]
+host = "127.0.0.1"
+port = 8080
+trusted_proxies = []
+
+[fallback]
+mode = "return_404"
+
+[admin]
+enabled = false
+
+[logging]
+level = "info"
+
+[metrics]
+enabled = false
+
+[http]
+strict_protocol_validation = true
+
+[defaults.ratelimit]
+mode = "shared"
+
+[honeypot_port]
+enabled = false

@@ -283,6 +283,15 @@ threshold. Chunked bodies have no known size, so they require the explicit
 `streaming` policy. Body transforms (plugin/WASM, minification, image rights,
 compression) keep the buffered path.
 
+For a normal HTTP upstream that returns Server-Sent Events (SSE), opt in
+per site with `[proxy] stream_event_responses = true`. This streams responses
+with media type `text/event-stream` before EOF even when the inbound request
+body stays buffered and the upstream supplies neither Content-Length nor
+HTTP/1 Transfer-Encoding. It does not change request body inspection or
+enable this behavior for other upstream response types. On a dedicated
+inference site, leave proxy caching and response transforms disabled and
+qualify idle deadlines and cancellation separately.
+
 ### Fallback Mode
 
 ```toml
@@ -644,6 +653,23 @@ maps. Per-site TCP/UDP ownership is not part of this model.
 Multi-worker deployments share the same listener plan. HTTP/3 with
 `unified_server_workers > 1` is rejected until single-owner/migration-safe
 behavior is qualified; keep one worker when H3 is enabled.
+
+### Upstreams that require a single client address
+
+By default, the proxy emits an `X-Forwarded-For` chain. For a service such
+as Eggpool that accepts exactly one address from a trusted reverse proxy,
+enable this in the site file:
+
+```toml
+[proxy.headers]
+single_client_ip = true
+```
+
+This sends just SynVoid's resolved client IP, regardless of the incoming
+chain or an `X-Forwarded-For` header override. It does not change how SynVoid
+decides which ingress proxies to trust, or how it forwards Host or scheme.
+Keep the upstream private and configure it to trust only the exact SynVoid
+peer address.
 
 ## HTTP/3 Configuration
 

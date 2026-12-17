@@ -133,6 +133,7 @@ where
         &route_target.site_config.security_headers.more_clear_headers,
     );
     static DEFAULT_HEADERS_CONFIG: ProxyHeadersConfig = ProxyHeadersConfig {
+        single_client_ip: false,
         clear: Vec::new(),
         set: Vec::new(),
         forward: Vec::new(),

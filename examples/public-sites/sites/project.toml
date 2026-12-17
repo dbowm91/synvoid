@@ -1,0 +1,16 @@
+[site]
+domains = ["project.example.test"]
+
+[static]
+enabled = true
+default_root = "/opt/synvoid/public-sites/www/project"
+directory_listing = false
+allow_symlinks = false
+block_hidden_files = true
+enable_file_watching = false
+enable_minification = false
+preload_on_startup = false
+
+[[static.locations]]
+path = "/"
+index = "index.html"

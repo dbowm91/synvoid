@@ -1,0 +1,36 @@
+# Public sites and Eggpool production readiness
+
+Status: **In progress**. Baseline: SynVoid `7f9364c`. This follow-up is
+separate from the completed November remediation campaign. It is not a
+release, deployment, or general multi-tenant hosting qualification.
+
+## Launch sequence
+
+| Gate | Work | Stop condition |
+|---|---|---|
+| A. Personal and project sites | Minimal non-root Linux deployment; two explicit site roots; closed fallback; no public management listeners or unnecessary services. Exercise the packaged program's request path, not only config parsing. | On the intended host: verify real HTTPS issuance and renewal, known and unknown hosts, clean reboot, rejected bad reload with last-known-good still serving, and rollback to a pinned artifact. |
+| B. Eggpool front door | Stream SSE independently of request size; forward one canonical client IP, the public Host, and the verified scheme. Keep the upstream private and avoid caching, transforms, browser challenges and body logging on inference routes. | A real client gets events before upstream completion, detects premature termination, and cannot cause duplicate inference dispatch via automatic POST retry. Check credentials and synthetic prompt markers are absent from logs. |
+| C. Paid traffic | Independently check edge liveness and Eggpool readiness. Bound connection and admission load; observe stream cancellations, timeouts and completion. Prove slow inference cannot starve the public sites. | Drain or switch instances without dropping accepted streams for planned updates, with an explicit timeout and rollback. Until qualified, document that binary upgrades require downtime. |
+
+## Initial implementation scope
+
+- Stage A's packaged smoke uses benign static fixtures. It is not proof of
+  public certificate renewal, the VPS service manager, or rollback.
+- Stage B starts with the existing H1 transport and a narrowly scoped opt-in
+  forwarding policy. Verify that a normal non-streaming site retains its
+  existing behavior. Keep request inspection and response streaming distinct.
+- Eggpool owns keys, account quotas, usage and billing. SynVoid owns transport,
+  edge policy and upstream request attribution. Do not proxy the management
+  surface onto the inference hostname by default.
+- The first composed drill runs against a paced local provider fixture, not
+  real providers or credentials. Observe early event delivery across a quiet
+  gap, clean final event, downstream cancellation, upstream interruption,
+  and behavior through config reload; distinguish first-token latency from
+  time to headers. Start with 10 simultaneous streams and a light static-site
+  workload. Record process memory, open connections, errors by reason, added
+  p95 first-token delay versus direct Eggpool, and whether cancelled streams
+  return capacity.
+- Do not widen this pass to DNS, mesh, H3, native plugins, per-customer app
+  isolation, or a new hosting control plane. Keep performance qualification
+  manual, with the exact version, host, configuration, duration and protocol
+  recorded. Correctness checks can be small and deterministic.
