@@ -24,10 +24,10 @@
 # Phase 26: `yara-x` single owner is `synvoid-yara`; `synvoid-mesh` no longer
 # links it, `synvoid-upload` consumes it only via `synvoid-yara` (guard:
 # yara_execution_boundary.rs). Phase 01: the YARA transitive Wasmtime line is
-# 48.0.9 via official yara-x 1.23.0 (the temporary
+# 48.0.11 via official yara-x 1.23.0 (the temporary
 # `third-party/yara-x-compat` fork was deleted after the official release
 # satisfied its documented removal condition). The direct plugin runtime is
-# 36.0.21 LTS. Both resolved Wasmtime lines are version-patched for the
+# 36.0.24 LTS. Both resolved Wasmtime lines are version-patched for the
 # relevant advisories (see architecture/dependency_security_baseline_phase25.md
 # §4/§6/§11/§12 and §15).
 #
@@ -210,7 +210,7 @@ ignore = [
     "RUSTSEC-2025-0141",
 
     # RUSTSEC-2025-0057: fxhash 0.2.1 is unmaintained.
-    # Dependency path: synvoid-plugin-runtime -> wasmtime 36.0.21 (default
+    # Dependency path: synvoid-plugin-runtime -> wasmtime 36.0.24 (default
     #   `profiling` feature) -> fxprof-processed-profile 0.6.0 -> fxhash 0.2.1.
     # Affected capability: none (informational unmaintained notice); profiler
     #   sample hashing, not security-sensitive.
@@ -297,8 +297,8 @@ multiple-versions = "warn"
 # No workspace manifest uses `*` (verified 2026-09-12); verify-release rejects them too.
 wildcards = "deny"
 
-# Duplicate-version allowlist (narrow): the wasmtime 48.0.9 (YARA transitive,
-# via official yara-x 1.23.0) + 36.0.21 (direct LTS runtime) split is
+# Duplicate-version allowlist (narrow): the wasmtime 48.0.11 (YARA transitive,
+# via official yara-x 1.23.0) + 36.0.24 (direct LTS runtime) split is
 # documented in architecture/dependency_security_baseline_phase25.md
 # §4/§6/§11/§15 and collapses to a single supported line only after a
 # capability-driven migration (the 36 LTS line is supported through
@@ -306,12 +306,12 @@ wildcards = "deny"
 # The skip silences only the multiple-versions warning for the direct runtime pin.
 [[bans.skip]]
 name = "wasmtime"
-version = "=36.0.21"
+version = "=36.0.24"
 
 [sources]
 # Phase 37 + Phase 103: unknown registries are denied (crates.io only). Unknown
 # git sources are denied with NO exceptions: the wasmtime git patch is long
-# removed (direct runtime is 36.0.21 LTS from crates.io), the yara-x path fork
+# removed (direct runtime is 36.0.24 LTS from crates.io), the yara-x path fork
 # was retired in Phase 01, and no other git dependency remains (verified: no
 # `git =` in any manifest, no `git+` source in Cargo.lock). Re-adding any git
 # source requires an allow-git entry plus baseline evidence.

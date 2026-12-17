@@ -14,8 +14,8 @@ use synvoid_metrics::WorkerMetrics;
 use synvoid_proxy::{RouteResult, RouteTarget, Router};
 use synvoid_waf::ConnectionLimiter;
 
-use crate::body_policy::RequestBodyWaf;
 use crate::body_policy::collect_and_scan_request_body;
+use crate::body_policy::RequestBodyWaf;
 use crate::challenge_paths::maybe_handle_challenge_paths_with_scheme;
 use crate::challenge_paths::ChallengePathWaf;
 use crate::inbound::{InboundBody, InboundRequest, UpgradeCapability};
@@ -71,10 +71,7 @@ impl ConnectionTlsFacts {
 
     /// Share the first-mismatch log gate with another facts value taken from
     /// the same connection.
-    pub fn with_mismatch_log_gate(
-        mut self,
-        gate: Arc<std::sync::atomic::AtomicBool>,
-    ) -> Self {
+    pub fn with_mismatch_log_gate(mut self, gate: Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.mismatch_logged = gate;
         self
     }
@@ -388,7 +385,10 @@ where
         .increment(1);
         // Log once per connection, naming the SNI the client negotiated (or
         // its absence) so an operator can tell the bypass shapes apart.
-        if tls_facts.map(ConnectionTlsFacts::first_mismatch).unwrap_or(true) {
+        if tls_facts
+            .map(ConnectionTlsFacts::first_mismatch)
+            .unwrap_or(true)
+        {
             tracing::warn!(
                 client_ip = %client_ip,
                 site = %target.site_id,

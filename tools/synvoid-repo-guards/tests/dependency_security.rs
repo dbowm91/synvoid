@@ -57,15 +57,9 @@ fn wasmtime_direct_version_matches_baseline() {
         "root Cargo.toml must not carry a wasmtime git patch (direct LTS resolves from crates.io)"
     );
 
-    // 3. Phase 01: RUSTSEC-2026-0269 is version-remediated on BOTH resolved
-    // Wasmtime lines (direct 36.0.21 LTS via >=36.0.14, transitive 48.0.9 via
-    // >=48.0.3), and the later Wasmtime advisories are also version-remediated
-    // on both lines — including the 2026-11-20 corrective batch (direct
-    // >=36.0.21, transitive >=48.0.9). No policy file may carry a live ignore
-    // entry for any of these findings; retired 40.x / 47.x paths must not be
-    // re-ignored without an affected version in the graph. (Prose mentions in
-    // comments do not count — only parsed `ignore` entries.) The baseline must
-    // record both lines as patched — never as affected.
+    // 3. Both lines are version-patched for RUSTSEC-2026-0269 and the
+    // December 2026 batch. The baseline must record both fixed versions;
+    // neither policy may suppress these advisories.
     let deny = read_repo("deny.toml");
     let audit = read_repo(".cargo/audit.toml");
     for (name, content) in [
@@ -74,10 +68,10 @@ fn wasmtime_direct_version_matches_baseline() {
     ] {
         let ids = advisory_ids(content);
         assert!(
-            !ids.iter().any(|id| id == "RUSTSEC-2026-0269"),
-            "{name} must not carry a stale RUSTSEC-2026-0269 ignore entry: Phase 40 \
-             removed the wasmtime 40.0.4 path and both resolved lines are \
-             version-patched (see baseline §11)"
+            !ids.iter()
+                .any(|id| id == "RUSTSEC-2026-0269" || id == "RUSTSEC-2026-0634"),
+            "{name} must not ignore RUSTSEC-2026-0269 or RUSTSEC-2026-0634: \
+             both resolved Wasmtime lines are version-patched (see baseline §§1–3)"
         );
     }
     assert!(
@@ -87,12 +81,12 @@ fn wasmtime_direct_version_matches_baseline() {
         "baseline must not describe 42.0.2 as patched for RUSTSEC-2026-0269"
     );
     assert!(
-        baseline.contains("direct 36.0.21 LTS line is patched"),
-        "baseline must record the direct 36.0.21 LTS line as patched"
+        baseline.contains("direct 36.0.24 LTS line is patched"),
+        "baseline must record the direct 36.0.24 LTS line as patched"
     );
     assert!(
-        baseline.contains("transitive 48.0.9 line is patched"),
-        "baseline must record the transitive 48.0.9 line as patched"
+        baseline.contains("transitive 48.0.11 line is patched"),
+        "baseline must record the transitive 48.0.11 line as patched"
     );
 }
 
@@ -120,8 +114,8 @@ fn wasmtime_wasi_stays_absent_without_exposure_update() {
 // ---------------------------------------------------------------------------
 // Phase 38 Part E (Phase 40 + Phase 103 update): supported Wasmtime ownership guards
 //
-// The direct plugin runtime is Wasmtime 36 LTS (36.0.21+ patched for the
-// 2026 advisories); the transitive YARA engine is a separate 48.0.9 instance
+// The direct plugin runtime is Wasmtime 36 LTS (36.0.24+ patched for the
+// 2026 advisories); the transitive YARA engine is a separate 48.0.11 instance
 // (Phase 01: official yara-x 1.23.0, after the temporary
 // `third-party/yara-x-compat` fork was retired; wasmtime 40.x and 47.x are
 // gone). These guards keep the two lines from being confused and fail closed

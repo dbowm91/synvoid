@@ -20,7 +20,7 @@ metrics = "0.22"
 # October 2026 advisories; 36.0.21 fixes RUSTSEC-2026-0566 / -0569 / -0571; LTS
 # supported through 2027-08-20). No git patch: 36 coexists with the workspace
 # bumpalo =3.19.0 pin (see baseline §4).
-wasmtime = { version = "36.0.21", features = ["component-model"] }
+wasmtime = { version = "36.0.24", features = ["component-model"] }
 axum = "0.8"
 base64 = "0.22"
 bytes = "1"

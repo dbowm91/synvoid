@@ -76,10 +76,7 @@ fn discovery_rejects_both_sites_that_share_a_log_path() {
     let dir = tempfile::tempdir().expect("temp config dir");
     let sites_dir = dir.path().join("sites");
     std::fs::create_dir_all(&sites_dir).expect("create sites dir");
-    for (file, domain) in [
-        ("blog.toml", "blog.example"),
-        ("shop.toml", "shop.example"),
-    ] {
+    for (file, domain) in [("blog.toml", "blog.example"), ("shop.toml", "shop.example")] {
         write_site_file(
             &sites_dir.join(file),
             domain,

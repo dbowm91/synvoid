@@ -91,7 +91,6 @@ pub use request_parse::{
     InternalEndpointAction, RequestMetadata,
 };
 // Phase 02: one canonical authority type for framing, routing and validation.
-pub use synvoid_config::listener::CanonicalAuthority;
 pub use request_preparation::{
     finalize_request_preparation, prepare_request_after_preflight, prepare_request_preflight,
     BufferedRequestWaf, PreparedRequest, RequestPreflight, RequestPreflightOutcome,
@@ -125,6 +124,7 @@ pub use streaming_waf_decision::{maybe_handle_streaming_waf_decision, TarpitStre
 pub use streaming_waf_upstream_dispatch::{
     handle_streaming_waf_upstream_pass, StreamingWafUpstreamError,
 };
+pub use synvoid_config::listener::CanonicalAuthority;
 pub use traffic_control::{
     maybe_enforce_request_traffic_limits, ConnectionTokenGuard, TrafficControlOutcome,
 };

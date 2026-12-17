@@ -28,7 +28,11 @@ impl DuplicateSiteLogPath {
         let joined = match ids.len() {
             0 | 1 => ids.join(""),
             2 => format!("{} and {}", ids[0], ids[1]),
-            _ => format!("{} and {}", ids[..ids.len() - 1].join(", "), ids[ids.len() - 1]),
+            _ => format!(
+                "{} and {}",
+                ids[..ids.len() - 1].join(", "),
+                ids[ids.len() - 1]
+            ),
         };
         format!(
             "sites {joined} declare the same [logging] path `{path}`; give each site its own file, because two writers on one file interleave lines and overwrite each other's rotated segments",
