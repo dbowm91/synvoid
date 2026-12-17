@@ -274,11 +274,8 @@ where
             CssAssetAction::RedirectWithCookie => {
                 let verified_cookie_name = waf.css_verified_cookie_name();
                 let window_secs = waf.css_window_secs();
-                let cookie = format_secure_http_only_cookie(
-                    &verified_cookie_name,
-                    "verified",
-                    window_secs,
-                );
+                let cookie =
+                    format_secure_http_only_cookie(&verified_cookie_name, "verified", window_secs);
                 let response = Response::builder()
                     .status(http::StatusCode::FOUND)
                     .header(http::header::LOCATION, "/")
@@ -637,7 +634,10 @@ mod pow_route_tests {
             _session_id: &str,
             _asset_name: &str,
         ) -> (AssetRequestResult, CssAssetAction) {
-            (AssetRequestResult::NoSession, CssAssetAction::DropConnection)
+            (
+                AssetRequestResult::NoSession,
+                CssAssetAction::DropConnection,
+            )
         }
 
         fn css_verified_cookie_name(&self) -> String {
@@ -673,11 +673,7 @@ mod pow_route_tests {
         if let Some(referer) = referer {
             builder = builder.header(http::header::REFERER, referer);
         }
-        builder
-            .body(())
-            .expect("request builds")
-            .into_parts()
-            .0
+        builder.body(()).expect("request builds").into_parts().0
     }
 
     fn dispatch(
@@ -711,11 +707,7 @@ mod pow_route_tests {
         )
     }
 
-    fn status(
-        waf: &StubWaf,
-        path: &str,
-        body: Option<&[u8]>,
-    ) -> u16 {
+    fn status(waf: &StubWaf, path: &str, body: Option<&[u8]>) -> u16 {
         let parts = parts("example.test", None);
         dispatch(waf, path, body, &parts)
             .expect("challenge path is handled")

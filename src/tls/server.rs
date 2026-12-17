@@ -1225,11 +1225,11 @@ mod tests {
     use std::io::{Read, Write};
     use std::sync::mpsc;
 
-    use rustls::client::danger::{
-        HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
-    };
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::crypto::CryptoProvider;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+    use rustls::pki_types::{
+        CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
+    };
     use rustls::{
         ClientConfig, ClientConnection, DigitallySignedStruct, Error as TlsError, ServerConfig,
         SignatureScheme, StreamOwned,
@@ -1267,7 +1267,8 @@ mod tests {
 
     impl std::fmt::Debug for AcceptAnyServerCert {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("AcceptAnyServerCert").finish_non_exhaustive()
+            f.debug_struct("AcceptAnyServerCert")
+                .finish_non_exhaustive()
         }
     }
 

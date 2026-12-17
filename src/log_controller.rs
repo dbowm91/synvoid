@@ -1050,7 +1050,10 @@ mod site_log_registry_tests {
             .iter()
             .find(|segment| **segment != candidate)
             .expect("new segment");
-        assert_eq!(std::fs::read_to_string(written).expect("read the new segment"), "live-line\n");
+        assert_eq!(
+            std::fs::read_to_string(written).expect("read the new segment"),
+            "live-line\n"
+        );
         assert!(path.exists(), "the live path is reopened for the next line");
         assert_eq!(sink.rotations(), 1);
     }
@@ -1078,8 +1081,7 @@ mod site_log_registry_tests {
 
         let text = std::fs::read_to_string(&moved).expect("read the still-open file");
         assert_eq!(
-            text,
-            "after-the-failed-reopen\n",
+            text, "after-the-failed-reopen\n",
             "the previous handle keeps writing instead of discarding lines"
         );
     }

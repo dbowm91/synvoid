@@ -68,7 +68,8 @@ fn wasmtime_direct_version_matches_baseline() {
     ] {
         let ids = advisory_ids(content);
         assert!(
-            !ids.iter().any(|id| id == "RUSTSEC-2026-0269" || id == "RUSTSEC-2026-0634"),
+            !ids.iter()
+                .any(|id| id == "RUSTSEC-2026-0269" || id == "RUSTSEC-2026-0634"),
             "{name} must not ignore RUSTSEC-2026-0269 or RUSTSEC-2026-0634: \
              both resolved Wasmtime lines are version-patched (see baseline §§1–3)"
         );
