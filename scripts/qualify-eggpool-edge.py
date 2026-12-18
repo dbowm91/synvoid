@@ -19,6 +19,7 @@ import time
 
 EDGE_HOST = "inference.example.test"
 STATIC_HOST = "status.example.test"
+STATIC_PATH = "/index.html"
 MODEL = "q008-responses"
 MOCK_KEY = "q008-provider-key"
 PATH = "/v1/responses"
@@ -156,9 +157,10 @@ def upstream_backoff_elapsed(path):
     with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         # One synthetic provider account. Respect its real transport-failure
         # cooldown without replaying any request or changing Eggpool policy.
+        # Allow for whole-second storage versus the live monotonic deadline.
         return not db.execute(
             "SELECT 1 FROM account_backoffs WHERE reason = 'connection_failure' "
-            "AND julianday(backoff_until) > julianday('now') LIMIT 1"
+            "AND julianday(backoff_until) > julianday('now', '-2 seconds') LIMIT 1"
         ).fetchone()
 
 
@@ -212,7 +214,7 @@ def exercise(mock, port, db, mode, *, token, edge, idle_timeout, sequence):
             assert first["delta"] == "first" and not case.terminal_sent
             wait_for(lambda: clean_db(db) != (0, 0), f"{lane}/{mode} in-flight DB witness", timeout=2)
             if edge:
-                status, content = request_fixed(port, "/", STATIC_HOST)
+                status, content = request_fixed(port, STATIC_PATH, STATIC_HOST)
                 assert status == 200 and b"synvoid-paced-health" in content, "static site was unavailable during a gated stream"
             if mode == "cancel":
                 response.close()
@@ -437,15 +439,15 @@ def main():
             wait_for(lambda: egg_process.poll() is None and request_fixed(egg_port, "/v1/readyz", "127.0.0.1")[0] == 200,
                      "Eggpool readiness", timeout=30)
             failures = []
-            for edge, port, modes in [(False, egg_port, ("normal", "abort", "cancel")),
-                                      (True, edge_port, ("normal", "abort", "cancel", "normal"))]:
+            for edge, port, modes in [(False, egg_port, ("normal", "cancel", "abort", "normal")),
+                                      (True, edge_port, ("normal", "cancel", "abort", "normal"))]:
                 if edge and args.direct_only:
                     break
                 if edge:
                     syn = [str(args.synvoid.resolve()), "--config-path", str(config)]
                     subprocess.run(syn + ["--configtest"], cwd=repo, env=env, check=True, timeout=20)
                     edge_process = stack.enter_context(process(syn + ["--foreground"], repo, edge_log, env))
-                    wait_for(lambda: edge_process.poll() is None and request_fixed(edge_port, "/", STATIC_HOST)[0] == 200,
+                    wait_for(lambda: edge_process.poll() is None and request_fixed(edge_port, STATIC_PATH, STATIC_HOST)[0] == 200,
                              "SynVoid static readiness", timeout=30)
                     if args.check_idle:
                         modes += ("idle",)
