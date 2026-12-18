@@ -144,6 +144,7 @@ def request(port, ca, name, protocol, *, host=None):
         "curl", "-q", "--noproxy", "*", "--silent", "--show-error", "--max-time", "5",
         "--cacert", str(ca), "--resolve", f"{name}:{port}:127.0.0.1",
         "--http2" if protocol == "2" else "--http1.1",
+        "--user-agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36",
         "--write-out", "\n%{http_code} %{http_version}",
     ]
     if host is not None:
@@ -223,7 +224,7 @@ def qualify(binary, repo):
                     for host, marker in expected.items():
                         status, body = request(port, ca, host, version)
                         if (status, body) != (200, marker):
-                            raise AssertionError(f"{host} HTTP/{version}: unexpected status/body")
+                            raise AssertionError(f"{host} HTTP/{version}: got HTTP {status} with {len(body)} bytes; expected site marker")
                     status, body = request(port, ca, PERSONAL, version, host="unknown.example.test")
                     if status not in (404, 421) or any(marker in body for marker in expected.values()):
                         raise AssertionError(f"unknown Host HTTP/{version}: expected closed routing")
