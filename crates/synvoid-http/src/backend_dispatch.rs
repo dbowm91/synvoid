@@ -281,7 +281,7 @@ where
     )
     .await
     {
-        return response;
+        return response.map(into_wire_response);
     }
 
     if let Some(resp) = maybe_handle_axum_dynamic_backend(
@@ -350,7 +350,7 @@ where
         )
         .await
         {
-            return response;
+            return response.map(into_wire_response);
         }
     }
 
