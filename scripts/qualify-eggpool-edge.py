@@ -198,7 +198,7 @@ def exercise(mock, port, db, mode, *, edge, idle_timeout, sequence):
                 assert first.get("type") != "response.completed", f"{lane}/{mode}: completion before a delta"
             first_ms = round((time.monotonic() - start) * 1000, 1)
             assert first["delta"] == "first" and not case.terminal_sent
-            assert clean_db(db) != (0, 0), f"{lane}/{mode}: no in-flight DB witness"
+            wait_for(lambda: clean_db(db) != (0, 0), f"{lane}/{mode} in-flight DB witness", timeout=2)
             if edge:
                 status, content = request_fixed(port, "/", STATIC_HOST)
                 assert status == 200 and b"synvoid-paced-health" in content, "static site was unavailable during a gated stream"
@@ -293,6 +293,7 @@ protocol = "openai"
 name = "fixture"
 api_key = "{MOCK_KEY}"
 """)
+    egg.chmod(0o600)
     config = root / "edge"
     sites = config / "sites"
     sites.mkdir(parents=True)
@@ -348,7 +349,8 @@ index = "index.html"
 @contextlib.contextmanager
 def process(args, cwd, logfile, env):
     with logfile.open("wb") as log:
-        child = subprocess.Popen(args, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
+        child = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=subprocess.STDOUT,
                                  env=env, start_new_session=True)
         try:
             yield child
@@ -377,9 +379,12 @@ def main():
     repo = Path(__file__).resolve().parents[1]
     # Do not inherit credentials, real provider overrides, or external proxies.
     base_env = {"PATH": os.defpath, "LANG": "C.UTF-8", "SYNVOID_IPC_KEY": secrets.token_hex(32)}
-    with tempfile.TemporaryDirectory(prefix="synvoid-eggpool-fixture-") as tmp, contextlib.ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="sv-ep-") as tmp, contextlib.ExitStack() as stack:
         root = Path(tmp)
-        env = {**base_env, "HOME": tmp, "XDG_CONFIG_HOME": tmp, "XDG_STATE_HOME": tmp}
+        runtime = root / "run"
+        runtime.mkdir(mode=0o700)
+        env = {**base_env, "HOME": tmp, "XDG_CONFIG_HOME": tmp, "XDG_STATE_HOME": tmp,
+               "XDG_RUNTIME_DIR": str(runtime), "EGGPOOL_RUNTIME_DIR": str(runtime)}
         mock = stack.enter_context(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mock))
         mock.cases = {}
         mock.lock = threading.Lock()
@@ -392,7 +397,7 @@ def main():
         egg_log, edge_log = root / "eggpool.log", root / "synvoid.log"
         try:
             subprocess.run(egg_args + ["check-config"], cwd=root, env=env, check=True, timeout=10)
-            egg_process = stack.enter_context(process(egg_args + ["serve"], root, egg_log, env))
+            egg_process = stack.enter_context(process(egg_args + ["serve", "--verbose"], root, egg_log, env))
             wait_for(lambda: egg_process.poll() is None and request_fixed(egg_port, "/v1/readyz", "127.0.0.1")[0] == 200,
                      "Eggpool readiness", timeout=30)
             failures = []
