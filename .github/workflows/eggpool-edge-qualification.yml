@@ -22,12 +22,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: eggstack/eggpool
-          ref: 8c264e5a134fbc0e46dcc67c3c1d7b9bec5b04a0
-          path: .qualification-eggpool
-          persist-credentials: false
+      # Eggpool tracks archival gitlinks without .gitmodules metadata.
+      # Fetch only the immutable source tree; do not initialize gitlinks.
+      - name: Check out pinned Eggpool source
+        run: |
+          ref=8c264e5a134fbc0e46dcc67c3c1d7b9bec5b04a0
+          git init .qualification-eggpool
+          git -C .qualification-eggpool fetch --no-recurse-submodules --depth=1 https://github.com/eggstack/eggpool.git "$ref"
+          git -C .qualification-eggpool checkout --no-recurse-submodules --detach FETCH_HEAD
+          test "$(git -C .qualification-eggpool rev-parse HEAD)" = "$ref"
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable as of 2026-09-12
         with:
