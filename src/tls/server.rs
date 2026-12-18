@@ -5,9 +5,6 @@
     clippy::collapsible_match
 )]
 
-use bytes::Bytes;
-use http::Response;
-use http_body_util::combinators::BoxBody;
 use hyper::server::conn::http2 as http2_server;
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
@@ -15,7 +12,6 @@ use metrics::counter;
 use nix::sys::socket::{recv, MsgFlags};
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
@@ -31,6 +27,9 @@ use crate::proxy::ProxyServer;
 use crate::router::Router;
 use crate::waf::{FloodDecision, FloodProtector, WafHandle};
 use crate::RunningFlag;
+use synvoid_http::response_helpers::{
+    into_wire_response, wire_build_response_with_alt_svc, WireResponse,
+};
 
 use synvoid_tls::CertResolver;
 use synvoid_tls::InternalTlsConfig;
@@ -851,7 +850,7 @@ impl HttpsServer {
         >,
         upstream_client_registry: Arc<UpstreamClientRegistry>,
         request_log_sink: synvoid_http::RequestLogSinkHandle,
-    ) -> Result<Response<BoxBody<Bytes, Infallible>>, hyper::Error> {
+    ) -> Result<WireResponse, hyper::Error> {
         // Phase 01 (TLS convergence): converged request policy.
         //
         // Transport-specific work stays in `serve()` above: TCP accept,
@@ -900,7 +899,7 @@ impl HttpsServer {
             Ok(p) => p,
             Err(_) => {
                 tracing::error!("Connection limit semaphore closed");
-                return Ok(synvoid_http::response_builder::build_response_with_alt_svc(
+                return Ok(wire_build_response_with_alt_svc(
                     503,
                     "Service Unavailable".to_string(),
                     "text/plain",
@@ -958,7 +957,7 @@ impl HttpsServer {
         let prepared = match flow.outcome {
             synvoid_http::RequestPreparationOutcome::Continue(prepared) => *prepared,
             synvoid_http::RequestPreparationOutcome::Respond(response) => {
-                return Ok(response);
+                return Ok(into_wire_response(response));
             }
         };
 

@@ -1,11 +1,9 @@
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use http::Response;
-use http_body_util::combinators::BoxBody;
 use http_body_util::BodyExt;
 use http_body_util::Full;
 
@@ -19,8 +17,9 @@ use synvoid_metrics::WorkerMetrics;
 use synvoid_proxy::{apply_response_size_limit, filter_response_headers_buf};
 use synvoid_proxy::{ForwardedProtocol, RouteTarget, Router};
 
-use crate::response_builder::build_response_with_alt_svc;
-use crate::response_helpers::apply_security_headers_for_origin;
+use crate::response_helpers::{
+    apply_security_headers_for_origin, wire_build_response_with_alt_svc, WireBody, WireResponse,
+};
 use crate::upstream_response_transform::{
     rewrite_upstream_cookies_if_enabled, transform_upstream_response,
 };
@@ -59,7 +58,7 @@ pub async fn handle_buffered_upstream_request<MarkImageRightsFn, MarkImageRights
     on_upstream_failure: impl Fn(),
     on_error_egress: impl Fn(u64),
     mark_image_rights: MarkImageRightsFn,
-) -> Result<Response<BoxBody<Bytes, Infallible>>, hyper::Error>
+) -> Result<WireResponse, hyper::Error>
 where
     MarkImageRightsFn: Fn(
         Bytes,
@@ -171,7 +170,7 @@ where
                 filter_response_headers_buf(&resp.headers, &headers_to_filter);
             let body = resp.body;
             if apply_response_size_limit(&body, upstream_max_response_size).is_err() {
-                return Ok(build_response_with_alt_svc(
+                return Ok(wire_build_response_with_alt_svc(
                     502,
                     "Bad Gateway".to_string(),
                     "text/plain",
@@ -259,22 +258,24 @@ where
                 request_origin,
             );
 
-            Ok(builder.body(Full::new(body).boxed()).unwrap_or_else(|_| {
-                build_response_with_alt_svc(
-                    500,
-                    crate::reason_phrase(500).to_string(),
-                    "text/plain",
-                    &alt_svc,
-                    &main_config,
-                )
-            }))
+            Ok(builder
+                .body(WireBody::Plain(Full::new(body).boxed()))
+                .unwrap_or_else(|_| {
+                    wire_build_response_with_alt_svc(
+                        500,
+                        crate::reason_phrase(500).to_string(),
+                        "text/plain",
+                        &alt_svc,
+                        &main_config,
+                    )
+                }))
         }
         Err(e) => {
             on_upstream_failure();
             tracing::error!("Upstream error: {}", e);
             let error_body = "Bad Gateway".to_string();
             on_error_egress(error_body.len() as u64);
-            Ok(build_response_with_alt_svc(
+            Ok(wire_build_response_with_alt_svc(
                 502,
                 error_body,
                 "text/plain",

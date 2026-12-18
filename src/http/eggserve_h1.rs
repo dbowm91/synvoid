@@ -28,7 +28,6 @@ use eggserve_server::{
     AdmissionOwner, AdmissionOwnership, ConnectionShutdown, H1ConnectionPolicy, H1PolicyOwnership,
     Http1RequestTargetMode, PolicyOwner, ResponseMetadataOwnership, RuntimeConfig, RuntimeState,
 };
-use http_body_util::combinators::BoxBody;
 use synvoid_config::http::HttpConfig;
 use synvoid_http::inbound::{
     BoxTunnelIo, InboundBodyError, InboundRequest, UpgradeError, UpgradeHandshake, UpgradeRequest,
@@ -491,10 +490,14 @@ const BUFFERED_RESPONSE_THRESHOLD: u64 = 8 * 1024 * 1024;
 /// full buffering. Status, ordered duplicates, DATA frames, trailers, and
 /// unknown-length streaming are preserved; framing stays EggServe-owned
 /// downstream (normalization is idempotent).
-async fn convert_response(
-    resp: http::Response<BoxBody<Bytes, std::convert::Infallible>>,
+async fn convert_response<B>(
+    resp: http::Response<B>,
     is_head: bool,
-) -> Result<EggserveResponse, eggserve_server::service::ServiceError> {
+) -> Result<EggserveResponse, eggserve_server::service::ServiceError>
+where
+    B: http_body::Body<Data = Bytes> + Unpin + Send + 'static,
+    B::Error: std::fmt::Display,
+{
     use eggserve_server::service::ServiceError;
     let (parts, body) = resp.into_parts();
     let status = EggserveStatusCode::new(parts.status.as_u16())
@@ -519,10 +522,7 @@ async fn convert_response(
             .map_err(|e| ServiceError::internal(format!("bad header value: {e:?}")))?;
         builder = builder.push_header(n, v);
     }
-    let exact = {
-        use http_body::Body as _;
-        body.size_hint().exact()
-    };
+    let exact = body.size_hint().exact();
     // Phase 79 Finding B: HEAD and body-forbidden responses never carry a
     // body or trailers. Suppress WITHOUT polling the application body:
     // EggServe drops such streams unpolled, so dropping here is equivalent
@@ -544,10 +544,10 @@ async fn convert_response(
     if let Some(len) = exact {
         if len <= BUFFERED_RESPONSE_THRESHOLD {
             use http_body_util::BodyExt as _;
-            let collected = match body.collect().await {
-                Ok(c) => c,
-                Err(never) => match never {},
-            };
+            let collected = body
+                .collect()
+                .await
+                .map_err(|err| ServiceError::internal(err.to_string()))?;
             let declared_trailers = collected
                 .trailers()
                 .filter(|map| !map.is_empty())
@@ -637,8 +637,8 @@ async fn convert_response(
 }
 
 /// Lazy DATA bridge with terminal-trailer capture.
-struct ResponseBridge {
-    inner: Option<BoxBody<Bytes, std::convert::Infallible>>,
+struct ResponseBridge<B> {
+    inner: Option<B>,
     trailers: std::sync::Arc<std::sync::Mutex<Option<EggserveTrailers>>>,
 }
 
@@ -650,8 +650,8 @@ type EggserveTrailersFuture = std::pin::Pin<
     >,
 >;
 
-impl ResponseBridge {
-    fn wrap(body: BoxBody<Bytes, std::convert::Infallible>) -> Self {
+impl<B> ResponseBridge<B> {
+    fn wrap(body: B) -> Self {
         Self {
             inner: Some(body),
             trailers: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -663,14 +663,19 @@ impl ResponseBridge {
     }
 }
 
-impl futures::Stream for ResponseBridge {
+impl<B> futures::Stream for ResponseBridge<B>
+where
+    B: http_body::Body<Data = Bytes> + Unpin,
+    B::Error: std::fmt::Display,
+{
     type Item = Result<Bytes, EggserveResponseStreamError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        use http_body::Body as _;
         let this = self.get_mut();
         loop {
-            let body = this.inner.as_mut().expect("polled after end");
+            let Some(body) = this.inner.as_mut() else {
+                return Poll::Ready(None);
+            };
             match Pin::new(body).poll_frame(cx) {
                 Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
                     Ok(data) => return Poll::Ready(Some(Ok(data))),
@@ -694,7 +699,12 @@ impl futures::Stream for ResponseBridge {
                         continue;
                     }
                 },
-                Poll::Ready(Some(Err(never))) => match never {},
+                Poll::Ready(Some(Err(error))) => {
+                    this.inner = None;
+                    return Poll::Ready(Some(Err(EggserveResponseStreamError::new(
+                        error.to_string(),
+                    ))));
+                }
                 Poll::Ready(None) => {
                     this.inner = None;
                     return Poll::Ready(None);
@@ -1067,6 +1077,94 @@ mod tests {
             Err(err) => assert_eq!(err.status_code().as_u16(), 400),
             Ok(_) => panic!("absolute-form target must be rejected"),
         }
+    }
+
+    #[tokio::test]
+    async fn response_bridge_surfaces_upstream_error_after_data() {
+        use futures::StreamExt as _;
+        use http_body::Frame;
+        use http_body_util::StreamBody;
+        use synvoid_http::response_helpers::WireBodyError;
+
+        let data = Bytes::from_static(b"data: first\n\n");
+        let frames = [
+            Ok(Frame::data(data.clone())),
+            Err(WireBodyError::UpstreamInterrupted),
+        ];
+        let mut bridge = ResponseBridge::wrap(StreamBody::new(futures::stream::iter(frames)));
+        assert_eq!(bridge.next().await.unwrap().unwrap(), data);
+        assert!(matches!(bridge.next().await, Some(Err(_))));
+        assert!(bridge.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn interrupted_event_stream_ends_h1_without_the_final_chunk() {
+        use futures::StreamExt as _;
+        use http_body::Frame;
+        use http_body_util::StreamBody;
+        use synvoid_http::response_helpers::{WireBody, WireBodyError};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut client, server_io) = tokio::io::duplex(65536);
+            let (trigger_failure, await_failure) = tokio::sync::oneshot::channel();
+            let gate = Arc::new(tokio::sync::Mutex::new(Some(await_failure)));
+            let service = eggserve_server::service::service_fn(move |_: EggserveRequest| {
+                let gate = Arc::clone(&gate);
+                async move {
+                    let gate = gate.lock().await.take().expect("one request");
+                    let frames = futures::stream::iter([Ok(Frame::data(Bytes::from_static(
+                        b"data: first\n\n",
+                    )))])
+                    .chain(futures::stream::once(async move {
+                        gate.await.expect("trigger failure after first chunk");
+                        Err(WireBodyError::UpstreamInterrupted)
+                    }));
+                    let response = http::Response::builder()
+                        .header(http::header::CONTENT_TYPE, "text/event-stream")
+                        .body(WireBody::Event(http_body_util::BodyExt::boxed(
+                            StreamBody::new(frames),
+                        )))
+                        .unwrap();
+                    convert_response(response, false).await
+                }
+            });
+            let config = Arc::new(RuntimeConfig::builder().build().unwrap());
+            let state = Arc::new(RuntimeState::new(&config));
+            let driver = tokio::spawn(async move {
+                eggserve_server::serve_http1_connection(
+                    server_io,
+                    service,
+                    config,
+                    eggserve_server::ConnectionContext::for_non_socket(
+                        eggserve_primitives::connection_info::Scheme::Http,
+                        None,
+                    ),
+                    state,
+                    &ConnectionShutdown::new(),
+                )
+                .await
+            });
+            client
+                .write_all(b"GET / HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut raw = Vec::new();
+            let marker = b"data: first\n\n\r\n";
+            while !raw.windows(marker.len()).any(|window| window == marker) {
+                let mut bytes = [0; 512];
+                let n = client.read(&mut bytes).await.unwrap();
+                assert_ne!(n, 0, "upstream ended before the first chunk");
+                raw.extend_from_slice(&bytes[..n]);
+            }
+            trigger_failure.send(()).unwrap();
+            client.read_to_end(&mut raw).await.unwrap();
+            assert!(raw.starts_with(b"HTTP/1.1 200 "));
+            assert!(!raw.ends_with(b"0\r\n\r\n"), "failure became a clean EOF");
+            let _ = driver.await.unwrap();
+        })
+        .await
+        .expect("loopback HTTP/1 stream did not complete");
     }
 
     #[tokio::test]

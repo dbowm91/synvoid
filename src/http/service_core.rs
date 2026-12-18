@@ -8,19 +8,18 @@
 //! capture, admission bridging, and connection shutdown.
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
-use bytes::Bytes;
-use http::Response;
-use http_body_util::combinators::BoxBody;
 use tokio::sync::{RwLock, Semaphore};
 
 use synvoid_config::http::HttpConfig;
 use synvoid_config::MainConfig;
 use synvoid_http::inbound::InboundRequest;
+use synvoid_http::response_helpers::{
+    into_wire_response, wire_build_response_with_alt_svc, WireResponse,
+};
 use synvoid_http::RequestPreparationOutcome;
 use synvoid_metrics::WorkerMetrics;
 use synvoid_proxy::{ForwardedProtocol, Router, UpstreamClientRegistry};
@@ -108,7 +107,7 @@ pub async fn handle_neutral_request<W, D>(
     ja4_hash: Option<String>,
     forwarded_protocol: ForwardedProtocol,
     drain_guard_state: Option<Arc<crate::worker::drain_state::WorkerDrainState>>,
-) -> Result<Response<BoxBody<Bytes, Infallible>>, hyper::Error>
+) -> Result<WireResponse, hyper::Error>
 where
     W: synvoid_http::BufferedRequestWaf
         + synvoid_http::RequestBodyWaf
@@ -126,7 +125,7 @@ where
         Ok(p) => p,
         Err(_) => {
             tracing::error!("Connection limit semaphore closed");
-            return Ok(synvoid_http::response_builder::build_response_with_alt_svc(
+            return Ok(wire_build_response_with_alt_svc(
                 503,
                 "Service Unavailable".to_string(),
                 "text/plain",
@@ -174,7 +173,7 @@ where
     let prepared = match flow.outcome {
         RequestPreparationOutcome::Continue(prepared) => *prepared,
         RequestPreparationOutcome::Respond(response) => {
-            return Ok(response);
+            return Ok(into_wire_response(response));
         }
     };
 

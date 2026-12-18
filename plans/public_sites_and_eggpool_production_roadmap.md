@@ -34,3 +34,21 @@ release, deployment, or general multi-tenant hosting qualification.
   isolation, or a new hosting control plane. Keep performance qualification
   manual, with the exact version, host, configuration, duration and protocol
   recorded. Correctness checks can be small and deterministic.
+
+
+### Interrupted SSE responses
+
+For the opt-in direct HTTP upstream SSE lane, SynVoid forwards a body error
+instead of reporting EOF. The downstream HTTP/1 adapter hands the failure to
+EggServe; HTTP/2 consumes the same fallible body. The configured upstream
+response byte limit is cumulative on this lane, including unknown lengths.
+After headers have been sent, neither an upstream interruption nor a byte
+limit violation can be turned into a replacement HTTP status. SynVoid does
+not synthesize provider SSE events or retry this POST. This does not change
+the separate streaming-request/WAF path or other proxy transports. A clean
+transport EOF also does not prove the provider emitted its completion event;
+Eggpool and the client remain responsible for protocol-level completion.
+
+Still to qualify: exercise both downstream protocols with a paced upstream,
+including client disconnect, upstream failure, and slow/idle streams. Confirm
+the client observes failure and the upstream request is never replayed.

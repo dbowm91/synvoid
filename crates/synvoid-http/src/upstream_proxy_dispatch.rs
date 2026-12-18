@@ -1,10 +1,8 @@
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use http::Response;
-use http_body_util::combinators::BoxBody;
 use http_body_util::Full;
 
 use synvoid_config::MainConfig;
@@ -17,6 +15,7 @@ use synvoid_proxy::Router;
 
 use crate::handle_buffered_upstream_request;
 use crate::handle_streaming_upstream_response;
+use crate::response_helpers::WireResponse;
 use crate::upstream_proxy_dispatch_plan::UpstreamProxyDispatchPlan;
 
 #[allow(clippy::too_many_arguments)]
@@ -48,7 +47,7 @@ pub async fn handle_pass_upstream_proxy_phase<MarkImageRightsFn, MarkImageRights
     on_upstream_failure: impl Fn(),
     on_error_egress: impl Fn(u64),
     mark_image_rights: MarkImageRightsFn,
-) -> Result<Response<BoxBody<Bytes, Infallible>>, hyper::Error>
+) -> Result<WireResponse, hyper::Error>
 where
     MarkImageRightsFn: Fn(
         Bytes,
