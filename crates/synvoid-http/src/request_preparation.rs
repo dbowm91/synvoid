@@ -283,14 +283,18 @@ where
     // through this canonical preflight (plaintext H1, TLS-H1, TLS-H2).
     // Fail-closed 431; the transport parser ceiling still applies underneath.
     let ingress_size = request_headers_ingress_size(&parts.headers);
-    if ingress_size > http_config.max_header_size_ingress {
+    let h2_field_count_exceeded =
+        parts.version == http::Version::HTTP_2 && parts.headers.len() > http_config.max_headers;
+    if ingress_size > http_config.max_header_size_ingress || h2_field_count_exceeded {
         tracing::warn!(
             client_ip = %client_ip,
             method = %method,
             path = %path,
             ingress_size,
             limit = http_config.max_header_size_ingress,
-            "Rejecting request with oversized aggregate headers"
+            header_count = parts.headers.len(),
+            max_headers = http_config.max_headers,
+            "Rejecting request that exceeded ingress header limits"
         );
         counter!("synvoid.http.header_size_rejected").increment(1);
         on_log(

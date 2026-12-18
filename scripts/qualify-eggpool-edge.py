@@ -148,6 +148,10 @@ def connect_fixture(port, host, timeout, tls_context=None):
 
 
 def request_fixed(port, path, host, method="GET", *, tls_context=None):
+    # The static checks share one per-IP rate bucket. Space the probes;
+    # do not relax the site's limits or retry after a rejected probe.
+    if host == STATIC_HOST:
+        time.sleep(1.1)
     connection = connect_fixture(port, host, 1, tls_context)
     try:
         connection.request(method, path, headers=headers(host))
@@ -245,7 +249,7 @@ def exercise(mock, port, db, mode, *, token, edge, idle_timeout, sequence, tls_c
                 billing_request = accounting.in_flight(billing_before)
             if edge:
                 status, content = request_fixed(port, STATIC_PATH, STATIC_HOST, tls_context=tls_context)
-                assert status == 200 and b"synvoid-paced-health" in content, "static site was unavailable during a gated stream"
+                assert status == 200 and b"synvoid-paced-health" in content, f"static probe during a gated stream: HTTP {status}"
             if mode == "cancel":
                 response.close()
                 connection.close()

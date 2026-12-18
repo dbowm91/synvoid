@@ -422,7 +422,7 @@ impl HttpsServer {
         let listener_id = self.listener_id.clone();
         let alt_svc = self.alt_svc.clone();
 
-        let max_headers = self.http_config.max_headers;
+        let h2_header_list_size = self.http_config.tls_h2_header_list_size();
         // Phase 70: TLS-H1 parser controls are applied per-connection through
         // the shared root-local H1 policy helper
         // Phase 77: ALPN-selected TLS-H1 uses the same qualified EggServe
@@ -592,7 +592,7 @@ impl HttpsServer {
                                             };
 
                                             let conn = http2_server::Builder::new(TokioExecutor::new())
-                                                .max_header_list_size(max_headers as u32)
+                                                .max_header_list_size(h2_header_list_size)
                                                 .serve_connection(io, hyper::service::service_fn({
                                                     let metrics = metrics_h2.clone();
                                                     let drain_state = drain_state_h2.clone();

@@ -295,8 +295,9 @@ fn tls_h1_uses_shared_policy_and_keeps_upgrades_and_h2() {
         "TLS-H1 must consume (not underscore-ignore) the parser controls"
     );
     assert!(
-        tls.contains("max_header_list_size(max_headers as u32)"),
-        "TLS H2 header-list behavior must remain unchanged"
+        tls.contains("tls_h2_header_list_size()")
+            && tls.contains("max_header_list_size(h2_header_list_size)"),
+        "TLS H2 must apply the configured decoded byte budget"
     );
     // The Hyper H1 builder mapping itself stays production-shared through
     // the root helper used by both the Hyper comparison lanes and the
