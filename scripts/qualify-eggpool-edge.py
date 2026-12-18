@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
@@ -19,7 +20,6 @@ import time
 EDGE_HOST = "inference.example.test"
 STATIC_HOST = "status.example.test"
 MODEL = "q008-responses"
-CLIENT_KEY = "q008-server-key"
 MOCK_KEY = "q008-provider-key"
 PATH = "/v1/responses"
 CASE_TIMEOUT = 8
@@ -115,18 +115,18 @@ def choose_ports():
         return [listener.getsockname()[1] for listener in listeners]
 
 
-def headers(host, *, authenticated=True):
+def headers(host, token=None):
     result = {"Host": host, "Content-Type": "application/json", "Accept": "text/event-stream",
               "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"}
-    if authenticated:
-        result["Authorization"] = f"Bearer {CLIENT_KEY}"
+    if token is not None:
+        result["Authorization"] = f"Bearer {token}"
     return result
 
 
 def request_fixed(port, path, host):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
     try:
-        connection.request("GET", path, headers=headers(host, authenticated=False))
+        connection.request("GET", path, headers=headers(host))
         with connection.getresponse() as response:
             return response.status, response.read()
     finally:
@@ -173,7 +173,7 @@ def read_events(response):
             raise ValueError("fixture SSE event exceeded its size limit")
 
 
-def exercise(mock, port, db, mode, *, edge, idle_timeout, sequence):
+def exercise(mock, port, db, mode, *, token, edge, idle_timeout, sequence):
     lane = "via-synvoid" if edge else "direct"
     marker = f"paced-fixture-{lane}-{mode}-{sequence}"
     case = Scenario(mode)
@@ -185,7 +185,7 @@ def exercise(mock, port, db, mode, *, edge, idle_timeout, sequence):
     outcome = "no-terminal"
     try:
         connection.request("POST", PATH, json.dumps({"model": MODEL, "input": marker, "stream": True}),
-                           headers=headers(host))
+                           headers=headers(host, token))
         with connection.getresponse() as response:
             assert response.status == 200, f"{lane}/{mode}: HTTP {response.status}"
             assert response.headers.get_content_type() == "text/event-stream", (lane, mode, response.headers.get_content_type())
@@ -261,7 +261,6 @@ def fixtures(root, egg_port, edge_port, mock_port):
 [server]
 host = "127.0.0.1"
 port = {egg_port}
-api_key = "{CLIENT_KEY}"
 [database]
 path = "{db.as_posix()}"
 [models]
@@ -313,8 +312,6 @@ enabled = false
 enabled = false
 [http]
 strict_protocol_validation = true
-[defaults.ratelimit]
-mode = "shared"
 [honeypot_port]
 enabled = false
 """)
@@ -333,6 +330,9 @@ enabled = false
     (sites / "status.toml").write_text(f"""
 [site]
 domains = ["{STATIC_HOST}"]
+# Required site field; the fixture provider returns 404 for GET /.
+[site.upstream]
+default = "http://127.0.0.1:{mock_port}"
 [static]
 enabled = true
 default_root = "{web.as_posix()}"
@@ -363,6 +363,22 @@ def process(args, cwd, logfile, env):
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(child.pid, signal.SIGKILL)
                 child.wait(5)
+
+
+def bootstrap_token(egg_args, root, env):
+    # Managed inference requires a personal token, not the legacy server key.
+    result = subprocess.run(
+        egg_args + ["users", "bootstrap", "paced-fixture", "--password-stdin", "--show-secret"],
+        cwd=root, env=env, input=f"Paced fixture {secrets.token_hex(16)}!\n",
+        text=True, capture_output=True, timeout=20, check=False,
+    )
+    # Never send bootstrap output (including the ephemeral token) to CI logs.
+    if result.returncode != 0:
+        raise RuntimeError(f"Eggpool fixture bootstrap failed (exit {result.returncode})")
+    match = re.search(r"epk1_[A-Za-z0-9_-]+", result.stdout)
+    if match is None:
+        raise RuntimeError("Eggpool fixture bootstrap returned no personal token")
+    return match.group(0)
 
 
 def main():
@@ -397,6 +413,8 @@ def main():
         egg_log, edge_log = root / "eggpool.log", root / "synvoid.log"
         try:
             subprocess.run(egg_args + ["check-config"], cwd=root, env=env, check=True, timeout=10)
+            subprocess.run(egg_args + ["migrate"], cwd=root, env=env, check=True, timeout=20)
+            token = bootstrap_token(egg_args, root, env)
             egg_process = stack.enter_context(process(egg_args + ["serve", "--verbose"], root, egg_log, env))
             wait_for(lambda: egg_process.poll() is None and request_fixed(egg_port, "/v1/readyz", "127.0.0.1")[0] == 200,
                      "Eggpool readiness", timeout=30)
@@ -417,7 +435,7 @@ def main():
                     # The final normal request is a fresh marker; it witnesses
                     # re-admission after interruption and cancellation.
                     try:
-                        exercise(mock, port, db, mode, edge=edge, idle_timeout=args.check_idle,
+                        exercise(mock, port, db, mode, token=token, edge=edge, idle_timeout=args.check_idle,
                                  sequence=index)
                     except (AssertionError, OSError, http.client.HTTPException, sqlite3.Error, ValueError) as error:
                         failures.append(f"{'edge' if edge else 'direct'}/{mode}: {error}")
