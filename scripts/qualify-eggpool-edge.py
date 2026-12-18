@@ -24,6 +24,7 @@ MOCK_KEY = "q008-provider-key"
 PATH = "/v1/responses"
 CASE_TIMEOUT = 8
 SETTLE_TIMEOUT = 12
+BACKOFF_TIMEOUT = 75
 
 
 class Scenario:
@@ -151,6 +152,16 @@ def clean_db(path):
                 db.execute("SELECT count(*) FROM requests WHERE status='pending'").fetchone()[0])
 
 
+def upstream_backoff_elapsed(path):
+    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        # One synthetic provider account. Respect its real transport-failure
+        # cooldown without replaying any request or changing Eggpool policy.
+        return not db.execute(
+            "SELECT 1 FROM account_backoffs WHERE reason = 'connection_failure' "
+            "AND julianday(backoff_until) > julianday('now') LIMIT 1"
+        ).fetchone()
+
+
 def read_events(response):
     """Read incrementally without readline()/peek() hiding a broken HTTP chunk."""
     buffer = b""
@@ -181,9 +192,10 @@ def exercise(mock, port, db, mode, *, token, edge, idle_timeout, sequence):
         mock.cases[marker] = case
     host = EDGE_HOST if edge else f"127.0.0.1:{port}"
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=CASE_TIMEOUT)
-    start = time.monotonic()
     outcome = "no-terminal"
     try:
+        wait_for(lambda: upstream_backoff_elapsed(db), f"{lane}/{mode} provider cooldown", timeout=BACKOFF_TIMEOUT)
+        start = time.monotonic()
         connection.request("POST", PATH, json.dumps({"model": MODEL, "input": marker, "stream": True}),
                            headers=headers(host, token))
         with connection.getresponse() as response:
@@ -310,6 +322,11 @@ mode = "return_404"
 enabled = false
 [metrics]
 enabled = false
+[logging]
+level = "info"
+[defaults]
+[persistence]
+enabled = false
 [http]
 strict_protocol_validation = true
 [honeypot_port]
@@ -341,6 +358,7 @@ enable_minification = false
 preload_on_startup = false
 [[static.locations]]
 path = "/"
+root = "{web.as_posix()}"
 index = "index.html"
 """)
     return db, egg, config
