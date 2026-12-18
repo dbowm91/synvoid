@@ -330,12 +330,28 @@ impl StaticFileHandler {
             .unwrap_or(path)
             .trim_start_matches('/');
 
+        // The mount URL has no relative path. Route its configured index
+        // through the same confinement and response handling as a direct file.
+        let mount_index =
+            relative_path.is_empty() && (method == Method::GET || method == Method::HEAD);
+        let relative_path = if mount_index {
+            location.index.as_deref().ok_or_else(|| {
+                StaticError::NotFound("no index configured for static mount".to_string())
+            })?
+        } else {
+            relative_path
+        };
         let resolved = self.resolve_path(location, relative_path).await?;
         let metadata = tokio::fs::metadata(&resolved).await.map_err(|e| {
             tracing::debug!("Failed to get metadata for {}: {}", resolved.display(), e);
             StaticError::NotFound(path.to_string())
         })?;
 
+        if mount_index && !metadata.is_file() {
+            return Err(StaticError::NotFound(
+                "static mount index is not a file".to_string(),
+            ));
+        }
         if metadata.is_dir() {
             return self
                 .serve_directory(path, location, &resolved, accept_encoding)

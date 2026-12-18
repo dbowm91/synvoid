@@ -19,7 +19,7 @@ import time
 
 EDGE_HOST = "inference.example.test"
 STATIC_HOST = "status.example.test"
-STATIC_PATH = "/index.html"
+STATIC_PATH = "/"
 MODEL = "q008-responses"
 MOCK_KEY = "q008-provider-key"
 PATH = "/v1/responses"
@@ -125,10 +125,10 @@ def headers(host, token=None):
     return result
 
 
-def request_fixed(port, path, host):
+def request_fixed(port, path, host, method="GET"):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
     try:
-        connection.request("GET", path, headers=headers(host))
+        connection.request(method, path, headers=headers(host))
         with connection.getresponse() as response:
             return response.status, response.read()
     finally:
@@ -449,6 +449,8 @@ def main():
                     edge_process = stack.enter_context(process(syn + ["--foreground"], repo, edge_log, env))
                     wait_for(lambda: edge_process.poll() is None and request_fixed(edge_port, STATIC_PATH, STATIC_HOST)[0] == 200,
                              "SynVoid static readiness", timeout=30)
+                    assert request_fixed(edge_port, "/", STATIC_HOST) == request_fixed(edge_port, "/index.html", STATIC_HOST)
+                    assert request_fixed(edge_port, "/", STATIC_HOST, method="HEAD") == (200, b"")
                     if args.check_idle:
                         modes += ("idle",)
                 for index, mode in enumerate(modes):
