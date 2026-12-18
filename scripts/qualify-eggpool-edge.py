@@ -6,12 +6,14 @@ import http.client
 import http.server
 import json
 import os
+import runpy
 from pathlib import Path
 import re
 import secrets
 import signal
 import socket
 import sqlite3
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -63,6 +65,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def do_POST(self):
+        with self.server.lock:
+            self.server.total_posts += 1
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path != PATH or self.headers.get("Authorization") != f"Bearer {MOCK_KEY}":
             self.fixed(403, {"error": "unexpected fixture request"})
@@ -125,8 +129,26 @@ def headers(host, token=None):
     return result
 
 
-def request_fixed(port, path, host, method="GET"):
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+class LoopbackHTTPSConnection(http.client.HTTPSConnection):
+    """Connect only to loopback while retaining the fixture hostname for SNI/verification."""
+
+    def connect(self):
+        raw = socket.create_connection(("127.0.0.1", self.port), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+
+
+def connect_fixture(port, host, timeout, tls_context=None):
+    if tls_context is not None:
+        return LoopbackHTTPSConnection(host, port, timeout=timeout, context=tls_context)
+    return http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+
+
+def request_fixed(port, path, host, method="GET", *, tls_context=None):
+    connection = connect_fixture(port, host, 1, tls_context)
     try:
         connection.request(method, path, headers=headers(host))
         with connection.getresponse() as response:
@@ -186,22 +208,27 @@ def read_events(response):
             raise ValueError("fixture SSE event exceeded its size limit")
 
 
-def exercise(mock, port, db, mode, *, token, edge, idle_timeout, sequence):
+def exercise(mock, port, db, mode, *, token, edge, idle_timeout, sequence, tls_context=None, accounting=None):
     lane = "via-synvoid" if edge else "direct"
     marker = f"paced-fixture-{lane}-{mode}-{sequence}"
     case = Scenario(mode)
     with mock.lock:
         mock.cases[marker] = case
     host = EDGE_HOST if edge else f"127.0.0.1:{port}"
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=CASE_TIMEOUT)
+    connection = connect_fixture(port, host, CASE_TIMEOUT, tls_context)
     outcome = "no-terminal"
+    billing_before = accounting.max_id() if accounting else None
     try:
         wait_for(lambda: upstream_backoff_elapsed(db), f"{lane}/{mode} provider cooldown", timeout=BACKOFF_TIMEOUT)
         start = time.monotonic()
-        connection.request("POST", PATH, json.dumps({"model": MODEL, "input": marker, "stream": True}),
-                           headers=headers(host, token))
+        payload = {"model": MODEL, "input": marker, "stream": True}
+        if accounting is not None:
+            payload["max_output_tokens"] = 16
+        connection.request("POST", PATH, json.dumps(payload), headers=headers(host, token))
         with connection.getresponse() as response:
             assert response.status == 200, f"{lane}/{mode}: HTTP {response.status}"
+            if tls_context is not None:
+                assert response.version == 11, "paced TLS check requires HTTP/1.1"
             assert response.headers.get_content_type() == "text/event-stream", (lane, mode, response.headers.get_content_type())
             events = read_events(response)
             while True:
@@ -213,8 +240,11 @@ def exercise(mock, port, db, mode, *, token, edge, idle_timeout, sequence):
             first_ms = round((time.monotonic() - start) * 1000, 1)
             assert first["delta"] == "first" and not case.terminal_sent
             wait_for(lambda: clean_db(db) != (0, 0), f"{lane}/{mode} in-flight DB witness", timeout=2)
+            if accounting is not None:
+                wait_for(lambda: accounting.in_flight(billing_before), f"{lane}/{mode} prepaid hold", timeout=2)
+                billing_request = accounting.in_flight(billing_before)
             if edge:
-                status, content = request_fixed(port, STATIC_PATH, STATIC_HOST)
+                status, content = request_fixed(port, STATIC_PATH, STATIC_HOST, tls_context=tls_context)
                 assert status == 200 and b"synvoid-paced-health" in content, "static site was unavailable during a gated stream"
             if mode == "cancel":
                 response.close()
@@ -261,8 +291,10 @@ def exercise(mock, port, db, mode, *, token, edge, idle_timeout, sequence):
         with mock.lock:
             calls = case.calls
         assert calls == 1, f"{lane}/{mode}: expected one upstream request, got {calls}"
+        billing_result = accounting.finalized(billing_request, mode) if accounting is not None else {}
         print(json.dumps({"lane": lane, "case": mode, "outcome": outcome, "first_delta_ms": first_ms,
-                          "upstream_posts": calls, "active_reservations": 0, "pending_requests": 0}), flush=True)
+                          "upstream_posts": calls, "active_reservations": 0, "pending_requests": 0,
+                          **billing_result}), flush=True)
     finally:
         case.gate.set()
         connection.close()
@@ -385,11 +417,11 @@ def process(args, cwd, logfile, env):
                 child.wait(5)
 
 
-def bootstrap_token(egg_args, root, env):
+def bootstrap_token(egg_args, root, env, password):
     # Managed inference requires a personal token, not the legacy server key.
     result = subprocess.run(
         egg_args + ["users", "bootstrap", "paced-fixture", "--password-stdin", "--show-secret"],
-        cwd=root, env=env, input=f"Paced fixture {secrets.token_hex(16)}!\n",
+        cwd=root, env=env, input=password + "\n",
         text=True, capture_output=True, timeout=20, check=False,
     )
     # Never send bootstrap output (including the ephemeral token) to CI logs.
@@ -401,13 +433,41 @@ def bootstrap_token(egg_args, root, env):
     return match.group(0)
 
 
+def configure_private_tls(root, config, port):
+    helper = runpy.run_path(str(Path(__file__).with_name("qualify-public-sites-https.py")))
+    ca, cert, key = helper["create_fixture_ca"](root / "tls", (EDGE_HOST, STATIC_HOST))
+    with (config / "main.toml").open("a") as out:
+        out.write(f"""
+[tls]
+enabled = true
+port = {port}
+cert_path = {json.dumps(str(cert))}
+key_path = {json.dumps(str(key))}
+[[http.listeners]]
+name = "fixture-tls"
+address = "127.0.0.1"
+port = {port}
+tls = true
+http2 = true
+""")
+    ctx = ssl.create_default_context(cafile=str(ca))
+    ctx.set_alpn_protocols(["http/1.1"])
+    return ctx
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--synvoid", type=Path, help="SynVoid binary under test")
     parser.add_argument("--eggpool", required=True, type=Path, help="Eggpool binary under test")
     parser.add_argument("--direct-only", action="store_true", help="diagnose the Eggpool baseline without starting SynVoid")
     parser.add_argument("--check-idle", type=float, metavar="SECONDS", help="also require edge timeout and settlement while the mock remains open (0 < seconds < 5)")
+    parser.add_argument("--private-ca", action="store_true", help="serve the edge lane over verified loopback TLS")
+    parser.add_argument("--check-funded", action="store_true", help="verify a synthetic prepaid balance and postings")
     args = parser.parse_args()
+    if args.check_funded and args.check_idle is not None:
+        parser.error("run funded settlement and opt-in idle diagnostics separately")
+    if args.private_ca and args.direct_only:
+        parser.error("--private-ca requires the SynVoid edge lane")
     if not args.direct_only and args.synvoid is None:
         parser.error("--synvoid is required unless --direct-only is set")
     if args.check_idle is not None and not 0 < args.check_idle < 5:
@@ -423,21 +483,39 @@ def main():
                "XDG_RUNTIME_DIR": str(runtime), "EGGPOOL_RUNTIME_DIR": str(runtime)}
         mock = stack.enter_context(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mock))
         mock.cases = {}
+        mock.total_posts = 0
         mock.lock = threading.Lock()
         server_thread = threading.Thread(target=mock.serve_forever, daemon=True)
         server_thread.start()
         stack.callback(mock.shutdown)
         egg_port, edge_port = choose_ports()
         db, egg, config = fixtures(root, egg_port, edge_port, mock.server_port)
+        tls_context = configure_private_tls(root, config, edge_port) if args.private_ca else None
+        funded = None
+        if args.check_funded:
+            funded = runpy.run_path(str(Path(__file__).with_name("eggpool_funded.py")))
+            funded["configure"](egg)
         egg_args = [str(args.eggpool.resolve()), "--config", str(egg)]
         egg_log, edge_log = root / "eggpool.log", root / "synvoid.log"
         try:
             subprocess.run(egg_args + ["check-config"], cwd=root, env=env, check=True, timeout=10)
             subprocess.run(egg_args + ["migrate"], cwd=root, env=env, check=True, timeout=20)
-            token = bootstrap_token(egg_args, root, env)
+            password = f"Paced fixture {secrets.token_hex(16)}!"
+            token = bootstrap_token(egg_args, root, env, password)
             egg_process = stack.enter_context(process(egg_args + ["serve", "--verbose"], root, egg_log, env))
             wait_for(lambda: egg_process.poll() is None and request_fixed(egg_port, "/v1/readyz", "127.0.0.1")[0] == 200,
                      "Eggpool readiness", timeout=30)
+            accounting = funded["Accounting"](db, egg_port, password, MODEL) if funded else None
+            if accounting is not None:
+                connection = connect_fixture(egg_port, "127.0.0.1", CASE_TIMEOUT)
+                try:
+                    accounting.refused(connection, PATH, MODEL, headers("127.0.0.1", token))
+                finally:
+                    connection.close()
+                with mock.lock:
+                    assert mock.total_posts == 0, "unfunded request dispatched upstream"
+                print(json.dumps({"case": "zero-credit", "http_status": 402, "upstream_posts": 0}), flush=True)
+                accounting.credit()
             failures = []
             for edge, port, modes in [(False, egg_port, ("normal", "cancel", "abort", "normal")),
                                       (True, edge_port, ("normal", "cancel", "abort", "normal"))]:
@@ -447,10 +525,10 @@ def main():
                     syn = [str(args.synvoid.resolve()), "--config-path", str(config)]
                     subprocess.run(syn + ["--configtest"], cwd=repo, env=env, check=True, timeout=20)
                     edge_process = stack.enter_context(process(syn + ["--foreground"], repo, edge_log, env))
-                    wait_for(lambda: edge_process.poll() is None and request_fixed(edge_port, STATIC_PATH, STATIC_HOST)[0] == 200,
+                    wait_for(lambda: edge_process.poll() is None and request_fixed(edge_port, STATIC_PATH, STATIC_HOST, tls_context=tls_context)[0] == 200,
                              "SynVoid static readiness", timeout=30)
-                    assert request_fixed(edge_port, "/", STATIC_HOST) == request_fixed(edge_port, "/index.html", STATIC_HOST)
-                    assert request_fixed(edge_port, "/", STATIC_HOST, method="HEAD") == (200, b"")
+                    assert request_fixed(edge_port, "/", STATIC_HOST, tls_context=tls_context) == request_fixed(edge_port, "/index.html", STATIC_HOST, tls_context=tls_context)
+                    assert request_fixed(edge_port, "/", STATIC_HOST, method="HEAD", tls_context=tls_context) == (200, b"")
                     if args.check_idle:
                         modes += ("idle",)
                 for index, mode in enumerate(modes):
@@ -458,7 +536,7 @@ def main():
                     # re-admission after interruption and cancellation.
                     try:
                         exercise(mock, port, db, mode, token=token, edge=edge, idle_timeout=args.check_idle,
-                                 sequence=index)
+                                 sequence=index, tls_context=tls_context if edge else None, accounting=accounting)
                     except (AssertionError, OSError, http.client.HTTPException, sqlite3.Error, ValueError) as error:
                         failures.append(f"{'edge' if edge else 'direct'}/{mode}: {error}")
                         print(json.dumps({"failed": failures[-1]}), flush=True)

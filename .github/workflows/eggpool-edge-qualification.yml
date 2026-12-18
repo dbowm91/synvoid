@@ -37,6 +37,7 @@ jobs:
           toolchain: "1.98.1"
 
       - name: Build pinned Eggpool
+        id: eggpool_build
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
@@ -47,6 +48,7 @@ jobs:
           cargo clean --target-dir "$CARGO_TARGET_DIR"
 
       - name: Build SynVoid from this revision
+        id: synvoid_build
         env:
           CARGO_PROFILE_CI_DEBUG: "0"
         run: |
@@ -57,5 +59,25 @@ jobs:
       - name: Run direct control and composed paced streams
         run: |
           python3 -I scripts/qualify-eggpool-edge.py \
+            --eggpool "$RUNNER_TEMP/eggpool-under-test" \
+            --synvoid "$RUNNER_TEMP/synvoid-under-test"
+
+      - name: Verify private-CA static HTTPS over HTTP/1.1 and HTTP/2
+        if: ${{ !cancelled() && steps.eggpool_build.outcome == 'success' && steps.synvoid_build.outcome == 'success' }}
+        run: |
+          python3 -I scripts/qualify-public-sites-https.py \
+            --synvoid "$RUNNER_TEMP/synvoid-under-test"
+
+      - name: Run paced inference through verified HTTPS
+        if: ${{ !cancelled() && steps.eggpool_build.outcome == 'success' && steps.synvoid_build.outcome == 'success' }}
+        run: |
+          python3 -I scripts/qualify-eggpool-edge.py --private-ca \
+            --eggpool "$RUNNER_TEMP/eggpool-under-test" \
+            --synvoid "$RUNNER_TEMP/synvoid-under-test"
+
+      - name: Verify synthetic prepaid accounting
+        if: ${{ !cancelled() && steps.eggpool_build.outcome == 'success' && steps.synvoid_build.outcome == 'success' }}
+        run: |
+          python3 -I scripts/qualify-eggpool-edge.py --check-funded \
             --eggpool "$RUNNER_TEMP/eggpool-under-test" \
             --synvoid "$RUNNER_TEMP/synvoid-under-test"
