@@ -52,3 +52,24 @@ Eggpool and the client remain responsible for protocol-level completion.
 Still to qualify: exercise both downstream protocols with a paced upstream,
 including client disconnect, upstream failure, and slow/idle streams. Confirm
 the client observes failure and the upstream request is never replayed.
+
+### Repeatable composed qualification
+
+`scripts/qualify-eggpool-edge.py --synvoid PATH --eggpool PATH` runs two
+real processes with generated loopback-only configs and a synthetic OpenAI
+Responses provider. It uses a first-delta barrier, not a request-duration
+threshold. Run the direct Eggpool control before comparing edge results.
+The fixture checks completion and usage on normal streams, no success
+terminal or replay on a provider interruption, cancellation settlement,
+and a successful fresh request after faults. The static vhost must still
+serve while each edge stream is held open. `--direct-only` isolates the
+Eggpool side; `--check-idle SECONDS` additionally requires the edge to end
+and settle a held-open stream before the client deadline. Idle checks are
+not part of the default gate until an effective idle policy exists.
+
+Use disposable fixture binaries and the repository root's runtime assets.
+The qualification workflow pins the Eggpool revision and uses minimal
+Linux binaries so it can run without Docker or a configured provider.
+This is not TLS, trusted-proxy enrollment, ten-stream load, Docker
+packaging, or a paid-traffic release gate. Do not present a configured
+or queued run as a passed qualification.
