@@ -32,7 +32,7 @@ jobs:
         env:
           CARGO_PROFILE_CI_DEBUG: "0"
         run: cargo build --locked --profile ci --no-default-features --features mesh --bin synvoid
-      - name: Verify real mesh HTTP forwarding without external networking
+      - name: Verify real mesh HTTP forwarding and failover without external networking
         run: |
           sudo unshare --net bash -euc '
             ip link set lo up

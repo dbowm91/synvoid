@@ -6472,11 +6472,15 @@ impl MeshTransport {
         let mut content_length: Option<usize> = None;
         let mut chunked = false;
 
+        // A disappeared peer may leave QUIC alive until its connection idle
+        // timeout. Bound the response-head wait independently of that timer.
+        let header_deadline = tokio::time::Instant::now()
+            + Duration::from_secs(self.config.connection.peer_message_timeout_secs.max(1));
         loop {
             let mut line = String::new();
-            reader
-                .read_line(&mut line)
+            tokio::time::timeout_at(header_deadline, reader.read_line(&mut line))
                 .await
+                .map_err(|_| MeshTransportError::Timeout)?
                 .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
