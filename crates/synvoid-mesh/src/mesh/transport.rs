@@ -6522,7 +6522,7 @@ impl MeshTransport {
             }
         }
 
-        let _body_bytes = if chunked {
+        let response_body = if chunked {
             let mut body = Vec::new();
             loop {
                 let mut size_line = String::new();
@@ -6593,8 +6593,7 @@ impl MeshTransport {
             body
         };
 
-        let body = body;
-        let full_body = http_body_util::Full::new(body);
+        let full_body = http_body_util::Full::new(response_body);
         let boxed_body: BoxBody<Bytes, Infallible> = full_body.boxed();
         let response = response_builder
             .body(boxed_body)

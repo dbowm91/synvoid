@@ -48,7 +48,7 @@ def identity(root, ca):
         "-set_serial", "0x" + secrets.token_hex(16), "-days", "1", "-extfile", ext, "-out", cert)
     return node, public[-32:].hex()
 
-def fixture(root, ca, http_port, udp_port, own, peer, other_udp, backend_port, edge):
+def fixture(root, ca, http_port, udp_port, control_port, own, peer, other_udp, backend_port, edge):
     config = root / "config"
     sites = config / "sites"
     sites.mkdir(parents=True)
@@ -59,6 +59,8 @@ def fixture(root, ca, http_port, udp_port, own, peer, other_udp, backend_port, e
 host = "{LOOP}"
 port = {http_port}
 trusted_proxies = []
+[supervisor]
+control_api_addr = "{LOOP}:{control_port}"
 [fallback]
 mode = "return_404"
 [admin]
@@ -191,11 +193,13 @@ def main():
         # an accidental direct dispatch cannot yield the origin witness marker.
         fallback = stack.enter_context(http.server.ThreadingHTTPServer((LOOP, 0), http.server.BaseHTTPRequestHandler))
         with contextlib.ExitStack() as ports:
-            origin_http, edge_http = (reserve(ports, socket.SOCK_STREAM) for _ in range(2))
+            origin_http, edge_http, origin_control, edge_control = (
+                reserve(ports, socket.SOCK_STREAM) for _ in range(4)
+            )
             origin_udp, edge_udp = (reserve(ports, socket.SOCK_DGRAM) for _ in range(2))
         configs = (
-            fixture(origin, ca, origin_http, origin_udp, origin_id, edge_id, edge_udp, backend.server_port, False),
-            fixture(edge, ca, edge_http, edge_udp, edge_id, origin_id, origin_udp, fallback.server_port, True),
+            fixture(origin, ca, origin_http, origin_udp, origin_control, origin_id, edge_id, edge_udp, backend.server_port, False),
+            fixture(edge, ca, edge_http, edge_udp, edge_control, edge_id, origin_id, origin_udp, fallback.server_port, True),
         )
         if args.fixtures_only:
             print("Loopback TOML and strict CA, IP and node certificate names verified")
@@ -228,9 +232,10 @@ def main():
             raise RuntimeError(f"{name} did not complete: {last}")
 
         last_http_status = None
+        last_body_bytes = None
 
         def request(port, expected):
-            nonlocal last_http_status
+            nonlocal last_http_status, last_body_bytes
             # Mesh route discovery can use its full default five-second
             # collection window before it starts the backend request.
             conn = http.client.HTTPConnection(LOOP, port, timeout=15)
@@ -238,7 +243,11 @@ def main():
                 conn.request("GET", "/qualification", headers={"Host": HOST, "User-Agent": "Mozilla/5.0"})
                 response = conn.getresponse()
                 last_http_status = response.status
-                return response.status == 200 and response.read(len(expected) + 1) == expected
+                if response.status != 200:
+                    return False
+                body = response.read(len(expected) + 1)
+                last_body_bytes = len(body)
+                return body == expected
             finally:
                 conn.close()
 
@@ -263,7 +272,8 @@ def main():
             poll("repeat edge -> origin HTTP after startup", children, lambda: request(edge_http, marker))
             print("Two real SynVoid nodes served the expected private origin through strict loopback mesh")
         except Exception:
-            print(f"Last client HTTP status in isolated fixture: {last_http_status}")
+            print(f"Last client HTTP status in isolated fixture: {last_http_status}; "
+                  f"body length: {last_body_bytes}; expected: {len(marker)}")
             for node in (origin, edge):
                 logfile = node / "process.log"
                 if logfile.exists():
