@@ -144,7 +144,7 @@ def process(command, node, env):
 def environment(node):
     runtime = node / "run"
     runtime.mkdir(mode=0o700)
-    return {"PATH": os.defpath, "LANG": "C.UTF-8", "HOME": str(node),
+    return {"PATH": os.defpath, "LANG": "C.UTF-8", "HOME": str(node), "RUST_BACKTRACE": "1",
             "XDG_DATA_HOME": str(node / "data"), "XDG_CONFIG_HOME": str(node / "config-home"),
             "XDG_STATE_HOME": str(node / "state"), "XDG_RUNTIME_DIR": str(runtime),
             "SYNVOID_IPC_KEY": secrets.token_hex(32)}
@@ -215,8 +215,9 @@ def main():
             deadline = time.monotonic() + 60
             last = None
             while time.monotonic() < deadline:
-                if any(child.poll() is not None for child in children):
-                    raise RuntimeError(f"{name}: a SynVoid process exited")
+                for role, child in children.items():
+                    if (status := child.poll()) is not None:
+                        raise RuntimeError(f"{name}: {role} SynVoid process exited with status {status}")
                 try:
                     if check():
                         return
@@ -225,11 +226,17 @@ def main():
                 time.sleep(1.1)
             raise RuntimeError(f"{name} did not complete: {last}")
 
+        last_http_status = None
+
         def request(port, expected):
-            conn = http.client.HTTPConnection(LOOP, port, timeout=2)
+            nonlocal last_http_status
+            # Mesh route discovery can use its full default five-second
+            # collection window before it starts the backend request.
+            conn = http.client.HTTPConnection(LOOP, port, timeout=15)
             try:
                 conn.request("GET", "/qualification", headers={"Host": HOST, "User-Agent": "Mozilla/5.0"})
                 response = conn.getresponse()
+                last_http_status = response.status
                 return response.status == 200 and response.read(len(expected) + 1) == expected
             finally:
                 conn.close()
@@ -239,15 +246,23 @@ def main():
             def listening():
                 with socket.create_connection((LOOP, origin_http), timeout=1):
                     return True
-            poll("origin HTTP listener", [server], listening)
+            poll("origin HTTP listener", {"origin": server}, listening)
             client = launch(edge, commands[1], envs[1])
-            poll("edge -> strict QUIC/mTLS -> origin service", [server, client], lambda: request(edge_http, marker))
+            children = {"origin": server, "edge": client}
+
+            def edge_mesh_ready():
+                log = edge / "process.log"
+                return "ready (mesh started)" in log.read_text(errors="replace")
+
+            poll("edge mesh readiness", children, edge_mesh_ready)
+            poll("edge -> strict QUIC/mTLS -> origin service", children, lambda: request(edge_http, marker))
             print("Two real SynVoid nodes served the expected private origin through strict loopback mesh")
         except Exception:
+            print(f"Last client HTTP status in isolated fixture: {last_http_status}")
             for node in (origin, edge):
                 logfile = node / "process.log"
                 if logfile.exists():
-                    print(f"{node.name} process log tail:\n{logfile.read_text(errors='replace')[-12000:]}")
+                    print(f"{node.name} process log tail:\n{logfile.read_text(errors='replace')[-32000:]}")
             raise
 
 if __name__ == "__main__":
