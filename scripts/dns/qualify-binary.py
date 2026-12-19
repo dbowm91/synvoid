@@ -33,6 +33,10 @@ level = "info"
 [defaults]
 [persistence]
 enabled = false
+[tls]
+enabled = false
+[tls.acme]
+enabled = false
 [dns]
 enabled = true
 mode = "standalone"

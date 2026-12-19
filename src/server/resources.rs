@@ -279,20 +279,20 @@ impl UnifiedServerResources {
                 }
             );
 
-            let cert_resolver_arc = cert_resolver
-                .as_ref()
-                .ok_or_else(|| {
+            // Plain authoritative DNS has no dependency on a TLS certificate
+            // resolver. Enabled ACME still requires its existing TLS resources.
+            let acme_manager = if tls_config.acme.enabled {
+                let resolver = cert_resolver.as_ref().ok_or_else(|| {
                     UnifiedServerResourceError::Dns("ACME requires cert resolver".into())
-                })?
-                .clone();
-            let acme_config = tls_config.acme.clone();
-            (
-                Some(Arc::new(dns_server)),
+                })?;
                 Some(Arc::new(crate::tls::acme::AcmeManager::new(
-                    acme_config,
-                    cert_resolver_arc,
-                ))),
-            )
+                    tls_config.acme.clone(),
+                    resolver.clone(),
+                )))
+            } else {
+                None
+            };
+            (Some(Arc::new(dns_server)), acme_manager)
         } else {
             (None, None)
         };
