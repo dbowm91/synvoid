@@ -21,6 +21,8 @@ pub struct UnifiedServerResources {
     #[cfg(feature = "dns")]
     pub dns_server: Option<Arc<crate::dns::DnsServer>>,
     #[cfg(feature = "dns")]
+    pub dns_mode: crate::config::dns::DnsMode,
+    #[cfg(feature = "dns")]
     pub acme_manager: Option<Arc<crate::tls::acme::AcmeManager>>,
 }
 
@@ -308,6 +310,8 @@ impl UnifiedServerResources {
             app_servers,
             #[cfg(feature = "dns")]
             dns_server,
+            #[cfg(feature = "dns")]
+            dns_mode: main_config.dns.mode,
             #[cfg(feature = "dns")]
             acme_manager,
         })

@@ -349,7 +349,11 @@ pub(crate) fn spawn_dns_service(
         };
         #[cfg(not(feature = "mesh"))]
         let dns_mesh_mode_only = true;
-        let can_start = !dns_mesh_mode_only || is_global;
+        // Standalone service does not participate in mesh DNS admission.
+        // Configurations in mesh mode still require the existing role gate.
+        let can_start = server.dns_mode == crate::config::dns::DnsMode::Standalone
+            || !dns_mesh_mode_only
+            || is_global;
 
         if can_start {
             let dns_server = dns_server.clone();

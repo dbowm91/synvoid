@@ -122,7 +122,7 @@ pub struct UnifiedServer {
 
     // DNS Server
     #[cfg(feature = "dns")]
-    _dns_config: Option<crate::config::dns::DnsConfig>,
+    pub(crate) dns_mode: crate::config::dns::DnsMode,
     #[cfg(feature = "dns")]
     pub(crate) dns_server: Option<Arc<DnsServer>>,
     #[cfg(feature = "dns")]
@@ -212,7 +212,7 @@ impl UnifiedServer {
             serverless_manager: None,
             app_servers: resources.app_servers,
             #[cfg(feature = "dns")]
-            _dns_config: None, // DNS config now lives in resources
+            dns_mode: resources.dns_mode,
             #[cfg(feature = "dns")]
             dns_server: resources.dns_server,
             #[cfg(feature = "dns")]
