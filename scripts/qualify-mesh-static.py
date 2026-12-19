@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Functional two-node SynVoid mesh qualification; every socket is loopback."""
+"""Functional three-node SynVoid mesh qualification; every socket is loopback."""
 import argparse
 import contextlib
 import hashlib
@@ -48,7 +48,7 @@ def identity(root, ca):
         "-set_serial", "0x" + secrets.token_hex(16), "-days", "1", "-extfile", ext, "-out", cert)
     return node, public[-32:].hex()
 
-def fixture(root, ca, http_port, udp_port, control_port, own, peer, other_udp, backend_port, edge):
+def fixture(root, ca, http_port, udp_port, control_port, peers, backend_port, edge):
     config = root / "config"
     sites = config / "sites"
     sites.mkdir(parents=True)
@@ -94,7 +94,8 @@ strict_certificate_validation = true
 auto_generate_certs = false
 """
     if edge:
-        main += f"""
+        for peer, other_udp in peers:
+            main += f"""
 [[tunnel.mesh.seeds]]
 address = "{LOOP}:{other_udp}"
 node_id = "{peer[0]}"
@@ -106,6 +107,9 @@ network_id = "private-qualification"
     main += f"""
 [tunnel.mesh.local_upstreams.{name}]
 upstream_url = "{upstream}"
+"""
+    for peer, _ in peers:
+        main += f"""
 [[tunnel.mesh.local_upstreams.{name}.peered_wafs]]
 node_id = "{peer[0]}"
 allowed = true
@@ -166,13 +170,15 @@ def main():
         parser.error("--synvoid is required unless --fixtures-only is given")
     with tempfile.TemporaryDirectory(prefix="sv-mesh-") as folder, contextlib.ExitStack() as stack:
         root = Path(folder)
-        ca, origin, edge = (root / name for name in ("ca", "origin", "edge"))
+        ca = root / "ca"
+        nodes = tuple(root / name for name in ("origin-a", "origin-b", "edge"))
+        edge = nodes[-1]
         ca.mkdir()
         run("openssl", "req", "-new", "-newkey", "ed25519", "-x509", "-noenc", "-days", "1",
             "-subj", "/CN=SynVoid loopback qualification", "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign", "-keyout", ca / "ca.key", "-out", ca / "ca.crt")
-        origin_id, edge_id = identity(origin, ca), identity(edge, ca)
-        for node, ident in ((origin, origin_id), (edge, edge_id)):
+        ids = tuple(identity(node, ca) for node in nodes)
+        for node, ident in zip(nodes, ids, strict=True):
             for flag, name in (("-verify_hostname", ident[0]), ("-verify_ip", LOOP)):
                 run("openssl", "verify", "-CAfile", ca / "ca.crt", flag, name, node / "node.crt")
 
@@ -181,51 +187,62 @@ def main():
                 if self.path != "/qualification":
                     self.send_error(404)
                     return
-                body = marker
+                body = self.server.marker
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
-        marker = secrets.token_hex(20).encode()
-        backend = stack.enter_context(http.server.ThreadingHTTPServer((LOOP, 0), Handler))
-        # The edge's required direct fallback is a different HTTP listener, so
-        # an accidental direct dispatch cannot yield the origin witness marker.
-        fallback = stack.enter_context(http.server.ThreadingHTTPServer((LOOP, 0), http.server.BaseHTTPRequestHandler))
+        markers = tuple(label.encode() + secrets.token_hex(20).encode() for label in ("a", "b"))
+        backends = tuple(stack.enter_context(http.server.ThreadingHTTPServer((LOOP, 0), Handler))
+                         for _ in markers)
+        for server, marker in zip(backends, markers, strict=True):
+            server.marker = marker
+
+        fallback_seen = threading.Event()
+
+        class UnexpectedFallback(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                fallback_seen.set()
+                self.send_error(502, "Unexpected direct dispatch")
+
+        fallback = stack.enter_context(http.server.ThreadingHTTPServer((LOOP, 0), UnexpectedFallback))
         with contextlib.ExitStack() as ports:
-            origin_http, edge_http, origin_control, edge_control = (
-                reserve(ports, socket.SOCK_STREAM) for _ in range(4)
-            )
-            origin_udp, edge_udp = (reserve(ports, socket.SOCK_DGRAM) for _ in range(2))
-        configs = (
-            fixture(origin, ca, origin_http, origin_udp, origin_control, origin_id, edge_id, edge_udp, backend.server_port, False),
-            fixture(edge, ca, edge_http, edge_udp, edge_control, edge_id, origin_id, origin_udp, fallback.server_port, True),
+            http_ports = tuple(reserve(ports, socket.SOCK_STREAM) for _ in nodes)
+            control_ports = tuple(reserve(ports, socket.SOCK_STREAM) for _ in nodes)
+            udp_ports = tuple(reserve(ports, socket.SOCK_DGRAM) for _ in nodes)
+        configs = tuple(
+            fixture(node, ca, http_ports[i], udp_ports[i], control_ports[i],
+                    [(ids[2], udp_ports[2])] if i < 2 else list(zip(ids[:2], udp_ports[:2], strict=True)),
+                    backends[i].server_port if i < 2 else fallback.server_port, i == 2)
+            for i, node in enumerate(nodes)
         )
         if args.fixtures_only:
             print("Loopback TOML and strict CA, IP and node certificate names verified")
             return
-        for server in (backend, fallback):
+        for server in (*backends, fallback):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             stack.callback(server.shutdown)
-        envs = environment(origin), environment(edge)
+        envs = tuple(environment(node) for node in nodes)
         binary = args.synvoid.resolve()
         commands = [[str(binary), "--config-path", str(config)] for config in configs]
-        for command, node, env in zip(commands, (origin, edge), envs, strict=True):
+        for command, node, env in zip(commands, nodes, envs, strict=True):
             subprocess.run(command + ["--configtest"], cwd=node, env=env, timeout=30, check=True)
 
         def launch(node, command, env):
             return stack.enter_context(process(command + ["--foreground"], node, env))
 
-        def poll(name, children, check):
-            deadline = time.monotonic() + 60
+        def poll(name, children, check, timeout=60):
+            deadline = time.monotonic() + timeout
             last = None
             while time.monotonic() < deadline:
                 for role, child in children.items():
                     if (status := child.poll()) is not None:
                         raise RuntimeError(f"{name}: {role} SynVoid process exited with status {status}")
                 try:
-                    if check():
-                        return
+                    result = check()
+                    if result and time.monotonic() <= deadline:
+                        return result
                 except (OSError, http.client.HTTPException) as exc:
                     last = exc
                 time.sleep(1.1)
@@ -245,36 +262,51 @@ def main():
                 last_http_status = response.status
                 if response.status != 200:
                     return False
-                body = response.read(len(expected) + 1)
+                body = response.read(len(markers[0]) + 1)
                 last_body_bytes = len(body)
-                return body == expected
+                return body if body in expected else None
             finally:
                 conn.close()
 
         try:
-            server = launch(origin, commands[0], envs[0])
-            def listening():
-                with socket.create_connection((LOOP, origin_http), timeout=1):
+            children = {}
+            for i, node in enumerate(nodes):
+                children[node.name] = launch(node, commands[i], envs[i])
+
+                def mesh_ready():
+                    log = (node / "process.log").read_text(errors="replace")
+                    if "ready (mesh started)" not in log:
+                        return False
+                    if node == edge:
+                        return all(f"Established mesh peer connection: {ident[0]}" in log
+                                   for ident in ids[:2])
                     return True
-            poll("origin HTTP listener", {"origin": server}, listening)
-            client = launch(edge, commands[1], envs[1])
-            children = {"origin": server, "edge": client}
 
-            def edge_mesh_ready():
-                log = edge / "process.log"
-                return "ready (mesh started)" in log.read_text(errors="replace")
+                poll(f"{node.name} mesh readiness", children, mesh_ready)
 
-            poll("edge mesh readiness", children, edge_mesh_ready)
-            poll("edge -> strict QUIC/mTLS -> origin service", children, lambda: request(edge_http, marker))
-            print("First HTTP request reached the expected private origin", flush=True)
-            # Do not report a pass if the supervisor exits shortly after the first request.
+            first = poll("edge -> strict QUIC/mTLS -> origin service", children,
+                         lambda: request(http_ports[2], markers))
+            failed = markers.index(first)
+            survivor = markers[1 - failed]
+            print(f"First HTTP request reached {nodes[failed].name}", flush=True)
+            dead = children.pop(nodes[failed].name)
+            started = time.monotonic()
+            os.killpg(dead.pid, signal.SIGKILL)
+            dead.wait(5)
+
+            poll("edge -> surviving mesh origin", children,
+                 lambda: request(http_ports[2], (survivor,)), timeout=30)
+            print(f"Recovered via {nodes[1-failed].name} in {time.monotonic()-started:.2f}s", flush=True)
             time.sleep(12)
-            poll("repeat edge -> origin HTTP after startup", children, lambda: request(edge_http, marker))
-            print("Two real SynVoid nodes served the expected private origin through strict loopback mesh")
+            poll("repeat edge -> surviving mesh origin", children,
+                 lambda: request(http_ports[2], (survivor,)), timeout=20)
+            if fallback_seen.is_set():
+                raise RuntimeError("The fixture received traffic on the forbidden direct fallback")
+            print("Real SynVoid mesh failed over between two strict mTLS origins")
         except Exception:
             print(f"Last client HTTP status in isolated fixture: {last_http_status}; "
-                  f"body length: {last_body_bytes}; expected: {len(marker)}")
-            for node in (origin, edge):
+                  f"body length: {last_body_bytes}; expected: {len(markers[0])}")
+            for node in nodes:
                 logfile = node / "process.log"
                 if logfile.exists():
                     print(f"{node.name} process log tail:\n{logfile.read_text(errors='replace')[-32000:]}")
