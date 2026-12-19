@@ -21,6 +21,8 @@ pub struct UnifiedServerResources {
     #[cfg(feature = "dns")]
     pub dns_server: Option<Arc<crate::dns::DnsServer>>,
     #[cfg(feature = "dns")]
+    pub dns_mode: crate::config::dns::DnsMode,
+    #[cfg(feature = "dns")]
     pub acme_manager: Option<Arc<crate::tls::acme::AcmeManager>>,
 }
 
@@ -279,20 +281,20 @@ impl UnifiedServerResources {
                 }
             );
 
-            let cert_resolver_arc = cert_resolver
-                .as_ref()
-                .ok_or_else(|| {
+            // Plain authoritative DNS has no dependency on a TLS certificate
+            // resolver. Enabled ACME still requires its existing TLS resources.
+            let acme_manager = if tls_config.acme.enabled {
+                let resolver = cert_resolver.as_ref().ok_or_else(|| {
                     UnifiedServerResourceError::Dns("ACME requires cert resolver".into())
-                })?
-                .clone();
-            let acme_config = tls_config.acme.clone();
-            (
-                Some(Arc::new(dns_server)),
+                })?;
                 Some(Arc::new(crate::tls::acme::AcmeManager::new(
-                    acme_config,
-                    cert_resolver_arc,
-                ))),
-            )
+                    tls_config.acme.clone(),
+                    resolver.clone(),
+                )))
+            } else {
+                None
+            };
+            (Some(Arc::new(dns_server)), acme_manager)
         } else {
             (None, None)
         };
@@ -308,6 +310,8 @@ impl UnifiedServerResources {
             app_servers,
             #[cfg(feature = "dns")]
             dns_server,
+            #[cfg(feature = "dns")]
+            dns_mode: main_config.dns.mode,
             #[cfg(feature = "dns")]
             acme_manager,
         })

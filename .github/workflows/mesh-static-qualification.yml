@@ -6,6 +6,8 @@ on:
     paths:
       - crates/synvoid-http/src/backend_dispatch.rs
       - crates/synvoid-mesh/src/mesh/transport*.rs
+      - crates/synvoid-mesh/src/mesh/proxy.rs
+      - src/server/**
       - scripts/qualify-mesh-static.py
       - .github/workflows/mesh-static-qualification.yml
   workflow_dispatch:

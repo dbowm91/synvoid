@@ -349,17 +349,28 @@ pub(crate) fn spawn_dns_service(
         };
         #[cfg(not(feature = "mesh"))]
         let dns_mesh_mode_only = true;
-        let can_start = !dns_mesh_mode_only || is_global;
+        // Standalone service does not participate in mesh DNS admission.
+        // Configurations in mesh mode still require the existing role gate.
+        let can_start = server.dns_mode == crate::config::dns::DnsMode::Standalone
+            || !dns_mesh_mode_only
+            || is_global;
 
         if can_start {
             let dns_server = dns_server.clone();
+            let mut shutdown_rx = server.shutdown_tx.subscribe();
             spawn_registered(
                 handles,
                 "dns",
                 RuntimeHandleClass::ProtocolListener,
                 async move {
                     let mut srv = (*dns_server).clone();
-                    srv.start().await.map_err(|e| e.to_string())
+                    srv.start().await?;
+                    // start() binds and spawns handlers, then returns. The
+                    // owning server must keep the handlers' shutdown senders
+                    // alive for as long as this listener is registered.
+                    let _ = shutdown_rx.recv().await;
+                    srv.shutdown_runtime();
+                    Ok::<(), String>(())
                 },
             );
             return true;
