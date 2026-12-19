@@ -9,6 +9,8 @@
 //!
 //! 1. A missing tool is a **skip**, not a pass: the test prints
 //!    `SKIP: <tool> not installed` and returns without asserting anything.
+//!    The dedicated CI lane sets `SYNVOID_REQUIRE_DNS_CLIENTS=1`, making a
+//!    missing client a test failure instead.
 //! 2. Every child process is bounded. `std::process::Command` has no timeout,
 //!    so [`run`] polls with `try_wait` and kills the child at
 //!    [`TOOL_TIMEOUT`]; a hung `dig` cannot hang CI.
@@ -211,6 +213,10 @@ fn require_tool(tool: &str) -> bool {
     if tool_installed(tool) {
         true
     } else {
+        assert!(
+            std::env::var_os("SYNVOID_REQUIRE_DNS_CLIENTS").is_none(),
+            "external DNS qualification requires {tool}, but it is not installed"
+        );
         println!("SKIP: {tool} not installed");
         false
     }
