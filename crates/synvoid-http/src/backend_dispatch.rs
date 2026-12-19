@@ -465,7 +465,7 @@ where
     )
     .await
     {
-        return response;
+        return response.map(into_wire_response);
     }
 
     if let Some(response) = maybe_handle_wasm_request_filter(

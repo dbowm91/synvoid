@@ -1,0 +1,40 @@
+name: SynVoid private mesh forwarding qualification
+on:
+  push:
+    branches:
+      - work/production-blockers
+    paths:
+      - crates/synvoid-http/src/backend_dispatch.rs
+      - crates/synvoid-mesh/src/mesh/transport*.rs
+      - scripts/qualify-mesh-static.py
+      - .github/workflows/mesh-static-qualification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  private-mesh-forwarding:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+      - name: Check loopback fixtures
+        run: python3 -I scripts/qualify-mesh-static.py --fixtures-only
+      - name: Build actual mesh-enabled SynVoid
+        env:
+          CARGO_PROFILE_CI_DEBUG: "0"
+        run: cargo build --locked --profile ci --no-default-features --features mesh --bin synvoid
+      - name: Verify real mesh HTTP forwarding without external networking
+        run: |
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- python3 -I scripts/qualify-mesh-static.py --synvoid target/ci/synvoid
+          ' bash "$(id -un)"
