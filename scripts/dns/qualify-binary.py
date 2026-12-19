@@ -58,7 +58,7 @@ zone = "{ZONE.removesuffix('.')}"
         data += f"""
 [[dns.zones.items.records]]
 name = {json.dumps(owner)}
-record_type = "{kind}"
+record_type = "{kind.lower()}"
 value = {json.dumps(value)}
 ttl = 300
 """
