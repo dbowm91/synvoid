@@ -84,6 +84,7 @@ network_id = "private-qualification"
 private_key_path = {q(root / "node.seed")}
 [tunnel.mesh.connection]
 min_peer_connections = 0
+peer_message_timeout_secs = 5
 [tunnel.mesh.tls]
 mode = "strict"
 cert_path = {q(root / "node.crt")}
