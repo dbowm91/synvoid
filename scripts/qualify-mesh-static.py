@@ -65,6 +65,11 @@ mode = "return_404"
 enabled = false
 [metrics]
 enabled = false
+[logging]
+level = "info"
+[defaults]
+[persistence]
+enabled = false
 [honeypot_port]
 enabled = false
 [tunnel.mesh]
