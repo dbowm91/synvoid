@@ -66,7 +66,7 @@ enabled = false
 [metrics]
 enabled = false
 [logging]
-level = "info"
+level = "debug"
 [defaults]
 [persistence]
 enabled = false
@@ -145,6 +145,7 @@ def environment(node):
     runtime = node / "run"
     runtime.mkdir(mode=0o700)
     return {"PATH": os.defpath, "LANG": "C.UTF-8", "HOME": str(node), "RUST_BACKTRACE": "1",
+            "RUST_LOG": "info,synvoid_mesh=debug,synvoid::supervisor=debug",
             "XDG_DATA_HOME": str(node / "data"), "XDG_CONFIG_HOME": str(node / "config-home"),
             "XDG_STATE_HOME": str(node / "state"), "XDG_RUNTIME_DIR": str(runtime),
             "SYNVOID_IPC_KEY": secrets.token_hex(32)}
@@ -256,6 +257,10 @@ def main():
 
             poll("edge mesh readiness", children, edge_mesh_ready)
             poll("edge -> strict QUIC/mTLS -> origin service", children, lambda: request(edge_http, marker))
+            print("First HTTP request reached the expected private origin", flush=True)
+            # Do not report a pass if the supervisor exits shortly after the first request.
+            time.sleep(12)
+            poll("repeat edge -> origin HTTP after startup", children, lambda: request(edge_http, marker))
             print("Two real SynVoid nodes served the expected private origin through strict loopback mesh")
         except Exception:
             print(f"Last client HTTP status in isolated fixture: {last_http_status}")
