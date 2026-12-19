@@ -94,13 +94,20 @@ strict_certificate_validation = true
 auto_generate_certs = false
 """
     if edge:
-        for peer, other_udp in peers:
-            main += f"""
+        # Bootstrap stops after the first successful seed; additional origins
+        # are configured peers, with identities still pinned in role grants.
+        peer, other_udp = peers[0]
+        main += f"""
 [[tunnel.mesh.seeds]]
 address = "{LOOP}:{other_udp}"
 node_id = "{peer[0]}"
 public_key = "{peer[1]}"
 network_id = "private-qualification"
+"""
+        for _, other_udp in peers[1:]:
+            main += f"""
+[[tunnel.mesh.peers]]
+address = "{LOOP}:{other_udp}"
 """
     # Bidirectional role grants are checked during the mesh handshake.
     name = "edge-grant-only" if edge else SERVICE
