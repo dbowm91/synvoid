@@ -81,3 +81,22 @@ jobs:
           python3 -I scripts/qualify-eggpool-edge.py --check-funded \
             --eggpool "$RUNNER_TEMP/eggpool-under-test" \
             --synvoid "$RUNNER_TEMP/synvoid-under-test"
+
+
+  upload-coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Verify upload validation coverage and failure policies
+        env:
+          CARGO_PROFILE_CI_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo test --locked --profile ci -p synvoid-upload --lib
+          cargo test --locked --profile ci -p synvoid-config --lib strict_full_requires_enabled_scanning

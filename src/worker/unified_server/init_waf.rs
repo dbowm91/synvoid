@@ -68,6 +68,7 @@ pub async fn init_upload_validator(
                 _ => synvoid_upload::UploadScanFailurePolicy::QuarantineOnError,
             },
             yara_large_file_scan_mode: match defaults.yara_large_file_scan_mode.as_str() {
+                "strict_full" => synvoid_upload::YaraLargeFileScanMode::StrictFull,
                 "windowed" => synvoid_upload::YaraLargeFileScanMode::Windowed,
                 "header_only" => synvoid_upload::YaraLargeFileScanMode::HeaderOnly,
                 _ => synvoid_upload::YaraLargeFileScanMode::Full,

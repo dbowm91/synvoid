@@ -985,15 +985,15 @@ yara_execution = "in_process"  # in_process (default), jail, cpu_offload
 quarantine_dir = "/var/lib/synvoid/quarantine"
 yara_rules_dir = "rules"  # resolves against the config directory
 
-[defaults.upload.allowed_types]
-mode = "allowlist"
-mime_types = ["image/jpeg", "image/png", "image/gif", "application/pdf"]
-
 # Large file scanning
-yara_large_file_scan_mode = "windowed"  # "full", "windowed", or "header_only"
+yara_large_file_scan_mode = "windowed"  # "full", "strict_full", "windowed", or "header_only"
 yara_window_size_bytes = 1048576        # 1MB per window
 yara_max_window_count = 8               # Maximum windows to scan
 yara_magic_scan_limit_bytes = 16777216  # 16MB magic scan region
+
+[defaults.upload.allowed_types]
+mode = "allowlist"
+mime_types = ["image/jpeg", "image/png", "image/gif", "application/pdf"]
 ```
 
 **Why these defaults:**
@@ -1001,6 +1001,7 @@ yara_magic_scan_limit_bytes = 16777216  # 16MB magic scan region
 - `max_size` is a **string** (e.g. `"10MB"`), not a `max_size_mb` number, and `allowed_types` uses `mime_types`, not `types`. `mode` defaults to `"allowlist"`.
 - YARA scanning is enabled by default to detect malware in uploaded files
 - `windowed` scan mode provides good coverage without excessive memory usage for large files
+- Set `yara_large_file_scan_mode = "strict_full"` to require one complete scan of the raw upload. It requires `scan_with_yara = true` and overrides `fail_open` for that effective upload path. Above the executor input limit it rejects rather than switching to windows. For the Linux jail, set the file payload limit at or below 4 MiB. Archive entry coverage is a separate policy.
 
 ## FastCGI Configuration
 

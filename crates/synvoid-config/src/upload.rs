@@ -146,6 +146,12 @@ impl UploadDefaults {
             });
         }
         if self.enabled {
+            if self.yara_large_file_scan_mode == "strict_full" && !self.scan_with_yara {
+                return Err(ConfigValidationError {
+                    field: "defaults.upload.scan_with_yara".to_string(),
+                    message: "strict_full requires scan_with_yara = true".to_string(),
+                });
+            }
             if let Err(e) = parse_size_string(&self.max_size) {
                 return Err(ConfigValidationError {
                     field: "defaults.upload.max_size".to_string(),
@@ -373,6 +379,18 @@ mod tests {
         let parsed: UploadDefaults = toml::from_str("").expect("empty table parses");
         assert_eq!(parsed.yara_execution, "in_process");
         parsed.validate().expect("default is valid");
+    }
+
+    #[test]
+    fn strict_full_requires_enabled_scanning() {
+        let mut defaults: UploadDefaults = toml::from_str(
+            "enabled = true\nscan_with_yara = false\nyara_large_file_scan_mode = 'strict_full'",
+        )
+        .expect("strict scan settings parse");
+        let error = defaults.validate().expect_err("strict scan needs YARA");
+        assert_eq!(error.field, "defaults.upload.scan_with_yara");
+        defaults.scan_with_yara = true;
+        defaults.validate().expect("strict scan with YARA is valid");
     }
 
     #[test]

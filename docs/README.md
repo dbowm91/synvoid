@@ -55,6 +55,7 @@ Use these guides to install SynVoid, configure a site, and operate the service. 
 | Guide | Purpose |
 |---|---|
 | [WAF Mesh](WAF_MESH.md) | Mesh networking and distributed coordination |
+| [Small VPS Mesh](SMALL_VPS_MESH.md) | Staged edge/origin rollout and promotion checks |
 | [DNS and DNSSEC](dns-dnssec-architecture.md) | DNS and DNSSEC design and operation |
 | [DNS Mesh Integration](dns-mesh-integration.md) | DNS integration with mesh services |
 | [RFC 5011 Trust Anchors](RFC5011_TRUST_ANCHOR.md) | Automated DNSSEC trust-anchor updates |
