@@ -6593,7 +6593,7 @@ impl MeshTransport {
             body
         };
 
-        let full_body = http_body_util::Full::new(response_body);
+        let full_body = http_body_util::Full::new(Bytes::from(response_body));
         let boxed_body: BoxBody<Bytes, Infallible> = full_body.boxed();
         let response = response_builder
             .body(boxed_body)
