@@ -151,16 +151,13 @@ impl QuicRuntime {
                 .datagram_receive_buffer_size(Some(self.config.udp_max_datagram_size * 1024))
                 .receive_window(conn_window);
 
-            // NOTE: congestion_control and initial_congestion_window cannot be configured via
-            // Quinn's public API (as of quinn 0.11). Quinn defaults to BBR which is suitable
-            // for high-throughput scenarios. Tracking: https://github.com/quinn-rs/quinn/issues
-
+            // This builder leaves congestion control to Quinn. Do not report
+            // configured overrides as active unless they are installed here.
             tracing::info!(
-                "QUIC high-throughput mode enabled: streams={}, stream_window={}MB, conn_window={}MB, cc={}",
-                self.config.max_concurrent_streams,
-                self.config.stream_receive_window / (1024 * 1024),
-                self.config.connection_receive_window / (1024 * 1024),
-                self.config.congestion_control
+                max_streams = self.config.max_concurrent_streams,
+                stream_receive_window = self.config.stream_receive_window,
+                connection_receive_window = self.config.connection_receive_window,
+                "QUIC high-throughput flow control enabled; Quinn congestion defaults unchanged"
             );
         } else {
             transport.max_concurrent_bidi_streams(max_streams);

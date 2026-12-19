@@ -92,14 +92,16 @@ upstream_port = 80
 | `cert_domain` | none | Domain for auto-generated certificates |
 | `client_ca` | none | Client CA for mutual TLS |
 | `whitelist` | `[]` | Allowed peer addresses |
-| `congestion_control` | `"bbr"` | One of `bbr`, `cubic`, `new_reno` (validated) |
-| `initial_congestion_window` | `32` | Initial congestion window |
+| `congestion_control` | `"bbr"` | Accepted for configuration compatibility; the QUIC runtime uses Quinn's default controller |
+| `initial_congestion_window` | `32` | Accepted for configuration compatibility; the QUIC runtime does not apply this override |
 | `stream_receive_window` / `connection_receive_window` | see `default_stream_receive_window` / `default_connection_receive_window` | Flow-control windows |
 | `max_stream_buffer_size` / `max_message_size` | `1048576` each | Stream buffer / message size caps |
 | `udp_tunnel_timeout_secs` | `60` | UDP tunnel idle timeout |
 | `udp_max_datagram_size` | `1200` | Max UDP datagram size |
 | `high_throughput_mode` | `false` | High-throughput tuning |
 | `tls_passthrough` | `false` | Passthrough mode |
+
+High-throughput mode adjusts stream limits and flow-control buffers. It does not select a congestion controller or configure the initial congestion window. The transport builder sets the idle timeout but does not install `keepalive_interval_secs` as a Quinn keep-alive; protocol-specific heartbeat logic is separate.
 
 Server sub-config (`TunnelQuicServerConfig`) also carries `mappings`, `clients`, `vpn_access`, `require_client_cert`, `allow_unauthenticated`, `allow_unauthenticated_confirmation`, `max_connections`, and `auth_rate_limit_max_attempts`.
 
