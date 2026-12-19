@@ -23,10 +23,6 @@
 //! - `post-quantum` — Post-quantum TLS key exchange
 //! - `wireguard` — WireGuard VPN tunnel support
 
-// The DNS-enabled worker composes nested listener lifecycles. Its Send
-// obligations exceed the default trait-solver recursion limit on Rust 1.98.
-#![cfg_attr(feature = "dns", recursion_limit = "256")]
-
 #![allow(
     elided_lifetimes_in_paths,
     mismatched_lifetime_syntaxes,

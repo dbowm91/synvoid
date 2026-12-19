@@ -370,7 +370,7 @@ pub(crate) fn spawn_dns_service(
                     // alive for as long as this listener is registered.
                     let _ = shutdown_rx.recv().await;
                     srv.shutdown_runtime();
-                    Ok(())
+                    Ok::<(), String>(())
                 },
             );
             return true;
