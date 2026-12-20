@@ -993,3 +993,29 @@ async fn rate_limits_legacy_save_preserves_startup_site_cap() {
     let persisted = std::fs::read_to_string(dir.path().join("main.toml")).unwrap();
     assert!(persisted.contains("max_ip_entries_per_site = 30"));
 }
+
+#[tokio::test]
+#[ignore = "run after rebuilding the admin distribution"]
+async fn admin_spa_serves_generated_site_cap_bundle() {
+    let router = build_router().await;
+    async fn fetch(router: &Router, uri: &str) -> Response<Body> {
+        let response = router.clone().oneshot(
+            Request::builder().uri(uri).header("accept", "text/html").body(Body::empty()).unwrap()
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        response
+    }
+    let mut index = fetch(&router, "/settings").await;
+    assert!(body_string(&mut index).await.contains("bootstrap.js"));
+    let mut bootstrap = fetch(&router, "/bootstrap.js").await;
+    let bootstrap = body_string(&mut bootstrap).await;
+    let wasm_path = bootstrap.split(['\'', '"'])
+        .find(|part| part.starts_with('/') && part.ends_with("_bg.wasm"))
+        .expect("bootstrap points at an actual WASM asset");
+    let wasm = fetch(&router, wasm_path).await;
+    assert_eq!(wasm.headers()["content-type"], "application/wasm");
+    let bytes = wasm.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.starts_with(b"\0asm"));
+    let label = b"Per-site IP entry cap (startup only)";
+    assert!(bytes.windows(label.len()).any(|window| window == label));
+}
