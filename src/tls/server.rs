@@ -38,8 +38,75 @@ const ALPN_HTTP2: &[u8] = b"h2";
 
 use synvoid_http::framing::is_valid_http_request_start;
 
+// The permit follows the actual socket through TLS and protocol ownership
+// transfers, rather than tracking the lifetime of a request or driver task.
+const TLS_SOCKET_SLOTS_PER_LISTENER: usize = 1024;
+
+struct AdmittedTcpStream {
+    io: tokio::net::TcpStream,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl tokio::io::AsyncRead for AdmittedTcpStream {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for AdmittedTcpStream {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn https_socket_slot_follows_the_transport_owner() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (io, _) = listener.accept().await.unwrap();
+    let transport = AdmittedTcpStream {
+        io,
+        _slot: slots.clone().try_acquire_owned().unwrap(),
+    };
+    let mut next_owner = Box::new(transport);
+    assert!(slots.clone().try_acquire_owned().is_err());
+    client.write_all(b"x").await.unwrap();
+    let mut byte = [0];
+    next_owner.read_exact(&mut byte).await.unwrap();
+    assert_eq!(byte, *b"x");
+    drop(next_owner);
+    assert!(slots.clone().try_acquire_owned().is_ok());
+}
+
 pub(crate) struct HttpsConnection {
-    io: Mutex<Option<TokioIo<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>>>,
+    io: Mutex<Option<TokioIo<tokio_rustls::server::TlsStream<AdmittedTcpStream>>>>,
     drop_requested: RunningFlag,
     ja4_hash: Mutex<Option<String>>,
     /// The handshake the peer actually completed (corrective phase 02, C2).
@@ -54,7 +121,7 @@ pub(crate) struct HttpsConnection {
 }
 
 impl HttpsConnection {
-    fn new(stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>) -> Self {
+    fn new(stream: tokio_rustls::server::TlsStream<AdmittedTcpStream>) -> Self {
         let client_hello_bytes = extract_client_hello_bytes_from_stream(&stream);
         let ja4_hash =
             client_hello_bytes.and_then(|bytes| synvoid_tls::sni_peek::compute_ja4(&bytes));
@@ -92,15 +159,15 @@ impl HttpsConnection {
         !self.drop_requested.is_running()
     }
 
-    pub fn take_stream(
+    fn take_stream(
         &self,
-    ) -> Option<TokioIo<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>> {
+    ) -> Option<TokioIo<tokio_rustls::server::TlsStream<AdmittedTcpStream>>> {
         self.io.lock().take()
     }
 
     /// Take the raw caller-owned TLS stream (JA4 already extracted at
     /// construction) for the EggServe direct driver.
-    fn take_inner_stream(&self) -> Option<tokio_rustls::server::TlsStream<tokio::net::TcpStream>> {
+    fn take_inner_stream(&self) -> Option<tokio_rustls::server::TlsStream<AdmittedTcpStream>> {
         self.io.lock().take().map(|io| io.into_inner())
     }
 
@@ -436,6 +503,7 @@ impl HttpsServer {
             })?;
         let eggserve_policy = eggserve.policy;
         let eggserve_state = eggserve.state;
+        let socket_slots = Arc::new(tokio::sync::Semaphore::new(TLS_SOCKET_SLOTS_PER_LISTENER));
         let handshake_slots = Arc::new(tokio::sync::Semaphore::new(TLS_HANDSHAKE_SLOTS_PER_LISTENER));
 
         loop {
@@ -476,6 +544,10 @@ impl HttpsServer {
                                 }
                             }
 
+                            let Ok(socket_slot) = socket_slots.clone().try_acquire_owned() else {
+                                counter!("synvoid.tls.socket_admission_rejected_total").increment(1);
+                                continue;
+                            };
                             let Ok(handshake_slot) = handshake_slots.clone().try_acquire_owned() else {
                                 counter!("synvoid.tls.handshake_admission_rejected_total").increment(1);
                                 continue;
@@ -572,6 +644,7 @@ impl HttpsServer {
                                         } else {
                                             (acceptor.clone(), false, None)
                                         };
+                                    let stream = AdmittedTcpStream { io: stream, _slot: socket_slot };
                                     (acceptor.accept(stream).await, requires_client_auth, client_auth_site)
                                 };
                                 let Some((result, requires_client_auth, client_auth_site)) =
@@ -1114,12 +1187,12 @@ async fn peek_sni_name(stream: &tokio::net::TcpStream) -> Option<String> {
 }
 
 fn extract_client_hello_bytes_from_stream(
-    stream: &tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    stream: &tokio_rustls::server::TlsStream<AdmittedTcpStream>,
 ) -> Option<Vec<u8>> {
     use std::os::fd::{AsRawFd, FromRawFd};
 
     let tcp_stream = &stream.get_ref().0;
-    let fd = tcp_stream.as_raw_fd();
+    let fd = tcp_stream.io.as_raw_fd();
     // Dup the fd so the temporary TcpStream owns a new descriptor; the original
     // TlsStream retains its fd. Without dup, from_raw_fd would close the live fd on drop.
     let dup_fd = nix::unistd::dup(fd).ok()?;
