@@ -17,7 +17,7 @@ ZONE = "synvoid-fixture.test."
 WWW = "192.0.2.10"
 
 
-def configure(root, http_port, dns_port):
+def configure(root, http_port, dns_port, key_directory=None):
     data = f"""
 [server]
 host = "{HOST}"
@@ -47,7 +47,7 @@ enabled = false
 [dns.dnssec]
 enabled = true
 domain = "{ZONE.removesuffix('.')}"
-key_path = {json.dumps(str(root / "dns-keys"))}
+key_path = {json.dumps(str(key_directory or root / "dns-keys"))}
 [[dns.zones.items]]
 zone = "{ZONE.removesuffix('.')}"
 """
@@ -73,10 +73,10 @@ ttl = 300
     return config
 
 
-def qualify(port, root, proc):
+def qualify(port, root, proc, client_prefix=()):
     def query(*args):
         return subprocess.run(
-            ["dig", "-r", f"@{HOST}", "-p", str(port), "+tries=1", "+time=1", *args],
+            [*client_prefix, "dig", "-r", f"@{HOST}", "-p", str(port), "+tries=1", "+time=1", *args],
             check=True, capture_output=True, text=True, timeout=4,
         ).stdout
 
@@ -126,7 +126,7 @@ def qualify(port, root, proc):
     anchor = root / "trust-anchor.conf"
     anchor.write_text(f'trust-anchors {{ {ZONE} static-key 257 3 15 "{key}"; }};\n')
     result = subprocess.run(
-        ["delv", "-a", str(anchor), f"+root={ZONE}", f"@{HOST}",
+        [*client_prefix, "delv", "-a", str(anchor), f"+root={ZONE}", f"@{HOST}",
          "-p", str(port), f"www.{ZONE}", "A"],
         check=True, capture_output=True, text=True, timeout=8,
     )
