@@ -144,6 +144,12 @@ mod tests {
                 let response = req_stream.recv_response().await.unwrap();
                 assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
                 while req_stream.recv_data().await.unwrap().is_some() {}
+                // Keep the H3 sender alive while this ordinary session holds its lease.
+                let watch = conn.clone();
+                tokio::spawn(async move {
+                    watch.closed().await;
+                    drop(sender);
+                });
                 conn
             }
 
