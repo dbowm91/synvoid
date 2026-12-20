@@ -18,4 +18,5 @@ jobs:
       - name: Verify shared admission and build default transports
         run: |
           cargo test --locked --profile ci --lib http::service_core::request_admission_tests
+          cargo test --locked --profile ci --test eggserve_h1_differential h1_request_admission_rejects_at_capacity_and_recovers
           cargo build --locked --profile ci --bin synvoid
