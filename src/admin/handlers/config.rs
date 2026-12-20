@@ -1973,7 +1973,17 @@ pub async fn update_rate_limits_config(
 
     {
         let mut config = state.process.config.write().await;
-        if let Some(v) = req.rate_limit_memory {
+        if let Some(mut v) = req.rate_limit_memory {
+            // Older clients (including the settings form) omit startup-only
+            // per-site state. Omission must not erase an existing cap.
+            v.max_ip_entries_per_site = v
+                .max_ip_entries_per_site
+                .or(config.main.rate_limit_memory.max_ip_entries_per_site);
+            if v.max_ip_entries_per_site
+                .is_some_and(|cap| cap == 0 || cap >= v.max_ip_entries)
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
             config.main.rate_limit_memory = v;
         }
         if let Some(v) = req.proxy_limits {
@@ -1987,7 +1997,7 @@ pub async fn update_rate_limits_config(
         }
     }
 
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Rate limits config updated").await?;
     Ok(Json(config_mutation("Rate limits config updated.")))
 }
 

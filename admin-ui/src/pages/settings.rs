@@ -2393,6 +2393,7 @@ fn RateLimitsSection() -> Html {
 
     // Rate Limit Memory fields
     let max_ip_entries = use_state(|| "100000".to_string());
+    let per_site_cap = use_state(|| None::<String>);
     let cleanup_interval_secs = use_state(|| "60".to_string());
     let num_shards = use_state(|| "256".to_string());
 
@@ -2455,6 +2456,7 @@ fn RateLimitsSection() -> Html {
     use_effect_with((), {
         let loading = loading.clone();
         let max_ip_entries = max_ip_entries.clone();
+        let per_site_cap = per_site_cap.clone();
         let cleanup_interval_secs = cleanup_interval_secs.clone();
         let num_shards = num_shards.clone();
         let max_response_size = max_response_size.clone();
@@ -2493,6 +2495,9 @@ fn RateLimitsSection() -> Html {
                 loading.set(false);
 
                 if let Ok(data) = result {
+                    per_site_cap.set(Some(data.pointer("/rate_limit_memory/max_ip_entries_per_site")
+                        .and_then(serde_json::Value::as_u64)
+                        .map_or_else(|| "Not configured".to_string(), |cap| cap.to_string())));
                     // Rate Limit Memory
                     if let Some(rlm) = data.get("rate_limit_memory") {
                         if let Some(v) = rlm.get("max_ip_entries").and_then(|v| v.as_u64()) {
@@ -2740,6 +2745,8 @@ fn RateLimitsSection() -> Html {
                 <Input label="Cleanup Interval (secs)" name="cleanup_interval_secs" input_type="number" value={(*cleanup_interval_secs).clone()} on_change={on_change(cleanup_interval_secs.clone())} />
                 <Input label="Num Shards" name="num_shards" input_type="number" value={(*num_shards).clone()} on_change={on_change(num_shards.clone())} />
             </div>
+
+            <p>{ format!("Per-site IP entry cap (startup only): {}. Change in main.toml and restart the serving worker.", (*per_site_cap).as_deref().unwrap_or("Unavailable")) }</p>
 
             <h3 class="font-semibold text-primary mt-6">{ "Proxy Limits" }</h3>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">

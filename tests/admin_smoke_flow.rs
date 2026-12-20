@@ -961,3 +961,35 @@ async fn smoke_theme_halloy_catalog_round_trip() {
 
     let _ = std::fs::remove_dir_all(&config_dir);
 }
+
+#[tokio::test]
+async fn rate_limits_legacy_save_preserves_startup_site_cap() {
+    let dir = tempfile::tempdir().expect("isolated config directory");
+    let router = build_router_with_dir(dir.path().to_path_buf()).await;
+    let (cookie, csrf) = session_login(&router).await;
+    for (memory, status) in [
+        (serde_json::json!({"max_ip_entries": 100, "max_ip_entries_per_site": 30, "cleanup_interval_secs": 60, "num_shards": 16}), StatusCode::OK),
+        (serde_json::json!({"max_ip_entries": 80, "cleanup_interval_secs": 60, "num_shards": 16}), StatusCode::OK),
+        (serde_json::json!({"max_ip_entries": 30, "cleanup_interval_secs": 60, "num_shards": 16}), StatusCode::BAD_REQUEST),
+    ] {
+        let response = router.clone().oneshot(
+            Request::builder().method("PUT").uri("/api/config/rate-limits")
+                .header("cookie", format!("synvoid_session={cookie}"))
+                .header("x-csrf-token", csrf.as_str())
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::json!({"rate_limit_memory": memory}).to_string())).unwrap()
+        ).await.unwrap();
+        assert_eq!(response.status(), status);
+    }
+    let mut response = router.oneshot(
+        Request::builder().uri("/api/config/rate-limits")
+            .header("cookie", format!("synvoid_session={cookie}"))
+            .body(Body::empty()).unwrap()
+    ).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let data: serde_json::Value = serde_json::from_str(&body_string(&mut response).await).unwrap();
+    assert_eq!(data["rate_limit_memory"]["max_ip_entries_per_site"], 30);
+    assert_eq!(data["rate_limit_memory"]["max_ip_entries"], 80);
+    let persisted = std::fs::read_to_string(dir.path().join("main.toml")).unwrap();
+    assert!(persisted.contains("max_ip_entries_per_site = 30"));
+}
