@@ -187,7 +187,8 @@ impl Http3Server {
                                 };
                                 let Some(session_permit) = try_admit_session(&sessions) else {
                                     connection.close(
-                                        quinn::VarInt::from_u32(0x107), // H3_EXCESSIVE_LOAD
+                                        quinn::VarInt::from_u64(h3::error::Code::H3_EXCESSIVE_LOAD.value())
+                                            .expect("HTTP/3 error code fits QUIC varint"),
                                         b"",
                                     );
                                     return;
