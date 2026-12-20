@@ -26,6 +26,21 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
-          toolchain: stable
+          toolchain: 1.98.1
           targets: wasm32-unknown-unknown
-      - run: cargo check --locked --target wasm32-unknown-unknown -p admin-ui
+      - name: Install the admin bundler
+        run: cargo +1.98.1 install trunk --locked --version 0.21.14
+      - name: Build full admin distribution
+        working-directory: admin-ui
+        run: |
+          npm ci
+          npm run build
+          test -s dist/index.html
+          test -s dist/bootstrap.js
+          grep -aFq 'Per-site IP entry cap (startup only)' dist/*_bg.wasm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-admin-dist
+          path: admin-ui/dist/
+          include-hidden-files: true
+          if-no-files-found: error
