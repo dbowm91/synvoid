@@ -122,8 +122,16 @@ impl Http3Server {
     }
 
     pub async fn serve(
+        self,
+        tls_config: Arc<rustls::ServerConfig>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.serve_with_session_cap(tls_config, MAX_ESTABLISHED_SESSIONS).await
+    }
+
+    pub(crate) async fn serve_with_session_cap(
         mut self,
         tls_config: Arc<rustls::ServerConfig>,
+        session_cap: usize,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let quic_server_config = quinn::crypto::rustls::QuicServerConfig::try_from(tls_config)
             .map_err(|e| format!("Failed to create QUIC server config: {}", e))?;
@@ -132,7 +140,8 @@ impl Http3Server {
 
         let transport_config = Arc::get_mut(&mut server_config.transport)
             .ok_or_else(|| "Failed to get transport config".to_string())?;
-        transport_config.max_concurrent_uni_streams(0_u8.into());
+        // RFC 9114 §6.2.1: one control and two QPACK unidirectional streams.
+        transport_config.max_concurrent_uni_streams(3_u8.into());
         transport_config.max_concurrent_bidi_streams(100_u32.into());
 
         let idle_timeout = quinn::IdleTimeout::try_from(std::time::Duration::from_secs(60))
@@ -156,7 +165,7 @@ impl Http3Server {
         let self_arc = Arc::new(self);
         let mut shutdown_rx = self_arc.shutdown_rx.resubscribe();
         let handshakes = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
-        let sessions = Arc::new(Semaphore::new(MAX_ESTABLISHED_SESSIONS));
+        let sessions = Arc::new(Semaphore::new(session_cap));
 
         loop {
             tokio::select! {
