@@ -6,6 +6,8 @@ use utoipa::ToSchema;
 pub struct RateLimitMemoryConfig {
     #[serde(default = "default_max_ip_entries")]
     pub max_ip_entries: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ip_entries_per_site: Option<usize>,
     #[serde(default = "default_cleanup_interval")]
     pub cleanup_interval_secs: u64,
     #[serde(default = "default_num_shards")]
@@ -16,6 +18,7 @@ impl Default for RateLimitMemoryConfig {
     fn default() -> Self {
         Self {
             max_ip_entries: 100_000,
+            max_ip_entries_per_site: None,
             cleanup_interval_secs: 60,
             num_shards: 256,
         }
