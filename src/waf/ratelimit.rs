@@ -24,7 +24,7 @@ pub use sliding::{
 use dashmap::DashMap;
 
 pub struct RateLimiterState {
-    pub(crate) site_shards: DashMap<String, Vec<RateLimiterShard>>,
+    pub(crate) site_shards: DashMap<String, SiteRateState>,
     pub(crate) global_limiter: Arc<GlobalRateLimiter>,
     pub(crate) slotted_ip_limiter: Arc<SlottedIpRateLimiter>,
     pub(crate) semaphore: Arc<Semaphore>,
@@ -34,6 +34,11 @@ pub struct RateLimiterState {
     entry_slots: Arc<Semaphore>,
 }
 
+pub(crate) struct SiteRateState {
+    shards: Vec<RateLimiterShard>,
+    slots: Option<Arc<Semaphore>>,
+}
+
 pub(crate) struct RateLimiterShard {
     pub(crate) ip_requests: RwLock<HashMap<IpAddr, IpRateLimitState>>,
 }
@@ -41,6 +46,7 @@ pub(crate) struct RateLimiterShard {
 pub(crate) struct IpRateLimitState {
     per_second: VecDeque<Instant>,
     _slot: OwnedSemaphorePermit,
+    _site_slot: Option<OwnedSemaphorePermit>,
 }
 
 impl IpRateLimitState {
@@ -215,7 +221,7 @@ impl RateLimiterManager {
         // A single shard lock at a time. Expired entries return their slots
         // when dropped; active counters are never evicted to make room.
         for site_entry in state.site_shards.iter() {
-            for shard in site_entry.value() {
+            for shard in &site_entry.value().shards {
                 shard.ip_requests.write().retain(|_, entry| {
                     entry.remove_expired_windows(now);
                     !entry.per_second.is_empty()
@@ -276,10 +282,14 @@ impl RateLimiterManager {
                         ip_requests: RwLock::new(HashMap::new()),
                     });
                 }
-                shards
+                let slots = self.state.memory_config.max_ip_entries_per_site.map(|cap| {
+                    Arc::new(Semaphore::new(cap.min(self.get_max_entries())))
+                });
+                SiteRateState { shards, slots }
             });
 
-        let shards = shards_entry.value();
+        let site_state = shards_entry.value();
+        let shards = &site_state.shards;
         let shard_idx = (u64::from_be_bytes(match ip {
             IpAddr::V4(a) => {
                 let octets = a.octets();
@@ -301,6 +311,19 @@ impl RateLimiterManager {
         let ip_state = match requests.entry(ip) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
+                let site_slot = match &site_state.slots {
+                    Some(slots) => {
+                        let Ok(slot) = slots.clone().try_acquire_owned() else {
+                            counter!("synvoid.ratelimit.per_site_ip_capacity_limited").increment(1);
+                            return RateLimitResult::Limited {
+                                limit_type: "per_site_ip_capacity".to_string(),
+                                retry_after_millis: 1000,
+                            };
+                        };
+                        Some(slot)
+                    }
+                    None => None,
+                };
                 let Ok(slot) = self.state.entry_slots.clone().try_acquire_owned() else {
                     counter!("synvoid.ratelimit.site_ip_capacity_limited").increment(1);
                     return RateLimitResult::Limited {
@@ -311,6 +334,7 @@ impl RateLimiterManager {
                 entry.insert(IpRateLimitState {
                     per_second: VecDeque::new(),
                     _slot: slot,
+                    _site_slot: site_slot,
                 })
             }
         };
@@ -411,7 +435,7 @@ mod tests {
 
         {
             let shards = manager.state.site_shards.get("site1").unwrap();
-            for shard in shards.iter() {
+            for shard in &shards.value().shards {
                 if let Some(entry) = shard.ip_requests.write().get_mut(&first) {
                     entry.per_second[0] = Instant::now() - Duration::from_secs(2);
                 }
@@ -422,6 +446,57 @@ mod tests {
         assert!(matches!(manager.check_rate_limit(Some("site2"), second).await,
             RateLimitResult::Allowed));
         assert_eq!(manager.get_total_entries(), 1);
+    }
+
+    #[tokio::test]
+    async fn per_site_slot_cap_leaves_capacity_for_another_site() {
+        let mut memory = RateLimitMemoryConfig::default();
+        memory.max_ip_entries = 2;
+        memory.max_ip_entries_per_site = Some(1);
+        let manager = RateLimiterManager::new(
+            IpRateLimitConfig {
+                per_second: 1,
+                per_minute: 10,
+                per_5min: 50,
+                per_10min: 100,
+                per_hour: 500,
+                per_day: 1000,
+                burst: 0,
+            },
+            GlobalRateLimitConfig {
+                per_second: 100,
+                per_minute: 1000,
+                per_5min: 5000,
+                max_connections: 100,
+            },
+            0,
+            memory,
+        );
+        let first = "192.0.2.1".parse().unwrap();
+        let second = "192.0.2.2".parse().unwrap();
+        assert!(matches!(manager.check_rate_limit(Some("site1"), first).await,
+            RateLimitResult::Allowed));
+        assert!(matches!(manager.check_rate_limit(Some("site1"), second).await,
+            RateLimitResult::Limited { limit_type, .. } if limit_type == "per_site_ip_capacity"));
+        assert!(matches!(manager.check_rate_limit(Some("site1"), first).await,
+            RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_per_second"));
+        assert!(matches!(manager.check_rate_limit(Some("site2"), second).await,
+            RateLimitResult::Allowed));
+        assert_eq!(manager.get_total_entries(), 2);
+
+        {
+            let shards = manager.state.site_shards.get("site1").unwrap();
+            for shard in &shards.value().shards {
+                if let Some(entry) = shard.ip_requests.write().get_mut(&first) {
+                    entry.per_second[0] = Instant::now() - Duration::from_secs(2);
+                }
+            }
+        }
+        RateLimiterManager::run_cleanup_sweep(&manager.state);
+        assert_eq!(manager.get_total_entries(), 1);
+        assert!(matches!(manager.check_rate_limit(Some("site1"), second).await,
+            RateLimitResult::Allowed));
+        assert_eq!(manager.get_total_entries(), 2);
     }
 
     #[tokio::test]

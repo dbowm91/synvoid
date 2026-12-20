@@ -136,8 +136,9 @@ There is no `response_code`, `response_message` or `retry_after_header` key on
 Rate limiting tracks IPs in memory. Configure limits:
 
 ```toml
-[defaults.rate_limit_memory]
+[rate_limit_memory]
 max_ip_entries = 100000
+max_ip_entries_per_site = 25000 # optional
 cleanup_interval_secs = 60
 num_shards = 256
 ```
@@ -152,6 +153,15 @@ A full table rate-limits requests that need a new entry. Tracked clients keep
 their existing policy and expired entries release capacity on the next cleanup
 sweep. Keep cleanup enabled for a long-running listener. Watch
 `synvoid_ratelimit_site_ip_capacity_limited` before tuning either setting.
+
+The optional top-level `max_ip_entries_per_site` must be positive and
+strictly below `max_ip_entries`. It limits each site before that site can
+consume the process-wide budget alone, without evicting live counters.
+Multiple busy sites can still fill the shared budget together; there is no
+guaranteed reservation per site. The synthetic global key has its own quota.
+Changing memory topology requires a restart. Monitor
+`synvoid_ratelimit_per_site_ip_capacity_limited` separately from the global
+table-capacity counter.
 
 ## Use Cases
 

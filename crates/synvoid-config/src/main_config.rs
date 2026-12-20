@@ -398,6 +398,23 @@ impl MainConfig {
         self.metrics.validate()?;
         self.security.validate()?;
         self.defaults.validate()?;
+        // Only the top-level memory policy owns the live WAF state.
+        if self.defaults.rate_limit_memory.max_ip_entries_per_site.is_some() {
+            return Err(ConfigValidationError {
+                field: "defaults.rate_limit_memory.max_ip_entries_per_site".to_string(),
+                message: "Configure this in the top-level [rate_limit_memory] section".to_string(),
+            });
+        }
+        if self
+            .rate_limit_memory
+            .max_ip_entries_per_site
+            .is_some_and(|cap| cap == 0 || cap >= self.rate_limit_memory.max_ip_entries)
+        {
+            return Err(ConfigValidationError {
+                field: "rate_limit_memory.max_ip_entries_per_site".to_string(),
+                message: "Must be positive and less than max_ip_entries".to_string(),
+            });
+        }
         self.attack_detection.anomaly_scoring.validate()?;
         crate::validate_honeypot_port(&self.honeypot_port)?;
         // The runtime listener definitions live in the top-level [tcp]/[udp]
