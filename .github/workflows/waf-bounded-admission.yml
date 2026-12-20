@@ -1,0 +1,22 @@
+name: WAF bounded request admission
+on:
+  push:
+    branches: [work/production-blockers]
+permissions:
+  contents: read
+jobs:
+  request-admission:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: stable
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Verify shared admission and build default transports
+        run: |
+          cargo test --locked --profile ci --lib http::service_core::request_admission_tests
+          cargo test --locked --profile ci --test eggserve_h1_differential h1_request_admission_rejects_at_capacity_and_recovers
+          cargo build --locked --profile ci --bin synvoid

@@ -1420,3 +1420,30 @@ async fn dead_upstream_502_parity() {
     let (hyper_wire, _) = assert_both(&lanes, &get("dead.test", "/")).await;
     assert!(hyper_wire.starts_with("HTTP/1.1 502"), "{hyper_wire}");
 }
+
+#[tokio::test]
+async fn h1_request_admission_rejects_at_capacity_and_recovers() {
+    let upstream = spawn_upstream_echo().await;
+    let shared = build_shared(upstream, Arc::new(AtomicUsize::new(0)));
+    let config = synvoid_config::http::HttpConfig {
+        max_connections: 1,
+        ..Default::default()
+    };
+    let ctx = lane_context(&shared, config.clone(), config.max_connections as usize);
+    // Reserve the sole slot without relying on inter-request timing.
+    let held = ctx.connection_limit.clone().try_acquire_owned().unwrap();
+    let hyper = spawn_hyper_lane(ctx.clone(), Arc::new(AtomicUsize::new(0)), config.clone()).await;
+    let eggserve = spawn_eggserve_lane(ctx, &config, shutdown_slot()).await;
+    let request = get("a.test", "/");
+
+    for addr in [hyper, eggserve] {
+        let response = raw_exchange(addr, &request).await;
+        assert!(response.starts_with("HTTP/1.1 503 "), "{response}");
+    }
+
+    drop(held);
+    for addr in [hyper, eggserve] {
+        let response = raw_exchange(addr, &request).await;
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    }
+}
