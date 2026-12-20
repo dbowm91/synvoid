@@ -144,9 +144,14 @@ num_shards = 256
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `max_ip_entries` | 100000 | Maximum IP entries to track |
+| `max_ip_entries` | 100000 | Hard per-process cap on tracked site/IP entries |
 | `cleanup_interval_secs` | 60 | How often to clean up stale entries |
 | `num_shards` | 256 | Number of internal shards |
+
+A full table rate-limits requests that need a new entry. Tracked clients keep
+their existing policy and expired entries release capacity on the next cleanup
+sweep. Keep cleanup enabled for a long-running listener. Watch
+`synvoid_ratelimit_site_ip_capacity_limited` before tuning either setting.
 
 ## Use Cases
 
