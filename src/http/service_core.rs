@@ -121,10 +121,9 @@ where
 {
     let request_queue_started_at = Instant::now();
     let _drain_guard = super::server::DrainGuard::new(drain_guard_state);
-    let _permit = match ctx.connection_limit.clone().acquire_owned().await {
+    let _permit = match try_admit_request(&ctx.connection_limit) {
         Ok(p) => p,
         Err(_) => {
-            tracing::error!("Connection limit semaphore closed");
             return Ok(wire_build_response_with_alt_svc(
                 503,
                 "Service Unavailable".to_string(),
@@ -246,4 +245,42 @@ where
         synvoid_metrics::record_http_request_latency,
     )
     .await
+}
+
+
+/// The web request cap is an admission limit, not an unbounded waiting room.
+/// Existing per-site, per-client and WAF decisions still run after admission.
+pub(crate) fn try_admit_request(
+    limit: &Arc<tokio::sync::Semaphore>,
+) -> Result<tokio::sync::OwnedSemaphorePermit, tokio::sync::TryAcquireError> {
+    limit.clone().try_acquire_owned().inspect_err(|reason| {
+        let reason = match reason {
+            tokio::sync::TryAcquireError::Closed => "closed",
+            tokio::sync::TryAcquireError::NoPermits => "capacity",
+        };
+        metrics::counter!("synvoid.http.request_admission_rejected_total", "reason" => reason)
+            .increment(1);
+    })
+}
+
+#[cfg(test)]
+mod request_admission_tests {
+    use super::*;
+
+    #[test]
+    fn request_admission_recovers_when_an_ordinary_request_completes() {
+        let cap = Arc::new(tokio::sync::Semaphore::new(1));
+        let one = try_admit_request(&cap).expect("first request");
+        assert!(matches!(
+            try_admit_request(&cap),
+            Err(tokio::sync::TryAcquireError::NoPermits)
+        ));
+        drop(one);
+        assert!(try_admit_request(&cap).is_ok());
+        cap.close();
+        assert!(matches!(
+            try_admit_request(&cap),
+            Err(tokio::sync::TryAcquireError::Closed)
+        ));
+    }
 }

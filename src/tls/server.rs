@@ -895,10 +895,9 @@ impl HttpsServer {
         //   ALPN, and flood counters (`synvoid.tls.*`) remain
         //   transport-specific above.
         let request_queue_started_at = Instant::now();
-        let _permit = match connection_limit.clone().acquire_owned().await {
+        let _permit = match crate::http::service_core::try_admit_request(&connection_limit) {
             Ok(p) => p,
             Err(_) => {
-                tracing::error!("Connection limit semaphore closed");
                 return Ok(wire_build_response_with_alt_svc(
                     503,
                     "Service Unavailable".to_string(),
