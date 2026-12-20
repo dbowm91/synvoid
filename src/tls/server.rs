@@ -436,6 +436,7 @@ impl HttpsServer {
             })?;
         let eggserve_policy = eggserve.policy;
         let eggserve_state = eggserve.state;
+        let handshake_slots = Arc::new(tokio::sync::Semaphore::new(TLS_HANDSHAKE_SLOTS_PER_LISTENER));
 
         loop {
             tokio::select! {
@@ -475,27 +476,14 @@ impl HttpsServer {
                                 }
                             }
 
-                            // M3: choose listener override, then site override for
-                            // the SNI, then global. The ClientHello is peeked without
-                            // consuming it; a client that sends nothing falls back to
-                            // the global config rather than pinning the accept loop.
-                            let (acceptor, requires_client_auth, client_auth_site) =
-                                if tenant_configs.is_multiplexed() {
-                                    let sni = peek_sni_name(&stream).await;
-                                    let config = tenant_configs
-                                        .select(listener_id.as_deref(), sni.as_deref());
-                                    let site = sni
-                                        .as_deref()
-                                        .and_then(|name| tenant_configs.site_for_sni(name))
-                                        .map(str::to_string);
-                                    (
-                                        TlsAcceptor::from(config.clone()),
-                                        tenant_configs.requires_client_auth(&config),
-                                        site,
-                                    )
-                                } else {
-                                    (acceptor.clone(), false, None)
-                                };
+                            let Ok(handshake_slot) = handshake_slots.clone().try_acquire_owned() else {
+                                counter!("synvoid.tls.handshake_admission_rejected_total").increment(1);
+                                continue;
+                            };
+                            let handshake_deadline = tokio::time::Instant::now() + TLS_HANDSHAKE_DEADLINE;
+                            let tenant_configs = tenant_configs.clone();
+                            let acceptor = acceptor.clone();
+                            let handshake_shutdown = self.shutdown_rx.resubscribe();
                             let router = router.clone();
                             let waf = waf.clone();
                             let http_config = http_config.clone();
@@ -564,7 +552,39 @@ impl HttpsServer {
                             tokio::spawn(async move {
                                 let listener_id = listener_id_conn;
                                 let alt_svc = alt_svc_conn;
-                                match acceptor.accept(stream).await {
+                                // Include tenant/SNI selection in the admitted task, not the
+                                // accept loop. The deadline covers both peek and TLS accept.
+                                let handshake = async {
+                                    let (acceptor, requires_client_auth, client_auth_site) =
+                                        if tenant_configs.is_multiplexed() {
+                                            let sni = peek_sni_name(&stream).await;
+                                            let config = tenant_configs
+                                                .select(listener_id.as_deref(), sni.as_deref());
+                                            let site = sni
+                                                .as_deref()
+                                                .and_then(|name| tenant_configs.site_for_sni(name))
+                                                .map(str::to_string);
+                                            (
+                                                TlsAcceptor::from(config.clone()),
+                                                tenant_configs.requires_client_auth(&config),
+                                                site,
+                                            )
+                                        } else {
+                                            (acceptor.clone(), false, None)
+                                        };
+                                    (acceptor.accept(stream).await, requires_client_auth, client_auth_site)
+                                };
+                                let Some((result, requires_client_auth, client_auth_site)) =
+                                    budget_tls_handshake(
+                                        handshake_slot,
+                                        handshake_shutdown,
+                                        handshake_deadline,
+                                        handshake,
+                                    ).await
+                                else {
+                                    return;
+                                };
+                                match result {
                                     Ok(tls_stream) => {
                                         counter!("synvoid.tls.handshakes").increment(1);
                                         counter!("synvoid.tls.handshakes", "result" => "success").increment(1);
@@ -1032,11 +1052,57 @@ impl HttpsServer {
     }
 }
 
+// Per HTTPS listener instance (not a host-wide or established socket cap).
+const TLS_HANDSHAKE_SLOTS_PER_LISTENER: usize = 128;
+const TLS_HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn budget_tls_handshake<T>(
+    _slot: tokio::sync::OwnedSemaphorePermit,
+    mut shutdown: tokio::sync::broadcast::Receiver<()>,
+    deadline: tokio::time::Instant,
+    handshake: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = shutdown.recv() => {
+            counter!("synvoid.tls.handshake_budget_ended_total", "reason" => "shutdown").increment(1);
+            None
+        }
+        result = tokio::time::timeout_at(deadline, handshake) => match result {
+            Ok(result) => Some(result),
+            Err(_) => {
+                counter!("synvoid.tls.handshake_budget_ended_total", "reason" => "deadline").increment(1);
+                None
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn handshake_budget_releases_admission_on_success_deadline_or_shutdown() {
+    use std::time::Duration;
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let (shutdown, rx) = tokio::sync::broadcast::channel(1);
+    let slot = slots.clone().try_acquire_owned().unwrap();
+    assert!(slots.clone().try_acquire_owned().is_err());
+    assert_eq!(budget_tls_handshake(slot, rx, tokio::time::Instant::now() + Duration::from_secs(1), async { 42 }).await, Some(42));
+
+    let slot = slots.clone().try_acquire_owned().unwrap();
+    assert_eq!(budget_tls_handshake(slot, shutdown.subscribe(), tokio::time::Instant::now() + Duration::from_millis(1), std::future::pending::<()>()).await, None);
+
+    let slot = slots.clone().try_acquire_owned().unwrap();
+    let rx = shutdown.subscribe();
+    shutdown.send(()).unwrap();
+    assert_eq!(budget_tls_handshake(slot, rx, tokio::time::Instant::now() + Duration::from_secs(1), std::future::pending::<()>()).await, None);
+    assert_eq!(slots.available_permits(), 1);
+}
+
 /// Peek the ClientHello without consuming it and return the SNI name (M3).
 ///
 /// `TcpStream::peek` awaits readability and copies bytes without removing them,
 /// so the handshake that follows sees the same record. A bounded timeout keeps
-/// a silent peer from pinning the accept loop, and a ClientHello larger than the
+/// the peek from using the entire handshake deadline, and a ClientHello larger than the
 /// buffer falls back to the global config instead of stalling.
 async fn peek_sni_name(stream: &tokio::net::TcpStream) -> Option<String> {
     const PEEK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

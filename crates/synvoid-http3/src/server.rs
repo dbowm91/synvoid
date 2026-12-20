@@ -1,7 +1,8 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
-use tokio::sync::broadcast;
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
+use tokio::time::{error::Elapsed, timeout_at, Instant as TokioInstant};
 
 use metrics::{counter, gauge};
 
@@ -15,6 +16,22 @@ use synvoid_proxy::UpstreamClientRegistry;
 use synvoid_waf::{FloodDecision, FloodProtector};
 
 use crate::Http3WafBackend;
+
+// Listener-local handshake limits, separate from established connections and streams.
+const MAX_PENDING_HANDSHAKES: usize = 256;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn run_handshake<F>(
+    permit: OwnedSemaphorePermit,
+    deadline: TokioInstant,
+    handshake: F,
+) -> Result<F::Output, Elapsed>
+where
+    F: std::future::Future,
+{
+    let _permit = permit;
+    timeout_at(deadline, handshake).await
+}
 
 pub struct Http3Server {
     addr: SocketAddr,
@@ -126,15 +143,35 @@ impl Http3Server {
 
         let self_arc = Arc::new(self);
         let mut shutdown_rx = self_arc.shutdown_rx.resubscribe();
+        let handshakes = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
 
         loop {
             tokio::select! {
                 incoming = endpoint.accept() => {
                     match incoming {
                         Some(conn) => {
+                            let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+                                counter!("synvoid.http3.handshake.rejected").increment(1);
+                                // Do not spawn work or send an extra packet at capacity.
+                                conn.ignore();
+                                continue;
+                            };
+                            let deadline = TokioInstant::now() + HANDSHAKE_TIMEOUT;
                             let s = self_arc.clone();
                             tokio::spawn(async move {
-                                if let Err(e) = s.handle_quic_connection(conn).await {
+                                let connection = match run_handshake(permit, deadline, async move { conn.await }).await {
+                                    Ok(Ok(connection)) => connection,
+                                    Ok(Err(e)) => {
+                                        counter!("synvoid.http3.connection.errors").increment(1);
+                                        tracing::debug!("QUIC handshake failed: {}", e);
+                                        return;
+                                    }
+                                    Err(_) => {
+                                        counter!("synvoid.http3.handshake.timeout").increment(1);
+                                        return;
+                                    }
+                                };
+                                if let Err(e) = s.handle_quic_connection(connection).await {
                                     tracing::debug!("HTTP/3 connection error: {}", e);
                                 }
                             });
@@ -159,12 +196,8 @@ impl Http3Server {
 
     async fn handle_quic_connection(
         self: Arc<Self>,
-        incoming: quinn::Incoming,
+        connection: quinn::Connection,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let connection = incoming.await.map_err(|e| {
-            counter!("synvoid.http3.connection.errors").increment(1);
-            format!("Connection failed: {}", e)
-        })?;
 
         let remote_addr = connection.remote_address();
         let client_ip = remote_addr.ip();
@@ -316,5 +349,29 @@ impl Http3Server {
         .await?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod handshake_budget_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn releases_admission_after_completed_handshake() {
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = slots.clone().try_acquire_owned().unwrap();
+        assert!(slots.clone().try_acquire_owned().is_err());
+        let result = run_handshake(permit, TokioInstant::now() + HANDSHAKE_TIMEOUT, async { 7 }).await;
+        assert_eq!(result.unwrap(), 7);
+        assert!(slots.try_acquire_owned().is_ok());
+    }
+
+    #[tokio::test]
+    async fn deadline_releases_admission() {
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = slots.clone().try_acquire_owned().unwrap();
+        let result = run_handshake(permit, TokioInstant::now(), std::future::pending::<()>()).await;
+        assert!(result.is_err());
+        assert!(slots.try_acquire_owned().is_ok());
     }
 }
