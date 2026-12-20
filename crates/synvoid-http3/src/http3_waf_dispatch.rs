@@ -9,7 +9,9 @@ use synvoid_metrics::bandwidth::{BandwidthProtocol, BandwidthTracker, EgressDire
 use synvoid_metrics::{record_stall_timeout, StallPermit};
 use synvoid_waf::WafDecision;
 
-use crate::http3_body::{build_json_error_response, send_response_with_body, Http3RequestStream};
+use crate::http3_body::{
+    build_json_error_response, build_waf_block_response, send_response_with_body, Http3RequestStream,
+};
 use synvoid_http::headers::generate_stealth_timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,15 +99,11 @@ where
             counter!("synvoid.http3.blackhole_drop").increment(1);
             Ok(Http3WafDecisionOutcome::EarlyReturn)
         }
-        WafDecision::Block(status, message) => {
+        WafDecision::Block(status, _) => {
             counter!("synvoid.http3.requests.blocked").increment(1);
-            let body = format!("{{\"error\":\"{}\"}}", message);
-            let body_len = body.len() as u64;
-            record_bandwidth_egress(bandwidth, host, body_len, EgressDirection::Blocked);
-            let response = build_json_error_response(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN),
-            );
-            send_response_with_body(request_stream, response, Bytes::from(body)).await?;
+            let (response, body) = build_waf_block_response(status);
+            record_bandwidth_egress(bandwidth, host, body.len() as u64, EgressDirection::Blocked);
+            send_response_with_body(request_stream, response, body).await?;
             request_stream.finish().await?;
             Ok(Http3WafDecisionOutcome::EarlyReturn)
         }
@@ -160,6 +158,8 @@ mod tests {
         response_sent: AtomicBool,
         data_sent: AtomicBool,
         finished: AtomicBool,
+        response: Option<Response<()>>,
+        body: Option<Bytes>,
     }
 
     impl MockRequestStream {
@@ -168,6 +168,8 @@ mod tests {
                 response_sent: AtomicBool::new(false),
                 data_sent: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
+                response: None,
+                body: None,
             }
         }
     }
@@ -179,17 +181,53 @@ mod tests {
         async fn recv_data(&mut self) -> Result<Option<Bytes>, Infallible> {
             Ok(None)
         }
-        async fn send_response(&mut self, _response: Response<()>) -> Result<(), Infallible> {
+        async fn send_response(&mut self, response: Response<()>) -> Result<(), Infallible> {
+            self.response = Some(response);
             self.response_sent.store(true, Ordering::Relaxed);
             Ok(())
         }
-        async fn send_data(&mut self, _body: Bytes) -> Result<(), Infallible> {
+        async fn send_data(&mut self, body: Bytes) -> Result<(), Infallible> {
+            self.body = Some(body);
             self.data_sent.store(true, Ordering::Relaxed);
             Ok(())
         }
         async fn finish(&mut self) -> Result<(), Infallible> {
             self.finished.store(true, Ordering::Relaxed);
             Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn http3_block_response_is_generic_and_not_cacheable() {
+        for (status, expected, reason) in [
+            (403, StatusCode::FORBIDDEN, "Forbidden"),
+            (404, StatusCode::NOT_FOUND, "Not Found"),
+            (429, StatusCode::TOO_MANY_REQUESTS, "Too Many Requests"),
+            (0, StatusCode::FORBIDDEN, "Forbidden"),
+        ] {
+            let mut stream = MockRequestStream::new();
+            let outcome = maybe_handle_http3_waf_decision(
+                WafDecision::Block(status, "private policy note".to_owned()),
+                "fixture.test",
+                &mut stream,
+                None,
+                Duration::ZERO,
+                1,
+                |_| panic!("hard block must not render a tarpit"),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(outcome, Http3WafDecisionOutcome::EarlyReturn);
+            let response = stream.response.unwrap();
+            assert_eq!(response.status(), expected);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            let body: serde_json::Value =
+                serde_json::from_slice(&stream.body.unwrap()).unwrap();
+            assert_eq!(body, serde_json::json!({"error": reason}));
+            assert!(stream.finished.load(Ordering::Relaxed));
         }
     }
 
