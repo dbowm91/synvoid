@@ -966,7 +966,7 @@ async fn smoke_theme_halloy_catalog_round_trip() {
 async fn rate_limits_legacy_save_preserves_startup_site_cap() {
     let dir = tempfile::tempdir().expect("isolated config directory");
     let router = build_router_with_dir(dir.path().to_path_buf()).await;
-    let (cookie, csrf) = session_login(&router).await;
+    let (cookie, mut csrf) = session_login(&router).await;
     for (memory, status) in [
         (serde_json::json!({"max_ip_entries": 100, "max_ip_entries_per_site": 30, "cleanup_interval_secs": 60, "num_shards": 16}), StatusCode::OK),
         (serde_json::json!({"max_ip_entries": 80, "cleanup_interval_secs": 60, "num_shards": 16}), StatusCode::OK),
@@ -979,7 +979,9 @@ async fn rate_limits_legacy_save_preserves_startup_site_cap() {
                 .header("content-type", "application/json")
                 .body(Body::from(serde_json::json!({"rate_limit_memory": memory}).to_string())).unwrap()
         ).await.unwrap();
-        assert_eq!(response.status(), status);
+        assert_eq!(response.status(), status, "target payload: {memory}");
+        csrf = extract_header(&response, "x-csrf-token")
+            .expect("session writes rotate CSRF tokens");
     }
     let mut response = router.oneshot(
         Request::builder().uri("/api/config/rate-limits")
