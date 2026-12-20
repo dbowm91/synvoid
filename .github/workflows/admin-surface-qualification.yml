@@ -6,7 +6,6 @@ permissions:
   contents: read
 jobs:
   admin:
-    needs: frontend
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -16,10 +15,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: stable
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: candidate-admin-dist
-          path: admin-ui
+      - name: Verify checked-in admin input fingerprint
+        run: |
+          python3 admin-ui/scripts/build-source-fingerprint.py
+          git diff --exit-code -- admin-ui/build-source.sha256
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - run: cargo test --locked --features mesh,dns,icmp-filter --test admin_route_contract --test admin_router_composition --test admin_smoke_flow
       - run: cargo test --locked --features mesh,dns,icmp-filter --test admin_smoke_flow admin_spa_serves_generated_site_cap_bundle -- --ignored

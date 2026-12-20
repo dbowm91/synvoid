@@ -1,5 +1,5 @@
-import init, * as bindings from '/admin-ui-1e12c4aa4fa652a2.js';
-const wasm = await init({ module_or_path: '/admin-ui-1e12c4aa4fa652a2_bg.wasm' });
+import init, * as bindings from '/admin-ui-56e656150a50159d.js';
+const wasm = await init({ module_or_path: '/admin-ui-56e656150a50159d_bg.wasm' });
 
 
 window.wasmBindings = bindings;
