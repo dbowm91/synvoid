@@ -20,6 +20,8 @@ use crate::Http3WafBackend;
 // Listener-local handshake limits, separate from established connections and streams.
 const MAX_PENDING_HANDSHAKES: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+// Until listener-specific configuration exists, use a fixed application cap.
+const MAX_ESTABLISHED_SESSIONS: usize = 1024;
 
 async fn run_handshake<F>(
     permit: OwnedSemaphorePermit,
@@ -31,6 +33,16 @@ where
 {
     let _permit = permit;
     timeout_at(deadline, handshake).await
+}
+
+fn try_admit_session(sessions: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
+    match Arc::clone(sessions).try_acquire_owned() {
+        Ok(permit) => Some(permit),
+        Err(_) => {
+            counter!("synvoid.http3.session.rejected").increment(1);
+            None
+        }
+    }
 }
 
 pub struct Http3Server {
@@ -144,6 +156,7 @@ impl Http3Server {
         let self_arc = Arc::new(self);
         let mut shutdown_rx = self_arc.shutdown_rx.resubscribe();
         let handshakes = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
+        let sessions = Arc::new(Semaphore::new(MAX_ESTABLISHED_SESSIONS));
 
         loop {
             tokio::select! {
@@ -158,6 +171,7 @@ impl Http3Server {
                             };
                             let deadline = TokioInstant::now() + HANDSHAKE_TIMEOUT;
                             let s = self_arc.clone();
+                            let sessions = Arc::clone(&sessions);
                             tokio::spawn(async move {
                                 let connection = match run_handshake(permit, deadline, async move { conn.await }).await {
                                     Ok(Ok(connection)) => connection,
@@ -171,7 +185,14 @@ impl Http3Server {
                                         return;
                                     }
                                 };
-                                if let Err(e) = s.handle_quic_connection(connection).await {
+                                let Some(session_permit) = try_admit_session(&sessions) else {
+                                    connection.close(
+                                        quinn::VarInt::from_u32(0x107), // H3_EXCESSIVE_LOAD
+                                        b"",
+                                    );
+                                    return;
+                                };
+                                if let Err(e) = s.handle_quic_connection(connection, session_permit).await {
                                     tracing::debug!("HTTP/3 connection error: {}", e);
                                 }
                             });
@@ -197,6 +218,8 @@ impl Http3Server {
     async fn handle_quic_connection(
         self: Arc<Self>,
         connection: quinn::Connection,
+        // Keep the lease until H3 setup/serving terminates, including early errors.
+        _session_permit: OwnedSemaphorePermit,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
         let remote_addr = connection.remote_address();
@@ -373,5 +396,31 @@ mod handshake_budget_tests {
         let result = run_handshake(permit, TokioInstant::now(), std::future::pending::<()>()).await;
         assert!(result.is_err());
         assert!(slots.try_acquire_owned().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod established_session_budget_tests {
+    use super::*;
+
+    #[test]
+    fn session_admission_rejects_at_capacity_and_recovers() {
+        let sessions = Arc::new(Semaphore::new(1));
+        let lease = try_admit_session(&sessions).unwrap();
+        assert!(try_admit_session(&sessions).is_none());
+        drop(lease);
+        assert!(try_admit_session(&sessions).is_some());
+    }
+
+    #[tokio::test]
+    async fn established_and_handshake_budgets_are_independent() {
+        let sessions = Arc::new(Semaphore::new(1));
+        let handshakes = Arc::new(Semaphore::new(1));
+        let _session = try_admit_session(&sessions).unwrap();
+        let handshake = handshakes.try_acquire_owned().unwrap();
+        assert!(run_handshake(handshake, TokioInstant::now() + HANDSHAKE_TIMEOUT, async { true })
+            .await
+            .unwrap());
+        assert!(try_admit_session(&sessions).is_none());
     }
 }

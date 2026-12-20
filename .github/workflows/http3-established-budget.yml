@@ -1,0 +1,24 @@
+name: HTTP3 established session budget qualification
+on:
+  push:
+    branches: [work/http3-established-budget]
+    paths: [".github/workflows/http3-established-budget.yml", "crates/synvoid-http3/**"]
+permissions:
+  contents: read
+jobs:
+  handshake-budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Install build prerequisite
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Check HTTP3 handshake budget and WAF regressions
+        env:
+          CARGO_PROFILE_CI_DEBUG: "0"
+        run: cargo test --locked --profile ci -p synvoid-http3 --lib
