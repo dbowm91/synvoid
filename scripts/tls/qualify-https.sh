@@ -37,6 +37,9 @@ mode = "return_404"
 enabled = false
 [metrics]
 enabled = false
+[logging]
+level = "info"
+[defaults]
 [persistence]
 enabled = false
 [tls]
@@ -51,7 +54,7 @@ EOF
 pid=$!
 for _ in $(seq 1 50); do
     kill -0 "$pid"
-    status=$(curl --silent --noproxy '*' --connect-timeout 1 --max-time 3 --http1.1 \
+    status=$(curl --silent --user-agent "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/128.0" --noproxy '*' --connect-timeout 1 --max-time 3 --http1.1 \
         --cacert ca.crt --resolve "loopback.test:$port:127.0.0.1" \
         --output response --write-out '%{response_code}' "https://loopback.test:$port/qualification") && break
     sleep 0.2
