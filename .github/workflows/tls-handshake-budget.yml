@@ -20,3 +20,5 @@ jobs:
           cargo test --locked --profile ci --lib tls::server::
           cargo test --locked --profile ci --test http_h1_tls_transport tls_h1_real_alpn_negotiates_http11_and_serves_control
           cargo build --locked --profile ci --bin synvoid
+      - name: Verify a normal HTTPS request through the SynVoid process
+        run: bash scripts/tls/qualify-https.sh "$PWD/target/ci/synvoid"

@@ -480,6 +480,7 @@ impl HttpsServer {
                                 counter!("synvoid.tls.handshake_admission_rejected_total").increment(1);
                                 continue;
                             };
+                            let handshake_deadline = tokio::time::Instant::now() + TLS_HANDSHAKE_DEADLINE;
                             let tenant_configs = tenant_configs.clone();
                             let acceptor = acceptor.clone();
                             let handshake_shutdown = self.shutdown_rx.resubscribe();
@@ -577,7 +578,7 @@ impl HttpsServer {
                                     budget_tls_handshake(
                                         handshake_slot,
                                         handshake_shutdown,
-                                        TLS_HANDSHAKE_DEADLINE,
+                                        handshake_deadline,
                                         handshake,
                                     ).await
                                 else {
@@ -1058,7 +1059,7 @@ const TLS_HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_se
 async fn budget_tls_handshake<T>(
     _slot: tokio::sync::OwnedSemaphorePermit,
     mut shutdown: tokio::sync::broadcast::Receiver<()>,
-    deadline: std::time::Duration,
+    deadline: tokio::time::Instant,
     handshake: impl std::future::Future<Output = T>,
 ) -> Option<T> {
     tokio::select! {
@@ -1067,7 +1068,7 @@ async fn budget_tls_handshake<T>(
             counter!("synvoid.tls.handshake_budget_ended_total", "reason" => "shutdown").increment(1);
             None
         }
-        result = tokio::time::timeout(deadline, handshake) => match result {
+        result = tokio::time::timeout_at(deadline, handshake) => match result {
             Ok(result) => Some(result),
             Err(_) => {
                 counter!("synvoid.tls.handshake_budget_ended_total", "reason" => "deadline").increment(1);
@@ -1085,15 +1086,15 @@ async fn handshake_budget_releases_admission_on_success_deadline_or_shutdown() {
     let (shutdown, rx) = tokio::sync::broadcast::channel(1);
     let slot = slots.clone().try_acquire_owned().unwrap();
     assert!(slots.clone().try_acquire_owned().is_err());
-    assert_eq!(budget_tls_handshake(slot, rx, Duration::from_secs(1), async { 42 }).await, Some(42));
+    assert_eq!(budget_tls_handshake(slot, rx, tokio::time::Instant::now() + Duration::from_secs(1), async { 42 }).await, Some(42));
 
     let slot = slots.clone().try_acquire_owned().unwrap();
-    assert_eq!(budget_tls_handshake(slot, shutdown.subscribe(), Duration::from_millis(1), std::future::pending::<()>()).await, None);
+    assert_eq!(budget_tls_handshake(slot, shutdown.subscribe(), tokio::time::Instant::now() + Duration::from_millis(1), std::future::pending::<()>()).await, None);
 
     let slot = slots.clone().try_acquire_owned().unwrap();
     let rx = shutdown.subscribe();
     shutdown.send(()).unwrap();
-    assert_eq!(budget_tls_handshake(slot, rx, Duration::from_secs(1), std::future::pending::<()>()).await, None);
+    assert_eq!(budget_tls_handshake(slot, rx, tokio::time::Instant::now() + Duration::from_secs(1), std::future::pending::<()>()).await, None);
     assert_eq!(slots.available_permits(), 1);
 }
 
