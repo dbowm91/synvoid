@@ -1,0 +1,23 @@
+# Edge site: public hostname → mesh static service on an authorized origin.
+# Pair with a separate synvoid process (origin) that defines the matching
+# [tunnel.mesh.local_upstreams.<service>] and peering grants.
+#
+# This file is not loaded automatically; copy into your config directory's sites/.
+
+[site]
+domains = ["www.example.com"]
+
+[site.upstream]
+# Local fallback only for direct-proxy mode; ignored when backend.type = "mesh".
+default = "http://127.0.0.1:9"  # intentionally invalid — forces mesh path
+
+[proxy.backend]
+type = "mesh"
+# Must match [tunnel.mesh.local_upstreams.<name>] on the origin node's main.toml
+upstream = "personal-static"
+
+[bot]
+enabled = true
+
+[ratelimit]
+# Inherit [defaults.ratelimit] from main.toml unless overridden here.
