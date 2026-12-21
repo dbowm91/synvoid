@@ -125,7 +125,8 @@ impl Http3Server {
         self,
         tls_config: Arc<rustls::ServerConfig>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.serve_with_session_cap(tls_config, MAX_ESTABLISHED_SESSIONS).await
+        self.serve_with_session_cap(tls_config, MAX_ESTABLISHED_SESSIONS)
+            .await
     }
 
     pub(crate) async fn serve_with_session_cap(
@@ -231,7 +232,6 @@ impl Http3Server {
         // Keep the lease until H3 setup/serving terminates, including early errors.
         _session_permit: OwnedSemaphorePermit,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-
         let remote_addr = connection.remote_address();
         let client_ip = remote_addr.ip();
 
@@ -394,7 +394,8 @@ mod handshake_budget_tests {
         let slots = Arc::new(Semaphore::new(1));
         let permit = slots.clone().try_acquire_owned().unwrap();
         assert!(slots.clone().try_acquire_owned().is_err());
-        let result = run_handshake(permit, TokioInstant::now() + HANDSHAKE_TIMEOUT, async { 7 }).await;
+        let result =
+            run_handshake(permit, TokioInstant::now() + HANDSHAKE_TIMEOUT, async { 7 }).await;
         assert_eq!(result.unwrap(), 7);
         assert!(slots.try_acquire_owned().is_ok());
     }
@@ -428,9 +429,13 @@ mod established_session_budget_tests {
         let handshakes = Arc::new(Semaphore::new(1));
         let _session = try_admit_session(&sessions).unwrap();
         let handshake = handshakes.try_acquire_owned().unwrap();
-        assert!(run_handshake(handshake, TokioInstant::now() + HANDSHAKE_TIMEOUT, async { true })
+        assert!(
+            run_handshake(handshake, TokioInstant::now() + HANDSHAKE_TIMEOUT, async {
+                true
+            })
             .await
-            .unwrap());
+            .unwrap()
+        );
         assert!(try_admit_session(&sessions).is_none());
     }
 }

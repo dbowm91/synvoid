@@ -282,9 +282,11 @@ impl RateLimiterManager {
                         ip_requests: RwLock::new(HashMap::new()),
                     });
                 }
-                let slots = self.state.memory_config.max_ip_entries_per_site.map(|cap| {
-                    Arc::new(Semaphore::new(cap.min(self.get_max_entries())))
-                });
+                let slots = self
+                    .state
+                    .memory_config
+                    .max_ip_entries_per_site
+                    .map(|cap| Arc::new(Semaphore::new(cap.min(self.get_max_entries()))));
                 SiteRateState { shards, slots }
             });
 
@@ -374,7 +376,10 @@ impl RateLimiterManager {
     }
 
     pub fn get_max_entries(&self) -> usize {
-        self.state.memory_config.max_ip_entries.min(Semaphore::MAX_PERMITS)
+        self.state
+            .memory_config
+            .max_ip_entries
+            .min(Semaphore::MAX_PERMITS)
     }
 
     pub fn get_global_stats(&self) -> core::GlobalRateLimitStats {
@@ -425,12 +430,18 @@ mod tests {
         );
         let first = "192.0.2.1".parse().unwrap();
         let second = "192.0.2.2".parse().unwrap();
-        assert!(matches!(manager.check_rate_limit(Some("site1"), first).await,
-            RateLimitResult::Allowed));
-        assert!(matches!(manager.check_rate_limit(Some("site2"), second).await,
-            RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_capacity"));
-        assert!(matches!(manager.check_rate_limit(Some("site1"), first).await,
-            RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_per_second"));
+        assert!(matches!(
+            manager.check_rate_limit(Some("site1"), first).await,
+            RateLimitResult::Allowed
+        ));
+        assert!(
+            matches!(manager.check_rate_limit(Some("site2"), second).await,
+            RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_capacity")
+        );
+        assert!(
+            matches!(manager.check_rate_limit(Some("site1"), first).await,
+            RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_per_second")
+        );
         assert_eq!(manager.get_total_entries(), 1);
 
         {
@@ -443,8 +454,10 @@ mod tests {
         }
         RateLimiterManager::run_cleanup_sweep(&manager.state);
         assert_eq!(manager.get_total_entries(), 0);
-        assert!(matches!(manager.check_rate_limit(Some("site2"), second).await,
-            RateLimitResult::Allowed));
+        assert!(matches!(
+            manager.check_rate_limit(Some("site2"), second).await,
+            RateLimitResult::Allowed
+        ));
         assert_eq!(manager.get_total_entries(), 1);
     }
 
@@ -474,14 +487,22 @@ mod tests {
         );
         let first = "192.0.2.1".parse().unwrap();
         let second = "192.0.2.2".parse().unwrap();
-        assert!(matches!(manager.check_rate_limit(Some("site1"), first).await,
-            RateLimitResult::Allowed));
-        assert!(matches!(manager.check_rate_limit(Some("site1"), second).await,
-            RateLimitResult::Limited { limit_type, .. } if limit_type == "per_site_ip_capacity"));
-        assert!(matches!(manager.check_rate_limit(Some("site1"), first).await,
-            RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_per_second"));
-        assert!(matches!(manager.check_rate_limit(Some("site2"), second).await,
-            RateLimitResult::Allowed));
+        assert!(matches!(
+            manager.check_rate_limit(Some("site1"), first).await,
+            RateLimitResult::Allowed
+        ));
+        assert!(
+            matches!(manager.check_rate_limit(Some("site1"), second).await,
+            RateLimitResult::Limited { limit_type, .. } if limit_type == "per_site_ip_capacity")
+        );
+        assert!(
+            matches!(manager.check_rate_limit(Some("site1"), first).await,
+            RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_per_second")
+        );
+        assert!(matches!(
+            manager.check_rate_limit(Some("site2"), second).await,
+            RateLimitResult::Allowed
+        ));
         assert_eq!(manager.get_total_entries(), 2);
 
         {
@@ -494,8 +515,10 @@ mod tests {
         }
         RateLimiterManager::run_cleanup_sweep(&manager.state);
         assert_eq!(manager.get_total_entries(), 1);
-        assert!(matches!(manager.check_rate_limit(Some("site1"), second).await,
-            RateLimitResult::Allowed));
+        assert!(matches!(
+            manager.check_rate_limit(Some("site1"), second).await,
+            RateLimitResult::Allowed
+        ));
         assert_eq!(manager.get_total_entries(), 2);
     }
 

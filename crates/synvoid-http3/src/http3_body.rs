@@ -45,18 +45,17 @@ pub(crate) fn build_json_error_response(status: StatusCode) -> Response<()> {
 pub(crate) fn build_waf_block_response(status: u16) -> (Response<()>, Bytes) {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
     let mut response = build_json_error_response(status);
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        http::HeaderValue::from_static("no-store"),
+    );
     response.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
         http::HeaderValue::from_static("nosniff"),
     );
     let body = match status {
         StatusCode::FORBIDDEN => Bytes::from_static(br#"{"error":"Forbidden"}"#),
-        StatusCode::TOO_MANY_REQUESTS => {
-            Bytes::from_static(br#"{"error":"Too Many Requests"}"#)
-        }
+        StatusCode::TOO_MANY_REQUESTS => Bytes::from_static(br#"{"error":"Too Many Requests"}"#),
         _ => Bytes::from(
             serde_json::json!({"error":status.canonical_reason().unwrap_or("Request blocked")})
                 .to_string(),

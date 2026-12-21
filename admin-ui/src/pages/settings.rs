@@ -2495,9 +2495,11 @@ fn RateLimitsSection() -> Html {
                 loading.set(false);
 
                 if let Ok(data) = result {
-                    per_site_cap.set(Some(data.pointer("/rate_limit_memory/max_ip_entries_per_site")
-                        .and_then(serde_json::Value::as_u64)
-                        .map_or_else(|| "Not configured".to_string(), |cap| cap.to_string())));
+                    per_site_cap.set(Some(
+                        data.pointer("/rate_limit_memory/max_ip_entries_per_site")
+                            .and_then(serde_json::Value::as_u64)
+                            .map_or_else(|| "Not configured".to_string(), |cap| cap.to_string()),
+                    ));
                     // Rate Limit Memory
                     if let Some(rlm) = data.get("rate_limit_memory") {
                         if let Some(v) = rlm.get("max_ip_entries").and_then(|v| v.as_u64()) {

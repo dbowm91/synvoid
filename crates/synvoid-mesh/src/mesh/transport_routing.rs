@@ -78,9 +78,10 @@ impl MeshTransport {
 
         let timeout = Duration::from_millis(self.config.routing.query_timeout_ms);
         let reply = tokio::time::timeout(timeout, async {
-            let (mut send_stream, mut recv_stream) = peer.connection.open_bi().await.map_err(|e| {
-                MeshTransportError::SendFailed(format!("Failed to open stream: {e:?}"))
-            })?;
+            let (mut send_stream, mut recv_stream) =
+                peer.connection.open_bi().await.map_err(|e| {
+                    MeshTransportError::SendFailed(format!("Failed to open stream: {e:?}"))
+                })?;
 
             let encoded = query
                 .encode()
@@ -138,7 +139,9 @@ impl MeshTransport {
                 org_id,
                 mesh_name,
                 ..
-            } if response_query.as_ref() == query_id && response_service.as_ref() == upstream_id => {
+            } if response_query.as_ref() == query_id
+                && response_service.as_ref() == upstream_id =>
+            {
                 self.handle_route_response(
                     query_id,
                     upstream_id,
@@ -160,7 +163,9 @@ impl MeshTransport {
             MeshMessage::RouteNotFound {
                 query_id: response_query,
                 upstream_id: response_service,
-            } if response_query.as_ref() == query_id && response_service.as_ref() == upstream_id => {
+            } if response_query.as_ref() == query_id
+                && response_service.as_ref() == upstream_id =>
+            {
                 // Another peer may still have a route. Don't complete or remove the shared query.
                 Ok(())
             }

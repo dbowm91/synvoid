@@ -10,7 +10,8 @@ use synvoid_metrics::{record_stall_timeout, StallPermit};
 use synvoid_waf::WafDecision;
 
 use crate::http3_body::{
-    build_json_error_response, build_waf_block_response, send_response_with_body, Http3RequestStream,
+    build_json_error_response, build_waf_block_response, send_response_with_body,
+    Http3RequestStream,
 };
 use synvoid_http::headers::generate_stealth_timestamp;
 
@@ -223,9 +224,11 @@ mod tests {
             assert_eq!(response.status(), expected);
             assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-            assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-            let body: serde_json::Value =
-                serde_json::from_slice(&stream.body.unwrap()).unwrap();
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
+            let body: serde_json::Value = serde_json::from_slice(&stream.body.unwrap()).unwrap();
             assert_eq!(body, serde_json::json!({"error": reason}));
             assert!(stream.finished.load(Ordering::Relaxed));
         }

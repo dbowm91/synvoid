@@ -399,7 +399,12 @@ impl MainConfig {
         self.security.validate()?;
         self.defaults.validate()?;
         // Only the top-level memory policy owns the live WAF state.
-        if self.defaults.rate_limit_memory.max_ip_entries_per_site.is_some() {
+        if self
+            .defaults
+            .rate_limit_memory
+            .max_ip_entries_per_site
+            .is_some()
+        {
             return Err(ConfigValidationError {
                 field: "defaults.rate_limit_memory.max_ip_entries_per_site".to_string(),
                 message: "Configure this in the top-level [rate_limit_memory] section".to_string(),

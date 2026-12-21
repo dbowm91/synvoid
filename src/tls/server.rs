@@ -159,9 +159,7 @@ impl HttpsConnection {
         !self.drop_requested.is_running()
     }
 
-    fn take_stream(
-        &self,
-    ) -> Option<TokioIo<tokio_rustls::server::TlsStream<AdmittedTcpStream>>> {
+    fn take_stream(&self) -> Option<TokioIo<tokio_rustls::server::TlsStream<AdmittedTcpStream>>> {
         self.io.lock().take()
     }
 
@@ -504,7 +502,9 @@ impl HttpsServer {
         let eggserve_policy = eggserve.policy;
         let eggserve_state = eggserve.state;
         let socket_slots = Arc::new(tokio::sync::Semaphore::new(TLS_SOCKET_SLOTS_PER_LISTENER));
-        let handshake_slots = Arc::new(tokio::sync::Semaphore::new(TLS_HANDSHAKE_SLOTS_PER_LISTENER));
+        let handshake_slots = Arc::new(tokio::sync::Semaphore::new(
+            TLS_HANDSHAKE_SLOTS_PER_LISTENER,
+        ));
 
         loop {
             tokio::select! {
@@ -1159,15 +1159,42 @@ async fn handshake_budget_releases_admission_on_success_deadline_or_shutdown() {
     let (shutdown, rx) = tokio::sync::broadcast::channel(1);
     let slot = slots.clone().try_acquire_owned().unwrap();
     assert!(slots.clone().try_acquire_owned().is_err());
-    assert_eq!(budget_tls_handshake(slot, rx, tokio::time::Instant::now() + Duration::from_secs(1), async { 42 }).await, Some(42));
+    assert_eq!(
+        budget_tls_handshake(
+            slot,
+            rx,
+            tokio::time::Instant::now() + Duration::from_secs(1),
+            async { 42 }
+        )
+        .await,
+        Some(42)
+    );
 
     let slot = slots.clone().try_acquire_owned().unwrap();
-    assert_eq!(budget_tls_handshake(slot, shutdown.subscribe(), tokio::time::Instant::now() + Duration::from_millis(1), std::future::pending::<()>()).await, None);
+    assert_eq!(
+        budget_tls_handshake(
+            slot,
+            shutdown.subscribe(),
+            tokio::time::Instant::now() + Duration::from_millis(1),
+            std::future::pending::<()>()
+        )
+        .await,
+        None
+    );
 
     let slot = slots.clone().try_acquire_owned().unwrap();
     let rx = shutdown.subscribe();
     shutdown.send(()).unwrap();
-    assert_eq!(budget_tls_handshake(slot, rx, tokio::time::Instant::now() + Duration::from_secs(1), std::future::pending::<()>()).await, None);
+    assert_eq!(
+        budget_tls_handshake(
+            slot,
+            rx,
+            tokio::time::Instant::now() + Duration::from_secs(1),
+            std::future::pending::<()>()
+        )
+        .await,
+        None
+    );
     assert_eq!(slots.available_permits(), 1);
 }
 

@@ -40,8 +40,7 @@ async fn strict_quic_builders_interoperate_with_single_group_peers() {
         (cert, key)
     };
     let (server_cert, server_key) = leaf(SERVER_NAME, ExtendedKeyUsagePurpose::ServerAuth);
-    let (client_cert, client_key) =
-        leaf("peer.invalid", ExtendedKeyUsagePurpose::ClientAuth);
+    let (client_cert, client_key) = leaf("peer.invalid", ExtendedKeyUsagePurpose::ClientAuth);
     let write = |name: &str, pem: String| {
         let path = scratch.0.join(name);
         fs::write(&path, pem).unwrap();
@@ -72,7 +71,10 @@ async fn strict_quic_builders_interoperate_with_single_group_peers() {
     // A successful TLS 1.3 handshake against a single-group peer proves
     // that specific group was negotiated; it doesn't assert the default
     // preference when both peers offer multiple groups.
-    for group in [aws_lc_rs::kx_group::X25519MLKEM768, aws_lc_rs::kx_group::X25519] {
+    for group in [
+        aws_lc_rs::kx_group::X25519MLKEM768,
+        aws_lc_rs::kx_group::X25519,
+    ] {
         let pinned_client = rustls::ClientConfig::builder_with_provider(provider(group))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
@@ -106,8 +108,15 @@ async fn strict_quic_builders_interoperate_with_single_group_peers() {
         let pinned_server = ServerConfig::with_crypto(Arc::new(
             quinn::crypto::rustls::QuicServerConfig::try_from(pinned_server).unwrap(),
         ));
-        roundtrip(pinned_server, shipped.build_client_config(Some(SERVER_NAME)).unwrap()).await;
-        println!("Verified {:?} interoperability in both mTLS directions", group.name());
+        roundtrip(
+            pinned_server,
+            shipped.build_client_config(Some(SERVER_NAME)).unwrap(),
+        )
+        .await;
+        println!(
+            "Verified {:?} interoperability in both mTLS directions",
+            group.name()
+        );
     }
 }
 
@@ -129,7 +138,13 @@ async fn roundtrip(server_config: ServerConfig, client_config: ClientConfig) {
             stream.finish().unwrap();
         };
         let received = async {
-            outgoing.accept_uni().await.unwrap().read_to_end(32).await.unwrap()
+            outgoing
+                .accept_uni()
+                .await
+                .unwrap()
+                .read_to_end(32)
+                .await
+                .unwrap()
         };
         let ((), bytes) = tokio::join!(sent, received);
         assert_eq!(bytes, b"quic-mtls-ok");

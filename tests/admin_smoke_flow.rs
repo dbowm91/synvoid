@@ -968,26 +968,49 @@ async fn rate_limits_legacy_save_preserves_startup_site_cap() {
     let router = build_router_with_dir(dir.path().to_path_buf()).await;
     let (cookie, mut csrf) = session_login(&router).await;
     for (memory, status) in [
-        (serde_json::json!({"max_ip_entries": 100, "max_ip_entries_per_site": 30, "cleanup_interval_secs": 60, "num_shards": 16}), StatusCode::OK),
-        (serde_json::json!({"max_ip_entries": 80, "cleanup_interval_secs": 60, "num_shards": 16}), StatusCode::OK),
-        (serde_json::json!({"max_ip_entries": 30, "cleanup_interval_secs": 60, "num_shards": 16}), StatusCode::BAD_REQUEST),
+        (
+            serde_json::json!({"max_ip_entries": 100, "max_ip_entries_per_site": 30, "cleanup_interval_secs": 60, "num_shards": 16}),
+            StatusCode::OK,
+        ),
+        (
+            serde_json::json!({"max_ip_entries": 80, "cleanup_interval_secs": 60, "num_shards": 16}),
+            StatusCode::OK,
+        ),
+        (
+            serde_json::json!({"max_ip_entries": 30, "cleanup_interval_secs": 60, "num_shards": 16}),
+            StatusCode::BAD_REQUEST,
+        ),
     ] {
-        let response = router.clone().oneshot(
-            Request::builder().method("PUT").uri("/api/config/rate-limits")
-                .header("cookie", format!("synvoid_session={cookie}"))
-                .header("x-csrf-token", csrf.as_str())
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::json!({"rate_limit_memory": memory}).to_string())).unwrap()
-        ).await.unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config/rate-limits")
+                    .header("cookie", format!("synvoid_session={cookie}"))
+                    .header("x-csrf-token", csrf.as_str())
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"rate_limit_memory": memory}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), status, "target payload: {memory}");
-        csrf = extract_header(&response, "x-csrf-token")
-            .expect("session writes rotate CSRF tokens");
+        csrf =
+            extract_header(&response, "x-csrf-token").expect("session writes rotate CSRF tokens");
     }
-    let mut response = router.oneshot(
-        Request::builder().uri("/api/config/rate-limits")
-            .header("cookie", format!("synvoid_session={cookie}"))
-            .body(Body::empty()).unwrap()
-    ).await.unwrap();
+    let mut response = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/config/rate-limits")
+                .header("cookie", format!("synvoid_session={cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let data: serde_json::Value = serde_json::from_str(&body_string(&mut response).await).unwrap();
     assert_eq!(data["rate_limit_memory"]["max_ip_entries_per_site"], 30);
@@ -1001,9 +1024,17 @@ async fn rate_limits_legacy_save_preserves_startup_site_cap() {
 async fn admin_spa_serves_generated_site_cap_bundle() {
     let router = build_router().await;
     async fn fetch(router: &Router, uri: &str) -> Response<Body> {
-        let response = router.clone().oneshot(
-            Request::builder().uri(uri).header("accept", "text/html").body(Body::empty()).unwrap()
-        ).await.unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("accept", "text/html")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
         response
     }
@@ -1011,7 +1042,8 @@ async fn admin_spa_serves_generated_site_cap_bundle() {
     assert!(body_string(&mut index).await.contains("bootstrap.js"));
     let mut bootstrap = fetch(&router, "/bootstrap.js").await;
     let bootstrap = body_string(&mut bootstrap).await;
-    let wasm_path = bootstrap.split(['\'', '"'])
+    let wasm_path = bootstrap
+        .split(['\'', '"'])
         .find(|part| part.starts_with('/') && part.ends_with("_bg.wasm"))
         .expect("bootstrap points at an actual WASM asset");
     let wasm = fetch(&router, wasm_path).await;
