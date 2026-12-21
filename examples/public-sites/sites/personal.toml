@@ -17,4 +17,5 @@ preload_on_startup = false
 
 [[static.locations]]
 path = "/"
+root = "/opt/synvoid/public-sites/www/personal"
 index = "index.html"
