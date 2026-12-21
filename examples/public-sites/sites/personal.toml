@@ -1,6 +1,10 @@
 [site]
 domains = ["personal.example.test"]
 
+# Required by the site schema; static hits must never use a backend.
+[site.upstream]
+default = "http://127.0.0.1:1"
+
 [static]
 enabled = true
 default_root = "/opt/synvoid/public-sites/www/personal"

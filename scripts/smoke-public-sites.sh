@@ -20,9 +20,12 @@ trap cleanup EXIT
 # Temporary key for this isolated single-use instance.
 export SYNVOID_IPC_KEY
 SYNVOID_IPC_KEY=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
-container=$(docker run --detach --network none --env SYNVOID_IPC_KEY \
-    --mount "type=bind,src=$fixture,dst=/opt/synvoid/public-sites,readonly" \
-    "$image" --foreground --config-path /opt/synvoid/public-sites)
+config_path=/opt/synvoid/public-sites
+mount="type=bind,src=$fixture,dst=$config_path,readonly"
+docker run --rm --network none --env SYNVOID_IPC_KEY --mount "$mount" \
+    "$image" --configtest --config-path "$config_path"
+container=$(docker run --detach --network none --env SYNVOID_IPC_KEY --mount "$mount" \
+    "$image" --foreground --config-path "$config_path")
 
 # Use the image's default user; do not mask a packaging regression with --user.
 runtime_uid=$(timeout 6 docker exec "$container" id -u)
