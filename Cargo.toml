@@ -355,7 +355,7 @@ criterion = { version = "0.5", features = ["html_reports"] }
 # -0379 / -0363 / -0424 fixes; 36.0.21 carries RUSTSEC-2026-0566 / -0569 /
 # -0571; supported through 2027-08-20). Used by
 # benches/bench_wasm.rs; must match synvoid-plugin-runtime's direct version.
-wasmtime = "36.0.24"
+wasmtime = "36.0.25"
 wat = "1"
 # Phase 125: DNS runtime-DTO adapter parity fixtures deserialize the shipped
 # `examples/dns/*.toml` profiles. Already in Cargo.lock via synvoid-dns dev-deps;
