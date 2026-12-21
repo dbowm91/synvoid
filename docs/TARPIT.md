@@ -4,12 +4,18 @@ SynVoid's anti-scraping tarpit traps automated crawlers and scanners by generati
 
 ## 1. Overview
 
-The tarpit intercepts requests from known scraper user agents and returns HTML pages that appear legitimate but contain links to other generated pages, creating an infinite crawl trap. The system has two modes:
+The tarpit intercepts requests that the WAF has already classified as scrapers (or
+other tarpit-class bot outcomes) and returns HTML that appears legitimate but
+links to other generated pages, creating an infinite crawl trap. Classification
+uses `[defaults.bot] scraper_patterns` on the bot stage (substring match → tarpit
+decision, not 403). The top-level `[tarpit]` section controls streaming budgets,
+delays, and `scraper_user_agents` for the tarpit handler runtime — not the bot
+list key name on `[defaults.bot]`.
+
+The system has two modes:
 
 - **Streaming mode** — sends HTML chunks with random delays to maximize resource waste
 - **Single-shot mode** — returns a complete page with a configurable initial delay
-
-The tarpit integrates with the HTTP server as a middleware handler and is triggered by WAF bot detection or direct user-agent matching.
 
 **Key capabilities:**
 
@@ -22,8 +28,8 @@ The tarpit integrates with the HTTP server as a middleware handler and is trigge
 
 ## 2. How It Works
 
-1. An incoming request is evaluated against configured scraper user-agent patterns
-2. If the user agent matches (case-insensitive), the request enters the tarpit
+1. The WAF bot stage matches the `User-Agent` against `[defaults.bot] scraper_patterns` (or site override) and selects a **Tarpit** enforcement class
+2. Dispatch calls the tarpit renderer with `[tarpit]` budgets and delays
 3. The tarpit generates an HTML page containing:
    - Markov-generated title, paragraphs, and link text
    - Navigation links to other generated pages
@@ -215,8 +221,8 @@ The `synvoid.requests.tarpitted` counter (in the worker pool) tracks total reque
 ## 11. Configuration Reference
 
 ```toml
-[defaults.tarpit]
-# Enable/disable the tarpit (default: true)
+[tarpit]
+# Enable/disable the tarpit handler (default: true)
 enabled = true
 
 # Maximum crawl depth before wrapping (default: 10)
@@ -262,7 +268,7 @@ min_chunk_delay_ms = 5
 max_chunk_delay_ms = 30
 ```
 
-`[defaults.tarpit]` is a **flat** section — there are no `[tarpit.admission]`,
+`[tarpit]` is a **flat** top-level section in `main.toml` — there are no `[tarpit.admission]`,
 `[tarpit.budget]` or `[tarpit.fingerprint]` sub-tables. The admission keys are
 `max_concurrent_sessions` and `max_sessions_per_ip`.
 

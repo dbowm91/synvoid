@@ -519,13 +519,16 @@ block_ai_crawlers = true
 enable_css_honeypot = true
 enable_js_challenge = false
 js_difficulty = 3
+# scraper_patterns = [ "curl", "scrapy", ... ]  # default list in code; substring match → tarpit
 ```
 
 **Why these defaults:**
 - `block_ai_crawlers = true` blocks AI training crawlers such as GPTBot and ClaudeBot by default.
+- `scraper_patterns` (under `[defaults.bot]`, not the `[tarpit]` table) classifies automation UAs for the **WAF bot stage**. Matches yield **tarpit**, not 403, while `block_scrapers` remains true (default at assembly). Per-site overrides use `[site.bot] scraper_patterns` (replace, do not extend).
 - `enable_css_honeypot = true` adds invisible honeypot links that catch bots but not humans; no impact on legitimate traffic
 - `enable_js_challenge = false` is conservative. JS challenges may affect crawlers and legitimate users; enable them only when needed.
 - `js_difficulty = 3` (medium) provides reasonable protection without excessive CPU usage on the WAF
+- There are **no** configuration keys for operator-defined JA3/JA4 bot fingerprint block lists; TLS JA4 may be available on HTTPS listeners but hash sets are not loaded from config.
 
 > The challenge *engine* (`[defaults.pow_challenge]`, `[defaults.css_challenge]`
 > and `[defaults.bot] enable_css_honeypot`) is assembled at startup and owns
@@ -1272,9 +1275,15 @@ Anti-scraping tarpit that traps automated crawlers by serving infinitely expandi
 
 The tarpit is a **flat top-level `[tarpit]`** section (`TarpitDefaults`). There
 are no `[tarpit.admission]`, `[tarpit.budget]`, `[tarpit.fingerprint]`, or
-`[tarpit.redirect_policy]` sub-tables, and the scraper list key is
-`scraper_user_agents`, not `scraper_patterns`. Tarpit is **enabled by default**
+`[tarpit.redirect_policy]` sub-tables. Tarpit is **enabled by default**
 (`default_tarpit_enabled() == true`).
+
+**Two scraper list keys (different tables):** the WAF bot stage reads
+`[defaults.bot] scraper_patterns` (classify → tarpit decision). The `[tarpit]`
+section uses `scraper_user_agents` for the tarpit handler’s own pattern list and
+streaming budgets. Defaults are aligned in shipped configs but the TOML keys differ;
+changing scraper behavior for typical HTTP traffic usually means editing
+`scraper_patterns` under `[defaults.bot]` or `[site.bot]`.
 
 ```toml
 [tarpit]

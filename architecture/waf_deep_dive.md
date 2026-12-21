@@ -105,8 +105,8 @@ Browser verification via WASM-compiled JavaScript (`crates/synvoid-challenge/src
 #### Proof of Work (PoW)
 Computational puzzle requiring client to solve a computational challenge (`crates/synvoid-wasm-pow/`), effective against high-volume automated tools.
 
-#### Behavioral Analysis
-(Mesh mode only) Analyzes request timing, sequence entropy, and request patterns to identify non-human traffic.
+#### Behavioral features (attack detection, not bot-stage)
+`BehavioralEngine` (`crates/synvoid-waf/src/attack_detection/behavioral.rs`) contributes URL-entropy and per-IP timing-variance signals to **attack-detection anomaly scoring** inside `AttackDetector::check_request_sync`. This is not a separate bot-pipeline stage and is **not** gated on the mesh feature. Optional mesh threat-intel (`BehavioralIntelligenceManager`) is a distinct, collaborative layer documented under threat-intel enforcement — not a prerequisite for standalone behavioral scoring.
 
 ### 5. Streaming WAF (Chunked Processing)
 

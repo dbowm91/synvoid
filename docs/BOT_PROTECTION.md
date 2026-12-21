@@ -4,44 +4,58 @@ SynVoid provides comprehensive bot detection and mitigation to protect your appl
 
 ## Overview
 
-Bot protection is integrated into the WAF pipeline and operates at multiple levels:
+Bot policy runs inside `WafCore::check_request_full` after rate limits, endpoint
+blocks, and ASN policy, and alongside honeypot-path checks. It is **not** a
+separate “IP reputation → behavioral bot” pipeline:
 
 ```
-Request → IP Reputation → User-Agent Analysis → Behavioral Analysis → Challenge → Decision
+Worker admission (block store) → … → WafCore stages → dispatch
+                                      ├─ rate / endpoint / ASN
+                                      ├─ honeypot paths
+                                      ├─ bot (UA lists, isbot, crawler rDNS, challenges)
+                                      ├─ flood
+                                      └─ attack detection (payload + optional anomaly scoring)
 ```
+
+**IP blocking** for already-blocked addresses is enforced at **worker admission**
+(block store), before `check_request_full`. `[ip_feeds]` and threat-intel mesh
+feeds are separate from the bot detector; they do not drive the bot stage as a
+single “reputation” pass.
+
+**Behavioral timing / URL entropy** contributes to **attack-detection anomaly
+scoring** (`BehavioralEngine` inside `AttackDetector`), not to the bot
+classifier. It is always available on the attack-detection path and is **not**
+mesh-only (mesh adds optional collaborative threat-intel features elsewhere).
 
 ## How Bot Detection Works
 
-### 1. IP Reputation
+### 1. User-Agent and TLS context
 
-Checks against known malicious IP databases and tracks:
-- Previously flagged attack sources
-- Datacenter IPs (often used for scraping)
-- Proxy/VPN detection
-- Geographic anomalies
+The bot stage classifies `User-Agent` (and optional **JA4** from a TLS listener)
+using configured lists and the bundled `isbot` dataset:
 
-### 2. User-Agent Analysis
+- Allowlisted crawlers (with optional forward-confirmed rDNS verification)
+- Configured AI-crawler substrings → **403** when `block_ai_crawlers = true`
+- Scraper/automation substrings in `scraper_patterns` → **tarpit** by default
+  (`block_scrapers` is on at detector construction; sites may set
+  `block_scrapers = false`)
+- `isbot` hits → **403** when `enable_isbot_detection = true` (default)
+- Empty `User-Agent` value → tarpit; **missing** `User-Agent` header → allowed
 
-Analyzes the User-Agent header to identify:
-- Known search engine crawlers (allowlisted)
-- Known malicious bots
-- AI crawler signatures
-- Anomalous or missing User-Agents
+**JA3/JA4 bot hash block lists:** `BotDetector` can block known TLS fingerprints
+when hashes are supplied at construction time. **No `main.toml` keys load JA3/JA4
+bot hash sets today**; composition builds the detector from UA lists only. On
+the HTTP path, JA3 is not passed into bot checks; JA4 is passed when the
+listener provides a TLS fingerprint.
 
-### 3. Behavioral Analysis
+### 2. Challenge system
 
-Monitors request patterns for:
-- Unusual request rates
-- Crawling patterns (sequential URLs)
-- Headless browser indicators
-- Automation tool signatures
-
-### 4. Challenge System
-
-Challenges suspicious clients with:
-- JavaScript challenges
-- CSS honeypot traps
-- Proof-of-work challenges (12 second timeout)
+After list classification, `check_bot_protection` may issue a **Challenge**
+(PoW, CSS, or mesh PoW per site `challenge_type`) for automation UAs,
+`unverified_crawler`, and similar cases. Challenges use:
+- Proof-of-work (`[defaults.pow_challenge]`, default timeout 60s)
+- CSS honeypot traps (`enable_css_honeypot`)
+- Optional JS challenge flag (`enable_js_challenge`)
 
 ## Configuration
 
@@ -272,31 +286,45 @@ networks = [
 
 | Category | Description | Default Action |
 |----------|-------------|----------------|
-| **Search Engine** | Google, Bing, etc. | Allow |
-| **Social Media** | Facebook, Twitter bots | Allow |
-| **AI Crawler** | GPTBot, ClaudeBot, etc. | Block (configurable) |
-| **Security Scanner** | sqlmap, nikto, etc. | Block |
-| **Scraper** | Generic scraping tools | Block |
-| **Headless Browser** | Puppeteer, Selenium | Challenge (PoW: 60s timeout) |
-| **Unknown** | No recognized signature | Challenge (PoW: 60s timeout) |
+| **Search Engine** | Google, Bing, etc. | Allow if UA matches allowlist; unverified crawler UAs may be **challenged** (default `crawler_verification = challenge`) |
+| **Social / link preview** | Facebook, Slack, Twitter bots | Allow when listed in `known_bots_allow` |
+| **AI Crawler** | GPTBot, ClaudeBot, etc. | **403** when `block_ai_crawlers = true` |
+| **Generic bot (`isbot`)** | Dataset hits (may include security tools) | **403** when `enable_isbot_detection = true` — there is no separate sqlmap/nikto list |
+| **Scraper / automation UA** | `curl`, `scrapy`, `python-requests`, … in `scraper_patterns` | **Tarpit** (often HTTP 200 with tarpit body, not upstream) |
+| **Empty UA** | Header present with empty value | Tarpit |
+| **Missing UA header** | No `User-Agent` at all | Allow through bot lists (health probes, minimal clients) |
+| **Unclassified browser-like UA** | No list match | Usually allow; may still hit PoW/CSS challenge for other automation signals |
+
+Tarpit **rendering** budgets and Markov pages use the top-level `[tarpit]` section;
+**which UAs are classified as scrapers** for the WAF bot stage is controlled by
+`[defaults.bot] scraper_patterns` (and per-site `[site.bot]` overrides).
 
 ## Testing Bot Protection
 
+Use a **browser-like** `User-Agent` when you expect the upstream response.
+Default `scraper_patterns` include `curl`, so plain `curl` is **tarpitted**, not
+proxied.
+
 ```bash
-# Test with a scraper user agent (should be blocked)
-curl -H "Host: example.com" \
-  -H "User-Agent: sqlmap/1.4" \
-  http://localhost/
+UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
 
-# Test with Google bot (should be allowed)
-curl -H "Host: example.com" \
+# Scraper / default curl UA → tarpit (expect 200 + tarpit body, not upstream)
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Host: example.com" \
+  -H "User-Agent: scrapy/2.11" \
+  http://127.0.0.1:8080/
+
+# AI crawler → block (expect 403 with default config)
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Host: example.com" \
+  -H "User-Agent: GPTBot/1.0" \
+  http://127.0.0.1:8080/
+
+# Browser-like → pass bot policy (upstream must be reachable)
+curl -sS -H "Host: example.com" -A "$UA" http://127.0.0.1:8080/
+
+# Spoofed Googlebot from a non-crawler IP → challenge by default, not instant 403
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Host: example.com" \
   -H "User-Agent: Mozilla/5.0 (compatible; Googlebot/2.1)" \
-  http://localhost/
-
-# Test with AI crawler (depends on config)
-curl -H "Host: example.com" \
-  -H "User-Agent: CCBot/2.0" \
-  http://localhost/
+  http://127.0.0.1:8080/
 ```
 
 ## Troubleshooting
