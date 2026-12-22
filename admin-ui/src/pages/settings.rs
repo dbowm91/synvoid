@@ -1981,11 +1981,16 @@ fn RuleFeedsSection(props: &RuleFeedsSectionProps) -> Html {
                     if let Some(v) = data.get("max_rules_size_kb").and_then(|v| v.as_u64()) {
                         yara_max_rules_kb.set(v.to_string());
                     }
-                    if let Some(v) = data.get("signer_public_key_configured").and_then(|v| v.as_bool())
+                    if let Some(v) = data
+                        .get("signer_public_key_configured")
+                        .and_then(|v| v.as_bool())
                     {
                         yara_signer_configured.set(v);
                     }
-                    if let Some(v) = data.get("signer_public_key_prefix").and_then(|v| v.as_str()) {
+                    if let Some(v) = data
+                        .get("signer_public_key_prefix")
+                        .and_then(|v| v.as_str())
+                    {
                         yara_signer_prefix.set(Some(v.to_string()));
                     }
                 }
@@ -2158,8 +2163,14 @@ fn RuleFeedsSection(props: &RuleFeedsSectionProps) -> Html {
             </p>
         }
     } else if let Some(st) = feed_status.as_ref() {
-        let current = st.get("current_version").and_then(|v| v.as_str()).unwrap_or("—");
-        let pending = st.get("pending_version").and_then(|v| v.as_str()).unwrap_or("—");
+        let current = st
+            .get("current_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—");
+        let pending = st
+            .get("pending_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—");
         let last_check = st.get("last_check").and_then(|v| v.as_u64()).unwrap_or(0);
         let last_update = st.get("last_update").and_then(|v| v.as_u64()).unwrap_or(0);
         let last_error = st.get("last_error").and_then(|v| v.as_str());

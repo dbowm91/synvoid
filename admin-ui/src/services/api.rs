@@ -1012,7 +1012,9 @@ impl ApiService {
         self.post("/rules/check", &serde_json::json!({})).await
     }
 
-    pub async fn apply_rule_feed_pending(&self) -> Result<crate::types::AdminMutationResult, ApiError> {
+    pub async fn apply_rule_feed_pending(
+        &self,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
         self.post("/rules/apply", &serde_json::json!({})).await
     }
 
