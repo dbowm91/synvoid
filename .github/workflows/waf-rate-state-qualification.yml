@@ -1,0 +1,20 @@
+name: WAF rate-state budget
+on:
+  push:
+    branches: [work/production-blockers]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rate-state:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Verify site rate tracking and hard allocation budget
+        run: cargo test --locked --profile ci --lib waf::ratelimit::tests -- --test-threads=1

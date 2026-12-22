@@ -446,6 +446,13 @@ async fn capabilities_match_compiled_route_families() {
         process_manager,
         "process_manager capability must be true (always-available family)"
     );
+    assert_eq!(
+        cap.get("post_quantum")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        synvoid_tls::HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN,
+        "post_quantum must track compiled-in hybrid PQ (synvoid-tls), not the root marker feature"
+    );
 
     // Capability true → canonical route family registered (401 unauthenticated).
     // Capability false → feature family absent (404). Unauthenticated probes

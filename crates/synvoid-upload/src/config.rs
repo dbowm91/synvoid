@@ -39,6 +39,8 @@ impl UploadScanFailurePolicy {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum YaraLargeFileScanMode {
+    /// Require one complete scan; never substitute bounded windows.
+    StrictFull,
     #[default]
     Full,
     Windowed,
@@ -483,7 +485,7 @@ impl UploadConfig {
     }
 
     pub fn effective_config_for_path(&self, request_path: &str) -> EffectiveUploadConfig {
-        if let Some(path_cfg) = self.get_path_config(request_path) {
+        let mut effective = if let Some(path_cfg) = self.get_path_config(request_path) {
             let path_has_explicit_allowed_types = !path_cfg.allowed_types.mime_types.is_empty()
                 || path_cfg.allowed_types.mode != AllowedTypesMode::Allowlist;
 
@@ -625,7 +627,14 @@ impl UploadConfig {
                 archive_max_compression_ratio: self.archive_max_compression_ratio,
                 archive_max_nested_archives: self.archive_max_nested_archives,
             }
+        };
+        if effective.yara_large_file_scan_mode == YaraLargeFileScanMode::StrictFull {
+            effective.scan_with_yara = true;
+            if effective.yara_failure_policy == UploadScanFailurePolicy::FailOpen {
+                effective.yara_failure_policy = UploadScanFailurePolicy::FailClosed;
+            }
         }
+        effective
     }
 }
 

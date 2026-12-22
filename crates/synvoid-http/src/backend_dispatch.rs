@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::future::Future;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -7,8 +6,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
-use http::Response;
-use http_body_util::combinators::BoxBody;
 use tokio::sync::Mutex;
 use tokio::sync::RwLock;
 
@@ -24,6 +21,7 @@ use crate::cgi_backend_dispatch::maybe_handle_cgi_backend;
 use crate::fastcgi_php_backend_dispatch::maybe_handle_fastcgi_or_php_backend;
 #[cfg(feature = "mesh")]
 use crate::mesh_backend_dispatch::maybe_handle_mesh_backend;
+use crate::response_helpers::{into_wire_response, wire_build_response_with_alt_svc, WireResponse};
 #[cfg(feature = "mesh")]
 use crate::serverless_backend_dispatch::maybe_handle_serverless_backend;
 use crate::spin_backend_dispatch::maybe_handle_spin_backend;
@@ -94,7 +92,7 @@ pub async fn handle_pass_backend_dispatch<
     on_request_log: OnLogFn,
     quictunnel_request: QuicTunnelFn,
     mark_image_rights: MarkImageRightsFn,
-) -> Result<Response<BoxBody<Bytes, Infallible>>, hyper::Error>
+) -> Result<WireResponse, hyper::Error>
 where
     W: synvoid_proxy::protocol::trait_def::WafCoreBackend
         + UploadValidationWaf
@@ -165,7 +163,7 @@ async fn handle_pass_backend_dispatch_inner<
     on_request_log: OnLogFn,
     quictunnel_request: QuicTunnelFn,
     mark_image_rights: MarkImageRightsFn,
-) -> Result<Response<BoxBody<Bytes, Infallible>>, hyper::Error>
+) -> Result<WireResponse, hyper::Error>
 where
     W: synvoid_proxy::protocol::trait_def::WafCoreBackend
         + UploadValidationWaf
@@ -283,7 +281,7 @@ where
     )
     .await
     {
-        return response;
+        return response.map(into_wire_response);
     }
 
     if let Some(resp) = maybe_handle_axum_dynamic_backend(
@@ -297,7 +295,7 @@ where
     )
     .await
     {
-        return Ok(resp);
+        return Ok(into_wire_response(resp));
     }
 
     if let Some(resp) = maybe_handle_static_backend(
@@ -308,7 +306,7 @@ where
     )
     .await
     {
-        return Ok(resp);
+        return Ok(into_wire_response(resp));
     }
 
     #[cfg(feature = "mesh")]
@@ -326,7 +324,7 @@ where
         )
         .await
         {
-            return Ok(response);
+            return Ok(into_wire_response(response));
         }
     }
 
@@ -352,7 +350,7 @@ where
         )
         .await
         {
-            return response;
+            return response.map(into_wire_response);
         }
     }
 
@@ -374,7 +372,7 @@ where
     )
     .await
     {
-        return Ok(response);
+        return Ok(into_wire_response(response));
     }
 
     if let Some(response) = maybe_handle_fastcgi_or_php_backend(
@@ -395,7 +393,7 @@ where
     )
     .await
     {
-        return Ok(response);
+        return Ok(into_wire_response(response));
     }
 
     if let Some(response) = maybe_handle_cgi_backend(
@@ -415,7 +413,7 @@ where
     )
     .await
     {
-        return Ok(response);
+        return Ok(into_wire_response(response));
     }
 
     if let Some(response) = maybe_handle_app_server_backend(
@@ -431,7 +429,7 @@ where
     )
     .await
     {
-        return Ok(response);
+        return Ok(into_wire_response(response));
     }
 
     #[cfg(feature = "mesh")]
@@ -467,7 +465,7 @@ where
     )
     .await
     {
-        return response;
+        return response.map(into_wire_response);
     }
 
     if let Some(response) = maybe_handle_wasm_request_filter(
@@ -497,7 +495,7 @@ where
             );
         },
     ) {
-        return Ok(response);
+        return Ok(into_wire_response(response));
     }
 
     let content_type = parts
@@ -517,7 +515,7 @@ where
     )
     .await
     {
-        return Ok(response);
+        return Ok(into_wire_response(response));
     }
 
     let dispatch_plan = match prepare_upstream_proxy_dispatch_plan(
@@ -540,7 +538,7 @@ where
                 error = %e,
                 "eggfetch lane: upstream dispatch plan failed (invalid TLS policy?)"
             );
-            return Ok(crate::response_builder::build_response_with_alt_svc(
+            return Ok(wire_build_response_with_alt_svc(
                 502,
                 "Bad Gateway".to_string(),
                 "text/plain",

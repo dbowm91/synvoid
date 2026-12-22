@@ -1,4 +1,5 @@
 use crate::components::confirm_dialog::{ConfirmDialog, ConfirmType};
+use crate::pages::DedicatedConfigJsonSection;
 use crate::services::api::ApiService;
 use crate::types::{
     BackupInfo, HistorySample, ThreatLevelBaseline, ThreatLevelHistory, ThreatLevelStatus,
@@ -670,6 +671,14 @@ fn ThreatSettingsTab() -> Html {
                         <p class="text-secondary text-sm mt-2">
                             { "Reset baseline to start fresh learning. Current threat level will reset." }
                         </p>
+                    </div>
+
+                    <div class="border-t border-default pt-6">
+                        <h3 class="text-lg font-semibold mb-4">{ "Threat level policy (main.toml)" }</h3>
+                        <DedicatedConfigJsonSection
+                            dedicated={"threat-level"}
+                            title={"Threat level configuration".to_string()}
+                        />
                     </div>
                 </div>
             }

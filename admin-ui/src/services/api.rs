@@ -982,6 +982,48 @@ impl ApiService {
         self.put("/config/ip-feeds", config).await
     }
 
+    pub async fn get_rule_feed_config(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/rule-feed").await
+    }
+
+    pub async fn update_rule_feed_config(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.put("/config/rule-feed", config).await
+    }
+
+    pub async fn get_yara_feed_config(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/yara-feed").await
+    }
+
+    pub async fn update_yara_feed_config(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.put("/config/yara-feed", config).await
+    }
+
+    pub async fn get_rule_feed_status(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/rules/status").await
+    }
+
+    pub async fn check_rule_feed_updates(&self) -> Result<serde_json::Value, ApiError> {
+        self.post("/rules/check", &serde_json::json!({})).await
+    }
+
+    pub async fn apply_rule_feed_pending(
+        &self,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.post("/rules/apply", &serde_json::json!({})).await
+    }
+
+    pub async fn discard_rule_feed_pending(
+        &self,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.post("/rules/discard", &serde_json::json!({})).await
+    }
+
     pub async fn get_rate_limits_config(&self) -> Result<serde_json::Value, ApiError> {
         self.get("/config/rate-limits").await
     }
@@ -1037,6 +1079,77 @@ impl ApiService {
         self.put("/config/upgrade", config).await
     }
 
+    pub async fn get_config_defaults(&self, slug: &str) -> Result<serde_json::Value, ApiError> {
+        self.get(&format!("/config/defaults/{}", slug)).await
+    }
+
+    pub async fn update_config_defaults(
+        &self,
+        slug: &str,
+        body: &serde_json::Value,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.put(&format!("/config/defaults/{}", slug), body).await
+    }
+
+    pub async fn list_config_versions(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/versions").await
+    }
+
+    pub async fn rollback_config_version(
+        &self,
+        id: &str,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.post(
+            &format!("/config/rollback/{}", encode_path_segment(id)),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    pub async fn get_metrics_config(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/metrics").await
+    }
+
+    pub async fn update_metrics_config(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.put("/config/metrics", body).await
+    }
+
+    pub async fn get_static_config(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/static").await
+    }
+
+    pub async fn update_static_config(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.put("/config/static", body).await
+    }
+
+    pub async fn get_tokio_config(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/tokio").await
+    }
+
+    pub async fn update_tokio_config(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.put("/config/tokio", body).await
+    }
+
+    pub async fn get_threat_level_config(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/threat-level").await
+    }
+
+    pub async fn update_threat_level_config(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.put("/config/threat-level", body).await
+    }
+
     pub async fn get_bot_detection_config(&self) -> Result<serde_json::Value, ApiError> {
         self.get("/config/bot-detection").await
     }
@@ -1046,6 +1159,39 @@ impl ApiService {
         config: &serde_json::Value,
     ) -> Result<serde_json::Value, ApiError> {
         self.put("/config/bot-detection", config).await
+    }
+
+    pub async fn get_css_challenge_defaults(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/defaults/css-challenge").await
+    }
+
+    pub async fn update_css_challenge_defaults(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        self.put("/config/defaults/css-challenge", config).await
+    }
+
+    pub async fn get_pow_challenge_defaults(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/defaults/pow-challenge").await
+    }
+
+    pub async fn update_pow_challenge_defaults(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        self.put("/config/defaults/pow-challenge", config).await
+    }
+
+    pub async fn get_challenge_defaults(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/defaults/challenge").await
+    }
+
+    pub async fn update_challenge_defaults(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        self.put("/config/defaults/challenge", config).await
     }
 
     pub async fn get_mesh_config(&self) -> Result<serde_json::Value, ApiError> {

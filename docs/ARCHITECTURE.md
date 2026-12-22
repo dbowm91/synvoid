@@ -153,7 +153,7 @@ The WAF implements multiple protection layers, executed independently by each wo
 │  1. Connection Layer   │
 │  • Connection Limits    │
 │  • Rate Limiting       │
-│  • IP Reputation       │
+│  • Block-store admission (pre-WAF) │
 └─────────────────────────┘
           │
           ▼

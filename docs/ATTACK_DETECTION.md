@@ -32,17 +32,16 @@ Client Request
      │
      ▼
 ┌─────────────────────────┐
-│   4. Bot Detection     │ ◄── Automated traffic
-│   • User-agent analysis │     Identifies scanners
-│   • Behavioral analysis │     and crawlers
-│   • Honeypot endpoints  │
+│   4. Bot Detection     │ ◄── UA lists, isbot, crawler rDNS
+│   • AI / scraper lists  │     Scrapers → tarpit; AI → 403
+│   • Honeypot endpoints  │     (sensitive paths, stage 2)
 └─────────────────────────┘
      │
      ▼
 ┌─────────────────────────┐
-│   5. Attack Detection   │ ◄── Payload inspection
-│   • SQLi, XSS, etc.      │     Core WAF functionality
-│   • Pattern matching    │
+│   5. Attack Detection   │ ◄── Payload inspection + optional
+│   • SQLi, XSS, etc.      │     anomaly scoring (includes
+│   • Pattern matching    │     BehavioralEngine timing/entropy)
 └─────────────────────────┘
      │
      ▼
@@ -56,7 +55,10 @@ Client Request
    Allow / Block / Challenge / Tarpit
 ```
 
-Each layer can independently block, challenge, or allow a request. The request is rejected at the first layer that decides to block.
+Stages fold into a single enforced decision (block, tarpit, challenge, pass, etc.);
+the diagram is logical order, not “first diagram box wins.” Block-store drops
+happen before `check_request_full`; bot **tarpit** often returns HTTP 200 with a
+tarpit body rather than an upstream response.
 
 ## WAF Decision Types
 

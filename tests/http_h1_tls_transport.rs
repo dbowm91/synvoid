@@ -22,7 +22,7 @@
 //! `src/tls/server.rs` is pinned to the same helper by the source guard in
 //! `tests/http_h1_parser_parity.rs`; together they prove the transport
 //! mapping without duplicating the root server. The TLS H2 branch is owned
-//! by that same guard (`max_header_list_size(max_headers as u32)`
+//! by that same guard (`max_header_list_size(h2_header_list_size)`
 //! unchanged); no new H2 framework is claimed here.
 //!
 //! Certificate convention follows the repository's established test pattern

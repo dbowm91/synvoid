@@ -40,6 +40,30 @@ pub(crate) fn build_json_error_response(status: StatusCode) -> Response<()> {
         })
 }
 
+/// A terminal WAF block exposes the public HTTP status, not a detector
+/// message or an operator-supplied HTML page. This path does not render HTML.
+pub(crate) fn build_waf_block_response(status: u16) -> (Response<()>, Bytes) {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
+    let mut response = build_json_error_response(status);
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        http::HeaderValue::from_static("no-store"),
+    );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        http::HeaderValue::from_static("nosniff"),
+    );
+    let body = match status {
+        StatusCode::FORBIDDEN => Bytes::from_static(br#"{"error":"Forbidden"}"#),
+        StatusCode::TOO_MANY_REQUESTS => Bytes::from_static(br#"{"error":"Too Many Requests"}"#),
+        _ => Bytes::from(
+            serde_json::json!({"error":status.canonical_reason().unwrap_or("Request blocked")})
+                .to_string(),
+        ),
+    };
+    (response, body)
+}
+
 pub(crate) async fn send_response_with_body<W>(
     request_stream: &mut W,
     response: Response<()>,
@@ -96,15 +120,10 @@ where
         }
 
         if let Some(sw) = streaming_waf.as_mut() {
-            if let StreamingWafDecision::Block(status, message) = sw.scan_chunk(&chunk_bytes) {
+            if let StreamingWafDecision::Block(status, _) = sw.scan_chunk(&chunk_bytes) {
                 counter!("synvoid.http3.requests.blocked").increment(1);
-                let response = build_json_error_response(
-                    StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN),
-                );
-                request_stream.send_response(response).await?;
-                request_stream
-                    .send_data(Bytes::from(format!("{{\"error\":\"{}\"}}", message)))
-                    .await?;
+                let (response, body) = build_waf_block_response(status);
+                send_response_with_body(request_stream, response, body).await?;
                 request_stream.finish().await?;
                 return Ok(Http3BodyCollectionOutcome::Responded);
             }

@@ -1,14 +1,13 @@
 pub mod core;
 pub mod sliding;
 
-use indexmap::IndexMap;
 use metrics::counter;
 use parking_lot::RwLock;
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::interval;
 
 use crate::config::defaults::{GlobalRateLimitConfig, IpRateLimitConfig};
@@ -25,111 +24,39 @@ pub use sliding::{
 use dashmap::DashMap;
 
 pub struct RateLimiterState {
-    pub(crate) site_shards: DashMap<String, Vec<RateLimiterShard>>,
+    pub(crate) site_shards: DashMap<String, SiteRateState>,
     pub(crate) global_limiter: Arc<GlobalRateLimiter>,
     pub(crate) slotted_ip_limiter: Arc<SlottedIpRateLimiter>,
     pub(crate) semaphore: Arc<Semaphore>,
     /// Memory topology is startup state: a reload carries the existing shard
     /// layout rather than resizing counters underneath in-flight requests.
     pub(crate) memory_config: RateLimitMemoryConfig,
-    pub(crate) total_entries: RwLock<usize>,
-    pub(crate) lru_order: RwLock<IndexMap<(String, IpAddr), Instant>>,
+    entry_slots: Arc<Semaphore>,
+}
+
+pub(crate) struct SiteRateState {
+    shards: Vec<RateLimiterShard>,
+    slots: Option<Arc<Semaphore>>,
 }
 
 pub(crate) struct RateLimiterShard {
     pub(crate) ip_requests: RwLock<HashMap<IpAddr, IpRateLimitState>>,
-    pub(crate) last_cleanup: RwLock<Instant>,
 }
 
-#[derive(Default)]
 pub(crate) struct IpRateLimitState {
-    pub(crate) per_second: RingBuffer<Instant>,
-    pub(crate) last_access: Option<Instant>,
+    per_second: VecDeque<Instant>,
+    _slot: OwnedSemaphorePermit,
+    _site_slot: Option<OwnedSemaphorePermit>,
 }
 
 impl IpRateLimitState {
-    #[inline]
-    fn is_empty(&self) -> bool {
-        self.per_second.is_empty()
-    }
-
     fn remove_expired_windows(&mut self, now: Instant) {
-        let cutoff_1s = now - Duration::from_secs(1);
-        self.per_second.remove_older_than(cutoff_1s);
-    }
-
-    fn touch(&mut self) {
-        self.last_access = Some(Instant::now());
-    }
-}
-
-pub(crate) struct RingBuffer<T> {
-    data: Vec<T>,
-    capacity: usize,
-    head: usize,
-    len: usize,
-}
-
-impl<T> Default for RingBuffer<T> {
-    fn default() -> Self {
-        Self {
-            data: Vec::new(),
-            capacity: 0,
-            head: 0,
-            len: 0,
-        }
-    }
-}
-
-impl<T: Copy> RingBuffer<T> {
-    fn with_capacity(capacity: usize) -> Self {
-        Self {
-            data: Vec::with_capacity(capacity),
-            capacity,
-            head: 0,
-            len: 0,
-        }
-    }
-
-    fn push(&mut self, value: T) {
-        if self.len < self.capacity {
-            self.data.push(value);
-            self.len += 1;
-        } else if self.capacity > 0 {
-            self.data[self.head] = value;
-            self.head = (self.head + 1) % self.capacity;
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    fn remove_older_than(&mut self, cutoff: T)
-    where
-        T: PartialOrd + Copy,
-    {
-        if self.len == 0 {
-            return;
-        }
-
-        let mut expired = 0usize;
-        for i in 0..self.len {
-            let idx = (self.head + i) % self.capacity;
-            if self.data[idx] < cutoff {
-                expired += 1;
-            } else {
-                break;
-            }
-        }
-
-        if expired > 0 {
-            self.head = (self.head + expired) % self.capacity;
-            self.len -= expired;
+        while self
+            .per_second
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= Duration::from_secs(1))
+        {
+            self.per_second.pop_front();
         }
     }
 }
@@ -183,7 +110,7 @@ impl RateLimiterManager {
     /// Rebuild the manager for a reloaded rate-limit policy.
     ///
     /// Carried (shared `Arc`, so counters survive a reload): `site_shards`
-    /// (per-IP second rings and LRU order), `global_limiter` (sliding windows
+    /// (per-IP second windows and their allocation permits), `global_limiter` (sliding windows
     /// and blackhole state), `slotted_ip_limiter` (counter arrays), and the
     /// connection `semaphore`.
     ///
@@ -247,14 +174,16 @@ impl RateLimiterManager {
 
         let semaphore = Arc::new(Semaphore::new(global_config.max_connections as usize));
 
+        let entry_slots = Arc::new(Semaphore::new(
+            memory_config.max_ip_entries.min(Semaphore::MAX_PERMITS),
+        ));
         let state = Arc::new(RateLimiterState {
             site_shards: DashMap::new(),
             global_limiter,
             slotted_ip_limiter,
             semaphore,
             memory_config,
-            total_entries: RwLock::new(0),
-            lru_order: RwLock::new(IndexMap::new()),
+            entry_slots,
         });
 
         if cleanup_interval_secs > 0 {
@@ -289,63 +218,17 @@ impl RateLimiterManager {
 
     fn run_cleanup_sweep(state: &Arc<RateLimiterState>) {
         let now = Instant::now();
-        let mut total = 0usize;
-
-        for mut site_entry in state.site_shards.iter_mut() {
-            let site_id = site_entry.key().clone();
-            let shards = site_entry.value_mut();
-            for shard in shards {
-                let mut requests = shard.ip_requests.write();
-                let lru_order = &state.lru_order;
-                let cutoff_max = Duration::from_secs(86400);
-                requests.retain(|ip, state| {
-                    if let Some(last_access) = state.last_access {
-                        if now.duration_since(last_access) > cutoff_max {
-                            return false;
-                        }
-                    }
-                    state.remove_expired_windows(now);
-                    if state.is_empty() {
-                        false
-                    } else {
-                        state.touch();
-                        if let Some(lru) = lru_order.write().get_mut(&(site_id.clone(), *ip)) {
-                            *lru = now;
-                        }
-                        true
-                    }
+        // A single shard lock at a time. Expired entries return their slots
+        // when dropped; active counters are never evicted to make room.
+        for site_entry in state.site_shards.iter() {
+            for shard in &site_entry.value().shards {
+                shard.ip_requests.write().retain(|_, entry| {
+                    entry.remove_expired_windows(now);
+                    !entry.per_second.is_empty()
                 });
-                total += requests.len();
-                *shard.last_cleanup.write() = now;
             }
         }
-
         state.slotted_ip_limiter.decay_all(2);
-        let max_entries = state.memory_config.max_ip_entries;
-        if total > max_entries {
-            let to_evict = total - max_entries + (max_entries / 10);
-            Self::evict_lru_entries(state, to_evict);
-        }
-        *state.total_entries.write() = total;
-    }
-
-    fn evict_lru_entries(state: &Arc<RateLimiterState>, count: usize) {
-        let mut lru = state.lru_order.write();
-        let to_evict: Vec<(String, IpAddr)> = lru.keys().take(count).cloned().collect();
-
-        for (site_id, ip) in &to_evict {
-            if let Some(shards) = state.site_shards.get(site_id) {
-                for shard in shards.iter() {
-                    if shard.ip_requests.write().remove(ip).is_some() {
-                        break;
-                    }
-                }
-            }
-        }
-
-        for entry in &to_evict {
-            lru.shift_remove(entry);
-        }
     }
 
     pub fn check_global(&self) -> RateLimitResult {
@@ -397,13 +280,18 @@ impl RateLimiterManager {
                 for _ in 0..num_shards {
                     shards.push(RateLimiterShard {
                         ip_requests: RwLock::new(HashMap::new()),
-                        last_cleanup: RwLock::new(Instant::now()),
                     });
                 }
-                shards
+                let slots = self
+                    .state
+                    .memory_config
+                    .max_ip_entries_per_site
+                    .map(|cap| Arc::new(Semaphore::new(cap.min(self.get_max_entries()))));
+                SiteRateState { shards, slots }
             });
 
-        let shards = shards_entry.value();
+        let site_state = shards_entry.value();
+        let shards = &site_state.shards;
         let shard_idx = (u64::from_be_bytes(match ip {
             IpAddr::V4(a) => {
                 let octets = a.octets();
@@ -422,13 +310,38 @@ impl RateLimiterManager {
         let now = Instant::now();
         let mut requests = shard.ip_requests.write();
         let config = &self.config;
-        let ip_state = requests.entry(ip).or_insert_with(|| IpRateLimitState {
-            per_second: RingBuffer::with_capacity(config.ip.per_second as usize),
-            last_access: Some(now),
-        });
+        let ip_state = match requests.entry(ip) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let site_slot = match &site_state.slots {
+                    Some(slots) => {
+                        let Ok(slot) = slots.clone().try_acquire_owned() else {
+                            counter!("synvoid.ratelimit.per_site_ip_capacity_limited").increment(1);
+                            return RateLimitResult::Limited {
+                                limit_type: "per_site_ip_capacity".to_string(),
+                                retry_after_millis: 1000,
+                            };
+                        };
+                        Some(slot)
+                    }
+                    None => None,
+                };
+                let Ok(slot) = self.state.entry_slots.clone().try_acquire_owned() else {
+                    counter!("synvoid.ratelimit.site_ip_capacity_limited").increment(1);
+                    return RateLimitResult::Limited {
+                        limit_type: "site_ip_capacity".to_string(),
+                        retry_after_millis: 1000,
+                    };
+                };
+                entry.insert(IpRateLimitState {
+                    per_second: VecDeque::new(),
+                    _slot: slot,
+                    _site_slot: site_slot,
+                })
+            }
+        };
 
         ip_state.remove_expired_windows(now);
-        ip_state.touch();
 
         if ip_state.per_second.len() >= config.ip.per_second as usize {
             return RateLimitResult::Limited {
@@ -437,11 +350,7 @@ impl RateLimiterManager {
             };
         }
 
-        ip_state.per_second.push(now);
-        self.state
-            .lru_order
-            .write()
-            .insert((site_id_str.to_string(), ip), now);
+        ip_state.per_second.push_back(now);
 
         RateLimitResult::Allowed
     }
@@ -463,16 +372,43 @@ impl RateLimiterManager {
     }
 
     pub fn get_total_entries(&self) -> usize {
-        *self.state.total_entries.read()
+        self.get_max_entries() - self.state.entry_slots.available_permits()
     }
 
     pub fn get_max_entries(&self) -> usize {
-        self.state.memory_config.max_ip_entries
+        self.state
+            .memory_config
+            .max_ip_entries
+            .min(Semaphore::MAX_PERMITS)
     }
 
     pub fn get_global_stats(&self) -> core::GlobalRateLimitStats {
         self.state.global_limiter.get_stats()
     }
+
+    /// Accept-path gate for reverse-proxy listeners (plain HTTP, HTTPS).
+    ///
+    /// Matches the optional raw TCP pool (`src/tcp/listener.rs`): blackhole
+    /// short-circuit, then global sliding-window accounting per accepted
+    /// connection.
+    pub fn accept_global_rate_action(&self) -> AcceptGlobalRateAction {
+        if self.is_in_blackhole() {
+            return AcceptGlobalRateAction::DropBlackhole;
+        }
+        match self.check_global() {
+            RateLimitResult::Allowed => AcceptGlobalRateAction::Allow,
+            RateLimitResult::Blackholed => AcceptGlobalRateAction::DropBlackhole,
+            RateLimitResult::Limited { .. } => AcceptGlobalRateAction::DropLimited,
+        }
+    }
+}
+
+/// Result of [`RateLimiterManager::accept_global_rate_action`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptGlobalRateAction {
+    Allow,
+    DropBlackhole,
+    DropLimited,
 }
 
 pub struct GlobalConnectionPermit {
@@ -492,6 +428,157 @@ pub enum RateLimitResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn site_ip_entry_budget_backpressures_and_recovers() {
+        let mut memory = RateLimitMemoryConfig::default();
+        memory.max_ip_entries = 1;
+        let manager = RateLimiterManager::new(
+            IpRateLimitConfig {
+                per_second: 1,
+                per_minute: 10,
+                per_5min: 50,
+                per_10min: 100,
+                per_hour: 500,
+                per_day: 1000,
+                burst: 0,
+            },
+            GlobalRateLimitConfig {
+                per_second: 100,
+                per_minute: 1000,
+                per_5min: 5000,
+                max_connections: 100,
+            },
+            0,
+            memory,
+        );
+        let first = "192.0.2.1".parse().unwrap();
+        let second = "192.0.2.2".parse().unwrap();
+        assert!(matches!(
+            manager.check_rate_limit(Some("site1"), first).await,
+            RateLimitResult::Allowed
+        ));
+        assert!(
+            matches!(manager.check_rate_limit(Some("site2"), second).await,
+            RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_capacity")
+        );
+        assert!(
+            matches!(manager.check_rate_limit(Some("site1"), first).await,
+            RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_per_second")
+        );
+        assert_eq!(manager.get_total_entries(), 1);
+
+        {
+            let shards = manager.state.site_shards.get("site1").unwrap();
+            for shard in &shards.value().shards {
+                if let Some(entry) = shard.ip_requests.write().get_mut(&first) {
+                    entry.per_second[0] = Instant::now() - Duration::from_secs(2);
+                }
+            }
+        }
+        RateLimiterManager::run_cleanup_sweep(&manager.state);
+        assert_eq!(manager.get_total_entries(), 0);
+        assert!(matches!(
+            manager.check_rate_limit(Some("site2"), second).await,
+            RateLimitResult::Allowed
+        ));
+        assert_eq!(manager.get_total_entries(), 1);
+    }
+
+    #[tokio::test]
+    async fn per_site_slot_cap_leaves_capacity_for_another_site() {
+        let mut memory = RateLimitMemoryConfig::default();
+        memory.max_ip_entries = 2;
+        memory.max_ip_entries_per_site = Some(1);
+        let manager = RateLimiterManager::new(
+            IpRateLimitConfig {
+                per_second: 1,
+                per_minute: 10,
+                per_5min: 50,
+                per_10min: 100,
+                per_hour: 500,
+                per_day: 1000,
+                burst: 0,
+            },
+            GlobalRateLimitConfig {
+                per_second: 100,
+                per_minute: 1000,
+                per_5min: 5000,
+                max_connections: 100,
+            },
+            0,
+            memory,
+        );
+        let first = "192.0.2.1".parse().unwrap();
+        let second = "192.0.2.2".parse().unwrap();
+        assert!(matches!(
+            manager.check_rate_limit(Some("site1"), first).await,
+            RateLimitResult::Allowed
+        ));
+        assert!(
+            matches!(manager.check_rate_limit(Some("site1"), second).await,
+            RateLimitResult::Limited { limit_type, .. } if limit_type == "per_site_ip_capacity")
+        );
+        assert!(
+            matches!(manager.check_rate_limit(Some("site1"), first).await,
+            RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_per_second")
+        );
+        assert!(matches!(
+            manager.check_rate_limit(Some("site2"), second).await,
+            RateLimitResult::Allowed
+        ));
+        assert_eq!(manager.get_total_entries(), 2);
+
+        {
+            let shards = manager.state.site_shards.get("site1").unwrap();
+            for shard in &shards.value().shards {
+                if let Some(entry) = shard.ip_requests.write().get_mut(&first) {
+                    entry.per_second[0] = Instant::now() - Duration::from_secs(2);
+                }
+            }
+        }
+        RateLimiterManager::run_cleanup_sweep(&manager.state);
+        assert_eq!(manager.get_total_entries(), 1);
+        assert!(matches!(
+            manager.check_rate_limit(Some("site1"), second).await,
+            RateLimitResult::Allowed
+        ));
+        assert_eq!(manager.get_total_entries(), 2);
+    }
+
+    #[test]
+    fn accept_global_rate_action_denies_after_global_budget() {
+        let manager = RateLimiterManager::new(
+            IpRateLimitConfig {
+                per_second: 100,
+                per_minute: 1000,
+                per_5min: 5000,
+                per_10min: 10_000,
+                per_hour: 50_000,
+                per_day: 500_000,
+                burst: 0,
+            },
+            GlobalRateLimitConfig {
+                per_second: 5,
+                per_minute: 10_000,
+                per_5min: 50_000,
+                max_connections: 100,
+            },
+            0,
+            RateLimitMemoryConfig::default(),
+        );
+        let mut saw_allow = false;
+        let mut saw_deny = false;
+        for _ in 0..20 {
+            match manager.accept_global_rate_action() {
+                AcceptGlobalRateAction::Allow => saw_allow = true,
+                AcceptGlobalRateAction::DropLimited | AcceptGlobalRateAction::DropBlackhole => {
+                    saw_deny = true;
+                }
+            }
+        }
+        assert!(saw_allow && saw_deny);
+    }
 
     #[tokio::test]
     async fn test_site_isolation_ratelimit() {

@@ -96,6 +96,13 @@ pub const SECTIONS: &[(&str, ConfigSectionDoc)] = &[
         },
     ),
     (
+        "rule_feeds",
+        ConfigSectionDoc {
+            title: "Signed Rule Feeds",
+            description: "Ed25519-verified WAF regex rule distribution and YARA rule feeds",
+        },
+    ),
+    (
         "tarpit",
         ConfigSectionDoc {
             title: "Tarpit",

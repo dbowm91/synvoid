@@ -1,0 +1,21 @@
+[site]
+domains = ["project.example.test"]
+
+# Required by the site schema; static hits must never use a backend.
+[site.upstream]
+default = "http://127.0.0.1:1"
+
+[static]
+enabled = true
+default_root = "/opt/synvoid/public-sites/www/project"
+directory_listing = false
+allow_symlinks = false
+block_hidden_files = true
+enable_file_watching = false
+enable_minification = false
+preload_on_startup = false
+
+[[static.locations]]
+path = "/"
+root = "/opt/synvoid/public-sites/www/project"
+index = "index.html"

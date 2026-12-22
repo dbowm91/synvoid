@@ -26,6 +26,76 @@ fn read(repo: &Path, rel: &str) -> String {
     std::fs::read_to_string(repo.join(rel)).expect("read source file")
 }
 
+/// Drop `#[cfg(test)]` sections so ownership guards judge production code only.
+///
+/// `src/tls/server.rs` keeps integration stubs that implement canonical WAF
+/// traits for handshake/preflight tests; those method names must not count as
+/// a second request-policy pipeline.
+fn strip_cfg_test_sections(source: &str) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut keep = vec![true; lines.len()];
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim() != "#[cfg(test)]" {
+            i += 1;
+            continue;
+        }
+        let next = lines.get(i + 1).map(|line| line.trim()).unwrap_or_default();
+        if next == "mod tests {" {
+            let mut depth = 0i32;
+            let mut entered = false;
+            while i < lines.len() {
+                for ch in lines[i].chars() {
+                    if ch == '{' {
+                        depth += 1;
+                        entered = true;
+                    } else if ch == '}' {
+                        depth -= 1;
+                    }
+                }
+                keep[i] = false;
+                i += 1;
+                if entered && depth == 0 {
+                    break;
+                }
+            }
+            continue;
+        }
+        if next.starts_with("#[tokio::test]") {
+            keep[i] = false;
+            if i + 1 < lines.len() {
+                keep[i + 1] = false;
+            }
+            i += 2;
+            let mut depth = 0i32;
+            let mut started = false;
+            while i < lines.len() {
+                for ch in lines[i].chars() {
+                    if ch == '{' {
+                        depth += 1;
+                        started = true;
+                    } else if ch == '}' {
+                        depth -= 1;
+                    }
+                }
+                keep[i] = false;
+                i += 1;
+                if started && depth == 0 {
+                    break;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    lines
+        .iter()
+        .zip(keep)
+        .filter_map(|(line, keep)| keep.then_some(*line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn root_http_files(repo: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let dir = repo.join("src/http");
@@ -216,9 +286,10 @@ fn tls_request_flow_stays_converged() {
         "INTERNAL_HEALTH_PATH",
         "INTERNAL_READY_PATH",
     ];
+    let production = strip_cfg_test_sections(&text);
     let mut offenders = Vec::new();
     for token in forbidden {
-        if text.contains(token) {
+        if production.contains(token) {
             offenders.push(format!(
                 "  src/tls/server.rs: contains duplicate request-policy token `{token}` (canonical: synvoid-http / synvoid-proxy)"
             ));

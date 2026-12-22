@@ -217,3 +217,40 @@ fn the_handshake_pin_still_exists_and_is_unmodified_in_spirit() {
 
     violations.assert_ok("the_handshake_pin_still_exists_and_is_unmodified_in_spirit");
 }
+
+/// Operator logs and admin capabilities must reflect unconditional rustls PQ, not
+/// the root `post-quantum` marker feature.
+#[test]
+fn operator_reporting_reflects_compiled_in_hybrid_pq() {
+    let server = read("src/tls/server.rs");
+    let admin = read("crates/synvoid-admin/src/handlers/system.rs");
+    let mut violations = Violations::new();
+
+    if server.contains("disabled (feature not enabled)") {
+        violations.push(
+            "src/tls/server.rs still logs PQ as disabled when the marker feature is off; \
+             hybrid PQ is unconditional in synvoid-tls"
+                .to_string(),
+        );
+    }
+    if server.contains("cfg!(feature = \"post-quantum\")") {
+        violations.push(
+            "src/tls/server.rs still keys operator PQ reporting on the root marker feature"
+                .to_string(),
+        );
+    }
+    if admin.contains("post_quantum: cfg!(feature = \"post-quantum\")") {
+        violations.push(
+            "capabilities post_quantum must use synvoid_tls::HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN"
+                .to_string(),
+        );
+    }
+    if !admin.contains("synvoid_tls::HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN") {
+        violations.push(
+            "admin capabilities must reference synvoid_tls::HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN"
+                .to_string(),
+        );
+    }
+
+    violations.assert_ok("operator_reporting_reflects_compiled_in_hybrid_pq");
+}

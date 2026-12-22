@@ -138,6 +138,9 @@ jobs:
       - name: Config smoke test (non-root)
         run: docker run --rm synvoid:ci --configtest --config-path /etc/synvoid
 
+      - name: Run packaged static sites (non-root, isolated network)
+        run: bash scripts/smoke-public-sites.sh synvoid:ci
+
   dependency-security:
     name: dependency-security
     runs-on: ubuntu-latest

@@ -14,13 +14,93 @@ use crate::headers::{
 
 pub type BoxBodyResponse = Response<BoxBody<Bytes, Infallible>>;
 
+/// A failure after response headers arrive. Keep error strings free of upstream
+/// URLs, credentials and payloads: adapters may use them for diagnostics.
+#[derive(Debug)]
+pub enum WireBodyError {
+    UpstreamInterrupted,
+    ResponseLimitExceeded,
+}
+
+impl std::fmt::Display for WireBodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UpstreamInterrupted => "upstream event stream interrupted",
+            Self::ResponseLimitExceeded => "upstream event stream exceeded its response size limit",
+        })
+    }
+}
+
+impl std::error::Error for WireBodyError {}
+
+/// Adapt existing infallible bodies without allocating another box. Only
+/// the explicitly enabled event-stream lane produces a fallible body.
+pub enum WireBody {
+    Plain(BoxBody<Bytes, Infallible>),
+    Event(BoxBody<Bytes, WireBodyError>),
+}
+
+impl http_body::Body for WireBody {
+    type Data = Bytes;
+    type Error = WireBodyError;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        use std::pin::Pin;
+        match self.get_mut() {
+            Self::Plain(body) => Pin::new(body)
+                .poll_frame(cx)
+                .map(|frame| frame.map(|result| result.map_err(|never| match never {}))),
+            Self::Event(body) => Pin::new(body).poll_frame(cx),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Plain(body) => body.is_end_stream(),
+            Self::Event(body) => body.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        match self {
+            Self::Plain(body) => body.size_hint(),
+            Self::Event(body) => body.size_hint(),
+        }
+    }
+}
+
+pub type WireResponse = Response<WireBody>;
+
+pub fn into_wire_response(response: BoxBodyResponse) -> WireResponse {
+    response.map(WireBody::Plain)
+}
+
+pub fn wire_build_response_with_alt_svc(
+    status: u16,
+    body: String,
+    content_type: &str,
+    alt_svc: &Option<String>,
+    config: &synvoid_config::MainConfig,
+) -> WireResponse {
+    into_wire_response(crate::response_builder::build_response_with_alt_svc(
+        status,
+        body,
+        content_type,
+        alt_svc,
+        config,
+    ))
+}
+
 /// Enforce the single-value invariant for `date`/`server` on Canonical H1
 /// responses (Phase 75): a relayed upstream value plus a site-generated one
 /// must not both reach the wire (duplicate `Date` is a spec violation and
 /// the direct-H1 final boundary fail-closes it to 500). The LAST occurrence
 /// wins so explicit site policy stays authoritative over relayed values.
 /// Single values pass through untouched.
-pub fn dedupe_single_value_response_headers(resp: BoxBodyResponse) -> BoxBodyResponse {
+pub fn dedupe_single_value_response_headers<B>(resp: Response<B>) -> Response<B> {
     let (mut parts, body) = resp.into_parts();
     for name in ["date", "server"] {
         if let Some(last) = parts.headers.get_all(name).iter().next_back().cloned() {

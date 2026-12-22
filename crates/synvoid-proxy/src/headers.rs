@@ -553,7 +553,9 @@ pub fn build_forward_headers(
         }
     }
 
-    let xff_value = {
+    let xff_value = if config.single_client_ip {
+        client_ip.to_string()
+    } else {
         let existing = original_headers
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
@@ -578,6 +580,9 @@ pub fn build_forward_headers(
             HeaderName::from_bytes(override_hdr.name.as_bytes()),
             override_hdr.value.parse(),
         ) {
+            if config.single_client_ip && name == *X_FORWARDED_FOR {
+                continue;
+            }
             forward_headers.insert(name, value);
         }
     }
@@ -842,6 +847,32 @@ mod tests {
 
         let xff = result.get("x-forwarded-for").unwrap().to_str().unwrap();
         assert!(xff.contains("192.168.1.1"));
+    }
+
+    #[test]
+    fn single_client_ip_preserves_host_and_scheme_without_the_proxy_chain() {
+        let client_ip = "2001:db8::42".parse().unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert("host", "api.example.test".parse().unwrap());
+        headers.insert("x-forwarded-for", "192.0.2.5".parse().unwrap());
+        let config = ProxyHeadersConfig {
+            single_client_ip: true,
+            ..Default::default()
+        };
+
+        let result = build_forward_headers(client_ip, &headers, &config, ForwardedProtocol::Https);
+        assert_eq!(result.get_all("x-forwarded-for").iter().count(), 1);
+        assert_eq!(result["x-forwarded-for"], "2001:db8::42");
+        assert_eq!(result["host"], "api.example.test");
+        assert_eq!(result["x-forwarded-proto"], "https");
+
+        let generic = build_forward_headers(
+            client_ip,
+            &headers,
+            &ProxyHeadersConfig::default(),
+            ForwardedProtocol::Https,
+        );
+        assert_eq!(generic["x-forwarded-for"], "192.0.2.5, 2001:db8::42");
     }
 
     #[test]

@@ -283,6 +283,15 @@ threshold. Chunked bodies have no known size, so they require the explicit
 `streaming` policy. Body transforms (plugin/WASM, minification, image rights,
 compression) keep the buffered path.
 
+For a normal HTTP upstream that returns Server-Sent Events (SSE), opt in
+per site with `[proxy] stream_event_responses = true`. This streams responses
+with media type `text/event-stream` before EOF even when the inbound request
+body stays buffered and the upstream supplies neither Content-Length nor
+HTTP/1 Transfer-Encoding. It does not change request body inspection or
+enable this behavior for other upstream response types. On a dedicated
+inference site, leave proxy caching and response transforms disabled and
+qualify idle deadlines and cancellation separately.
+
 ### Fallback Mode
 
 ```toml
@@ -510,13 +519,16 @@ block_ai_crawlers = true
 enable_css_honeypot = true
 enable_js_challenge = false
 js_difficulty = 3
+# scraper_patterns = [ "curl", "scrapy", ... ]  # default list in code; substring match → tarpit
 ```
 
 **Why these defaults:**
 - `block_ai_crawlers = true` blocks AI training crawlers such as GPTBot and ClaudeBot by default.
+- `scraper_patterns` (under `[defaults.bot]`, not the `[tarpit]` table) classifies automation UAs for the **WAF bot stage**. Matches yield **tarpit**, not 403, while `block_scrapers` remains true (default at assembly). Per-site overrides use `[site.bot] scraper_patterns` (replace, do not extend).
 - `enable_css_honeypot = true` adds invisible honeypot links that catch bots but not humans; no impact on legitimate traffic
 - `enable_js_challenge = false` is conservative. JS challenges may affect crawlers and legitimate users; enable them only when needed.
 - `js_difficulty = 3` (medium) provides reasonable protection without excessive CPU usage on the WAF
+- There are **no** configuration keys for operator-defined JA3/JA4 bot fingerprint block lists; TLS JA4 may be available on HTTPS listeners but hash sets are not loaded from config.
 
 > The challenge *engine* (`[defaults.pow_challenge]`, `[defaults.css_challenge]`
 > and `[defaults.bot] enable_css_honeypot`) is assembled at startup and owns
@@ -644,6 +656,23 @@ maps. Per-site TCP/UDP ownership is not part of this model.
 Multi-worker deployments share the same listener plan. HTTP/3 with
 `unified_server_workers > 1` is rejected until single-owner/migration-safe
 behavior is qualified; keep one worker when H3 is enabled.
+
+### Upstreams that require a single client address
+
+By default, the proxy emits an `X-Forwarded-For` chain. For a service such
+as Eggpool that accepts exactly one address from a trusted reverse proxy,
+enable this in the site file:
+
+```toml
+[proxy.headers]
+single_client_ip = true
+```
+
+This sends just SynVoid's resolved client IP, regardless of the incoming
+chain or an `X-Forwarded-For` header override. It does not change how SynVoid
+decides which ingress proxies to trust, or how it forwards Host or scheme.
+Keep the upstream private and configure it to trust only the exact SynVoid
+peer address.
 
 ## HTTP/3 Configuration
 
@@ -959,15 +988,15 @@ yara_execution = "in_process"  # in_process (default), jail, cpu_offload
 quarantine_dir = "/var/lib/synvoid/quarantine"
 yara_rules_dir = "rules"  # resolves against the config directory
 
-[defaults.upload.allowed_types]
-mode = "allowlist"
-mime_types = ["image/jpeg", "image/png", "image/gif", "application/pdf"]
-
 # Large file scanning
-yara_large_file_scan_mode = "windowed"  # "full", "windowed", or "header_only"
+yara_large_file_scan_mode = "windowed"  # "full", "strict_full", "windowed", or "header_only"
 yara_window_size_bytes = 1048576        # 1MB per window
 yara_max_window_count = 8               # Maximum windows to scan
 yara_magic_scan_limit_bytes = 16777216  # 16MB magic scan region
+
+[defaults.upload.allowed_types]
+mode = "allowlist"
+mime_types = ["image/jpeg", "image/png", "image/gif", "application/pdf"]
 ```
 
 **Why these defaults:**
@@ -975,6 +1004,7 @@ yara_magic_scan_limit_bytes = 16777216  # 16MB magic scan region
 - `max_size` is a **string** (e.g. `"10MB"`), not a `max_size_mb` number, and `allowed_types` uses `mime_types`, not `types`. `mode` defaults to `"allowlist"`.
 - YARA scanning is enabled by default to detect malware in uploaded files
 - `windowed` scan mode provides good coverage without excessive memory usage for large files
+- Set `yara_large_file_scan_mode = "strict_full"` to require one complete scan of the raw upload. It requires `scan_with_yara = true` and overrides `fail_open` for that effective upload path. Above the executor input limit it rejects rather than switching to windows. For the Linux jail, set the file payload limit at or below 4 MiB. Archive entry coverage is a separate policy.
 
 ## FastCGI Configuration
 
@@ -1245,9 +1275,15 @@ Anti-scraping tarpit that traps automated crawlers by serving infinitely expandi
 
 The tarpit is a **flat top-level `[tarpit]`** section (`TarpitDefaults`). There
 are no `[tarpit.admission]`, `[tarpit.budget]`, `[tarpit.fingerprint]`, or
-`[tarpit.redirect_policy]` sub-tables, and the scraper list key is
-`scraper_user_agents`, not `scraper_patterns`. Tarpit is **enabled by default**
+`[tarpit.redirect_policy]` sub-tables. Tarpit is **enabled by default**
 (`default_tarpit_enabled() == true`).
+
+**Two scraper list keys (different tables):** the WAF bot stage reads
+`[defaults.bot] scraper_patterns` (classify → tarpit decision). The `[tarpit]`
+section uses `scraper_user_agents` for the tarpit handler’s own pattern list and
+streaming budgets. Defaults are aligned in shipped configs but the TOML keys differ;
+changing scraper behavior for typical HTTP traffic usually means editing
+`scraper_patterns` under `[defaults.bot]` or `[site.bot]`.
 
 ```toml
 [tarpit]

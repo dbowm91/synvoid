@@ -280,7 +280,6 @@ prost = "0.14"
 # prost-build: removed from root (RHP-R02 batch 1); 0 uses anywhere; was in wrong [dependencies] section
 lru_time_cache = "0.11"
 # linked-hash-map: removed (see plans/root_dependency_ownership.md)
-indexmap = "2"
 ahash = "0.8"
 # smallvec: Phase 31 removed; 0 root src uses
 # aes-gcm: Phase 31 removed; 0 root src uses (canonical use in domain crates)
@@ -355,7 +354,7 @@ criterion = { version = "0.5", features = ["html_reports"] }
 # -0379 / -0363 / -0424 fixes; 36.0.21 carries RUSTSEC-2026-0566 / -0569 /
 # -0571; supported through 2027-08-20). Used by
 # benches/bench_wasm.rs; must match synvoid-plugin-runtime's direct version.
-wasmtime = "36.0.24"
+wasmtime = "36.0.25"
 wat = "1"
 # Phase 125: DNS runtime-DTO adapter parity fixtures deserialize the shipped
 # `examples/dns/*.toml` profiles. Already in Cargo.lock via synvoid-dns dev-deps;

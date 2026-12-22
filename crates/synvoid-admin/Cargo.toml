@@ -8,6 +8,7 @@ description = "Admin control-plane API and handlers"
 
 [dependencies]
 synvoid-core = { path = "../synvoid-core" , version = "0.1" }
+synvoid-tls = { path = "../synvoid-tls" , version = "0.1" }
 synvoid-config = { path = "../synvoid-config" , version = "0.1" }
 synvoid-ipc = { path = "../synvoid-ipc" , version = "0.1" }
 synvoid-waf = { path = "../synvoid-waf" , version = "0.1" }

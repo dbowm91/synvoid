@@ -99,6 +99,113 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "requires the disposable CA supplied by isolated wire CI"]
+    async fn ordinary_http3_get_session_cap_and_recovery() {
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            let fixture =
+                std::path::PathBuf::from(std::env::var("SYNVOID_H3_TEST_CERT_DIR").unwrap());
+            let cert = |file| {
+                rustls::pki_types::CertificateDer::from(std::fs::read(fixture.join(file)).unwrap())
+            };
+            let key = rustls::pki_types::PrivateKeyDer::try_from(
+                std::fs::read(fixture.join("server-key.der")).unwrap(),
+            )
+            .unwrap();
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut server_tls = rustls::ServerConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert("server.der")], key)
+                .unwrap();
+            server_tls.alpn_protocols = vec![b"h3".to_vec()];
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(cert("ca.der")).unwrap();
+            let mut client_tls = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            client_tls.alpn_protocols = vec![b"h3".to_vec()];
+            let client_crypto =
+                quinn::crypto::rustls::QuicClientConfig::try_from(client_tls).unwrap();
+            let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+            endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(client_crypto)));
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let addr = socket.local_addr().unwrap();
+            let (shutdown, rx) = tokio::sync::broadcast::channel(1);
+            let closed = Arc::new(tokio::sync::Notify::new());
+            let closed_callback = closed.clone();
+            let mut main = synvoid_config::MainConfig::default();
+            main.fallback.mode = "return_404".into();
+            let router = synvoid_proxy::Router::new(&main, Default::default());
+            let server = Http3Server::new(
+                addr,
+                main.http3.clone(),
+                router,
+                Arc::new(MockWaf),
+                main,
+                rx,
+            )
+            .with_udp_socket(socket)
+            .with_connection_callbacks(
+                Arc::new(|| {}),
+                Arc::new(move || closed_callback.notify_one()),
+            );
+            let task = tokio::spawn(server.serve_with_session_cap(Arc::new(server_tls), 1));
+
+            async fn get(
+                endpoint: &quinn::Endpoint,
+                addr: std::net::SocketAddr,
+            ) -> quinn::Connection {
+                let conn = endpoint.connect(addr, "localhost").unwrap().await.unwrap();
+                let (mut driver, mut sender) =
+                    h3::client::new(h3_quinn::Connection::new(conn.clone()))
+                        .await
+                        .unwrap();
+                tokio::spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+                let req = http::Request::builder()
+                    .uri("https://localhost/ordinary")
+                    .body(())
+                    .unwrap();
+                let mut req_stream = sender.send_request(req).await.unwrap();
+                req_stream.finish().await.unwrap();
+                let response = req_stream.recv_response().await.unwrap();
+                assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
+                while req_stream.recv_data().await.unwrap().is_some() {}
+                // Keep the H3 sender alive while this ordinary session holds its lease.
+                let watch = conn.clone();
+                tokio::spawn(async move {
+                    watch.closed().await;
+                    drop(sender);
+                });
+                conn
+            }
+
+            let first = get(&endpoint, addr).await;
+            let second = endpoint.connect(addr, "localhost").unwrap().await.unwrap();
+            match second.closed().await {
+                quinn::ConnectionError::ApplicationClosed(close) => {
+                    assert_eq!(
+                        close.error_code.into_inner(),
+                        h3::error::Code::H3_EXCESSIVE_LOAD.value()
+                    );
+                }
+                err => panic!("expected clean HTTP/3 capacity closure, got {err:?}"),
+            }
+            first.close(0u8.into(), b"");
+            closed.notified().await;
+            let third = get(&endpoint, addr).await;
+            third.close(0u8.into(), b"");
+            shutdown.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        })
+        .await
+        .expect("ordinary loopback HTTP/3 scenario completed within deadline");
+    }
+
     /// Verify that a mock WAF can be used as `Arc<dyn Http3WafBackend>`
     /// without any reference to concrete `WafCore`. This prevents the
     /// architectural boundary from silently regressing.

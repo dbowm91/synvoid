@@ -63,6 +63,30 @@ When `enabled = false` (the default), startup builds a disabled runtime handle
 and binds no sockets. `/health` still reports `honeypot.capabilities`, so a
 disabled honeypot and a configured-but-failed one are distinguishable.
 
+### Isolated observation pilot
+
+Start on a disposable instance with no production credentials or traffic:
+
+```toml
+[honeypot_port]
+enabled = true
+bind_address = "127.0.0.1"
+ports = [10080]
+protocols = ["tcp"]
+mesh_control_enabled = false
+storage_path = "honeypot-pilot.db"
+```
+
+Leave mesh disabled and keep the default banner behavior. Do not configure AI
+or automatic blocking. The database path is relative to the config directory.
+Use a writable, access-restricted disposable volume with a disk limit; setting
+the database path does not enforce a quota. Send only benign traffic, no secrets.
+
+Check `/health` for the realized listener, confirm the bind is loopback-only, and
+make one ordinary local connection. Verify capture and check that an unrelated
+HTTP site still responds. Disable the honeypot, verify the listener closed, then
+remove the disposable database.
+
 ### What `[honeypot_port]` exposes
 
 `MainConfig::honeypot_port` is `HoneypotPortConfig`
@@ -77,7 +101,7 @@ disabled honeypot and a configured-but-failed one are distinguishable.
 | `storage_path` | `Option<String>` | `None` | SQLite path; relative paths resolve against the configuration directory; default `<data_dir>/honeypot.db` |
 | `bind_address` | `Option<String>` | `None` | Parsed IP; runtime default `0.0.0.0` when enabled |
 | `rotation_interval_secs` | `Option<u64>` | `None` | 60..86400; used only when `ports` is empty (random mode) |
-| `mesh_control_enabled` | bool | `false` | Opt-in receiver gate for signed mesh honeypot control; see section 6a |
+| `mesh_control_enabled` | bool | `false` | Opt-in receiver gate for signed mesh honeypot control; see [Mesh control](#mesh-control-opt-in) |
 
 Every other setting — `min_port`, `max_port`, `num_honeypot_ports`, timeouts,
 payload size, connection limits, `stable_ports`, `services`, `response_mode`,
@@ -730,10 +754,12 @@ Mesh indicators expire after `mesh_ttl_secs` (default 24 hours). This prevents i
 shares the **same** `PortManager` as the admin controller. A pause or resume
 issued through the facade is visible in the admin status and closes/re-binds
 the live listeners; the shared port model also survives an admin-driven
-enable/disable restart. The facade is a local control seam: this release has
-no peer-to-peer honeypot command in the mesh protocol, so mesh builds still
-exchange threat indicators (above) but do not command another node's
-honeypot. The admin endpoints remain the control plane.
+enable/disable restart. The admin endpoints remain available for local control.
+When a worker has an active mesh transport and an available honeypot runtime,
+it also wires a mesh command receiver. The receiver is off by default and
+requires the explicit opt-in and authentication described under
+[Mesh control](#mesh-control-opt-in). This is separate from threat-indicator
+publication, which has its own gate.
 
 ---
 

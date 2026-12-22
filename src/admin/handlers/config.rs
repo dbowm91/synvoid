@@ -1973,7 +1973,17 @@ pub async fn update_rate_limits_config(
 
     {
         let mut config = state.process.config.write().await;
-        if let Some(v) = req.rate_limit_memory {
+        if let Some(mut v) = req.rate_limit_memory {
+            // Older clients (including the settings form) omit startup-only
+            // per-site state. Omission must not erase an existing cap.
+            v.max_ip_entries_per_site = v
+                .max_ip_entries_per_site
+                .or(config.main.rate_limit_memory.max_ip_entries_per_site);
+            if v.max_ip_entries_per_site
+                .is_some_and(|cap| cap == 0 || cap >= v.max_ip_entries)
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
             config.main.rate_limit_memory = v;
         }
         if let Some(v) = req.proxy_limits {
@@ -1987,7 +1997,7 @@ pub async fn update_rate_limits_config(
         }
     }
 
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Rate limits config updated").await?;
     Ok(Json(config_mutation("Rate limits config updated.")))
 }
 
@@ -2435,9 +2445,15 @@ pub async fn update_rule_feed_config(
     let _guard = state.metrics.config_write_lock.write().await;
     {
         let mut config = state.process.config.write().await;
-        config.main.rule_feed = req.config;
+        let mut next = req.config;
+        // GET never returns the full verifier key; keep the on-disk value when
+        // the operator did not supply a replacement.
+        if next.public_key.is_none() {
+            next.public_key = config.main.rule_feed.public_key.clone();
+        }
+        config.main.rule_feed = next;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Rule feed config updated").await?;
     Ok(Json(config_mutation("Rule feed config updated.")))
 }
 
@@ -2519,9 +2535,13 @@ pub async fn update_yara_feed_config(
     let _guard = state.metrics.config_write_lock.write().await;
     {
         let mut config = state.process.config.write().await;
-        config.main.yara_feed = req.config;
+        let mut next = req.config;
+        if next.signer_public_key.trim().is_empty() {
+            next.signer_public_key = config.main.yara_feed.signer_public_key.clone();
+        }
+        config.main.yara_feed = next;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "YARA feed config updated").await?;
     Ok(Json(config_mutation("YARA feed config updated.")))
 }
 

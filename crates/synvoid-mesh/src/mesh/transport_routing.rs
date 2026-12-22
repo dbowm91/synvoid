@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 // SAFETY_REASON: Reserved for future routing protocol handling
 
-use crate::transport::{MeshTransport, MeshTransportError};
+use crate::transport::{MeshTransport, MeshTransportError, MAX_MESSAGE_SIZE};
 use std::time::{Duration, Instant};
 
 use quinn::SendStream;
@@ -76,25 +76,103 @@ impl MeshTransport {
             nonce,
         };
 
-        let (mut send_stream, _recv_stream) = peer.connection.open_bi().await.map_err(|e| {
-            MeshTransportError::SendFailed(format!("Failed to open stream: {:?}", e))
-        })?;
+        let timeout = Duration::from_millis(self.config.routing.query_timeout_ms);
+        let reply = tokio::time::timeout(timeout, async {
+            let (mut send_stream, mut recv_stream) =
+                peer.connection.open_bi().await.map_err(|e| {
+                    MeshTransportError::SendFailed(format!("Failed to open stream: {e:?}"))
+                })?;
 
-        let encoded = query
-            .encode()
-            .map_err(|e| MeshTransportError::SendFailed(format!("{:?}", e)))?;
-        let len = (encoded.len() as u32).to_be_bytes();
-        send_stream
-            .write_all(&len)
-            .await
-            .map_err(|e| MeshTransportError::SendFailed(format!("{:?}", e)))?;
-        send_stream
-            .write_all(&encoded)
-            .await
-            .map_err(|e| MeshTransportError::SendFailed(format!("{:?}", e)))?;
+            let encoded = query
+                .encode()
+                .map_err(|e| MeshTransportError::SendFailed(format!("{e:?}")))?;
+            send_stream
+                .write_all(&(encoded.len() as u32).to_be_bytes())
+                .await
+                .map_err(|e| MeshTransportError::SendFailed(format!("{e:?}")))?;
+            send_stream
+                .write_all(&encoded)
+                .await
+                .map_err(|e| MeshTransportError::SendFailed(format!("{e:?}")))?;
+            send_stream
+                .finish()
+                .map_err(|e| MeshTransportError::SendFailed(format!("{e:?}")))?;
 
-        tracing::debug!("Sent stream route query to peer {}: {}", peer_id, query_id);
-        Ok(())
+            // The origin answers on this same bidirectional stream, not on a
+            // fresh inbound stream or datagram.
+            let mut header = [0; 4];
+            recv_stream
+                .read_exact(&mut header)
+                .await
+                .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+            let len = u32::from_be_bytes(header) as usize;
+            if len == 0 || len > MAX_MESSAGE_SIZE {
+                return Err(MeshTransportError::ReceiveFailed(
+                    "Invalid route response length".to_string(),
+                ));
+            }
+            let mut reply = vec![0; len];
+            recv_stream
+                .read_exact(&mut reply)
+                .await
+                .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+            MeshMessage::decode(&reply).ok_or_else(|| {
+                MeshTransportError::ReceiveFailed("Invalid route response".to_string())
+            })
+        })
+        .await
+        .map_err(|_| MeshTransportError::Timeout)??;
+
+        match reply {
+            MeshMessage::RouteResponse {
+                query_id: response_query,
+                upstream_id: response_service,
+                provider_node_id,
+                hops,
+                ttl_secs,
+                timestamp,
+                signature,
+                upstream_url,
+                waf_policy,
+                priority_tier,
+                tier_claim,
+                org_id,
+                mesh_name,
+                ..
+            } if response_query.as_ref() == query_id
+                && response_service.as_ref() == upstream_id =>
+            {
+                self.handle_route_response(
+                    query_id,
+                    upstream_id,
+                    &provider_node_id,
+                    u32::from(hops),
+                    ttl_secs,
+                    timestamp,
+                    signature,
+                    upstream_url,
+                    waf_policy,
+                    priority_tier,
+                    tier_claim,
+                    org_id,
+                    mesh_name,
+                )
+                .await;
+                Ok(())
+            }
+            MeshMessage::RouteNotFound {
+                query_id: response_query,
+                upstream_id: response_service,
+            } if response_query.as_ref() == query_id
+                && response_service.as_ref() == upstream_id =>
+            {
+                // Another peer may still have a route. Don't complete or remove the shared query.
+                Ok(())
+            }
+            _ => Err(MeshTransportError::ReceiveFailed(
+                "Route response did not match the request".to_string(),
+            )),
+        }
     }
 
     /// Peering authorization for route disclosure.
@@ -777,7 +855,7 @@ impl MeshTransport {
                 .is_ok()
             {
                 tracing::debug!(
-                    "Proactive cache warming: queried {} from {}",
+                    "Proactive cache warming: received a route-query reply for {} from {}",
                     upstream_id,
                     peer_id
                 );

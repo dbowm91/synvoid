@@ -1,0 +1,24 @@
+name: HTTPS socket admission
+on:
+  push:
+    branches: [work/production-blockers]
+    paths: [".github/workflows/https-socket-admission.yml","src/tls/**","docs/TLS_HANDSHAKE_ADMISSION.md","crates/synvoid-tls/**","Cargo.lock"]
+permissions:
+  contents: read
+jobs:
+  https-socket-admission:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: stable
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Verify one-slot ownership and build default SynVoid
+        run: |
+          cargo test --locked --profile ci --lib https_socket_slot_follows_the_transport_owner
+          cargo build --locked --profile ci --bin synvoid
+      - name: Verify ordinary request through actual TLS listener
+        run: python3 -I scripts/qualify-public-sites-https.py --synvoid "$PWD/target/ci/synvoid"

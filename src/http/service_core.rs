@@ -8,19 +8,18 @@
 //! capture, admission bridging, and connection shutdown.
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
-use bytes::Bytes;
-use http::Response;
-use http_body_util::combinators::BoxBody;
 use tokio::sync::{RwLock, Semaphore};
 
 use synvoid_config::http::HttpConfig;
 use synvoid_config::MainConfig;
 use synvoid_http::inbound::InboundRequest;
+use synvoid_http::response_helpers::{
+    into_wire_response, wire_build_response_with_alt_svc, WireResponse,
+};
 use synvoid_http::RequestPreparationOutcome;
 use synvoid_metrics::WorkerMetrics;
 use synvoid_proxy::{ForwardedProtocol, Router, UpstreamClientRegistry};
@@ -108,7 +107,7 @@ pub async fn handle_neutral_request<W, D>(
     ja4_hash: Option<String>,
     forwarded_protocol: ForwardedProtocol,
     drain_guard_state: Option<Arc<crate::worker::drain_state::WorkerDrainState>>,
-) -> Result<Response<BoxBody<Bytes, Infallible>>, hyper::Error>
+) -> Result<WireResponse, hyper::Error>
 where
     W: synvoid_http::BufferedRequestWaf
         + synvoid_http::RequestBodyWaf
@@ -122,11 +121,10 @@ where
 {
     let request_queue_started_at = Instant::now();
     let _drain_guard = super::server::DrainGuard::new(drain_guard_state);
-    let _permit = match ctx.connection_limit.clone().acquire_owned().await {
+    let _permit = match try_admit_request(&ctx.connection_limit) {
         Ok(p) => p,
         Err(_) => {
-            tracing::error!("Connection limit semaphore closed");
-            return Ok(synvoid_http::response_builder::build_response_with_alt_svc(
+            return Ok(wire_build_response_with_alt_svc(
                 503,
                 "Service Unavailable".to_string(),
                 "text/plain",
@@ -174,7 +172,7 @@ where
     let prepared = match flow.outcome {
         RequestPreparationOutcome::Continue(prepared) => *prepared,
         RequestPreparationOutcome::Respond(response) => {
-            return Ok(response);
+            return Ok(into_wire_response(response));
         }
     };
 
@@ -247,4 +245,41 @@ where
         synvoid_metrics::record_http_request_latency,
     )
     .await
+}
+
+/// The web request cap is an admission limit, not an unbounded waiting room.
+/// Existing per-site, per-client and WAF decisions still run after admission.
+pub(crate) fn try_admit_request(
+    limit: &Arc<tokio::sync::Semaphore>,
+) -> Result<tokio::sync::OwnedSemaphorePermit, tokio::sync::TryAcquireError> {
+    limit.clone().try_acquire_owned().inspect_err(|reason| {
+        let reason = match reason {
+            tokio::sync::TryAcquireError::Closed => "closed",
+            tokio::sync::TryAcquireError::NoPermits => "capacity",
+        };
+        metrics::counter!("synvoid.http.request_admission_rejected_total", "reason" => reason)
+            .increment(1);
+    })
+}
+
+#[cfg(test)]
+mod request_admission_tests {
+    use super::*;
+
+    #[test]
+    fn request_admission_recovers_when_an_ordinary_request_completes() {
+        let cap = Arc::new(tokio::sync::Semaphore::new(1));
+        let one = try_admit_request(&cap).expect("first request");
+        assert!(matches!(
+            try_admit_request(&cap),
+            Err(tokio::sync::TryAcquireError::NoPermits)
+        ));
+        drop(one);
+        assert!(try_admit_request(&cap).is_ok());
+        cap.close();
+        assert!(matches!(
+            try_admit_request(&cap),
+            Err(tokio::sync::TryAcquireError::Closed)
+        ));
+    }
 }

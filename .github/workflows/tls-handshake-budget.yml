@@ -1,0 +1,25 @@
+name: HTTPS handshake budget
+on:
+  push:
+    branches: [work/production-blockers]
+    paths: [".github/workflows/tls-handshake-budget.yml", "src/tls/**", "tests/http_h1_tls_transport.rs", "scripts/qualify-public-sites-https.py"]
+permissions:
+  contents: read
+jobs:
+  handshake-budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: stable
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Verify handshake admission and existing regular TLS conformance
+        run: |
+          cargo test --locked --profile ci --lib tls::server::
+          cargo test --locked --profile ci --test http_h1_tls_transport tls_h1_real_alpn_negotiates_http11_and_serves_control
+          cargo build --locked --profile ci --bin synvoid
+      - name: Verify a normal HTTPS request through the SynVoid process
+        run: python3 -I scripts/qualify-public-sites-https.py --synvoid "$PWD/target/ci/synvoid"

@@ -79,7 +79,9 @@ max_connections = 1000
 enabled = false
 ```
 
-The port honeypot is enabled by default; this local example disables it to avoid opening extra listeners.
+The port honeypot is off by default. This example keeps it off explicitly.
+If you enable it, set `bind_address` explicitly: the fallback is `0.0.0.0`
+(all IPv4 interfaces). See the [isolated staging example](docs/HONEYPOT.md#isolated-observation-pilot).
 
 Create one site file, such as `sites/example.com.toml`:
 

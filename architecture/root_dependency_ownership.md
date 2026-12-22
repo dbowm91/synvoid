@@ -24,7 +24,7 @@ reference fails the guard until the row is reclassified with a reason.
 
 | Dependency | Root owner module(s) | Classification | Feature gate | Reason | Next action | Allowed root paths |
 |------------|----------------------|----------------|--------------|--------|-------------|--------------------|
-| tokio | server, supervisor, worker, startup, commands | composition_runtime | default | async runtime and task orchestration | keep | admin, bin, commands, honeypot_port, http, http_client, process, sandbox, server, serverless, startup, supervisor, tarpit, tcp, test_utils, tls, udp, waf, worker |
+| tokio | server, supervisor, worker, startup, commands | composition_runtime | default | async runtime and task orchestration | keep | admin, bin, commands, honeypot_port, http, http_client, log_controller, process, sandbox, server, serverless, startup, supervisor, tarpit, tcp, test_utils, tls, udp, waf, worker |
 | hyper | http, http_client | composition_runtime | default | HTTP/1 and HTTP/2 server and client | keep | http, tls |
 | hyper-util | http, http_client | composition_runtime | default | HTTP connection pooling and utilities | keep | http, tls |
 | eggserve-server | http, tls | composition_runtime | default | Phase 75–77: exact-pinned (`=0.3.1`) direct H1 runtime for the EggServe adapter (`src/http/eggserve_h1.rs`) and the TLS-H1 convergence (`src/tls/server.rs` ALPN branch); no eggserve-core | keep | http, tls |
@@ -54,7 +54,7 @@ reference fails the guard until the row is reclassified with a reason.
 | arc-swap | config, http_client | composition_runtime | default | Atomic Arc pointer swapping for hot config | keep | admin, waf |
 | moka | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
 | memmap2 | — | remove_candidate | — | Phase 42: removed from root (0 src uses; mmap owned by synvoid-upstream) | removed Phase 42 | — |
-| metrics | metrics | composition_runtime | default | Metrics facade for observability | keep | admin, honeypot_port, http, icmp_filter, process, server, supervisor, tarpit, tcp, tls, udp, waf, worker |
+| metrics | metrics | composition_runtime | default | Metrics facade for observability | keep | admin, honeypot_port, http, icmp_filter, log_controller, process, server, supervisor, tarpit, tcp, tls, udp, waf, worker |
 | metrics-024 | metrics | composition_runtime | default | metrics 0.24 facade used only by `src/supervisor/telemetry_bridge.rs` to install / emit into the `metrics-exporter-prometheus` recorder; rest of the workspace continues to use the `metrics` 0.22 facade | keep | supervisor |
 | metrics-exporter-prometheus | metrics | composition_runtime | default | Prometheus metrics endpoint | keep | admin, supervisor |
 | http | http, http_client | composition_runtime | default | HTTP type definitions | keep | admin, honeypot_port, http, http_client, server, serverless, theme, tls, waf, worker |
@@ -73,7 +73,7 @@ reference fails the guard until the row is reclassified with a reason.
 | libinjectionrs | — | remove_candidate | — | Phase 31: removed from root (0 src uses; canonical WAF use in synvoid-waf) | removed Phase 31 | — |
 | serde_bytes | — | remove_candidate | — | Phase 31: removed from root (0 src uses; canonical use in synvoid-ipc) | removed Phase 31 | — |
 | synvoid-cli | commands | composition_runtime | default | CLI argument parsing definitions | keep | commands, main |
-| synvoid-config | config, honeypot_port, server | composition_runtime | default | Configuration types and ConfigManager; honeypot_port translates the persisted honeypot DTO into runtime-owned honeypot config (Phase 106); `server` owns the canonical persisted-DNS-config → runtime-DTO adapter `server/dns_runtime_config.rs` (Phase 125); `geo` reads `GeoIpConfig`/`SiteGeoipConfig` to build the DNS country-lookup capability (Phase 138) | keep | admin, commands, config, geo, honeypot_port, http, icmp_filter, server, static_files, supervisor, waf, worker |
+| synvoid-config | config, honeypot_port, server | composition_runtime | default | Configuration types and ConfigManager; honeypot_port translates the persisted honeypot DTO into runtime-owned honeypot config (Phase 106); `server` owns the canonical persisted-DNS-config → runtime-DTO adapter `server/dns_runtime_config.rs` (Phase 125); `geo` reads `GeoIpConfig`/`SiteGeoipConfig` to build the DNS country-lookup capability (Phase 138) | keep | admin, commands, config, geo, honeypot_port, http, icmp_filter, server, static_files, supervisor, tls, waf, worker |
 | synvoid-dns | dns, geo, server, tls, worker | composition_runtime | dns | DNS server with DNSSEC validation; six required SynVoid siblings and optional mesh remain (Phase 109 extraction DEFER); `server` consumes DNS-owned runtime DTOs when composing `DnsServer` (Phase 126); `tls` holds the composition-owned adapters implementing the DNS encrypted-transport capabilities over `synvoid-tls` (Phase 134); `geo` holds the adapter presenting `synvoid-geoip` as the DNS-owned `CountryLookup` capability (Phase 135); `worker` holds the adapter presenting `synvoid-mesh`'s `RecordStoreManager`/`DhtRoutingManager` as the DNS-owned `DhtRecordStore`/`DhtGlobalLocator` capabilities (Phase 139) — it lives beside the mesh handles it wraps, in a `keep_app_root` composition root, not in the request path | keep | dns, geo, server, tls, worker |
 | synvoid-icmp-filter | icmp_filter | composition_runtime | icmp-filter | ICMP filtering | keep | icmp_filter |
 | synvoid-honeypot | honeypot_port, worker | composition_runtime | default | Honeypot runtime with injected transport and publisher; persisted-config and mesh adapter remain root-owned (Phases 106–107; extraction DEFER) | keep | honeypot_port, worker |
@@ -121,7 +121,7 @@ reference fails the guard until the row is reclassified with a reason.
 | synvoid-rate-limit | waf, utils | composition_runtime | default | Shared lock-free rate-limit mechanism (Phase 33): sliding windows + neutral contracts consumed by root WAF composition (ratelimit core, ASN tracker); `utils/ratelimit` is a compat re-export over it | keep | utils, waf |
 | synvoid-plugin-runtime | plugin | composition_runtime | default | WASM plugin runtime and instance pooling | keep | admin, plugin, sandbox, spin, worker |
 | synvoid-jail-runtime | sandbox | composition_runtime | default | Child-side jail execution package (Phase 29): WASM/YARA services + sandbox-entry sequencing + dedicated binaries; root sandbox facades/shims delegate to it | keep | sandbox |
-| synvoid-tls | tls | composition_runtime | default | TLS termination and ACME | keep | supervisor, tls |
+| synvoid-tls | tls | composition_runtime | default | TLS termination and ACME; `admin` reads `HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN` for `/system/capabilities`; `server` uses TLS helpers at the HTTPS integration boundary | keep | admin, server, supervisor, tls |
 | synvoid-proxy-cache | — | remove_candidate | — | Phase 31: removed from root (0 src uses; root proxy_cache/ removed Phase 03) | removed Phase 31 | — |
 | synvoid-admin | admin | composition_runtime | default | Admin API handler types | keep | admin |
 | synvoid-proxy | proxy | composition_runtime | default | Reverse proxy routing and location matching | keep | http, location_matcher, protocol, proxy, router, router_adapter, streaming, tls, waf |
@@ -148,7 +148,7 @@ reference fails the guard until the row is reclassified with a reason.
 | utoipa-swagger-ui | admin | composition_runtime | swagger-ui | Swagger UI for API docs | keep | admin |
 | prost | supervisor (codegen) | composition_runtime | default | Required for tonic codegen: build.rs tonic-prost-build emits `::prost::Message` derives consumed via supervisor::api::proto (OUT_DIR, not src/ `use`); exempted in ENTITLEMENT_EXCEPTIONS | keep (codegen runtime) | supervisor |
 | lru_time_cache | http_client | composition_runtime | default | Time-expiring LRU cache | keep | waf |
-| indexmap | config, http | composition_runtime | default | Insertion-ordered hash map | keep | waf |
+| indexmap | — | remove_candidate | — | Phase 31 review: no root `src/` consumer (0 uses); retained manifest edge removed | removed 2026-12 | — |
 | ahash | http_client, mesh | composition_runtime | default | Fast hashing for concurrent maps | keep | utils |
 | smallvec | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
 | aes-gcm | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
@@ -165,7 +165,7 @@ reference fails the guard until the row is reclassified with a reason.
 | sha3 | — | remove_candidate | — | Phase 31: removed from root (0 `sha3::` uses) | removed Phase 31 | — |
 | x25519-dalek | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
 | base32 | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |
-| libc | tcp, honeypot_port | composition_runtime | default | Raw libc bindings for Unix syscalls | keep | honeypot_port, tcp |
+| libc | tcp, honeypot_port, waf | composition_runtime | default | Raw libc bindings for Unix syscalls; `waf/assembly.rs` uses `getnameinfo` for crawler rDNS | keep | honeypot_port, tcp, waf |
 | windows-sys | — | remove_candidate | — | Phase 32: removed from root (0 src uses; Windows API bindings owned by synvoid-platform and other domain crates, `#[cfg(windows)]`) | removed Phase 32 | — |
 | tonic | admin | composition_runtime | default | gRPC framework for supervisor control | keep | supervisor |
 | tonic-reflection | — | remove_candidate | — | Phase 31: removed from root (0 src uses) | removed Phase 31 | — |

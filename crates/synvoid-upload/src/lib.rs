@@ -934,6 +934,18 @@ impl UploadValidator {
         };
 
         let lane_bound = scanner.lane_max_scan_input_bytes();
+        if data.len() > lane_bound
+            && effective_config.yara_large_file_scan_mode == YaraLargeFileScanMode::StrictFull
+        {
+            return ExecutorScanOutcome {
+                status: UploadScanStatus::Indeterminate,
+                matches: Vec::new(),
+                error: Some(format!(
+                    "strict full upload scan exceeds executor input limit of {lane_bound} bytes"
+                )),
+                lane_coverage: None,
+            };
+        }
         if data.len() > lane_bound {
             return Self::execute_scan_in_bounded_windows(
                 scanner,
@@ -1989,6 +2001,20 @@ impl UploadValidator {
         }
 
         let scan_mode = effective_config.yara_large_file_scan_mode.clone();
+        if scan_mode == YaraLargeFileScanMode::StrictFull {
+            if let Some(scanner) = &self.malware_scanner {
+                let lane_bound = scanner.lane_max_scan_input_bytes();
+                if size > lane_bound as u64 {
+                    return Err(UploadValidationError::ScanIndeterminate {
+                        reason: format!(
+                            "strict full upload scan exceeds executor input limit of {lane_bound} bytes"
+                        ),
+                    });
+                }
+            } else {
+                return Err(UploadValidationError::ScannerUnavailable);
+            }
+        }
         let start = std::time::Instant::now();
         // Set when the lane bound forced a `full` scan into bounded windows.
         let mut lane_coverage: Option<LaneCoverage> = None;
@@ -2008,7 +2034,8 @@ impl UploadValidator {
                 };
                 (status, matches, err, scanned, 0u32)
             }
-            crate::config::YaraLargeFileScanMode::Full => {
+            crate::config::YaraLargeFileScanMode::StrictFull
+            | crate::config::YaraLargeFileScanMode::Full => {
                 // Read the whole file and scan it through the executor seam.
                 // `execute_scan` auto-windows (and reports the real coverage)
                 // when the selected lane cannot accept the whole buffer; the
@@ -2093,7 +2120,8 @@ impl UploadValidator {
                 scan_error,
                 duration_ms,
             ),
-            crate::config::YaraLargeFileScanMode::Full => match lane_coverage {
+            crate::config::YaraLargeFileScanMode::StrictFull
+            | crate::config::YaraLargeFileScanMode::Full => match lane_coverage {
                 // A lane-forced scan is reported as windowed with its real
                 // coverage; it can never be reported as a full scan.
                 Some(_) => ValidationResult::for_windowed(
@@ -4724,6 +4752,34 @@ mod lane_bound_tests {
         validator
             .validate_large_file(&mut handle, request_path, Some("fixture.bin"))
             .await
+    }
+
+    #[tokio::test]
+    async fn strict_full_rejects_data_above_executor_bound() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let executor = LaneBoundedExecutor::new(YaraExecutionMode::Jail, 1_000, MARKER);
+        let mut config = lane_config(dir.path(), YaraLargeFileScanMode::StrictFull, 1_000, 8, 0);
+        config.yara_failure_policy = UploadScanFailurePolicy::FailOpen;
+        let validator = lane_validator(config, executor);
+
+        let within_bound = vec![0; 1_000];
+        assert_eq!(
+            sandboxed(&validator, &within_bound, "/upload")
+                .await
+                .unwrap()
+                .scan_mode,
+            YaraLargeFileScanMode::Full
+        );
+
+        let over_bound = vec![0; 1_001];
+        assert!(matches!(
+            sandboxed(&validator, &over_bound, "/upload").await,
+            Err(UploadValidationError::ScanIndeterminate { .. })
+        ));
+        assert!(matches!(
+            validator.validate_bytes(&over_bound, "/upload").await,
+            Err(UploadValidationError::ScanIndeterminate { .. })
+        ));
     }
 
     #[tokio::test]

@@ -1,5 +1,10 @@
 //! TLS certificate management, ACME protocol, and SNI handling.
 
+/// Hybrid post-quantum TLS key exchange is unconditional in this crate: `Cargo.toml`
+/// always enables rustls `prefer-post-quantum`. Operator surfaces use this for
+/// reporting; it is not tied to the root `post-quantum` marker feature.
+pub const HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN: bool = true;
+
 pub mod acme;
 #[cfg(feature = "dns")]
 pub mod acme_dns;

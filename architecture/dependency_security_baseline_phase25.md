@@ -47,23 +47,24 @@ cargo deny check
 
 ## 1. Direct Wasmtime path (plugin runtime)
 
-<!-- guard-anchor: wasmtime-direct-version = "36.0.24" -->
-<!-- guard-anchor: wasmtime-transitive-version = "48.0.11" -->
+<!-- guard-anchor: wasmtime-direct-version = "36.0.25" -->
+<!-- guard-anchor: wasmtime-transitive-version = "48.0.12" -->
 <!-- guard-anchor: wasmtime-wasi-absent-from-lock = true -->
 
-- Version: **36.0.24** (Wasmtime 36 LTS line, supported through 2027-08-20),
+- Version: **36.0.25** (Wasmtime 36 LTS line, supported through 2027-08-20),
   from crates.io. Phase 103 moved 36.0.15 to 36.0.16; Phase 01 moved to
   36.0.20 for RUSTSEC-2026-0380 / -0379 / -0363 / -0424 (advisory minimum
   36.0.20); corrective Phase 07 moves to 36.0.21 for RUSTSEC-2026-0566 /
-  -0569 / -0571 (advisory minimum 36.0.21). Version 36.0.24 is the
-  December 2026 security backport. No `[patch.crates-io]` entry, no
+  -0569 / -0571 (advisory minimum 36.0.21). Versions 36.0.24–36.0.25 are
+  successive December 2026 lock refreshes on the 36 LTS line with no feature
+  change. No `[patch.crates-io]` entry, no
   git source (Phase 37 removed the
   42.0.2 git patch; `Cargo.lock` contains no `git+` source).
 - Requested features (`crates/synvoid-plugin-runtime/Cargo.toml`): `component-model` only
   (default features still enabled; minimization evaluated and deferred — see §8).
 - Consumers: exactly
   `synvoid-plugin-runtime` (plus the root dev-dependency used by
-  `benches/bench_wasm.rs`, using the same 36.0.24 minimum).
+  `benches/bench_wasm.rs`, using the same 36.0.25 minimum).
 - Reachable capability: core WASM compilation/execution + component model.
   **WASI filesystem is absent**: `synvoid-plugin-runtime` does not depend on
   `wasmtime-wasi`, no `wasmtime_wasi::` import exists in `crates/synvoid-plugin-runtime/src/`
@@ -75,12 +76,12 @@ cargo deny check
 
 ## 2. Transitive Wasmtime path (YARA compilation)
 
-- Version: **48.0.11** from crates.io, via **official yara-x 1.23.0**
+- Version: **48.0.12** from crates.io, via **official yara-x 1.23.0**
   (released 2026-11-05). Phase 01 deleted the temporary
   `third-party/yara-x-compat/` fork after the official release resolved
   Wasmtime `^48.0.8` and zip `^9.0.5`, which satisfies the fork's documented
   removal condition. Corrective Phase 07 pinned the lock to 48.0.9 for
-  RUSTSEC-2026-0573. The December update moves the lock to 48.0.11 without
+  RUSTSEC-2026-0573. December lock refreshes advanced 48.0.11 → 48.0.12 without
   changing yara-x or its Wasmtime requirement.
   Wasmtime 40.x and 47.x are absent from the graph. No
   source divergence remains because no vendored source is used.
@@ -98,7 +99,7 @@ cargo deny check
   `wasmtime-wasi` preopens. Same lockfile evidence as §1 (no `wasmtime-wasi` package).
 
 For [RUSTSEC-2026-0634](https://rustsec.org/advisories/RUSTSEC-2026-0634.html),
-the direct 36.0.24 LTS line is patched and the transitive 48.0.11 line is patched.
+the direct 36.0.25 LTS line is patched and the transitive 48.0.12 line is patched.
 Neither update changes Wasmtime features or introduces WASI.
 
 ## 3. RUSTSEC-2026-0269 assessment (GHSA-vqjp-4c8c-hfgg)

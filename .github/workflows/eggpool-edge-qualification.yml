@@ -1,0 +1,106 @@
+name: Eggpool edge qualification
+
+# Qualify the pilot branch without creating a PR or publishing anything.
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/production-blockers]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eggpool-edge-qualification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  paced-upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Eggpool tracks archival gitlinks without .gitmodules metadata.
+      # Fetch only the immutable source tree; do not initialize gitlinks.
+      - name: Check out pinned Eggpool source
+        run: |
+          ref=8c264e5a134fbc0e46dcc67c3c1d7b9bec5b04a0
+          git init .qualification-eggpool
+          git -C .qualification-eggpool fetch --no-recurse-submodules --depth=1 https://github.com/eggstack/eggpool.git "$ref"
+          git -C .qualification-eggpool checkout --no-recurse-submodules --detach FETCH_HEAD
+          test "$(git -C .qualification-eggpool rev-parse HEAD)" = "$ref"
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable as of 2026-09-12
+        with:
+          toolchain: "1.98.1"
+
+      - name: Build pinned Eggpool
+        id: eggpool_build
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/edge-qualification-eggpool"
+          cargo build --locked --no-default-features --manifest-path .qualification-eggpool/rust/Cargo.toml --bin eggpool
+          install "$CARGO_TARGET_DIR/debug/eggpool" "$RUNNER_TEMP/eggpool-under-test"
+          cargo clean --target-dir "$CARGO_TARGET_DIR"
+
+      - name: Build SynVoid from this revision
+        id: synvoid_build
+        env:
+          CARGO_PROFILE_CI_DEBUG: "0"
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/edge-qualification-synvoid"
+          cargo build --locked --no-default-features --profile ci --bin synvoid
+          install "$CARGO_TARGET_DIR/ci/synvoid" "$RUNNER_TEMP/synvoid-under-test"
+
+      - name: Run direct control and composed paced streams
+        run: |
+          python3 -I scripts/qualify-eggpool-edge.py \
+            --eggpool "$RUNNER_TEMP/eggpool-under-test" \
+            --synvoid "$RUNNER_TEMP/synvoid-under-test"
+
+      - name: Verify private-CA static HTTPS over HTTP/1.1 and HTTP/2
+        if: ${{ !cancelled() && steps.eggpool_build.outcome == 'success' && steps.synvoid_build.outcome == 'success' }}
+        run: |
+          python3 -I scripts/qualify-public-sites-https.py \
+            --synvoid "$RUNNER_TEMP/synvoid-under-test"
+
+      - name: Run paced inference through verified HTTPS
+        if: ${{ !cancelled() && steps.eggpool_build.outcome == 'success' && steps.synvoid_build.outcome == 'success' }}
+        run: |
+          python3 -I scripts/qualify-eggpool-edge.py --private-ca \
+            --eggpool "$RUNNER_TEMP/eggpool-under-test" \
+            --synvoid "$RUNNER_TEMP/synvoid-under-test"
+
+      - name: Verify synthetic prepaid accounting
+        if: ${{ !cancelled() && steps.eggpool_build.outcome == 'success' && steps.synvoid_build.outcome == 'success' }}
+        run: |
+          python3 -I scripts/qualify-eggpool-edge.py --check-funded \
+            --eggpool "$RUNNER_TEMP/eggpool-under-test" \
+            --synvoid "$RUNNER_TEMP/synvoid-under-test"
+
+
+  upload-coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Install mesh code generation prerequisite
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+      - name: Verify upload validation coverage and failure policies
+        env:
+          CARGO_PROFILE_CI_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo test --locked --profile ci -p synvoid-upload --lib
+          cargo test --locked --profile ci -p synvoid-config --lib strict_full_requires_enabled_scanning

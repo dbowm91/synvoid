@@ -5864,31 +5864,27 @@ impl MeshTransport {
                     let upstream_id = upstream_id.to_string();
                     let transport = self.clone();
                     async move {
-                        transport
+                        if let Err(error) = transport
                             .send_route_query_stream(&peer_id, &query_id, &upstream_id)
                             .await
+                        {
+                            tracing::debug!(%peer_id, %upstream_id, %error, "Route query failed");
+                        }
                     }
                 })
                 .collect();
 
             join_all(queries).await;
 
-            tokio::time::sleep(collection_timeout).await;
-
             let providers = {
                 let mut pending = self.pending.pending_queries.lock().await;
-                pending
+                let providers = pending
                     .collected_providers
                     .remove(&query_id)
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                pending.take(&query_id);
+                providers
             };
-
-            self.pending
-                .pending_queries
-                .lock()
-                .await
-                .pending
-                .remove(&query_id);
 
             if !providers.is_empty() {
                 let scores = self.topology.peer_scores().read().await;
@@ -5919,6 +5915,9 @@ impl MeshTransport {
             }
         }
 
+        // Also clear the registration when there were no known peers.
+        self.pending.pending_queries.lock().await.take(&query_id);
+
         // Fallback to global node if local peers didn't have providers
         if let Some(global_id) = self.topology.get_closest_global_node().await {
             tracing::debug!(
@@ -5941,6 +5940,20 @@ impl MeshTransport {
                 .await
                 .is_ok()
             {
+                // Process replies read from this stream before falling back to existing
+                // out-of-band route notifications or a cached route.
+                let has_provider = self
+                    .pending
+                    .pending_queries
+                    .lock()
+                    .await
+                    .collected_providers
+                    .get(&query_id)
+                    .is_some_and(|providers| !providers.is_empty());
+                if has_provider {
+                    self.complete_pending_query(&query_id, upstream_id).await;
+                }
+
                 // Wait for response via oneshot or fallback to cache polling
                 let global_result = tokio::select! {
                     result = rx => {
@@ -6459,11 +6472,15 @@ impl MeshTransport {
         let mut content_length: Option<usize> = None;
         let mut chunked = false;
 
+        // A disappeared peer may leave QUIC alive until its connection idle
+        // timeout. Bound the response-head wait independently of that timer.
+        let header_deadline = tokio::time::Instant::now()
+            + Duration::from_secs(self.config.connection.peer_message_timeout_secs.max(1));
         loop {
             let mut line = String::new();
-            reader
-                .read_line(&mut line)
+            tokio::time::timeout_at(header_deadline, reader.read_line(&mut line))
                 .await
+                .map_err(|_| MeshTransportError::Timeout)?
                 .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -6509,7 +6526,7 @@ impl MeshTransport {
             }
         }
 
-        let _body_bytes = if chunked {
+        let response_body = if chunked {
             let mut body = Vec::new();
             loop {
                 let mut size_line = String::new();
@@ -6580,8 +6597,7 @@ impl MeshTransport {
             body
         };
 
-        let body = body;
-        let full_body = http_body_util::Full::new(body);
+        let full_body = http_body_util::Full::new(Bytes::from(response_body));
         let boxed_body: BoxBody<Bytes, Infallible> = full_body.boxed();
         let response = response_builder
             .body(boxed_body)

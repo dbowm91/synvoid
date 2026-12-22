@@ -1,12 +1,9 @@
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::Response;
-use http_body_util::combinators::BoxBody;
 use tokio::sync::{Mutex, RwLock};
 
 use synvoid_app_server::GranianSupervisor;
@@ -24,6 +21,7 @@ use crate::buffered_request_waf_dispatch::maybe_handle_buffered_request_waf_core
 use crate::http_request_flow::RequestLogFn;
 use crate::request_log_sink::RequestLogSinkHandle;
 use crate::request_preparation::PreparedRequest;
+use crate::response_helpers::{into_wire_response, WireResponse};
 use crate::upload_validation_dispatch::UploadValidationWaf;
 use crate::wasm_filter_dispatch::WafErrorPageRenderer;
 use crate::BufferedRequestWaf;
@@ -140,7 +138,7 @@ pub async fn handle_http_request_postlude<
     quic_tunnel_request: QuicTunnelFn,
     mark_image_rights: MarkImageRightsFn,
     record_http_request_latency: RecordLatencyFn,
-) -> Result<Response<BoxBody<Bytes, Infallible>>, hyper::Error>
+) -> Result<WireResponse, hyper::Error>
 where
     W: BufferedRequestWaf
         + WafCoreBackend
@@ -369,7 +367,7 @@ where
             WorkerInlineCpuPhase::BufferedWaf,
             buffered_waf_started_at,
         );
-        return Ok(response);
+        return Ok(into_wire_response(response));
     }
     record_inline_phase(
         &metrics,

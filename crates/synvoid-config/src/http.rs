@@ -109,6 +109,11 @@ fn default_max_streaming_body_size() -> usize {
 }
 
 impl HttpConfig {
+    /// The HTTP/2 parser takes a decoded byte budget, not a field count.
+    pub fn tls_h2_header_list_size(&self) -> u32 {
+        u32::try_from(self.max_header_size_ingress).unwrap_or(u32::MAX)
+    }
+
     pub fn validate(&self) -> Result<(), ConfigValidationError> {
         if self.header_read_timeout_secs == 0 {
             return Err(ConfigValidationError {
@@ -122,13 +127,11 @@ impl HttpConfig {
                 message: "max_headers must be greater than 0".to_string(),
             });
         }
-        // Phase 71: the TLS H2 path projects `max_headers` into
-        // `max_header_list_size(u32)`. A value above `u32::MAX` would
-        // truncate silently through the `as u32` cast, so fail closed here.
+        // Retain the existing validation bound on the header-field count.
         if self.max_headers > u32::MAX as usize {
             return Err(ConfigValidationError {
                 field: "http.max_headers".to_string(),
-                message: "max_headers must fit in a u32 (H2 header-list limit)".to_string(),
+                message: "max_headers must fit in a u32".to_string(),
             });
         }
         // Phase 71: `max_request_size` is the Hyper H1 parser-buffer ceiling

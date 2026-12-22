@@ -436,7 +436,7 @@ async fn spawn_tls_split_server(
                     // HttpConfig key. An explicit zero-test hook may disable
                     // it to isolate transport behavior.
                     if std::env::var("EGGSERVE_H2_NO_LIMIT").is_err() {
-                        h2_builder.max_header_list_size(http_config.max_headers as u32);
+                        h2_builder.max_header_list_size(http_config.tls_h2_header_list_size());
                     }
                     let _ = h2_builder.serve_connection(io, svc).await;
                     return;
@@ -714,15 +714,8 @@ async fn tls_h1_websocket_and_shutdown() {
 async fn tls_h2_stays_hyper_with_header_limit() {
     let echo = spawn_upstream_echo().await;
     let (shared, _) = build_shared(echo);
-    // Deliberately small H2 header-list ceiling for the regression probe.
-    // NOTE: h2 accounts decoded size (32 B/entry overhead), so ordinary
-    // requests need hundreds of bytes; the production default (128) is
-    // correspondingly tight (pre-existing, unchanged by this campaign —
-    // flagged as a follow-up, not altered here).
-    let h2_config = synvoid_config::http::HttpConfig {
-        max_headers: 16384,
-        ..Default::default()
-    };
+    // The stock ingress byte budget must admit an ordinary H2 request.
+    let h2_config = synvoid_config::http::HttpConfig::default();
     let (cert_der, key_der) = rcgen_self_signed_der();
     let acceptor = server_tls_acceptor(cert_der.clone(), key_der, vec![b"h2".to_vec()]);
     let addr = spawn_tls_split_server(
@@ -789,7 +782,7 @@ async fn tls_h2_stays_hyper_with_header_limit() {
     // Ceiling intact: a tiny header-list budget fails pre-service with the
     // h2-generated 431 (never reaches dispatch).
     let tight_config = synvoid_config::http::HttpConfig {
-        max_headers: 16,
+        max_header_size_ingress: 16,
         ..Default::default()
     };
     let (cert_der2, key_der2) = rcgen_self_signed_der();

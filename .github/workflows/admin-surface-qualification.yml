@@ -1,0 +1,53 @@
+name: Admin surface qualification
+on:
+  push:
+    branches: [work/http3-admin-qualification]
+permissions:
+  contents: read
+jobs:
+  admin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: stable
+      - name: Verify checked-in admin input fingerprint
+        run: |
+          python3 admin-ui/scripts/build-source-fingerprint.py
+          git diff --exit-code -- admin-ui/build-source.sha256
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - run: cargo test --locked --features mesh,dns,icmp-filter --test admin_route_contract --test admin_router_composition --test admin_smoke_flow
+      - run: cargo test --locked --features mesh,dns,icmp-filter --test admin_smoke_flow admin_spa_serves_generated_site_cap_bundle -- --ignored
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.98.1
+          targets: wasm32-unknown-unknown
+      - name: Install the admin bundler
+        run: cargo +1.98.1 install trunk --locked --version 0.21.14
+      - name: Build full admin distribution
+        working-directory: admin-ui
+        run: |
+          npm ci
+          npm run build
+          test -s dist/index.html
+          test -s dist/bootstrap.js
+          grep -aFq 'Per-site IP entry cap (startup only)' dist/*_bg.wasm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-admin-dist
+          path: |
+            admin-ui/dist/
+            admin-ui/build-source.sha256
+          include-hidden-files: true
+          if-no-files-found: error

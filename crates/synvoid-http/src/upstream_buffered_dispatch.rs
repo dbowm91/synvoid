@@ -1,16 +1,14 @@
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use http::Response;
-use http_body_util::combinators::BoxBody;
 use http_body_util::BodyExt;
 use http_body_util::Full;
 
 use synvoid_config::MainConfig;
-use synvoid_http_client::eggfetch_transport::EggfetchUpstreamClient;
+use synvoid_http_client::eggfetch_transport::{native_to_httpresponse, EggfetchUpstreamClient};
 #[cfg(feature = "mesh")]
 use synvoid_mesh::mesh::transport::MeshTransportManager;
 use synvoid_metrics::bandwidth::{BandwidthProtocol, EgressDirection};
@@ -19,11 +17,13 @@ use synvoid_metrics::WorkerMetrics;
 use synvoid_proxy::{apply_response_size_limit, filter_response_headers_buf};
 use synvoid_proxy::{ForwardedProtocol, RouteTarget, Router};
 
-use crate::response_builder::build_response_with_alt_svc;
-use crate::response_helpers::apply_security_headers_for_origin;
+use crate::response_helpers::{
+    apply_security_headers_for_origin, wire_build_response_with_alt_svc, WireBody, WireResponse,
+};
 use crate::upstream_response_transform::{
     rewrite_upstream_cookies_if_enabled, transform_upstream_response,
 };
+use crate::upstream_streaming_dispatch::{handle_streaming_upstream_response, is_event_stream};
 
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_buffered_upstream_request<MarkImageRightsFn, MarkImageRightsFut>(
@@ -58,7 +58,7 @@ pub async fn handle_buffered_upstream_request<MarkImageRightsFn, MarkImageRights
     on_upstream_failure: impl Fn(),
     on_error_egress: impl Fn(u64),
     mark_image_rights: MarkImageRightsFn,
-) -> Result<Response<BoxBody<Bytes, Infallible>>, hyper::Error>
+) -> Result<WireResponse, hyper::Error>
 where
     MarkImageRightsFn: Fn(
         Bytes,
@@ -93,6 +93,46 @@ where
             Some(upstream_timeout),
         )
         .await
+    } else if target.site_config.proxy.stream_event_responses {
+        // Keep the inbound body buffered and its prior WAF pass intact. Only
+        // upstream response headers decide whether to start an SSE stream.
+        let result: anyhow::Result<_> = async {
+            let req = http::Request::builder()
+                .method(method.clone())
+                .uri(&upstream_url)
+                .body(Full::new(full_body_arc.as_ref().clone()))?;
+            let (mut req_parts, body) = req.into_parts();
+            req_parts.headers = forward_headers;
+            Ok(forwarding_client
+                .execute(
+                    http::Request::from_parts(req_parts, body),
+                    Some(upstream_timeout),
+                    None,
+                )
+                .await?)
+        }
+        .await;
+        match result {
+            Ok(response) if is_event_stream(response.headers()) => {
+                return handle_streaming_upstream_response(
+                    Ok(response),
+                    target,
+                    site_id,
+                    request_body_size,
+                    headers_to_filter,
+                    upstream_max_response_size,
+                    alt_svc,
+                    main_config,
+                    metrics,
+                    on_upstream_success,
+                    on_upstream_failure,
+                    on_error_egress,
+                )
+                .await;
+            }
+            Ok(response) => Ok(native_to_httpresponse(response, None).await),
+            Err(error) => Err(error),
+        }
     } else {
         // Phase 60: eggfetch lane. `max_response_size` stays enforced by the
         // post-hoc `apply_response_size_limit` check below (→502), exactly
@@ -130,7 +170,7 @@ where
                 filter_response_headers_buf(&resp.headers, &headers_to_filter);
             let body = resp.body;
             if apply_response_size_limit(&body, upstream_max_response_size).is_err() {
-                return Ok(build_response_with_alt_svc(
+                return Ok(wire_build_response_with_alt_svc(
                     502,
                     "Bad Gateway".to_string(),
                     "text/plain",
@@ -218,22 +258,24 @@ where
                 request_origin,
             );
 
-            Ok(builder.body(Full::new(body).boxed()).unwrap_or_else(|_| {
-                build_response_with_alt_svc(
-                    500,
-                    crate::reason_phrase(500).to_string(),
-                    "text/plain",
-                    &alt_svc,
-                    &main_config,
-                )
-            }))
+            Ok(builder
+                .body(WireBody::Plain(Full::new(body).boxed()))
+                .unwrap_or_else(|_| {
+                    wire_build_response_with_alt_svc(
+                        500,
+                        crate::reason_phrase(500).to_string(),
+                        "text/plain",
+                        &alt_svc,
+                        &main_config,
+                    )
+                }))
         }
         Err(e) => {
             on_upstream_failure();
             tracing::error!("Upstream error: {}", e);
             let error_body = "Bad Gateway".to_string();
             on_error_egress(error_body.len() as u64);
-            Ok(build_response_with_alt_svc(
+            Ok(wire_build_response_with_alt_svc(
                 502,
                 error_body,
                 "text/plain",

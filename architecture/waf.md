@@ -161,12 +161,17 @@ pub struct BotDetector {
 }
 ```
 
-**Detection Methods:**
-1. JA3/JA4 TLS fingerprint matching (highest priority)
-2. Known bot UA allowlist (Googlebot, Bingbot, etc.)
-3. `isbot` crate detection
-4. AI crawler pattern matching
-5. Scraper pattern matching (curl, wget, python-requests)
+**Detection order (when hashes are present):** JA3/JA4 fingerprint block sets are
+checked first inside `check_with_context`, then UA list classification. At
+runtime, composition passes **empty** JA3/JA4 hash sets (no config loader), so
+production bot decisions are driven by UA lists and `isbot` unless a custom build
+injects hashes.
+
+**Typical UA path:**
+1. Known bot allowlist (+ optional crawler rDNS verification → challenge/block/allow)
+2. AI crawler substrings → `Blocked` when enabled
+3. Scraper `scraper_patterns` → `Tarpit` when `block_scrapers` is true (default at assembly)
+4. `isbot` dataset → `Blocked` when `enable_isbot_detection` is true
 
 **Detection Results:**
 ```rust

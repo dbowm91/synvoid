@@ -5,9 +5,6 @@
     clippy::collapsible_match
 )]
 
-use bytes::Bytes;
-use http::Response;
-use http_body_util::combinators::BoxBody;
 use hyper::server::conn::http2 as http2_server;
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
@@ -15,7 +12,6 @@ use metrics::counter;
 use nix::sys::socket::{recv, MsgFlags};
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
@@ -29,8 +25,11 @@ use crate::config::MainConfig;
 use crate::proxy::client_registry::UpstreamClientRegistry;
 use crate::proxy::ProxyServer;
 use crate::router::Router;
-use crate::waf::{FloodDecision, FloodProtector, WafHandle};
+use crate::waf::{AcceptGlobalRateAction, FloodDecision, FloodProtector, WafHandle};
 use crate::RunningFlag;
+use synvoid_http::response_helpers::{
+    into_wire_response, wire_build_response_with_alt_svc, WireResponse,
+};
 
 use synvoid_tls::CertResolver;
 use synvoid_tls::InternalTlsConfig;
@@ -39,8 +38,75 @@ const ALPN_HTTP2: &[u8] = b"h2";
 
 use synvoid_http::framing::is_valid_http_request_start;
 
+// The permit follows the actual socket through TLS and protocol ownership
+// transfers, rather than tracking the lifetime of a request or driver task.
+const TLS_SOCKET_SLOTS_PER_LISTENER: usize = 1024;
+
+struct AdmittedTcpStream {
+    io: tokio::net::TcpStream,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl tokio::io::AsyncRead for AdmittedTcpStream {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        tokio::io::AsyncRead::poll_read(std::pin::Pin::new(&mut self.get_mut().io), cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for AdmittedTcpStream {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut self.get_mut().io), cx, buf)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut self.get_mut().io), cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut self.get_mut().io), cx)
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn https_socket_slot_follows_the_transport_owner() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (io, _) = listener.accept().await.unwrap();
+    let transport = AdmittedTcpStream {
+        io,
+        _slot: slots.clone().try_acquire_owned().unwrap(),
+    };
+    let mut next_owner = Box::new(transport);
+    assert!(slots.clone().try_acquire_owned().is_err());
+    client.write_all(b"x").await.unwrap();
+    let mut byte = [0];
+    next_owner.read_exact(&mut byte).await.unwrap();
+    assert_eq!(byte, *b"x");
+    drop(next_owner);
+    assert!(slots.clone().try_acquire_owned().is_ok());
+}
+
 pub(crate) struct HttpsConnection {
-    io: Mutex<Option<TokioIo<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>>>,
+    io: Mutex<Option<TokioIo<tokio_rustls::server::TlsStream<AdmittedTcpStream>>>>,
     drop_requested: RunningFlag,
     ja4_hash: Mutex<Option<String>>,
     /// The handshake the peer actually completed (corrective phase 02, C2).
@@ -55,7 +121,7 @@ pub(crate) struct HttpsConnection {
 }
 
 impl HttpsConnection {
-    fn new(stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>) -> Self {
+    fn new(stream: tokio_rustls::server::TlsStream<AdmittedTcpStream>) -> Self {
         let client_hello_bytes = extract_client_hello_bytes_from_stream(&stream);
         let ja4_hash =
             client_hello_bytes.and_then(|bytes| synvoid_tls::sni_peek::compute_ja4(&bytes));
@@ -93,15 +159,13 @@ impl HttpsConnection {
         !self.drop_requested.is_running()
     }
 
-    pub fn take_stream(
-        &self,
-    ) -> Option<TokioIo<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>> {
+    fn take_stream(&self) -> Option<TokioIo<tokio_rustls::server::TlsStream<AdmittedTcpStream>>> {
         self.io.lock().take()
     }
 
     /// Take the raw caller-owned TLS stream (JA4 already extracted at
     /// construction) for the EggServe direct driver.
-    fn take_inner_stream(&self) -> Option<tokio_rustls::server::TlsStream<tokio::net::TcpStream>> {
+    fn take_inner_stream(&self) -> Option<tokio_rustls::server::TlsStream<AdmittedTcpStream>> {
         self.io.lock().take().map(|io| io.into_inner())
     }
 
@@ -173,12 +237,8 @@ pub struct HttpsServer {
 ///   `enable_tls_12_fallback`, so printing "TLS 1.3" unconditionally was wrong on
 ///   exactly the configurations that most needed a reader to know.
 ///
-/// The PQC clause is therefore driven by `cfg!(feature = "post-quantum")` to match
-/// the adjacent `Post-quantum cryptography:` log. That root feature is a marker
-/// covering http-client and admin *egress*; inbound TLS takes the hybrid group from
-/// `synvoid-tls`'s own unconditional rustls features. The two can disagree, and where
-/// they do this banner now names the inbound truth while that log describes the
-/// egress marker.
+/// Hybrid PQ availability follows `synvoid-tls`'s unconditional rustls features,
+/// not the root `post-quantum` marker or `prefer_post_quantum` telemetry.
 fn tls_profile_description(config: &InternalTlsConfig) -> String {
     let protocols = if config.tls_1_3_only {
         "TLS 1.3 only"
@@ -187,12 +247,7 @@ fn tls_profile_description(config: &InternalTlsConfig) -> String {
     } else {
         "TLS 1.3 + TLS 1.2 (compatibility mode)"
     };
-    let pqc = if cfg!(feature = "post-quantum") {
-        "PQC marker feature on"
-    } else {
-        "PQC marker feature off"
-    };
-    format!("{protocols}, hybrid PQ key exchange compiled in; {pqc}")
+    format!("{protocols}, hybrid PQ key exchange compiled in")
 }
 
 impl HttpsServer {
@@ -355,10 +410,11 @@ impl HttpsServer {
             return Ok(());
         }
 
-        #[cfg(feature = "post-quantum")]
-        tracing::info!("Post-quantum cryptography: ENABLED");
-        #[cfg(not(feature = "post-quantum"))]
-        tracing::info!("Post-quantum cryptography: disabled (feature not enabled)");
+        if synvoid_tls::HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN {
+            tracing::info!(
+                "Post-quantum cryptography: hybrid TLS key exchange compiled in (rustls prefer-post-quantum)"
+            );
+        }
 
         let alpn: &[&[u8]] = if self.listener_http2 {
             &[b"h2", b"http/1.1"]
@@ -423,7 +479,7 @@ impl HttpsServer {
         let listener_id = self.listener_id.clone();
         let alt_svc = self.alt_svc.clone();
 
-        let max_headers = self.http_config.max_headers;
+        let h2_header_list_size = self.http_config.tls_h2_header_list_size();
         // Phase 70: TLS-H1 parser controls are applied per-connection through
         // the shared root-local H1 policy helper
         // Phase 77: ALPN-selected TLS-H1 uses the same qualified EggServe
@@ -437,6 +493,10 @@ impl HttpsServer {
             })?;
         let eggserve_policy = eggserve.policy;
         let eggserve_state = eggserve.state;
+        let socket_slots = Arc::new(tokio::sync::Semaphore::new(TLS_SOCKET_SLOTS_PER_LISTENER));
+        let handshake_slots = Arc::new(tokio::sync::Semaphore::new(
+            TLS_HANDSHAKE_SLOTS_PER_LISTENER,
+        ));
 
         loop {
             tokio::select! {
@@ -476,27 +536,32 @@ impl HttpsServer {
                                 }
                             }
 
-                            // M3: choose listener override, then site override for
-                            // the SNI, then global. The ClientHello is peeked without
-                            // consuming it; a client that sends nothing falls back to
-                            // the global config rather than pinning the accept loop.
-                            let (acceptor, requires_client_auth, client_auth_site) =
-                                if tenant_configs.is_multiplexed() {
-                                    let sni = peek_sni_name(&stream).await;
-                                    let config = tenant_configs
-                                        .select(listener_id.as_deref(), sni.as_deref());
-                                    let site = sni
-                                        .as_deref()
-                                        .and_then(|name| tenant_configs.site_for_sni(name))
-                                        .map(str::to_string);
-                                    (
-                                        TlsAcceptor::from(config.clone()),
-                                        tenant_configs.requires_client_auth(&config),
-                                        site,
-                                    )
-                                } else {
-                                    (acceptor.clone(), false, None)
-                                };
+                            match waf.load().rate_limiter.accept_global_rate_action() {
+                                AcceptGlobalRateAction::Allow => {}
+                                AcceptGlobalRateAction::DropBlackhole => {
+                                    counter!("synvoid.tls.global_blackhole_drop").increment(1);
+                                    drop(stream);
+                                    continue;
+                                }
+                                AcceptGlobalRateAction::DropLimited => {
+                                    counter!("synvoid.tls.global_rate_limited").increment(1);
+                                    drop(stream);
+                                    continue;
+                                }
+                            }
+
+                            let Ok(socket_slot) = socket_slots.clone().try_acquire_owned() else {
+                                counter!("synvoid.tls.socket_admission_rejected_total").increment(1);
+                                continue;
+                            };
+                            let Ok(handshake_slot) = handshake_slots.clone().try_acquire_owned() else {
+                                counter!("synvoid.tls.handshake_admission_rejected_total").increment(1);
+                                continue;
+                            };
+                            let handshake_deadline = tokio::time::Instant::now() + TLS_HANDSHAKE_DEADLINE;
+                            let tenant_configs = tenant_configs.clone();
+                            let acceptor = acceptor.clone();
+                            let handshake_shutdown = self.shutdown_rx.resubscribe();
                             let router = router.clone();
                             let waf = waf.clone();
                             let http_config = http_config.clone();
@@ -565,7 +630,40 @@ impl HttpsServer {
                             tokio::spawn(async move {
                                 let listener_id = listener_id_conn;
                                 let alt_svc = alt_svc_conn;
-                                match acceptor.accept(stream).await {
+                                // Include tenant/SNI selection in the admitted task, not the
+                                // accept loop. The deadline covers both peek and TLS accept.
+                                let handshake = async {
+                                    let (acceptor, requires_client_auth, client_auth_site) =
+                                        if tenant_configs.is_multiplexed() {
+                                            let sni = peek_sni_name(&stream).await;
+                                            let config = tenant_configs
+                                                .select(listener_id.as_deref(), sni.as_deref());
+                                            let site = sni
+                                                .as_deref()
+                                                .and_then(|name| tenant_configs.site_for_sni(name))
+                                                .map(str::to_string);
+                                            (
+                                                TlsAcceptor::from(config.clone()),
+                                                tenant_configs.requires_client_auth(&config),
+                                                site,
+                                            )
+                                        } else {
+                                            (acceptor.clone(), false, None)
+                                        };
+                                    let stream = AdmittedTcpStream { io: stream, _slot: socket_slot };
+                                    (acceptor.accept(stream).await, requires_client_auth, client_auth_site)
+                                };
+                                let Some((result, requires_client_auth, client_auth_site)) =
+                                    budget_tls_handshake(
+                                        handshake_slot,
+                                        handshake_shutdown,
+                                        handshake_deadline,
+                                        handshake,
+                                    ).await
+                                else {
+                                    return;
+                                };
+                                match result {
                                     Ok(tls_stream) => {
                                         counter!("synvoid.tls.handshakes").increment(1);
                                         counter!("synvoid.tls.handshakes", "result" => "success").increment(1);
@@ -593,7 +691,7 @@ impl HttpsServer {
                                             };
 
                                             let conn = http2_server::Builder::new(TokioExecutor::new())
-                                                .max_header_list_size(max_headers as u32)
+                                                .max_header_list_size(h2_header_list_size)
                                                 .serve_connection(io, hyper::service::service_fn({
                                                     let metrics = metrics_h2.clone();
                                                     let drain_state = drain_state_h2.clone();
@@ -851,7 +949,7 @@ impl HttpsServer {
         >,
         upstream_client_registry: Arc<UpstreamClientRegistry>,
         request_log_sink: synvoid_http::RequestLogSinkHandle,
-    ) -> Result<Response<BoxBody<Bytes, Infallible>>, hyper::Error> {
+    ) -> Result<WireResponse, hyper::Error> {
         // Phase 01 (TLS convergence): converged request policy.
         //
         // Transport-specific work stays in `serve()` above: TCP accept,
@@ -896,11 +994,10 @@ impl HttpsServer {
         //   ALPN, and flood counters (`synvoid.tls.*`) remain
         //   transport-specific above.
         let request_queue_started_at = Instant::now();
-        let _permit = match connection_limit.clone().acquire_owned().await {
+        let _permit = match crate::http::service_core::try_admit_request(&connection_limit) {
             Ok(p) => p,
             Err(_) => {
-                tracing::error!("Connection limit semaphore closed");
-                return Ok(synvoid_http::response_builder::build_response_with_alt_svc(
+                return Ok(wire_build_response_with_alt_svc(
                     503,
                     "Service Unavailable".to_string(),
                     "text/plain",
@@ -958,7 +1055,7 @@ impl HttpsServer {
         let prepared = match flow.outcome {
             synvoid_http::RequestPreparationOutcome::Continue(prepared) => *prepared,
             synvoid_http::RequestPreparationOutcome::Respond(response) => {
-                return Ok(response);
+                return Ok(into_wire_response(response));
             }
         };
 
@@ -1034,11 +1131,84 @@ impl HttpsServer {
     }
 }
 
+// Per HTTPS listener instance (not a host-wide or established socket cap).
+const TLS_HANDSHAKE_SLOTS_PER_LISTENER: usize = 128;
+const TLS_HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn budget_tls_handshake<T>(
+    _slot: tokio::sync::OwnedSemaphorePermit,
+    mut shutdown: tokio::sync::broadcast::Receiver<()>,
+    deadline: tokio::time::Instant,
+    handshake: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = shutdown.recv() => {
+            counter!("synvoid.tls.handshake_budget_ended_total", "reason" => "shutdown").increment(1);
+            None
+        }
+        result = tokio::time::timeout_at(deadline, handshake) => match result {
+            Ok(result) => Some(result),
+            Err(_) => {
+                counter!("synvoid.tls.handshake_budget_ended_total", "reason" => "deadline").increment(1);
+                None
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn handshake_budget_releases_admission_on_success_deadline_or_shutdown() {
+    use std::time::Duration;
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let (shutdown, rx) = tokio::sync::broadcast::channel(1);
+    let slot = slots.clone().try_acquire_owned().unwrap();
+    assert!(slots.clone().try_acquire_owned().is_err());
+    assert_eq!(
+        budget_tls_handshake(
+            slot,
+            rx,
+            tokio::time::Instant::now() + Duration::from_secs(1),
+            async { 42 }
+        )
+        .await,
+        Some(42)
+    );
+
+    let slot = slots.clone().try_acquire_owned().unwrap();
+    assert_eq!(
+        budget_tls_handshake(
+            slot,
+            shutdown.subscribe(),
+            tokio::time::Instant::now() + Duration::from_millis(1),
+            std::future::pending::<()>()
+        )
+        .await,
+        None
+    );
+
+    let slot = slots.clone().try_acquire_owned().unwrap();
+    let rx = shutdown.subscribe();
+    shutdown.send(()).unwrap();
+    assert_eq!(
+        budget_tls_handshake(
+            slot,
+            rx,
+            tokio::time::Instant::now() + Duration::from_secs(1),
+            std::future::pending::<()>()
+        )
+        .await,
+        None
+    );
+    assert_eq!(slots.available_permits(), 1);
+}
+
 /// Peek the ClientHello without consuming it and return the SNI name (M3).
 ///
 /// `TcpStream::peek` awaits readability and copies bytes without removing them,
 /// so the handshake that follows sees the same record. A bounded timeout keeps
-/// a silent peer from pinning the accept loop, and a ClientHello larger than the
+/// the peek from using the entire handshake deadline, and a ClientHello larger than the
 /// buffer falls back to the global config instead of stalling.
 async fn peek_sni_name(stream: &tokio::net::TcpStream) -> Option<String> {
     const PEEK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -1050,12 +1220,12 @@ async fn peek_sni_name(stream: &tokio::net::TcpStream) -> Option<String> {
 }
 
 fn extract_client_hello_bytes_from_stream(
-    stream: &tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    stream: &tokio_rustls::server::TlsStream<AdmittedTcpStream>,
 ) -> Option<Vec<u8>> {
     use std::os::fd::{AsRawFd, FromRawFd};
 
     let tcp_stream = &stream.get_ref().0;
-    let fd = tcp_stream.as_raw_fd();
+    let fd = tcp_stream.io.as_raw_fd();
     // Dup the fd so the temporary TcpStream owns a new descriptor; the original
     // TlsStream retains its fd. Without dup, from_raw_fd would close the live fd on drop.
     let dup_fd = nix::unistd::dup(fd).ok()?;

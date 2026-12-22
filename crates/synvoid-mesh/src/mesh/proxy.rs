@@ -1148,6 +1148,22 @@ impl MeshProxy {
                     }
                     Err(e) => {
                         let failure_count = self.record_provider_failure(&node_id);
+                        // Drop only the failed service/provider mapping, so a
+                        // subsequent request can discover another authorized origin.
+                        if self
+                            .get_cached_policy(&upstream_id)
+                            .is_some_and(|cached| cached.provider_node_id == node_id)
+                        {
+                            self.policy_cache.remove(&upstream_id);
+                        }
+                        if self
+                            .topology
+                            .get_cached_route(&upstream_id)
+                            .await
+                            .is_some_and(|(provider, _)| provider == node_id)
+                        {
+                            self.topology.invalidate_cache(&upstream_id).await;
+                        }
 
                         let tm = {
                             let guard = self.transport_manager.read();
@@ -1513,10 +1529,10 @@ impl MeshProxy {
 
         let response = transport
             .proxy_http_request(peer_node_id, upstream_id, meta, req)
-            .await
-            .map_err(|e| MeshProxyError::ConnectionFailed(e.to_string()))?;
+            .await;
 
         self.active_connections.remove(&request_id);
+        let response = response.map_err(|e| MeshProxyError::ConnectionFailed(e.to_string()))?;
 
         let mut response = self.transform_response(response, upstream_id, &uri).await;
         {

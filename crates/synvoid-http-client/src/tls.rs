@@ -92,12 +92,7 @@ pub(crate) fn build_tls_config(
     PROVIDER_LOGGED.call_once(|| {
         tracing::info!(
             "HTTP client TLS initialized with aws-lc-rs provider (TLS 1.3, \
-             PQ support: {})",
-            if cfg!(feature = "post-quantum") {
-                "enabled"
-            } else {
-                "not available"
-            }
+             PQ support: enabled — rustls prefer-post-quantum compiled in)"
         );
     });
 

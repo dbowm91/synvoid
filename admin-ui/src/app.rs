@@ -295,7 +295,7 @@ pub fn App() -> Html {
         let theme = theme.clone();
         let panel_theme = panel_theme.clone();
         Callback::from(move |_| {
-            let new_theme = theme.toggle();
+            let new_theme = theme.cycle();
             theme.set(new_theme);
             new_theme.save_to_storage();
             apply_theme_class(new_theme);

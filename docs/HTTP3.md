@@ -62,6 +62,22 @@ There is no `quic_enable_0rtt` on `[http3]`, and `prefer_post_quantum` belongs t
 
 `prefer_post_quantum` (under `[tls]`, default `true`) is telemetry only — it selects nothing. HTTP/3 listeners negotiate a hybrid PQ key exchange because `synvoid-tls` always compiles in rustls `prefer-post-quantum`; no setting turns it off. **Do not tune this, and do not add a `validate()` rejection for it** — it defaults to `true`, so a rejection would fail every default config (`architecture/dns_provider_inversion_phase140_closeout.md`).
 
+## Listener admission budgets
+
+Each HTTP/3 listener allows up to 256 pending QUIC handshakes, with a
+10-second handshake deadline. An independent limit of 1,024 established
+application sessions applies after TLS succeeds and before HTTP/3 setup. When
+that second budget is full, the new connection closes with
+`H3_EXCESSIVE_LOAD` without entering HTTP/3 request handling. These limits are
+currently fixed per listener, not per site. The existing WAF and transport
+stream settings are unchanged.
+
+The established-session slot covers HTTP/3 setup and the connection's serve
+loop. It is returned as that loop exits, including during shutdown; QUIC's
+closing/draining state can outlive the slot. Already-dispatched request tasks
+are not independently counted by this session budget, and this is not a cap
+on total QUIC endpoint state, UDP traffic, or total memory.
+
 ## Per-Site HTTP/3
 
 There is no `[site.http3]` section — it parses but is silently ignored (`SiteConfig` has no `http3` field). Per-listener HTTP/3 is declared on the listen entry as `http3 = true`:
