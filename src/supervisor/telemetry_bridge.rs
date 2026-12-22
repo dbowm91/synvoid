@@ -56,6 +56,10 @@ use synvoid_ipc::{
     WorkerMetricsPayload,
 };
 
+use crate::supervisor::product_telemetry_bridge::{
+    register_product_inventory, ProductTelemetryAggregator,
+};
+
 /// Owner contract identifier (immutable; any incompatible owner metric
 /// change requires a new identifier). v2 advances from the withdrawn v1
 /// because the corrective fixes a declared unit (`body_buffering_bytes_total`
@@ -766,12 +770,14 @@ pub fn register_inventory(handle: &PrometheusHandle) {
 #[derive(Debug, Default)]
 pub struct BridgeAggregator {
     state: BridgeState,
+    product: ProductTelemetryAggregator,
 }
 
 impl BridgeAggregator {
     pub fn new() -> Self {
         Self {
             state: BridgeState::default(),
+            product: ProductTelemetryAggregator::new(),
         }
     }
 
@@ -819,6 +825,7 @@ impl BridgeAggregator {
         snapshot.worker_metric_resets_total = self.state.total_resets;
 
         publish_snapshot(handle, &snapshot);
+        let _product = self.product.refresh(&snapshots, handle);
         snapshot
     }
 }
@@ -864,6 +871,7 @@ pub fn start_telemetry_bridge(
 ) -> std::result::Result<TelemetryBridgeParts, TelemetryStartError> {
     let (handle, exporter_future) = install_recorder_and_exporter(bind_addr)?;
     register_inventory(&handle);
+    register_product_inventory(&handle);
 
     let snapshot_lock = Arc::new(parking_lot::RwLock::new(BridgeSnapshot::default()));
     let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));

@@ -967,15 +967,18 @@ no top-level `[defaults.proxy_cache]` section.
 ```toml
 # config/sites/example.com.toml
 [proxy.cache]
-enabled = true
-max_entries = 10000
-max_size_mb = 512
-ttl_secs = 300
-
-[proxy.cache.vary]
-enabled = true
-headers = ["Accept-Encoding", "Accept-Language"]
+enable = true
+inactive = 3600
+memory_max = "256M"
+disk_max = "1G"
+vary_by = ["Accept-Encoding", "Accept-Language"]
+valid_status = [200, 301, 302, 304]
+methods = ["GET", "HEAD"]
 ```
+
+See `docs/PROXY_CACHE.md` for deployment scope: `[proxy.cache]` is **serde-accurate**
+but is **not honored** on the canonical standalone upstream path until composition
+wires `synvoid-proxy-cache` into `synvoid-http` dispatch.
 
 ## Upload Validation
 
