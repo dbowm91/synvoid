@@ -143,34 +143,79 @@ pub(crate) fn assemble_http_runtime_context(
     }
 }
 
-/// Register the threat-level auto-scale maintenance task when enabled.
+/// Register threat-level auto-scale and history sampling maintenance tasks.
 pub(crate) fn spawn_threat_autoscale(
     handles: &mut UnifiedServerRuntimeHandles,
     waf: &WafHandle,
     shutdown_tx: &tokio::sync::broadcast::Sender<()>,
 ) {
-    let threat_level = waf.load().threat_level.clone();
+    let waf_core = waf.load();
+    let threat_level = waf_core.threat_level.clone();
     if let Some(ref tl) = threat_level {
-        let config = tl.get_legacy_config();
-        if config.auto_scale {
-            let tl_clone = tl.clone();
+        if let Some(ref shaper) = waf_core.traffic_shaper {
+            shaper.set_threat_level(Some(tl.clone()));
+            let shaper = shaper.clone();
+            let tl_sync = tl.clone();
+            let mut level_rx = tl_sync.subscribe();
             let mut shutdown_rx = shutdown_tx.subscribe();
             spawn_registered_unit(
                 handles,
-                "threat_level_auto_scale",
+                "threat_level_traffic_shaper",
                 RuntimeHandleClass::Maintenance,
                 async move {
                     loop {
                         tokio::select! {
                             _ = shutdown_rx.recv() => break,
-                            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
-                                tl_clone.check_and_scale();
+                            result = level_rx.recv() => {
+                                match result {
+                                    Ok(_level) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                        shaper.set_threat_level(Some(tl_sync.clone()));
+                                    }
+                                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                                }
                             }
                         }
                     }
                 },
             );
         }
+
+        let tl_scale = tl.clone();
+        let mut shutdown_rx = shutdown_tx.subscribe();
+        spawn_registered_unit(
+            handles,
+            "threat_level_auto_scale",
+            RuntimeHandleClass::Maintenance,
+            async move {
+                loop {
+                    tokio::select! {
+                        _ = shutdown_rx.recv() => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+                            tl_scale.check_and_scale();
+                        }
+                    }
+                }
+            },
+        );
+
+        let tl_history = tl.clone();
+        let interval_secs = tl_history.history_sample_interval_secs();
+        let mut shutdown_rx = shutdown_tx.subscribe();
+        spawn_registered_unit(
+            handles,
+            "threat_level_history_sampler",
+            RuntimeHandleClass::Maintenance,
+            async move {
+                loop {
+                    tokio::select! {
+                        _ = shutdown_rx.recv() => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(interval_secs)) => {
+                            tl_history.record_history_sample();
+                        }
+                    }
+                }
+            },
+        );
     }
 }
 

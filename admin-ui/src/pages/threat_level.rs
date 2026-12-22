@@ -581,7 +581,14 @@ fn ThreatSettingsTab() -> Html {
                         <h3 class="text-lg font-semibold mb-4">{ "Manual Level Control" }</h3>
                         <div class="flex gap-2">
                             { for (1..=5).map(|level| {
-                                let is_active = current_status.as_ref().is_some_and(|s| s.level == level);
+                                let is_active = current_status.as_ref().is_some_and(|s| {
+                                    let enforced = if s.enforcement_level == 0 {
+                                        s.level
+                                    } else {
+                                        s.enforcement_level
+                                    };
+                                    enforced == level
+                                });
                                 let on_set = on_set_level.clone();
                                 let base_class = if is_active { "bg-accent text-white border-accent" } else { "bg-tertiary text-primary border-default hover:border-accent" };
                                 html! {
@@ -610,11 +617,11 @@ fn ThreatSettingsTab() -> Html {
                             </div>
                             <button
                                 onclick={let on_toggle = on_toggle_auto.clone(); let status = current_status.clone(); move |_| {
-                                    let enabled = status.as_ref().is_some_and(|s| s.is_learning);
+                                    let enabled = status.as_ref().is_some_and(|s| s.auto_scale_enabled);
                                     on_toggle.emit(!enabled);
                                 }}
                                 role="switch"
-                                aria-checked={if current_status.as_ref().is_some_and(|s| s.is_learning) { "true" } else { "false" }}
+                                aria-checked={if current_status.as_ref().is_some_and(|s| s.auto_scale_enabled) { "true" } else { "false" }}
                                 aria-label="Enable Auto-Scaling"
                                 class={classes!(
                                     "relative",
@@ -623,7 +630,7 @@ fn ThreatSettingsTab() -> Html {
                                     "rounded-full",
                                     "transition-colors",
                                     "expand-hit",
-                                    if current_status.as_ref().is_some_and(|s| s.is_learning) { "bg-green-500" } else { "bg-tertiary" }
+                                    if current_status.as_ref().is_some_and(|s| s.auto_scale_enabled) { "bg-green-500" } else { "bg-tertiary" }
                                 )}
                             >
                                 <span class={classes!(
@@ -634,7 +641,7 @@ fn ThreatSettingsTab() -> Html {
                                     "bg-white",
                                     "rounded-full",
                                     "transition-transform",
-                                    if current_status.as_ref().is_some_and(|s| s.is_learning) { "translate-x-7" } else { "translate-x-1" }
+                                    if current_status.as_ref().is_some_and(|s| s.auto_scale_enabled) { "translate-x-7" } else { "translate-x-1" }
                                 )} />
                             </button>
                         </div>

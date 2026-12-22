@@ -764,10 +764,13 @@ impl ApiService {
 
     pub async fn set_threat_level_auto(
         &self,
-        _enabled: bool,
+        enabled: bool,
     ) -> Result<serde_json::Value, ApiError> {
-        self.post("/threat-level/auto", &serde_json::json!({}))
-            .await
+        self.post(
+            "/threat-level/auto",
+            &serde_json::json!({ "enabled": enabled }),
+        )
+        .await
     }
 
     pub async fn list_threat_level_backups(

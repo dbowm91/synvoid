@@ -221,7 +221,7 @@ impl BaselineLearner {
         let stats = self.statistics.read();
         stats
             .iter()
-            .filter(|(_, s)| s.count() > 10)
+            .filter(|(_, s)| s.count() >= 10)
             .map(|(name, s)| s.finalize(name))
             .collect()
     }
