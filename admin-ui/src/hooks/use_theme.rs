@@ -1,6 +1,6 @@
 const STORAGE_KEY: &str = "synvoid-theme";
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub enum Theme {
     #[default]
     Dark,
@@ -61,6 +61,26 @@ impl Theme {
             Theme::Sunset => Theme::Sunset,
         }
     }
+
+    /// Cycles through every built-in panel palette preset.
+    pub fn cycle(&self) -> Self {
+        match self {
+            Theme::Dark => Theme::Light,
+            Theme::Light => Theme::Ocean,
+            Theme::Ocean => Theme::Forest,
+            Theme::Forest => Theme::Sunset,
+            Theme::Sunset => Theme::Dark,
+        }
+    }
+
+    /// All presets offered in the sidebar theme control.
+    pub const ALL: [Theme; 5] = [
+        Theme::Dark,
+        Theme::Light,
+        Theme::Ocean,
+        Theme::Forest,
+        Theme::Sunset,
+    ];
 
     pub fn from_storage() -> Option<Self> {
         let window = web_sys::window()?;
@@ -177,4 +197,18 @@ fn glow_from_hex(hex: &str) -> String {
         }
     }
     "rgba(0, 212, 170, 0.35)".to_string()
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    use super::Theme;
+
+    #[test]
+    fn cycle_visits_every_preset_once() {
+        let mut t = Theme::Dark;
+        for _ in 0..Theme::ALL.len() {
+            t = t.cycle();
+        }
+        assert_eq!(t, Theme::Dark);
+    }
 }

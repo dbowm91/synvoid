@@ -982,6 +982,46 @@ impl ApiService {
         self.put("/config/ip-feeds", config).await
     }
 
+    pub async fn get_rule_feed_config(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/rule-feed").await
+    }
+
+    pub async fn update_rule_feed_config(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.put("/config/rule-feed", config).await
+    }
+
+    pub async fn get_yara_feed_config(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/yara-feed").await
+    }
+
+    pub async fn update_yara_feed_config(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.put("/config/yara-feed", config).await
+    }
+
+    pub async fn get_rule_feed_status(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/rules/status").await
+    }
+
+    pub async fn check_rule_feed_updates(&self) -> Result<serde_json::Value, ApiError> {
+        self.post("/rules/check", &serde_json::json!({})).await
+    }
+
+    pub async fn apply_rule_feed_pending(&self) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.post("/rules/apply", &serde_json::json!({})).await
+    }
+
+    pub async fn discard_rule_feed_pending(
+        &self,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
+        self.post("/rules/discard", &serde_json::json!({})).await
+    }
+
     pub async fn get_rate_limits_config(&self) -> Result<serde_json::Value, ApiError> {
         self.get("/config/rate-limits").await
     }

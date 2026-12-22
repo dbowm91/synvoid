@@ -226,6 +226,8 @@ pub fn Sidebar(props: &SidebarProps) -> Html {
                 <button
                     onclick={on_toggle}
                     class="w-full px-4 py-2 rounded-lg bg-tertiary hover:opacity-80 transition flex items-center justify-between"
+                    aria-label="Cycle panel theme preset"
+                    title="Cycles Dark, Light, Ocean, Forest, and Sunset"
                 >
                     <span>{ "Theme" }</span>
                     <span>{ props.theme.label() }</span>
