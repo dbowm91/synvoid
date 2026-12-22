@@ -6,7 +6,7 @@ use yew::prelude::*;
 #[function_component]
 pub fn ConfigHistorySection() -> Html {
     let loading = use_state(|| true);
-    let versions = use_state(|| Vec::<serde_json::Value>::new());
+    let versions = use_state(Vec::<serde_json::Value>::new);
     let busy_id = use_state(|| None::<String>);
 
     let refresh = {

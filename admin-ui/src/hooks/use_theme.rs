@@ -52,16 +52,6 @@ impl Theme {
         }
     }
 
-    pub fn toggle(&self) -> Self {
-        match self {
-            Theme::Dark => Theme::Light,
-            Theme::Light => Theme::Dark,
-            Theme::Ocean => Theme::Ocean,
-            Theme::Forest => Theme::Forest,
-            Theme::Sunset => Theme::Sunset,
-        }
-    }
-
     /// Cycles through every built-in panel palette preset.
     pub fn cycle(&self) -> Self {
         match self {
@@ -72,15 +62,6 @@ impl Theme {
             Theme::Sunset => Theme::Dark,
         }
     }
-
-    /// All presets offered in the sidebar theme control.
-    pub const ALL: [Theme; 5] = [
-        Theme::Dark,
-        Theme::Light,
-        Theme::Ocean,
-        Theme::Forest,
-        Theme::Sunset,
-    ];
 
     pub fn from_storage() -> Option<Self> {
         let window = web_sys::window()?;
@@ -206,7 +187,7 @@ mod cycle_tests {
     #[test]
     fn cycle_visits_every_preset_once() {
         let mut t = Theme::Dark;
-        for _ in 0..Theme::ALL.len() {
+        for _ in 0..5 {
             t = t.cycle();
         }
         assert_eq!(t, Theme::Dark);

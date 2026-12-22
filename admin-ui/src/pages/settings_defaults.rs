@@ -397,11 +397,11 @@ pub fn ChallengeDefaultsSection() -> Html {
                 .map(ToString::to_string)
                 .collect();
             let css_body = match (
-                parse_u32(&(*invalid_min), "CSS invalid min"),
-                parse_u32(&(*invalid_max), "CSS invalid max"),
-                parse_u32(&(*valid_count), "CSS valid count"),
-                parse_u64(&(*css_window), "CSS window (secs)"),
-                parse_u32(&(*verification_window), "Verification window (secs)"),
+                parse_u32(&invalid_min, "CSS invalid min"),
+                parse_u32(&invalid_max, "CSS invalid max"),
+                parse_u32(&valid_count, "CSS valid count"),
+                parse_u64(&css_window, "CSS window (secs)"),
+                parse_u32(&verification_window, "Verification window (secs)"),
             ) {
                 (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) => serde_json::json!({
                     "config": {
@@ -429,10 +429,10 @@ pub fn ChallengeDefaultsSection() -> Html {
                 }
             };
             let pow_body = match (
-                parse_u8(&(*pow_difficulty), "PoW difficulty", 1, 32),
-                parse_u8(&(*pow_max_difficulty), "PoW max difficulty", 1, 32),
-                parse_u64(&(*pow_timeout), "PoW timeout (secs)"),
-                parse_u64(&(*pow_window), "PoW window (secs)"),
+                parse_u8(&pow_difficulty, "PoW difficulty", 1, 32),
+                parse_u8(&pow_max_difficulty, "PoW max difficulty", 1, 32),
+                parse_u64(&pow_timeout, "PoW timeout (secs)"),
+                parse_u64(&pow_window, "PoW window (secs)"),
             ) {
                 (Ok(a), Ok(b), Ok(c), Ok(d)) => serde_json::json!({
                     "config": {
