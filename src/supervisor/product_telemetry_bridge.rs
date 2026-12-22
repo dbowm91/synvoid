@@ -16,57 +16,57 @@ pub const PRODUCT_CONTRACT_ID: &str = "synvoid.product-telemetry.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ProductMetric {
-    RequestsTotal,
-    BlockedTotal,
-    ChallengedTotal,
-    ProxiedTotal,
-    ErrorsTotal,
-    ProxyCacheHitsTotal,
-    ProxyCacheMissesTotal,
-    StaticCacheHitsTotal,
-    StaticCacheMissesTotal,
+    Requests,
+    Blocked,
+    Challenged,
+    Proxied,
+    Errors,
+    ProxyCacheHits,
+    ProxyCacheMisses,
+    StaticCacheHits,
+    StaticCacheMisses,
 }
 
 impl ProductMetric {
     const fn prometheus_name(self) -> &'static str {
         match self {
-            Self::RequestsTotal => "synvoid_edge_requests_total",
-            Self::BlockedTotal => "synvoid_edge_blocked_total",
-            Self::ChallengedTotal => "synvoid_edge_challenged_total",
-            Self::ProxiedTotal => "synvoid_edge_proxied_total",
-            Self::ErrorsTotal => "synvoid_edge_errors_total",
-            Self::ProxyCacheHitsTotal => "synvoid_edge_proxy_cache_hits_total",
-            Self::ProxyCacheMissesTotal => "synvoid_edge_proxy_cache_misses_total",
-            Self::StaticCacheHitsTotal => "synvoid_edge_static_cache_hits_total",
-            Self::StaticCacheMissesTotal => "synvoid_edge_static_cache_misses_total",
+            Self::Requests => "synvoid_edge_requests_total",
+            Self::Blocked => "synvoid_edge_blocked_total",
+            Self::Challenged => "synvoid_edge_challenged_total",
+            Self::Proxied => "synvoid_edge_proxied_total",
+            Self::Errors => "synvoid_edge_errors_total",
+            Self::ProxyCacheHits => "synvoid_edge_proxy_cache_hits_total",
+            Self::ProxyCacheMisses => "synvoid_edge_proxy_cache_misses_total",
+            Self::StaticCacheHits => "synvoid_edge_static_cache_hits_total",
+            Self::StaticCacheMisses => "synvoid_edge_static_cache_misses_total",
         }
     }
 
     fn worker_value(self, payload: &WorkerMetricsPayload) -> u64 {
         match self {
-            Self::RequestsTotal => payload.total_requests,
-            Self::BlockedTotal => payload.blocked,
-            Self::ChallengedTotal => payload.challenged,
-            Self::ProxiedTotal => payload.proxied,
-            Self::ErrorsTotal => payload.errors,
-            Self::ProxyCacheHitsTotal => payload.proxy_cache_hits,
-            Self::ProxyCacheMissesTotal => payload.proxy_cache_misses,
-            Self::StaticCacheHitsTotal => payload.static_cache_hits,
-            Self::StaticCacheMissesTotal => payload.static_cache_misses,
+            Self::Requests => payload.total_requests,
+            Self::Blocked => payload.blocked,
+            Self::Challenged => payload.challenged,
+            Self::Proxied => payload.proxied,
+            Self::Errors => payload.errors,
+            Self::ProxyCacheHits => payload.proxy_cache_hits,
+            Self::ProxyCacheMisses => payload.proxy_cache_misses,
+            Self::StaticCacheHits => payload.static_cache_hits,
+            Self::StaticCacheMisses => payload.static_cache_misses,
         }
     }
 }
 
-pub const PRODUCT_INVENTORY: &[ProductMetric] = &[
-    ProductMetric::RequestsTotal,
-    ProductMetric::BlockedTotal,
-    ProductMetric::ChallengedTotal,
-    ProductMetric::ProxiedTotal,
-    ProductMetric::ErrorsTotal,
-    ProductMetric::ProxyCacheHitsTotal,
-    ProductMetric::ProxyCacheMissesTotal,
-    ProductMetric::StaticCacheHitsTotal,
-    ProductMetric::StaticCacheMissesTotal,
+pub(crate) const PRODUCT_INVENTORY: &[ProductMetric] = &[
+    ProductMetric::Requests,
+    ProductMetric::Blocked,
+    ProductMetric::Challenged,
+    ProductMetric::Proxied,
+    ProductMetric::Errors,
+    ProductMetric::ProxyCacheHits,
+    ProductMetric::ProxyCacheMisses,
+    ProductMetric::StaticCacheHits,
+    ProductMetric::StaticCacheMisses,
 ];
 
 /// Bounded WAF block taxonomy (matches `MAX_BLOCKED_TYPE_LABELS` in synvoid-metrics).
@@ -206,15 +206,15 @@ pub struct ProductTelemetrySnapshot {
 impl ProductTelemetrySnapshot {
     fn from_cumulative(c: &HashMap<ProductMetric, u64>) -> Self {
         Self {
-            requests_total: *c.get(&ProductMetric::RequestsTotal).unwrap_or(&0),
-            blocked_total: *c.get(&ProductMetric::BlockedTotal).unwrap_or(&0),
-            challenged_total: *c.get(&ProductMetric::ChallengedTotal).unwrap_or(&0),
-            proxied_total: *c.get(&ProductMetric::ProxiedTotal).unwrap_or(&0),
-            errors_total: *c.get(&ProductMetric::ErrorsTotal).unwrap_or(&0),
-            proxy_cache_hits_total: *c.get(&ProductMetric::ProxyCacheHitsTotal).unwrap_or(&0),
-            proxy_cache_misses_total: *c.get(&ProductMetric::ProxyCacheMissesTotal).unwrap_or(&0),
-            static_cache_hits_total: *c.get(&ProductMetric::StaticCacheHitsTotal).unwrap_or(&0),
-            static_cache_misses_total: *c.get(&ProductMetric::StaticCacheMissesTotal).unwrap_or(&0),
+            requests_total: *c.get(&ProductMetric::Requests).unwrap_or(&0),
+            blocked_total: *c.get(&ProductMetric::Blocked).unwrap_or(&0),
+            challenged_total: *c.get(&ProductMetric::Challenged).unwrap_or(&0),
+            proxied_total: *c.get(&ProductMetric::Proxied).unwrap_or(&0),
+            errors_total: *c.get(&ProductMetric::Errors).unwrap_or(&0),
+            proxy_cache_hits_total: *c.get(&ProductMetric::ProxyCacheHits).unwrap_or(&0),
+            proxy_cache_misses_total: *c.get(&ProductMetric::ProxyCacheMisses).unwrap_or(&0),
+            static_cache_hits_total: *c.get(&ProductMetric::StaticCacheHits).unwrap_or(&0),
+            static_cache_misses_total: *c.get(&ProductMetric::StaticCacheMisses).unwrap_or(&0),
             blocked_by_reason: HashMap::new(),
         }
     }
@@ -255,20 +255,18 @@ impl ProductTelemetryAggregator {
 
 fn publish_product_snapshot(handle: &PrometheusHandle, snapshot: &ProductTelemetrySnapshot) {
     let _ = handle;
-    counter_macro!(ProductMetric::RequestsTotal.prometheus_name())
-        .absolute(snapshot.requests_total);
-    counter_macro!(ProductMetric::BlockedTotal.prometheus_name()).absolute(snapshot.blocked_total);
-    counter_macro!(ProductMetric::ChallengedTotal.prometheus_name())
-        .absolute(snapshot.challenged_total);
-    counter_macro!(ProductMetric::ProxiedTotal.prometheus_name()).absolute(snapshot.proxied_total);
-    counter_macro!(ProductMetric::ErrorsTotal.prometheus_name()).absolute(snapshot.errors_total);
-    counter_macro!(ProductMetric::ProxyCacheHitsTotal.prometheus_name())
+    counter_macro!(ProductMetric::Requests.prometheus_name()).absolute(snapshot.requests_total);
+    counter_macro!(ProductMetric::Blocked.prometheus_name()).absolute(snapshot.blocked_total);
+    counter_macro!(ProductMetric::Challenged.prometheus_name()).absolute(snapshot.challenged_total);
+    counter_macro!(ProductMetric::Proxied.prometheus_name()).absolute(snapshot.proxied_total);
+    counter_macro!(ProductMetric::Errors.prometheus_name()).absolute(snapshot.errors_total);
+    counter_macro!(ProductMetric::ProxyCacheHits.prometheus_name())
         .absolute(snapshot.proxy_cache_hits_total);
-    counter_macro!(ProductMetric::ProxyCacheMissesTotal.prometheus_name())
+    counter_macro!(ProductMetric::ProxyCacheMisses.prometheus_name())
         .absolute(snapshot.proxy_cache_misses_total);
-    counter_macro!(ProductMetric::StaticCacheHitsTotal.prometheus_name())
+    counter_macro!(ProductMetric::StaticCacheHits.prometheus_name())
         .absolute(snapshot.static_cache_hits_total);
-    counter_macro!(ProductMetric::StaticCacheMissesTotal.prometheus_name())
+    counter_macro!(ProductMetric::StaticCacheMisses.prometheus_name())
         .absolute(snapshot.static_cache_misses_total);
     for (reason, value) in &snapshot.blocked_by_reason {
         counter_macro!(
