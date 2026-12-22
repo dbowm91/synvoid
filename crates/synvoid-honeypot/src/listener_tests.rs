@@ -448,6 +448,7 @@ mod tests {
             permit,
             guard,
             None,
+            None,
         )
         .await;
 
@@ -503,6 +504,7 @@ mod tests {
             permit,
             guard,
             None,
+            None,
         )
         .await;
 
@@ -555,6 +557,7 @@ mod tests {
             None,
             permit,
             guard,
+            None,
             None,
         )
         .await;
@@ -610,6 +613,7 @@ mod tests {
             permit,
             guard,
             None,
+            None,
         )
         .await;
 
@@ -654,6 +658,7 @@ mod tests {
             None,
             permit,
             guard,
+            None,
             None,
         )
         .await;

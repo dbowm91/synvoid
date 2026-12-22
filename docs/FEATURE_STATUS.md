@@ -159,6 +159,21 @@ These features are not included in any build profile and are not recommended for
 |---------|--------|-------|
 | `test-utils` | Test only | Test utilities, not for production |
 
+## Port honeypot operator notes
+
+`[honeypot_port].enabled = true` runs the port honeypot in the **same UnifiedServerWorker process** as the WAF (logical separation only; no network namespace or jail by default).
+
+| Topic | Operator guidance |
+|--------|-------------------|
+| Bind address | Set `bind_address` to a loopback or dedicated management interface unless you intend to expose decoy services on all interfaces (runtime default is `0.0.0.0` when enabled). |
+| Port collisions | Default enabled ports are **8080, 8443, and 9090** — override before sharing a host with real sites or admin listeners. |
+| SQLite store | Interactions land in `honeypot.db` (under the instance data directory); treat the database as **sensitive** (credentials and malware samples may be stored). |
+| Mesh adjuncts | Mesh threat publish and signed remote control require `mesh` plus a live QUIC transport; they are off when mesh is unavailable. |
+| WAF honeypot | CSS/URL probe honeypot is a **separate** inline WAF feature and feeds threat-level `record_attack`; port honeypot hits do **not** today. |
+| AI responders | `AiProviderTransport` is **not** embedded in production composition; AI honeypot mode stays inert until explicitly wired. |
+
+See `architecture/honeypot_application_neutral_boundary.md`.
+
 ## See Also
 
 - [`architecture/release_profile_matrix.md`](../architecture/release_profile_matrix.md) — Full compilation profile and feature gate matrix

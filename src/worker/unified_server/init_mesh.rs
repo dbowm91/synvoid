@@ -814,27 +814,23 @@ pub fn wire_port_honeypot_to_mesh(
     port_honeypot_runner: &Option<Arc<crate::honeypot_port::PortHoneypotRunner>>,
     threat_intel_manager: &Option<Arc<ThreatIntelligenceManager>>,
     has_mesh_transport: bool,
+    origin_node_id: Option<String>,
 ) {
     if let Some(runner) = port_honeypot_runner {
         if let Some(threat_intel) = threat_intel_manager {
             struct HoneypotThreatPublisherAdapter(Arc<ThreatIntelligenceManager>);
             impl synvoid_honeypot::HoneypotThreatPublisher for HoneypotThreatPublisherAdapter {
-                fn publish_indicator(
+                fn publish_mesh_observation(
                     &self,
-                    ip: std::net::IpAddr,
-                    indicator_type: &synvoid_honeypot::IndicatorType,
-                    severity: &synvoid_honeypot::SeverityLevel,
-                    reason: String,
-                    ttl_seconds: Option<u64>,
-                    site_scope: &str,
+                    observation: synvoid_honeypot::HoneypotMeshObservation,
                 ) {
-                    let threat_type = match indicator_type {
+                    let threat_type = match observation.indicator_type {
                         synvoid_honeypot::IndicatorType::SourceIp => {
                             synvoid_mesh::protocol::ThreatType::IpBlock
                         }
                         _ => synvoid_mesh::protocol::ThreatType::SuspiciousActivity,
                     };
-                    let severity = match severity {
+                    let severity = match observation.severity {
                         synvoid_honeypot::SeverityLevel::Critical => {
                             synvoid_mesh::protocol::ThreatSeverity::Critical
                         }
@@ -849,18 +845,18 @@ pub fn wire_port_honeypot_to_mesh(
                         }
                     };
                     self.0.announce_honeypot_indicator(
-                        ip,
+                        observation.ip,
                         threat_type,
                         severity,
-                        reason,
-                        ttl_seconds,
-                        site_scope,
+                        observation.to_mesh_reason_json(),
+                        observation.ttl_seconds,
+                        &observation.site_scope,
                     );
                 }
             }
             let publisher: Arc<dyn synvoid_honeypot::HoneypotThreatPublisher> =
                 Arc::new(HoneypotThreatPublisherAdapter(threat_intel.clone()));
-            Arc::clone(runner).start_mesh_threat_publishing(publisher, 30);
+            Arc::clone(runner).start_mesh_threat_publishing(publisher, 30, origin_node_id);
             if has_mesh_transport {
                 tracing::info!("Port honeypot threat publishing wired to mesh network");
             } else {

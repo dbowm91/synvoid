@@ -439,6 +439,12 @@ pub struct ThreatLevelStatus {
     pub is_learning: bool,
     pub learning_progress: f64,
     pub has_baseline: bool,
+    #[serde(default)]
+    pub is_manual: bool,
+    #[serde(default)]
+    pub auto_scale_enabled: bool,
+    #[serde(default)]
+    pub enforcement_level: u8,
     pub requests_per_second: u32,
     pub requests_per_minute: u32,
     pub attacks_per_minute: u32,

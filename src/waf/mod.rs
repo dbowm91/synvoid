@@ -90,7 +90,7 @@ use synvoid_auth::AuthManager;
 use synvoid_challenge::ChallengeManager;
 
 pub use flood::{FloodConfig, FloodDecision, FloodProtector};
-pub use ratelimit::{RateLimitResult, RateLimiterManager};
+pub use ratelimit::{AcceptGlobalRateAction, RateLimitResult, RateLimiterManager};
 
 #[cfg(feature = "mesh")]
 // YaraRulesManager is actually in mesh module
@@ -1006,6 +1006,10 @@ impl WafCore {
         site_attack_config: Option<&crate::config::site::SiteAttackDetectionConfig>,
         _ctx: Option<&RequestServices>,
     ) -> WafDecision {
+        if let Some(ref tl) = self.threat_level {
+            tl.record_request();
+        }
+
         let mut best: Option<StagedOutcome> = None;
 
         // Stage 1: cheap local policy checks.
@@ -1075,6 +1079,14 @@ impl WafCore {
             None => WafDecision::Pass,
             Some(outcome) => {
                 record_enforcement_outcome(&outcome.candidate);
+                if let Some(ref tl) = self.threat_level {
+                    if matches!(
+                        outcome.decision,
+                        WafDecision::Block(_, _) | WafDecision::Drop
+                    ) {
+                        tl.record_blocked();
+                    }
+                }
                 outcome.decision
             }
         }
@@ -1174,6 +1186,10 @@ impl WafCore {
                     site_id.unwrap_or("global"),
                     retry_after_millis
                 );
+
+                if let Some(ref tl) = self.threat_level {
+                    tl.record_rate_limit_hit();
+                }
 
                 let threat_level = self
                     .threat_level

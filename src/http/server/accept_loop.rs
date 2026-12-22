@@ -114,6 +114,18 @@ pub(super) async fn run_accept_loop(
                             }
                         }
 
+                        match runtime.waf.load().rate_limiter.accept_global_rate_action() {
+                            crate::waf::AcceptGlobalRateAction::Allow => {}
+                            crate::waf::AcceptGlobalRateAction::DropBlackhole => {
+                                counter!("synvoid.http.global_blackhole_drop").increment(1);
+                                continue;
+                            }
+                            crate::waf::AcceptGlobalRateAction::DropLimited => {
+                                counter!("synvoid.http.global_rate_limited").increment(1);
+                                continue;
+                            }
+                        }
+
                         let router = runtime.router.clone();
                         // Seed the connection context; production H1 refreshes
                         // the WAF snapshot for each request.

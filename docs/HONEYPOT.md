@@ -49,19 +49,48 @@ The honeypot is **disabled by default**. No ports are opened, no resources consu
 
 ```toml
 [honeypot_port]
-enabled = false                  # default: false (opt-in)
-ports = [10022, 10080, 13306]    # exact simultaneous listeners
-protocols = ["tcp"]              # only TCP is served
+enabled = false                              # default: false (opt-in)
+ports = [10022, 10080, 13306, 16379]       # exact simultaneous listeners (persisted default)
+protocols = ["tcp"]                          # only TCP is served
 site_scope = "global"
-# storage_path = "honeypot.db"   # default: <data_dir>/honeypot.db
-# bind_address = "0.0.0.0"       # default when enabled
-# rotation_interval_secs = 1800  # random mode only (60..86400)
-# mesh_control_enabled = false   # opt-in peer control (signed GLOBAL peers only)
+# storage_path = "honeypot.db"               # default: <data_dir>/honeypot.db
+# bind_address = "127.0.0.1"                 # see “Edge deception defaults” when enabled
+# rotation_interval_secs = 1800              # random mode only (60..86400)
+# mesh_control_enabled = false               # opt-in peer control (signed GLOBAL peers only)
 ```
 
 When `enabled = false` (the default), startup builds a disabled runtime handle
 and binds no sockets. `/health` still reports `honeypot.capabilities`, so a
 disabled honeypot and a configured-but-failed one are distinguishable.
+
+### Edge deception defaults
+
+When `enabled = true`, the worker maps persisted `[honeypot_port]` onto the
+runtime struct and then applies an **edge deception profile**
+(`apply_edge_deception_profile` in `src/honeypot_port/mod.rs`). These effects
+are **runtime defaults**, not extra TOML keys:
+
+| Effect | When the profile applies |
+|--------|---------------------------|
+| **Bind** | `127.0.0.1` if `bind_address` is unset (loopback-only edge personas) |
+| **Response mode** | `responder` (mock protocol bytes, not detector-banner-only) |
+| **Payload retention** | `HashOnly` (SHA-256 + metadata; raw payload not stored) |
+| **AI responder** | Off (`ai_config` cleared) |
+| **Mock responders** | Stable ports map to built-in mocks (see table below) |
+
+Explicit `bind_address` in TOML is kept. The mock mapping applies to each
+default high port when the stable-port service is `auto` and the responder is
+`default` (the usual mapping from the persisted `ports` list).
+
+| Port | Service label | Responder | Role |
+|------|---------------|-----------|------|
+| `10022` | `ssh` | `mock_ssh` | Bounded synthetic SSH / login decoy |
+| `10080` | `http` | `mock_http` | Minimal HTTP decoy (login-ish paths, static errors) |
+| `13306` | `mysql` | `mock_mysql` | Handshake-shaped banner and auth failure |
+| `16379` | `redis` | `mock_redis` | Subset of Redis RESP (synthetic only) |
+
+All mock output is deterministic and synthetic — no real backends, host shell,
+or AI generation on this path.
 
 ### Isolated observation pilot
 
@@ -95,11 +124,11 @@ remove the disposable database.
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `enabled` | bool | `false` | Opt-in deception service |
-| `ports` | `Vec<u16>` | `[8080, 8443, 9090]` | Exact simultaneous listeners; mapped to `PortManager` stable mode |
+| `ports` | `Vec<u16>` | `[10022, 10080, 13306, 16379]` | Exact simultaneous listeners; mapped to `PortManager` stable mode |
 | `protocols` | `Vec<String>` | `["tcp"]` | Only `tcp` is served; validation rejects `udp` with an explicit message |
 | `site_scope` | String | `"global"` | Site scope for mesh propagation |
 | `storage_path` | `Option<String>` | `None` | SQLite path; relative paths resolve against the configuration directory; default `<data_dir>/honeypot.db` |
-| `bind_address` | `Option<String>` | `None` | Parsed IP; runtime default `0.0.0.0` when enabled |
+| `bind_address` | `Option<String>` | `None` | Parsed IP; when `enabled` and unset, edge profile binds `127.0.0.1` (set explicitly for all interfaces) |
 | `rotation_interval_secs` | `Option<u64>` | `None` | 60..86400; used only when `ports` is empty (random mode) |
 | `mesh_control_enabled` | bool | `false` | Opt-in receiver gate for signed mesh honeypot control; see [Mesh control](#mesh-control-opt-in) |
 
@@ -111,7 +140,10 @@ struct `PortHoneypotConfig` and remains runtime-only.
 `runtime_config_from_persisted` maps the eight fields onto the runtime struct:
 `ports` becomes `PortManager` stable ports, `storage_path` resolves against
 the config directory (or `<data_dir>/honeypot.db`), `bind_address` is parsed,
-and `rotation_interval_secs` sets the min/max/current interval.
+and `rotation_interval_secs` sets the min/max/current interval. When
+`enabled = true`, the edge deception profile then sets loopback bind (if unset),
+`responder` mode, hash-only retention, mock responders on the default high
+ports, and disables AI (see [Edge deception defaults](#edge-deception-defaults)).
 
 The default data directory is, in order: `[defaults.persistence].data_dir`,
 `$XDG_DATA_HOME/synvoid`, a non-root `~/.local/share/synvoid`, then
@@ -120,10 +152,10 @@ colon-separated search path, not a single directory).
 
 ### Bind address
 
-`bind_address` is now configurable. The runtime default is `0.0.0.0` when the
-honeypot is enabled, because the feature exists to attract external scanners;
-set `bind_address = "127.0.0.1"` for local-only deception. Binding
-`0.0.0.0` exposes the honeypot on all interfaces.
+`bind_address` is configurable. With `enabled = true` and **no** `bind_address`
+in TOML, the edge deception profile binds **`127.0.0.1`** (loopback-only mock
+services on the default high ports). Set `bind_address = "0.0.0.0"` explicitly
+when you intend to attract scanners on all interfaces.
 
 > **Note:** Honeypot ports are separate from production service ports. If a
 > requested port is already in use, that listener fails to bind and is
@@ -166,8 +198,11 @@ lifetime of the runner.
 ### Stable ports
 
 Persisted `ports` map to `PortManager` stable mode with the service label
-`"auto"`; the protocol detector still chooses the per-connection banner. The
-runtime `stable_ports` field is the programmatic equivalent for embedders.
+`"auto"` before the edge profile runs; with `enabled = true`, the default high
+ports are re-mapped to `mock_ssh`, `mock_http`, `mock_mysql`, and `mock_redis`
+(see [Edge deception defaults](#edge-deception-defaults)). The protocol detector
+still classifies traffic; in `responder` mode the per-port mock supplies bytes.
+The runtime `stable_ports` field is the programmatic equivalent for embedders.
 
 ### Admission, rate limiting, and health
 
@@ -307,12 +342,16 @@ or the protocol-aware `default` for `service = "auto"`) for the response body.
 - An open AI circuit writes the configured `fallback_response` instead of calling
   the model.
 
-### Modes: `banner` and `cycling` (default)
+### Modes: `banner` and `cycling` (library default)
 
 Both send only the protocol detector banner. `cycling` keeps the banner rather
 than rotating responder bytes because responder bodies do not yet have
 byte-equivalence fixtures against the banner; flipping that default is a
 separate, test-backed change. Any unknown `mode` value also keeps the banner.
+
+When `[honeypot_port] enabled = true` in the SynVoid worker, the edge deception
+profile sets **`mode = "responder"`** regardless of the bare runtime default
+(see [Edge deception defaults](#edge-deception-defaults)).
 
 ### Mesh control (opt-in)
 
@@ -601,7 +640,7 @@ max_stored_payload_hex_bytes = 512  # Truncation limit for hex payload
 
 ### Important notes
 
-- **Raw payload storage is NOT enabled by default.** The default `Truncated` mode stores at most 256 bytes.
+- **Raw payload storage is NOT enabled by default.** The honeypot library default is `Truncated` (256 bytes max). With `[honeypot_port] enabled = true`, the edge deception profile sets **`HashOnly`** retention instead (hash + metadata only).
 - `payload_length` always records the original size, regardless of retention mode. This is used for scoring (larger payloads may indicate more sophisticated attacks).
 - SHA-256 hashes are always computed and stored, regardless of mode.
 
@@ -834,8 +873,9 @@ and placing them under `[honeypot_port]` has no effect.
 | `max_payload_size` | `8192` | Per connection |
 | `stable_ports` | empty | Programmatic exact ports; the persisted `ports` list is mapped onto this |
 | `storage.writer.*` | bounded defaults | Queue/batch/retention limits; see `PERSISTENCE.md` |
-| `response_mode` | `mode = "cycling"`, `responder_type = "vulnerable"` | `mode = "responder"` opts into responder bytes; `banner`/`cycling`/unknown keep the detector banner |
-| `ai_config` | disabled | Requires an embedding application transport |
+| `response_mode` | `mode = "cycling"`, `responder_type = "vulnerable"` | With `[honeypot_port] enabled = true`, edge profile forces `mode = "responder"` and mock responders on ports `10022`/`10080`/`13306`/`16379` |
+| `ai_config` | disabled | Edge profile clears AI when honeypot is enabled; otherwise requires an embedding application transport |
+| `storage.writer.payload_retention_mode` | `truncated` | Edge profile sets `hash_only` when honeypot is enabled |
 | `threat_intel` | enabled, mesh off | Scoring and advisory publication |
 
 `storage.database_path` is the one runtime path operators control, via the

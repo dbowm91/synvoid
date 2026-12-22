@@ -39,30 +39,14 @@ pub struct ThreatLevelConfigExtended {
     pub scale_down_window_secs: u32,
     pub scale_down_attacks_per_min: u32,
     pub persist_interval_attack_secs: u32,
+    pub auto_scale: bool,
+    pub scale_up_window_secs: u32,
+    pub auto_deescalate_timeout_mins: u32,
 }
 
 impl Default for ThreatLevelConfigExtended {
     fn default() -> Self {
-        Self {
-            learning_enabled: true,
-            learning_duration_secs: 600,
-            sigma_scale_up: 2.0,
-            sigma_scale_down: 0.5,
-            attack_weight: 2.0,
-            rate_limit_weight: 1.5,
-            baseline_persist_path: None,
-            history_retention_days: 365,
-            history_flush_interval_secs: 60,
-            use_sqlite_history: true,
-            violations_before_block: 3,
-            violation_window_secs: 300,
-            excluded_ips: vec!["127.0.0.1".to_string()],
-            initial_level: 1,
-            scale_up_attacks_per_min: 50,
-            scale_down_window_secs: 300,
-            scale_down_attacks_per_min: 10,
-            persist_interval_attack_secs: 15,
-        }
+        Self::from(&ThreatLevelConfig::default())
     }
 }
 
@@ -89,7 +73,7 @@ pub struct LegacyEscalationConfig {
 }
 
 impl From<&ThreatLevelConfig> for ThreatLevelConfigExtended {
-    fn from(_config: &ThreatLevelConfig) -> Self {
+    fn from(config: &ThreatLevelConfig) -> Self {
         Self {
             learning_enabled: true,
             learning_duration_secs: 600,
@@ -99,16 +83,19 @@ impl From<&ThreatLevelConfig> for ThreatLevelConfigExtended {
             rate_limit_weight: 1.5,
             baseline_persist_path: None,
             history_retention_days: 365,
-            history_flush_interval_secs: 60,
+            history_flush_interval_secs: config.persist_interval_normal_secs,
             use_sqlite_history: true,
-            violations_before_block: 3,
-            violation_window_secs: 300,
-            excluded_ips: vec!["127.0.0.1".to_string()],
-            initial_level: 1,
-            scale_up_attacks_per_min: 50,
-            scale_down_window_secs: 300,
-            scale_down_attacks_per_min: 10,
-            persist_interval_attack_secs: 15,
+            violations_before_block: config.escalation.violations_before_block,
+            violation_window_secs: config.escalation.violation_window_secs,
+            excluded_ips: config.escalation.excluded_ips.clone(),
+            initial_level: config.initial,
+            scale_up_attacks_per_min: config.scale_up_attacks_per_min,
+            scale_down_window_secs: config.scale_down_window_secs,
+            scale_down_attacks_per_min: config.scale_down_attacks_per_min,
+            persist_interval_attack_secs: config.persist_interval_attack_secs,
+            auto_scale: config.auto_scale,
+            scale_up_window_secs: config.scale_up_window_secs,
+            auto_deescalate_timeout_mins: config.auto_deescalate_timeout_mins,
         }
     }
 }
@@ -126,6 +113,10 @@ pub struct ThreatLevelManager {
     is_manual: AtomicU8,
 
     config: ThreatLevelConfigExtended,
+    toml_config: ThreatLevelConfig,
+
+    auto_scale_enabled: AtomicU8,
+    elevated_since: RwLock<Instant>,
 
     last_evaluation: RwLock<Instant>,
     evaluation_interval: Duration,
@@ -143,6 +134,7 @@ impl ThreatLevelManager {
         site_id: Option<String>,
     ) -> Arc<Self> {
         let extended_config = ThreatLevelConfigExtended::from(&config);
+        let auto_scale_enabled = u8::from(config.auto_scale);
         let (scale_tx, _) = broadcast::channel(100);
 
         let collector = Arc::new(ThreatMetricsCollector::new());
@@ -182,6 +174,7 @@ impl ThreatLevelManager {
 
         let config_clone = extended_config.clone();
 
+        let now = Instant::now();
         let manager = Arc::new(Self {
             collector,
             learner,
@@ -193,9 +186,12 @@ impl ThreatLevelManager {
             manual_override: AtomicU8::new(0),
             is_manual: AtomicU8::new(0),
             config: config_clone,
-            last_evaluation: RwLock::new(Instant::now()),
+            toml_config: config.clone(),
+            auto_scale_enabled: AtomicU8::new(auto_scale_enabled),
+            elevated_since: RwLock::new(now),
+            last_evaluation: RwLock::new(now),
             evaluation_interval: Duration::from_secs(config.scale_up_window_secs as u64),
-            cooldown_until: RwLock::new(Instant::now()),
+            cooldown_until: RwLock::new(now),
             cooldown_duration: Duration::from_secs(config.cooldown_secs as u64),
             scale_tx,
         });
@@ -270,9 +266,10 @@ impl ThreatLevelManager {
     }
 
     pub fn reset_to_auto(&self) {
-        self.current_level.store(1u8, Ordering::Release);
+        let auto_level = self.toml_config.initial;
+        self.current_level.store(auto_level, Ordering::Release);
         self.is_manual.store(0, Ordering::Release);
-        let auto_level = 1u8;
+        *self.elevated_since.write() = Instant::now();
         if self.scale_tx.send(ThreatLevel(auto_level)).is_err() {
             crate::metrics::record_dropped_threat_level_event();
             tracing::warn!("Failed to send threat level reset - scaler dropped");
@@ -284,7 +281,26 @@ impl ThreatLevelManager {
         self.is_manual.load(Ordering::Acquire) == 1
     }
 
+    pub fn auto_scale_enabled(&self) -> bool {
+        self.auto_scale_enabled.load(Ordering::Acquire) == 1
+    }
+
+    pub fn set_auto_scale_enabled(&self, enabled: bool) {
+        self.auto_scale_enabled
+            .store(u8::from(enabled), Ordering::Release);
+        if enabled {
+            self.reset_to_auto();
+        }
+        tracing::info!(
+            "ThreatLevel auto-scale {}",
+            if enabled { "enabled" } else { "disabled" }
+        );
+    }
+
     pub fn check_and_scale(&self) -> Option<ThreatLevel> {
+        if !self.auto_scale_enabled() {
+            return None;
+        }
         if self.is_manual.load(Ordering::Acquire) == 1 {
             return None;
         }
@@ -329,12 +345,43 @@ impl ThreatLevelManager {
 
         let baselines = self.learner.get_all_baselines();
         let score = self.scorer.calculate_score(&metrics, &baselines);
-        let new_level = self.scorer.determine_level(&score);
+        let score_level = if baselines.is_empty() {
+            self.scorer.determine_level(&score)
+        } else {
+            self.scorer
+                .determine_level_with_baseline(&score, &baselines)
+        };
 
         let current = self.current_level.load(Ordering::Acquire);
+        let mut target = score_level.as_u8();
+
+        if metrics.attacks_per_minute >= self.toml_config.scale_up_attacks_per_min {
+            target = target
+                .max(current.saturating_add(1))
+                .min(ThreatLevel::MAX.0);
+        }
+
+        if metrics.attacks_per_minute <= self.toml_config.scale_down_attacks_per_min
+            && current > target
+        {
+            let timeout = Duration::from_secs(
+                self.toml_config
+                    .auto_deescalate_timeout_mins
+                    .saturating_mul(60) as u64,
+            );
+            let elevated_since = *self.elevated_since.read();
+            if now.duration_since(elevated_since) >= timeout {
+                target = current.saturating_sub(1).max(target);
+            }
+        }
+
+        let new_level = ThreatLevel::new(target);
         if new_level.as_u8() != current {
             self.current_level
                 .store(new_level.as_u8(), Ordering::Release);
+            if new_level.as_u8() > current {
+                *self.elevated_since.write() = now;
+            }
             *self.cooldown_until.write() = now + self.cooldown_duration;
             if self.scale_tx.send(new_level).is_err() {
                 crate::metrics::record_dropped_threat_level_event();
@@ -342,10 +389,11 @@ impl ThreatLevelManager {
             }
 
             tracing::info!(
-                "ThreatLevel auto-scaled: {} -> {} (score: {:.2})",
+                "ThreatLevel auto-scaled: {} -> {} (score: {:.2}, attacks/min: {})",
                 current,
                 new_level.as_u8(),
-                score.aggregate_score
+                score.aggregate_score,
+                metrics.attacks_per_minute
             );
 
             return Some(new_level);
@@ -397,6 +445,7 @@ impl ThreatLevelManager {
 
         ThreatStatus {
             level: level.as_u8(),
+            enforcement_level: self.get_level().as_u8(),
             score: score.aggregate_score,
             request_score: score.request_z_score,
             attack_score: score.attack_z_score,
@@ -405,6 +454,8 @@ impl ThreatLevelManager {
             is_learning: self.learner.is_learning(),
             learning_progress: self.learner.learning_progress(),
             has_baseline: !baselines.is_empty(),
+            is_manual: self.is_manual(),
+            auto_scale_enabled: self.auto_scale_enabled(),
         }
     }
 
@@ -473,21 +524,25 @@ impl ThreatLevelManager {
     pub fn get_legacy_config(&self) -> LegacyThreatLevelConfig {
         LegacyThreatLevelConfig {
             escalation: LegacyEscalationConfig {
-                enabled: self.config.learning_enabled,
+                enabled: self.toml_config.escalation.enabled,
                 violations_before_block: self.config.violations_before_block,
                 violation_window_secs: self.config.violation_window_secs,
                 excluded_ips: self.config.excluded_ips.clone(),
             },
-            auto_scale: self.config.learning_enabled,
-            initial: self.config.initial_level,
+            auto_scale: self.auto_scale_enabled(),
+            initial: self.toml_config.initial,
             cooldown_secs: self.cooldown_duration.as_secs() as u32,
-            scale_up_window_secs: self.config.learning_duration_secs,
-            scale_up_attacks_per_min: self.config.scale_up_attacks_per_min,
-            scale_down_window_secs: self.config.scale_down_window_secs,
-            scale_down_attacks_per_min: self.config.scale_down_attacks_per_min,
-            persist_interval_normal_secs: self.config.history_flush_interval_secs,
-            persist_interval_attack_secs: self.config.persist_interval_attack_secs,
+            scale_up_window_secs: self.toml_config.scale_up_window_secs,
+            scale_up_attacks_per_min: self.toml_config.scale_up_attacks_per_min,
+            scale_down_window_secs: self.toml_config.scale_down_window_secs,
+            scale_down_attacks_per_min: self.toml_config.scale_down_attacks_per_min,
+            persist_interval_normal_secs: self.toml_config.persist_interval_normal_secs,
+            persist_interval_attack_secs: self.toml_config.persist_interval_attack_secs,
         }
+    }
+
+    pub fn history_sample_interval_secs(&self) -> u64 {
+        self.toml_config.persist_interval_normal_secs.max(1) as u64
     }
 
     pub fn save_baseline(&self) {
@@ -570,5 +625,29 @@ mod tests {
 
         let status = manager.get_status();
         assert!(status.level >= 1);
+        assert_eq!(status.enforcement_level, manager.get_level().as_u8());
+    }
+
+    #[test]
+    fn auto_scale_gate_blocks_scaling_when_disabled() {
+        let mut config = ThreatLevelConfig::default();
+        config.auto_scale = true;
+        let manager = ThreatLevelManager::new(config, None, None);
+        manager.set_auto_scale_enabled(false);
+        for _ in 0..5 {
+            manager.record_attack();
+        }
+        assert!(manager.check_and_scale().is_none());
+    }
+
+    #[test]
+    fn legacy_config_honors_toml_auto_scale_not_learning() {
+        let mut config = ThreatLevelConfig::default();
+        config.auto_scale = false;
+        config.scale_up_window_secs = 42;
+        let manager = ThreatLevelManager::new(config, None, None);
+        let legacy = manager.get_legacy_config();
+        assert!(!legacy.auto_scale);
+        assert_eq!(legacy.scale_up_window_secs, 42);
     }
 }

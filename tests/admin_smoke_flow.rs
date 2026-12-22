@@ -11,9 +11,12 @@ use axum::Router;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
+use std::sync::Arc;
+
 use synvoid::admin::create_admin_router;
 use synvoid::config::admin::{AdminCorsConfig, AdminRateLimitConfig};
-use synvoid::config::ConfigManager;
+use synvoid::config::{ConfigManager, ThreatLevelConfig};
+use synvoid::waf::ThreatLevelManager;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -30,8 +33,11 @@ fn disabled_rate_limit() -> AdminRateLimitConfig {
     }
 }
 
-async fn build_router_with_dir(config_dir: std::path::PathBuf) -> Router {
-    tokio::task::spawn_blocking(|| {
+async fn build_router_with_dir(
+    config_dir: std::path::PathBuf,
+    threat_level_manager: Option<Arc<ThreatLevelManager>>,
+) -> Router {
+    tokio::task::spawn_blocking(move || {
         let config = std::sync::Arc::new(tokio::sync::RwLock::new(ConfigManager::new(config_dir)));
         create_admin_router(
             config,
@@ -42,7 +48,7 @@ async fn build_router_with_dir(config_dir: std::path::PathBuf) -> Router {
             None, // probe_tracker
             None, // suspicious_word_tracker
             None, // upstream_error_tracker
-            None, // threat_level_manager
+            threat_level_manager,
             None, // rule_feed_manager
             #[cfg(feature = "mesh")]
             None, // mesh_transport
@@ -55,7 +61,7 @@ async fn build_router_with_dir(config_dir: std::path::PathBuf) -> Router {
 }
 
 async fn build_router() -> Router {
-    build_router_with_dir(std::env::temp_dir()).await
+    build_router_with_dir(std::env::temp_dir(), None).await
 }
 
 fn extract_cookie(response: &Response<Body>, cookie_name: &str) -> Option<String> {
@@ -393,6 +399,31 @@ async fn smoke_11_threat_level_returns_data() {
         "Threat level should return 200 (wired) or 404 (not wired), got {}",
         resp.status()
     );
+}
+
+#[tokio::test]
+async fn smoke_11_threat_level_status_exposes_enforcement_and_auto_scale() {
+    let manager = ThreatLevelManager::new(ThreatLevelConfig::default(), None, None);
+    let router = build_router_with_dir(std::env::temp_dir(), Some(manager)).await;
+    let (session_cookie, _csrf) = session_login(&router).await;
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/threat-level")
+                .header("cookie", format!("synvoid_session={}", session_cookie))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("threat-level JSON");
+    assert!(json.get("auto_scale_enabled").is_some());
+    assert!(json.get("enforcement_level").is_some());
+    assert!(json.get("is_manual").is_some());
 }
 
 // ── Step 12: Feature-gated route behavior ────────────────────────────────────
@@ -878,7 +909,7 @@ async fn smoke_theme_halloy_catalog_round_trip() {
         nanos
     ));
     std::fs::create_dir_all(&config_dir).expect("theme smoke dir");
-    let router = build_router_with_dir(config_dir.clone()).await;
+    let router = build_router_with_dir(config_dir.clone(), None).await;
 
     let initial = theme_get(&router).await;
     assert_eq!(initial["preset"], "default");
@@ -965,7 +996,7 @@ async fn smoke_theme_halloy_catalog_round_trip() {
 #[tokio::test]
 async fn rate_limits_legacy_save_preserves_startup_site_cap() {
     let dir = tempfile::tempdir().expect("isolated config directory");
-    let router = build_router_with_dir(dir.path().to_path_buf()).await;
+    let router = build_router_with_dir(dir.path().to_path_buf(), None).await;
     let (cookie, mut csrf) = session_login(&router).await;
     for (memory, status) in [
         (

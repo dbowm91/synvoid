@@ -378,10 +378,16 @@ pub fn cross_wire_mesh_services(unified_server: &Arc<UnifiedServer>, services: &
         unified_server,
         services.mesh_transport_manager.as_ref(),
     );
+    let origin_node_id = services
+        .mesh_transport_manager
+        .as_ref()
+        .and_then(|tm| tm.get_quic_transport())
+        .map(|quic| quic.get_inner().get_node_id());
     crate::worker::unified_server::init_mesh::wire_port_honeypot_to_mesh(
         &services.port_honeypot_runner,
         &services.threat_intel,
         services.mesh_transport_manager.is_some(),
+        origin_node_id,
     );
     wire_honeypot_control_sink(services);
 }

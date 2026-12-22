@@ -222,7 +222,7 @@ impl HoneypotIntelExtractor {
                 "Honeypot connection from {} to {} on port {}",
                 record.remote_ip, record.service, record.local_port
             ),
-            metadata: Some(record.payload_hex.clone()),
+            metadata: None,
         });
 
         if let Some(ref pattern) = record.detected_pattern {
@@ -231,7 +231,7 @@ impl HoneypotIntelExtractor {
                 value: pattern.clone(),
                 severity: SeverityLevel::cap_by_confidence(SeverityLevel::High, record.confidence),
                 description: format!("Detected attack pattern: {}", pattern),
-                metadata: Some(record.payload_hex.clone()),
+                metadata: None,
             });
         }
 
@@ -246,7 +246,7 @@ impl HoneypotIntelExtractor {
                         record.confidence,
                     ),
                     description: format!("Attack vector detected: {}", attack),
-                    metadata: Some(record.payload_hex.clone()),
+                    metadata: None,
                 });
             }
         }
@@ -294,7 +294,7 @@ impl HoneypotIntelExtractor {
         format!("{:?}:{}", indicator_type, value)
     }
 
-    fn detect_attack_types(payload: &str) -> Vec<String> {
+    pub(crate) fn detect_attack_types(payload: &str) -> Vec<String> {
         let mut attacks = Vec::new();
         let payload_lower = payload.to_lowercase();
 
@@ -379,19 +379,100 @@ pub enum SeverityLevel {
     Low,
 }
 
+/// Mesh-safe fields only — never carries raw payload, credentials, or SQLite detail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoneypotMeshObservation {
+    pub ip: std::net::IpAddr,
+    pub indicator_type: IndicatorType,
+    pub severity: SeverityLevel,
+    pub threat_type: String,
+    pub signal_class: SignalClass,
+    pub score: f64,
+    pub action_class: IndicatorActionClass,
+    pub attack_vectors: Vec<String>,
+    pub site_scope: String,
+    pub ttl_seconds: Option<u64>,
+    pub origin_node_id: Option<String>,
+}
+
+impl HoneypotMeshObservation {
+    pub fn to_mesh_reason_json(&self) -> String {
+        serde_json::json!({
+            "threat_type": self.threat_type,
+            "signal_class": format!("{:?}", self.signal_class),
+            "score": self.score,
+            "action_class": format!("{:?}", self.action_class),
+            "indicator_type": format!("{:?}", self.indicator_type),
+            "severity": format!("{:?}", self.severity),
+            "attack_vectors": self.attack_vectors,
+            "site_scope": self.site_scope,
+            "origin_node_id": self.origin_node_id,
+        })
+        .to_string()
+    }
+}
+
+/// Summary for local threat-level / metrics bridges (no payload bytes).
+#[derive(Debug, Clone)]
+pub struct PortHoneypotHitSummary {
+    pub signal_class: SignalClass,
+    pub score: f64,
+    pub counts_as_attack: bool,
+}
+
+pub trait HoneypotTelemetrySink: Send + Sync {
+    fn on_port_hit(&self, summary: &PortHoneypotHitSummary);
+}
+
+impl HoneypotIntelExtractor {
+    pub fn summarize_for_telemetry(
+        record: &HoneypotRecord,
+        scoring: &ScoringConfig,
+    ) -> PortHoneypotHitSummary {
+        let attack_vectors = std::str::from_utf8(&record.payload)
+            .ok()
+            .map(Self::detect_attack_types)
+            .unwrap_or_default();
+        let signal_class = if !attack_vectors.is_empty() {
+            SignalClass::ExploitPayload
+        } else if record
+            .detected_pattern
+            .as_deref()
+            .is_some_and(|p| !p.is_empty())
+        {
+            SignalClass::KnownAttackPattern
+        } else {
+            SignalClass::ProtocolProbe
+        };
+        let (score, _) = HoneypotSignalScore::compute_score(
+            scoring,
+            &signal_class,
+            record.confidence,
+            1,
+            1,
+            attack_vectors.len() as u32,
+            record.payload_truncated,
+        );
+        let counts_as_attack = matches!(
+            signal_class,
+            SignalClass::KnownAttackPattern
+                | SignalClass::ExploitPayload
+                | SignalClass::CredentialAttempt
+                | SignalClass::MalwareCorrelation
+        ) || score >= scoring.threshold_rate_limit;
+        PortHoneypotHitSummary {
+            signal_class,
+            score,
+            counts_as_attack,
+        }
+    }
+}
+
 /// Narrow capability used by the honeypot publisher to share actionable
 /// observations. The mesh implementation is supplied by the application
 /// composition root so this crate does not own mesh runtime state.
 pub trait HoneypotThreatPublisher: Send + Sync {
-    fn publish_indicator(
-        &self,
-        ip: std::net::IpAddr,
-        indicator_type: &IndicatorType,
-        severity: &SeverityLevel,
-        reason: String,
-        ttl_seconds: Option<u64>,
-        site_scope: &str,
-    );
+    fn publish_mesh_observation(&self, observation: HoneypotMeshObservation);
 }
 
 impl SeverityLevel {
