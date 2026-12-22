@@ -5,14 +5,14 @@ use tokio::sync::watch;
 use tokio::time;
 
 use crate::config::{AiResponderMode, PortHoneypotConfig};
+#[cfg(feature = "mesh")]
+use crate::intel_pipeline::HoneypotIntelProcessor;
 use crate::listener::{PortHoneypotListener, PortResponderBinding};
 use crate::responders::{AiHoneypotResponder, AiResponderBudget};
 use crate::responses::{AiResponder, HoneypotResponderRegistry};
 use crate::rotation::PortManager;
 use crate::storage::HoneypotStorage;
 use crate::storage_writer::HoneypotWriter;
-#[cfg(feature = "mesh")]
-use crate::intel_pipeline::HoneypotIntelProcessor;
 /// Phase 57: private runner lifecycle ownership, separate from the
 /// user-visible `is_running()` status.
 ///
@@ -653,8 +653,7 @@ impl PortHoneypotRunner {
                             origin_node_id: origin_node_id.as_deref(),
                             mesh_enabled: true,
                         };
-                        let Some(outcome) =
-                            HoneypotIntelProcessor::evaluate(record, &eval_ctx)
+                        let Some(outcome) = HoneypotIntelProcessor::evaluate(record, &eval_ctx)
                         else {
                             last_timestamp = record.timestamp.max(last_timestamp);
                             continue;

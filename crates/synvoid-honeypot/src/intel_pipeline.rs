@@ -55,9 +55,7 @@ impl IpHitAggregator {
         }
         entry.event_count = entry.event_count.saturating_add(1);
         entry.ports.insert(record.local_port);
-        entry.attack_pattern_hits = entry
-            .attack_pattern_hits
-            .saturating_add(attack_patterns);
+        entry.attack_pattern_hits = entry.attack_pattern_hits.saturating_add(attack_patterns);
         entry.last_timestamp = record.timestamp;
 
         (
@@ -195,8 +193,8 @@ impl HoneypotIntelProcessor {
         };
 
         let enforce_local_block = score.score >= ctx.scoring.threshold_local_block;
-        let enforce_local_rate_limit = !enforce_local_block
-            && score.score >= ctx.scoring.threshold_rate_limit;
+        let enforce_local_rate_limit =
+            !enforce_local_block && score.score >= ctx.scoring.threshold_rate_limit;
         let mesh_eligible = score.action_class.allows_mesh_propagation()
             && ctx.event_count >= ctx.scoring.min_events_for_mesh
             && record.confidence >= ctx.scoring.min_confidence_for_mesh
@@ -341,12 +339,10 @@ mod tests {
             outcome.enforce_local_block || outcome.publish_mesh,
             "credential spray should produce actionable intel"
         );
-        assert!(
-            outcome
-                .mesh_observation
-                .as_ref()
-                .is_some_and(|o| o.severity != SeverityLevel::Low)
-        );
+        assert!(outcome
+            .mesh_observation
+            .as_ref()
+            .is_some_and(|o| o.severity != SeverityLevel::Low));
     }
 
     #[test]
@@ -376,10 +372,7 @@ mod tests {
     #[test]
     fn mesh_reason_has_no_raw_payload() {
         let scoring = ScoringConfig::default();
-        let rec = record(
-            "http",
-            b"SELECT * FROM users WHERE password='secret'",
-        );
+        let rec = record("http", b"SELECT * FROM users WHERE password='secret'");
         let eval_ctx = IntelEvaluationContext {
             scoring: &scoring,
             event_count: scoring.min_events_for_mesh,

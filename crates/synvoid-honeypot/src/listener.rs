@@ -920,8 +920,7 @@ pub(crate) async fn handle_connection(
             site_scope: &config.site_scope,
             origin_node_id,
             threat_intel_enabled: config.threat_intel.enabled,
-            mesh_publication_enabled: config.threat_intel.mesh_enabled
-                || mesh_publication_enabled,
+            mesh_publication_enabled: config.threat_intel.mesh_enabled || mesh_publication_enabled,
             telemetry_sink,
             intel_sink,
         };

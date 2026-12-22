@@ -39,8 +39,9 @@ impl PortHoneypotIntelBridge {
     pub fn new(
         block_store: Option<std::sync::Arc<crate::block_store::BlockStore>>,
         threat_level: Option<std::sync::Arc<crate::waf::ThreatLevelManager>>,
-        #[cfg(feature = "mesh")]
-        threat_intel: Option<std::sync::Arc<synvoid_mesh::ThreatIntelligenceManager>>,
+        #[cfg(feature = "mesh")] threat_intel: Option<
+            std::sync::Arc<synvoid_mesh::ThreatIntelligenceManager>,
+        >,
     ) -> Self {
         Self {
             #[cfg(feature = "mesh")]
@@ -57,7 +58,9 @@ impl PortHoneypotIntelBridge {
             return;
         };
         let threat_type = match observation.indicator_type {
-            synvoid_honeypot::IndicatorType::SourceIp => synvoid_mesh::protocol::ThreatType::IpBlock,
+            synvoid_honeypot::IndicatorType::SourceIp => {
+                synvoid_mesh::protocol::ThreatType::IpBlock
+            }
             _ => synvoid_mesh::protocol::ThreatType::SuspiciousActivity,
         };
         let severity = match observation.severity {
@@ -118,7 +121,12 @@ impl synvoid_honeypot::HoneypotIntelSink for PortHoneypotIntelBridge {
                     .as_ref()
                     .map(|o| o.site_scope.as_str())
                     .unwrap_or("global");
-                manager.announce_local_rate_limit(outcome.remote_ip, 20, 60, site_scope.to_string());
+                manager.announce_local_rate_limit(
+                    outcome.remote_ip,
+                    20,
+                    60,
+                    site_scope.to_string(),
+                );
             }
         }
 
@@ -165,8 +173,9 @@ pub fn wire_port_honeypot_intel_enforcement(
     threat_level: Option<std::sync::Arc<crate::waf::ThreatLevelManager>>,
     origin_node_id: Option<String>,
     mesh_publication_enabled: bool,
-    #[cfg(feature = "mesh")]
-    threat_intel: Option<std::sync::Arc<synvoid_mesh::ThreatIntelligenceManager>>,
+    #[cfg(feature = "mesh")] threat_intel: Option<
+        std::sync::Arc<synvoid_mesh::ThreatIntelligenceManager>,
+    >,
 ) {
     let Some(runner) = runner else {
         return;
