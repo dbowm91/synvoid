@@ -228,14 +228,16 @@ impl ErrorPageManager {
         // Halloy CSS is injected. Without a per-site override (and outside
         // custom mode, where the operator's own HTML always renders) the
         // minimal page is served, matching the pre-theme-system output.
+        let theme: ThemeConfig =
+            override_theme.map_or_else(|| (*live_theme).clone(), |t| t.clone());
         let unstyled_global = override_theme.is_none()
             && live_theme.dark_theme == "default"
             && live_theme.light_theme == "default";
         if unstyled_global && self.mode != ErrorPageMode::Custom {
-            return Self::minimal_page(status_code, message);
+            // Built-in SynVoid palette (legacy ThemeColors) — same shell the
+            // challenge pages render, without requiring a named Halloy theme.
+            return Self::fallback_page(status_code, message, &theme);
         }
-        let theme: ThemeConfig =
-            override_theme.map_or_else(|| (*live_theme).clone(), |t| t.clone());
 
         if !self.enabled || self.default_pages.is_empty() {
             return Self::minimal_page(status_code, message);
@@ -422,15 +424,20 @@ mod tests {
     }
 
     #[test]
-    fn default_theme_renders_minimal_page() {
-        let (manager, dir) = manager_with_template(ThemeConfig::default()); // ThemeConfig::default() carries the ("default", "default") pair:
-                                                                            // the SynVoid default is unstyled, so even a styled template
-                                                                            // directory renders the minimal page with no Halloy injection.
+    fn default_theme_renders_built_in_styled_page() {
+        let (manager, dir) = manager_with_template(ThemeConfig::default());
         let page = manager.render_page(403, None);
-        assert!(page.contains("<h1>403</h1>"), "unexpected page: {page}");
         assert!(
-            !page.contains("{{theme_css}}") && !page.contains("--waf-bg"),
-            "default theme must not inject Halloy CSS: {page}"
+            page.contains("--waf-bg"),
+            "default theme uses the built-in styled error shell: {page}"
+        );
+        assert!(
+            page.contains("Forbidden"),
+            "403 page carries the status title: {page}"
+        );
+        assert!(
+            !page.contains("{{theme_css}}"),
+            "template placeholders must be resolved: {page}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

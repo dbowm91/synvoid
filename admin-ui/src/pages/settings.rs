@@ -4,6 +4,9 @@ use crate::components::skeleton::LoadingSpinner;
 use crate::components::theme_preview::ThemePreview;
 use crate::components::{toast_error, toast_success};
 use crate::config_docs::get_section_doc;
+use crate::pages::{
+    ChallengeDefaultsSection, ConfigHistorySection, DedicatedConfigJsonSection, DefaultsHubSection,
+};
 use crate::services::ApiService;
 use crate::types::{ThemeResponse, UpdateThemeRequest};
 use wasm_bindgen::JsCast;
@@ -375,6 +378,38 @@ pub fn Settings(props: &SettingsProps) -> Html {
                 ("default", "defaults"),
                 ("ratelimit", "defaults"),
                 ("upload", "defaults"),
+                ("honeypot", "defaults"),
+                ("tarpit", "defaults"),
+            ],
+        );
+        m.insert(
+            "challenges".to_string(),
+            vec![
+                ("css", "challenges"),
+                ("css challenge", "challenges"),
+                ("pow", "challenges"),
+                ("challenge", "challenges"),
+                ("css_only", "challenges"),
+            ],
+        );
+        m.insert(
+            "config_history".to_string(),
+            vec![
+                ("rollback", "config_history"),
+                ("snapshot", "config_history"),
+                ("version", "config_history"),
+            ],
+        );
+        m.insert(
+            "static_files".to_string(),
+            vec![("static", "static_files"), ("assets", "static_files")],
+        );
+        m.insert(
+            "tokio".to_string(),
+            vec![
+                ("tokio", "tokio"),
+                ("runtime", "tokio"),
+                ("threads", "tokio"),
             ],
         );
         m.insert(
@@ -650,6 +685,7 @@ pub fn Settings(props: &SettingsProps) -> Html {
                         <SectionButton label="Rate Limits" section="ratelimits" active={*active_section == "ratelimits"} on_click={on_section_click.clone()} />
                         <SectionButton label="Bandwidth" section="bandwidth" active={*active_section == "bandwidth"} on_click={on_section_click.clone()} />
                         <SectionButton label="Bot Defaults" section="bot" active={*active_section == "bot"} on_click={on_section_click.clone()} />
+                        <SectionButton label="Challenges" section="challenges" active={*active_section == "challenges"} on_click={on_section_click.clone()} />
                         <SectionButton label="Tarpit" section="tarpit" active={*active_section == "tarpit"} on_click={on_section_click.clone()} />
                         <SectionButton label="IP Feeds" section="ip_feeds" active={*active_section == "ip_feeds"} on_click={on_section_click.clone()} />
                         <SectionButton label="Signed Rules" section="rule_feeds" active={*active_section == "rule_feeds"} on_click={on_section_click.clone()} />
@@ -657,6 +693,8 @@ pub fn Settings(props: &SettingsProps) -> Html {
                         <SectionButton label="TLS" section="tls" active={*active_section == "tls"} on_click={on_section_click.clone()} />
                         <SectionButton label="ACME" section="acme" active={*active_section == "acme"} on_click={on_section_click.clone()} />
                         <SectionButton label="HTTP/3" section="http3" active={*active_section == "http3"} on_click={on_section_click.clone()} />
+                        <SectionButton label="Static files" section="static_files" active={*active_section == "static_files"} on_click={on_section_click.clone()} />
+                        <SectionButton label="Tokio runtime" section="tokio" active={*active_section == "tokio"} on_click={on_section_click.clone()} />
                         <SectionButton label="Tunnel" section="tunnel" active={*active_section == "tunnel"} on_click={on_section_click.clone()} />
                         <SectionButton label="Plugins" section="plugins" active={*active_section == "plugins"} on_click={on_section_click.clone()} />
                         <SectionButton label="Upload" section="upload" active={*active_section == "upload"} on_click={on_section_click.clone()} />
@@ -664,6 +702,7 @@ pub fn Settings(props: &SettingsProps) -> Html {
                         <SectionButton label="TCP/UDP" section="tcp_udp_defaults" active={*active_section == "tcp_udp_defaults"} on_click={on_section_click.clone()} />
                         <SectionButton label="Fallback" section="fallback" active={*active_section == "fallback"} on_click={on_section_click.clone()} />
                         <SectionButton label="Upgrade" section="upgrade" active={*active_section == "upgrade"} on_click={on_section_click.clone()} />
+                        <SectionButton label="Config snapshots" section="config_history" active={*active_section == "config_history"} on_click={on_section_click.clone()} />
                         <SectionButton label="Theme" section="theme" active={*active_section == "theme"} on_click={on_section_click.clone()} />
                         // `yara/status`, `serverless/health` and
                         // `serverless/functions` are registered behind the
@@ -694,6 +733,7 @@ pub fn Settings(props: &SettingsProps) -> Html {
                              "ratelimits" => "Rate Limit Configuration",
                              "bandwidth" => "Bandwidth Limits",
                              "bot" => "Bot Protection Defaults",
+                             "challenges" => "CSS / PoW challenge defaults",
                              "tarpit" => "Tarpit Configuration",
                              "ip_feeds" => "IP Feeds Configuration",
                              "rule_feeds" => "Signed Rule Feeds",
@@ -701,6 +741,8 @@ pub fn Settings(props: &SettingsProps) -> Html {
                              "tls" => "TLS Configuration",
                              "acme" => "ACME Configuration",
                              "http3" => "HTTP/3 Configuration",
+                             "static_files" => "Static file serving",
+                             "tokio" => "Tokio runtime",
                              "tunnel" => "Tunnel/VPN Configuration",
                              "plugins" => "Plugins Configuration",
                              "upload" => "Upload Configuration",
@@ -708,6 +750,7 @@ pub fn Settings(props: &SettingsProps) -> Html {
                              "tcp_udp_defaults" => "TCP/UDP Defaults",
                              "fallback" => "Fallback Configuration",
                              "upgrade" => "Upgrade Configuration",
+                             "config_history" => "Configuration snapshots",
                              "theme" => "Theme Configuration",
                              "yara" => "YARA Rules Configuration",
                              "serverless" => "Serverless Configuration",
@@ -739,6 +782,7 @@ pub fn Settings(props: &SettingsProps) -> Html {
                             "ratelimits" => html! { <RateLimitsSection /> },
                             "bandwidth" => html! { <BandwidthSection /> },
                             "bot" => html! { <BotSection /> },
+                            "challenges" => html! { <ChallengeDefaultsSection /> },
                             "tarpit" => html! { <TarpitSection /> },
                             "ip_feeds" => html! { <IpFeedsSection /> },
                             "rule_feeds" => html! { <RuleFeedsSection capabilities={capabilities.clone()} /> },
@@ -747,6 +791,12 @@ pub fn Settings(props: &SettingsProps) -> Html {
                             "tls" => html! { <TlsSection /> },
                             "acme" => html! { <AcmeSection /> },
                             "http3" => html! { <Http3Section /> },
+                            "static_files" => html! {
+                                <DedicatedConfigJsonSection dedicated={"static"} title={"Static files configuration".to_string()} />
+                            },
+                            "tokio" => html! {
+                                <DedicatedConfigJsonSection dedicated={"tokio"} title={"Tokio runtime configuration".to_string()} />
+                            },
                             "tunnel" => html! { <TunnelSection /> },
                             "plugins" => html! { <PluginsSection /> },
                             "theme" => html! { <ThemePanelSection /> },
@@ -754,6 +804,7 @@ pub fn Settings(props: &SettingsProps) -> Html {
                             "tcp_udp_defaults" => html! { <TcpUdpDefaultsSection /> },
                             "fallback" => html! { <FallbackSection /> },
                             "upgrade" => html! { <UpgradeSection /> },
+                            "config_history" => html! { <ConfigHistorySection /> },
                             // Defence in depth: hiding a section button is not enough, because the
                             // in-page search can also set `active_section`. Without this
                             // guard, searching for a YARA/DNS field on a build
@@ -767,7 +818,7 @@ pub fn Settings(props: &SettingsProps) -> Html {
                             "yara" => html! { <YaraSection /> },
                             "serverless" => html! { <ServerlessSection /> },
                             "process" => html! { <ProcessSection /> },
-                            "defaults" => html! { <DefaultsSection /> },
+                            "defaults" => html! { <DefaultsHubSection /> },
                             "dns" => html! { <DnsSection /> },
                             _ => html! { <ServerSection /> },
                         }}
@@ -1506,21 +1557,19 @@ fn MetricsSection() -> Html {
         move |_| {
             wasm_bindgen_futures::spawn_local(async move {
                 let api = ApiService::new();
-                let result = api.get_main_config().await;
+                let result = api.get_metrics_config().await;
                 loading.set(false);
 
                 if let Ok(data) = result {
-                    if let Some(config) = data.get("config") {
-                        if let Some(metrics) = config.get("metrics") {
-                            if let Some(v) = metrics.get("enabled").and_then(|v| v.as_bool()) {
-                                metrics_enabled.set(v);
-                                original_metrics_enabled.set(v);
-                            }
-                            if let Some(v) = metrics.get("port").and_then(|v| v.as_u64()) {
-                                let s = v.to_string();
-                                metrics_port.set(s.clone());
-                                original_metrics_port.set(s);
-                            }
+                    if let Some(metrics) = data.get("config") {
+                        if let Some(v) = metrics.get("enabled").and_then(|v| v.as_bool()) {
+                            metrics_enabled.set(v);
+                            original_metrics_enabled.set(v);
+                        }
+                        if let Some(v) = metrics.get("port").and_then(|v| v.as_u64()) {
+                            let s = v.to_string();
+                            metrics_port.set(s.clone());
+                            original_metrics_port.set(s);
                         }
                     }
                 }
@@ -1556,10 +1605,8 @@ fn MetricsSection() -> Html {
         Callback::from(move |_| {
             let config = serde_json::json!({
                 "config": {
-                    "metrics": {
-                        "enabled": *metrics_enabled,
-                        "port": num!(&(*metrics_port), u16, "Metrics port", 1, 65535),
-                    }
+                    "enabled": *metrics_enabled,
+                    "port": num!(&(*metrics_port), u16, "Metrics port", 1, 65535),
                 }
             });
             let saving = saving.clone();
@@ -1570,7 +1617,7 @@ fn MetricsSection() -> Html {
             saving.set(true);
             wasm_bindgen_futures::spawn_local(async move {
                 let api = ApiService::new();
-                match api.update_main_config(&config).await {
+                match api.update_metrics_config(&config).await {
                     Ok(result) => {
                         saving.set(false);
                         original_metrics_enabled.set(*metrics_enabled);
@@ -1981,11 +2028,16 @@ fn RuleFeedsSection(props: &RuleFeedsSectionProps) -> Html {
                     if let Some(v) = data.get("max_rules_size_kb").and_then(|v| v.as_u64()) {
                         yara_max_rules_kb.set(v.to_string());
                     }
-                    if let Some(v) = data.get("signer_public_key_configured").and_then(|v| v.as_bool())
+                    if let Some(v) = data
+                        .get("signer_public_key_configured")
+                        .and_then(|v| v.as_bool())
                     {
                         yara_signer_configured.set(v);
                     }
-                    if let Some(v) = data.get("signer_public_key_prefix").and_then(|v| v.as_str()) {
+                    if let Some(v) = data
+                        .get("signer_public_key_prefix")
+                        .and_then(|v| v.as_str())
+                    {
                         yara_signer_prefix.set(Some(v.to_string()));
                     }
                 }
@@ -2158,8 +2210,14 @@ fn RuleFeedsSection(props: &RuleFeedsSectionProps) -> Html {
             </p>
         }
     } else if let Some(st) = feed_status.as_ref() {
-        let current = st.get("current_version").and_then(|v| v.as_str()).unwrap_or("—");
-        let pending = st.get("pending_version").and_then(|v| v.as_str()).unwrap_or("—");
+        let current = st
+            .get("current_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—");
+        let pending = st
+            .get("pending_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—");
         let last_check = st.get("last_check").and_then(|v| v.as_u64()).unwrap_or(0);
         let last_update = st.get("last_update").and_then(|v| v.as_u64()).unwrap_or(0);
         let last_error = st.get("last_error").and_then(|v| v.as_str());
@@ -3601,6 +3659,25 @@ fn BandwidthSection() -> Html {
     }
 }
 
+fn derive_global_challenge_mode(pow_enabled: bool, css_enabled: bool, priority: &str) -> String {
+    if !pow_enabled && css_enabled {
+        return "css_only".to_string();
+    }
+    if pow_enabled && !css_enabled {
+        return "pow_only".to_string();
+    }
+    if pow_enabled && css_enabled {
+        return match priority.trim().to_ascii_lowercase().as_str() {
+            "css_then_pow" => "css_then_pow",
+            "css_only" => "css_only",
+            "pow_only" => "pow_only",
+            _ => "pow_then_css",
+        }
+        .to_string();
+    }
+    "disabled".to_string()
+}
+
 #[function_component]
 fn BotSection() -> Html {
     let loading = use_state(|| true);
@@ -3610,16 +3687,22 @@ fn BotSection() -> Html {
     let enable_css_honeypot = use_state(|| true);
     let enable_js_challenge = use_state(|| false);
     let js_difficulty = use_state(|| "6".to_string());
+    let challenge_mode = use_state(|| "pow_then_css".to_string());
+
+    let pow_config = use_state(|| None::<serde_json::Value>);
+    let css_config = use_state(|| None::<serde_json::Value>);
 
     let original_block_ai_crawlers = use_state(|| true);
     let original_enable_css_honeypot = use_state(|| true);
     let original_enable_js_challenge = use_state(|| false);
     let original_js_difficulty = use_state(|| "6".to_string());
+    let original_challenge_mode = use_state(|| "pow_then_css".to_string());
 
     let is_dirty = *block_ai_crawlers != *original_block_ai_crawlers
         || *enable_css_honeypot != *original_enable_css_honeypot
         || *enable_js_challenge != *original_enable_js_challenge
-        || *js_difficulty != *original_js_difficulty;
+        || *js_difficulty != *original_js_difficulty
+        || *challenge_mode != *original_challenge_mode;
 
     use_effect_with((), {
         let loading = loading.clone();
@@ -3631,13 +3714,20 @@ fn BotSection() -> Html {
         let original_enable_css_honeypot = original_enable_css_honeypot.clone();
         let original_enable_js_challenge = original_enable_js_challenge.clone();
         let original_js_difficulty = original_js_difficulty.clone();
+        let challenge_mode = challenge_mode.clone();
+        let original_challenge_mode = original_challenge_mode.clone();
+        let pow_config = pow_config.clone();
+        let css_config = css_config.clone();
         move |_| {
             wasm_bindgen_futures::spawn_local(async move {
                 let api = ApiService::new();
-                let result = api.get_bot_detection_config().await;
+                let bot_result = api.get_bot_detection_config().await;
+                let pow_result = api.get_pow_challenge_defaults().await;
+                let css_result = api.get_css_challenge_defaults().await;
+                let priority_result = api.get_challenge_defaults().await;
                 loading.set(false);
 
-                if let Ok(data) = result {
+                if let Ok(data) = bot_result {
                     if let Some(config) = data.get("config") {
                         if let Some(v) = config.get("block_ai_crawlers").and_then(|v| v.as_bool()) {
                             block_ai_crawlers.set(v);
@@ -3660,6 +3750,45 @@ fn BotSection() -> Html {
                         }
                     }
                 }
+
+                let pow_enabled = pow_result
+                    .as_ref()
+                    .ok()
+                    .and_then(|d| {
+                        d.get("config")
+                            .and_then(|c| c.get("enabled").and_then(|v| v.as_bool()))
+                    })
+                    .unwrap_or(true);
+                let css_enabled = css_result
+                    .as_ref()
+                    .ok()
+                    .and_then(|d| {
+                        d.get("config")
+                            .and_then(|c| c.get("enabled").and_then(|v| v.as_bool()))
+                    })
+                    .unwrap_or(true);
+                let priority = priority_result
+                    .as_ref()
+                    .ok()
+                    .and_then(|d| {
+                        d.get("config")
+                            .and_then(|c| c.get("priority").and_then(|v| v.as_str()))
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| "pow_then_css".to_string());
+                if let Ok(pow) = &pow_result {
+                    if let Some(cfg) = pow.get("config") {
+                        pow_config.set(Some(cfg.clone()));
+                    }
+                }
+                if let Ok(css) = &css_result {
+                    if let Some(cfg) = css.get("config") {
+                        css_config.set(Some(cfg.clone()));
+                    }
+                }
+                let mode = derive_global_challenge_mode(pow_enabled, css_enabled, &priority);
+                challenge_mode.set(mode.clone());
+                original_challenge_mode.set(mode);
             });
             || {}
         }
@@ -3682,46 +3811,94 @@ fn BotSection() -> Html {
         let enable_css_honeypot = enable_css_honeypot.clone();
         let enable_js_challenge = enable_js_challenge.clone();
         let js_difficulty = js_difficulty.clone();
+        let challenge_mode = challenge_mode.clone();
+        let pow_config = pow_config.clone();
+        let css_config = css_config.clone();
         let original_block_ai_crawlers = original_block_ai_crawlers.clone();
         let original_enable_css_honeypot = original_enable_css_honeypot.clone();
         let original_enable_js_challenge = original_enable_js_challenge.clone();
         let original_js_difficulty = original_js_difficulty.clone();
+        let original_challenge_mode = original_challenge_mode.clone();
         Callback::from(move |_| {
-            let config = serde_json::json!({
+            let mode = (*challenge_mode).clone();
+            let js_for_bot = if mode == "css_only" {
+                true
+            } else {
+                *enable_js_challenge
+            };
+            let bot_body = serde_json::json!({
                 "config": {
                     "block_ai_crawlers": *block_ai_crawlers,
                     "enable_css_honeypot": *enable_css_honeypot,
-                    "enable_js_challenge": *enable_js_challenge,
+                    "enable_js_challenge": js_for_bot,
                     "js_difficulty": num!(&(*js_difficulty), u8, "JS challenge difficulty", 1, 10),
                 }
+            });
+            let (pow_enabled, css_enabled, priority) = match mode.as_str() {
+                "css_only" => (false, true, "css_only"),
+                "pow_only" => (true, false, "pow_only"),
+                "css_then_pow" => (true, true, "css_then_pow"),
+                "disabled" => (false, false, "pow_then_css"),
+                _ => (true, true, "pow_then_css"),
+            };
+            let mut pow = (*pow_config).clone().unwrap_or(serde_json::json!({}));
+            if let Some(obj) = pow.as_object_mut() {
+                obj.insert("enabled".to_string(), serde_json::json!(pow_enabled));
+            }
+            let mut css = (*css_config).clone().unwrap_or(serde_json::json!({}));
+            if let Some(obj) = css.as_object_mut() {
+                obj.insert("enabled".to_string(), serde_json::json!(css_enabled));
+            }
+            let challenge_body = serde_json::json!({
+                "config": { "priority": priority }
             });
             let saving = saving.clone();
             let block_ai_crawlers = block_ai_crawlers.clone();
             let enable_css_honeypot = enable_css_honeypot.clone();
             let enable_js_challenge = enable_js_challenge.clone();
             let js_difficulty = js_difficulty.clone();
+            let challenge_mode = challenge_mode.clone();
             let original_block_ai_crawlers = original_block_ai_crawlers.clone();
             let original_enable_css_honeypot = original_enable_css_honeypot.clone();
             let original_enable_js_challenge = original_enable_js_challenge.clone();
             let original_js_difficulty = original_js_difficulty.clone();
+            let original_challenge_mode = original_challenge_mode.clone();
             saving.set(true);
             wasm_bindgen_futures::spawn_local(async move {
                 let api = ApiService::new();
-                match api.update_bot_detection_config(&config).await {
-                    Ok(_) => {
-                        saving.set(false);
-                        original_block_ai_crawlers.set(*block_ai_crawlers);
-                        original_enable_css_honeypot.set(*enable_css_honeypot);
+                let bot_ok = api.update_bot_detection_config(&bot_body).await;
+                let pow_ok = api
+                    .update_pow_challenge_defaults(&serde_json::json!({ "config": pow }))
+                    .await;
+                let css_ok = api
+                    .update_css_challenge_defaults(&serde_json::json!({ "config": css }))
+                    .await;
+                let priority_ok = api.update_challenge_defaults(&challenge_body).await;
+                saving.set(false);
+                if bot_ok.is_ok() && pow_ok.is_ok() && css_ok.is_ok() && priority_ok.is_ok() {
+                    original_block_ai_crawlers.set(*block_ai_crawlers);
+                    original_enable_css_honeypot.set(*enable_css_honeypot);
+                    if mode == "css_only" {
+                        enable_js_challenge.set(true);
+                        original_enable_js_challenge.set(true);
+                    } else {
                         original_enable_js_challenge.set(*enable_js_challenge);
-                        original_js_difficulty.set((*js_difficulty).clone());
-                        toast_success("Bot detection configuration saved");
                     }
-                    Err(e) => {
-                        saving.set(false);
-                        toast_error(&format!("Failed to save: {}", e));
-                    }
+                    original_js_difficulty.set((*js_difficulty).clone());
+                    original_challenge_mode.set((*challenge_mode).clone());
+                    toast_success("Bot and challenge configuration saved. Restart workers for challenge engine changes.");
+                } else {
+                    toast_error("Failed to save one or more bot/challenge settings");
                 }
             });
+        })
+    };
+
+    let on_challenge_mode_change = {
+        let challenge_mode = challenge_mode.clone();
+        Callback::from(move |e: Event| {
+            let target: web_sys::HtmlSelectElement = e.target_unchecked_into();
+            challenge_mode.set(target.value());
         })
     };
 
@@ -3769,10 +3946,26 @@ fn BotSection() -> Html {
                 </button>
             </div>
 
+            <div class="space-y-2 py-2 border-t border-default">
+                <p class="text-primary font-medium">{ "Global challenge mode" }</p>
+                <p class="text-sm text-secondary">{ "CSS-only verification uses stylesheet asset loading (no PoW solver). Changing PoW/CSS toggles requires a worker restart." }</p>
+                <select
+                    class="bg-tertiary text-primary px-3 py-2 rounded-lg border border-default w-full md:max-w-md"
+                    value={(*challenge_mode).clone()}
+                    onchange={on_challenge_mode_change}
+                >
+                    <option value="pow_then_css">{ "PoW, then CSS fallback" }</option>
+                    <option value="css_only">{ "CSS only" }</option>
+                    <option value="css_then_pow">{ "CSS, then PoW fallback" }</option>
+                    <option value="pow_only">{ "PoW only" }</option>
+                    <option value="disabled">{ "Challenges disabled (bot lists still apply)" }</option>
+                </select>
+            </div>
+
             <div class="flex items-center justify-between py-2">
                 <div>
-                    <p class="text-primary font-medium">{ "Enable JS Challenge" }</p>
-                    <p class="text-sm text-secondary">{ "Use Proof-of-Work challenges" }</p>
+                    <p class="text-primary font-medium">{ "Enable PoW (JS) challenges" }</p>
+                    <p class="text-sm text-secondary">{ "When off, PoW pages are suppressed; CSS-only mode still works" }</p>
                 </div>
                 <button
                     onclick={
@@ -4126,38 +4319,28 @@ fn UploadSection() -> Html {
         move |_| {
             wasm_bindgen_futures::spawn_local(async move {
                 let api = ApiService::new();
-                let result = api.get_main_config().await;
+                let result = api.get_config_defaults("upload").await;
                 loading.set(false);
 
                 if let Ok(data) = result {
-                    if let Some(config) = data.get("config") {
-                        if let Some(defaults) = config.get("defaults") {
-                            if let Some(upload) = defaults.get("upload") {
-                                if let Some(v) = upload.get("max_size").and_then(|v| v.as_str()) {
-                                    let s = v.to_string();
-                                    max_size.set(s.clone());
-                                    original_max_size.set(s);
-                                }
-                                if let Some(v) =
-                                    upload.get("memory_threshold").and_then(|v| v.as_str())
-                                {
-                                    let s = v.to_string();
-                                    memory_threshold.set(s.clone());
-                                    original_memory_threshold.set(s);
-                                }
-                                if let Some(v) =
-                                    upload.get("scan_with_yara").and_then(|v| v.as_bool())
-                                {
-                                    scan_with_yara.set(v);
-                                    original_scan_with_yara.set(v);
-                                }
-                                if let Some(v) =
-                                    upload.get("sandbox_enabled").and_then(|v| v.as_bool())
-                                {
-                                    sandbox_enabled.set(v);
-                                    original_sandbox_enabled.set(v);
-                                }
-                            }
+                    if let Some(upload) = data.get("config") {
+                        if let Some(v) = upload.get("max_size").and_then(|v| v.as_str()) {
+                            let s = v.to_string();
+                            max_size.set(s.clone());
+                            original_max_size.set(s);
+                        }
+                        if let Some(v) = upload.get("memory_threshold").and_then(|v| v.as_str()) {
+                            let s = v.to_string();
+                            memory_threshold.set(s.clone());
+                            original_memory_threshold.set(s);
+                        }
+                        if let Some(v) = upload.get("scan_with_yara").and_then(|v| v.as_bool()) {
+                            scan_with_yara.set(v);
+                            original_scan_with_yara.set(v);
+                        }
+                        if let Some(v) = upload.get("sandbox_enabled").and_then(|v| v.as_bool()) {
+                            sandbox_enabled.set(v);
+                            original_sandbox_enabled.set(v);
                         }
                     }
                 }
@@ -4189,14 +4372,10 @@ fn UploadSection() -> Html {
         Callback::from(move |_| {
             let config = serde_json::json!({
                 "config": {
-                    "defaults": {
-                        "upload": {
-                            "max_size": (*max_size).clone(),
-                            "memory_threshold": (*memory_threshold).clone(),
-                            "scan_with_yara": *scan_with_yara,
-                            "sandbox_enabled": *sandbox_enabled,
-                        }
-                    }
+                    "max_size": (*max_size).clone(),
+                    "memory_threshold": (*memory_threshold).clone(),
+                    "scan_with_yara": *scan_with_yara,
+                    "sandbox_enabled": *sandbox_enabled,
                 }
             });
             let saving = saving.clone();
@@ -4211,7 +4390,7 @@ fn UploadSection() -> Html {
             saving.set(true);
             wasm_bindgen_futures::spawn_local(async move {
                 let api = ApiService::new();
-                match api.update_main_config(&config).await {
+                match api.update_config_defaults("upload", &config).await {
                     Ok(result) => {
                         saving.set(false);
                         original_max_size.set((*max_size).clone());
@@ -5413,58 +5592,6 @@ fn ProcessSection() -> Html {
                             }) }
                         </div>
                     </div>
-                }
-            }
-        </div>
-    }
-}
-
-#[function_component]
-fn DefaultsSection() -> Html {
-    let loading = use_state(|| true);
-    let _saving = use_state(|| false);
-
-    let defaults_data = use_state(|| None::<serde_json::Value>);
-
-    use_effect_with((), {
-        let defaults_data = defaults_data.clone();
-        let loading = loading.clone();
-        move |_| {
-            wasm_bindgen_futures::spawn_local(async move {
-                let api = ApiService::new();
-                let result = api.get_main_config().await;
-                loading.set(false);
-                if let Ok(data) = result {
-                    defaults_data.set(Some(data));
-                }
-            });
-            || {}
-        }
-    });
-
-    if *loading {
-        return html! { <LoadingSpinner /> };
-    }
-
-    html! {
-        <div class="space-y-6">
-            <p class="text-sm text-secondary">{ "Default settings for new sites and global behavior." }</p>
-            if let Some(data) = &*defaults_data {
-                if let Some(config) = data.get("config") {
-                    if let Some(defaults) = config.get("defaults") {
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div class="bg-tertiary p-4 rounded-lg border border-default">
-                                <h4 class="text-primary font-medium mb-2">{"Bot Defaults"}</h4>
-                                <p class="text-secondary text-sm">{"Block AI Crawlers"}</p>
-                                <p class="text-primary">{ if defaults.get("bot").and_then(|b| b.get("block_ai_crawlers").and_then(|v| v.as_bool())).unwrap_or(false) { "Enabled" } else { "Disabled" } }</p>
-                            </div>
-                            <div class="bg-tertiary p-4 rounded-lg border border-default">
-                                <h4 class="text-primary font-medium mb-2">{"Upload Defaults"}</h4>
-                                <p class="text-secondary text-sm">{"Max Size"}</p>
-                                <p class="text-primary">{ defaults.get("upload").and_then(|u| u.get("max_size").and_then(|v| v.as_str())).unwrap_or("Unknown") }</p>
-                            </div>
-                        </div>
-                    }
                 }
             }
         </div>
