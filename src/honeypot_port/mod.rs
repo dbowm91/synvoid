@@ -7,6 +7,25 @@ use std::path::{Path, PathBuf};
 
 pub use synvoid_honeypot::*;
 
+/// Bridges port-honeypot hits into the WAF threat-level scorer (`record_attack`).
+pub struct ThreatLevelPortTelemetry {
+    inner: std::sync::Arc<crate::waf::ThreatLevelManager>,
+}
+
+impl ThreatLevelPortTelemetry {
+    pub fn new(inner: std::sync::Arc<crate::waf::ThreatLevelManager>) -> Self {
+        Self { inner }
+    }
+}
+
+impl synvoid_honeypot::HoneypotTelemetrySink for ThreatLevelPortTelemetry {
+    fn on_port_hit(&self, summary: &synvoid_honeypot::PortHoneypotHitSummary) {
+        if summary.counts_as_attack {
+            self.inner.record_attack();
+        }
+    }
+}
+
 /// Translate the persisted admin/config DTO into runtime settings while
 /// retaining runtime defaults for settings the persisted DTO does not expose.
 ///
@@ -78,7 +97,55 @@ pub fn runtime_config_from_persisted(
         runtime.max_rotation_interval_secs = secs;
     }
 
+    if persisted.enabled {
+        apply_edge_deception_profile(&mut runtime);
+    }
+
     runtime
+}
+
+/// Map known edge honeypot ports to deterministic mock responders.
+pub fn edge_responder_for_port(port: u16) -> (&'static str, &'static str) {
+    match port {
+        10022 => ("ssh", "mock_ssh"),
+        10080 => ("http", "mock_http"),
+        13306 => ("mysql", "mock_mysql"),
+        16379 => ("redis", "mock_redis"),
+        _ => ("auto", "static"),
+    }
+}
+
+/// Operator defaults from honeypot-mesh-targets: loopback bind, hash-only retention,
+/// responder mode with mock protocol servers, AI off.
+pub fn apply_edge_deception_profile(runtime: &mut synvoid_honeypot::PortHoneypotConfig) {
+    use synvoid_honeypot::{PayloadRetentionMode, ResponseModeConfig, StablePortConfig};
+
+    if runtime.bind_address.is_unspecified() {
+        runtime.bind_address = "127.0.0.1".parse().expect("loopback");
+    }
+    runtime.response_mode.mode = ResponseModeConfig::MODE_RESPONDER.to_string();
+    runtime.storage.writer.payload_retention_mode = PayloadRetentionMode::HashOnly;
+    runtime.ai_config = None;
+    runtime.stable_ports = runtime
+        .stable_ports
+        .iter()
+        .map(|entry| {
+            let (service, responder) = edge_responder_for_port(entry.port);
+            StablePortConfig {
+                port: entry.port,
+                service: if entry.service == "auto" {
+                    service.to_string()
+                } else {
+                    entry.service.clone()
+                },
+                responder: if entry.responder == "default" {
+                    responder.to_string()
+                } else {
+                    entry.responder.clone()
+                },
+            }
+        })
+        .collect();
 }
 
 /// Late-bound handle to the worker's honeypot controller.
@@ -243,7 +310,8 @@ pub struct HoneypotRequested {
     pub ports: Vec<u16>,
     pub protocols: Vec<String>,
     pub bind_address: String,
-    pub storage_path: String,
+    /// Basename only — full path stays local to the node.
+    pub storage_basename: String,
     pub rotation_interval_secs: u64,
     pub site_scope: String,
 }
@@ -347,13 +415,17 @@ impl HoneypotRuntime {
 
     pub fn capabilities(&self) -> HoneypotCapabilities {
         let active_ports = self.active_ports();
+        let storage_basename = std::path::Path::new(&self.config.storage.database_path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "honeypot.db".to_string());
         HoneypotCapabilities {
             config_requested: HoneypotRequested {
                 enabled: self.configured.enabled,
                 ports: self.configured.ports.clone(),
                 protocols: self.configured.protocols.clone(),
                 bind_address: self.config.bind_address.to_string(),
-                storage_path: self.config.storage.database_path.clone(),
+                storage_basename,
                 rotation_interval_secs: self.config.rotation_interval_secs,
                 site_scope: self.configured.site_scope.clone(),
             },
@@ -731,9 +803,9 @@ mod tests {
         );
         assert!(!runtime.enabled);
         assert_eq!(runtime.site_scope, "global");
-        assert_eq!(runtime.min_port, 8080);
-        assert_eq!(runtime.max_port, 9090);
-        assert_eq!(runtime.num_honeypot_ports, 3);
+        assert_eq!(runtime.min_port, 10022);
+        assert_eq!(runtime.max_port, 16379);
+        assert_eq!(runtime.num_honeypot_ports, 4);
         assert_eq!(
             runtime.storage.database_path,
             "/var/lib/synvoid/honeypot.db"
@@ -771,6 +843,42 @@ mod tests {
         assert_eq!(runtime.min_rotation_interval_secs, 900);
         assert_eq!(runtime.max_rotation_interval_secs, 900);
         assert!(runtime.mesh_control_enabled);
+    }
+
+    #[test]
+    fn enabled_runtime_applies_edge_mock_responders() {
+        let persisted = HoneypotPortConfig {
+            enabled: true,
+            ports: vec![10022, 16379],
+            ..Default::default()
+        };
+        let runtime = runtime_config_from_persisted(
+            &persisted,
+            Path::new("/etc/synvoid"),
+            Path::new("/var/lib/synvoid"),
+        );
+        use synvoid_honeypot::{PayloadRetentionMode, ResponseModeConfig};
+        assert_eq!(
+            runtime.response_mode.mode,
+            ResponseModeConfig::MODE_RESPONDER
+        );
+        assert_eq!(
+            runtime.storage.writer.payload_retention_mode,
+            PayloadRetentionMode::HashOnly
+        );
+        assert_eq!(runtime.bind_address.to_string(), "127.0.0.1");
+        let ssh = runtime
+            .stable_ports
+            .iter()
+            .find(|entry| entry.port == 10022)
+            .expect("ssh port");
+        assert_eq!(ssh.responder, "mock_ssh");
+        let redis = runtime
+            .stable_ports
+            .iter()
+            .find(|entry| entry.port == 16379)
+            .expect("redis port");
+        assert_eq!(redis.responder, "mock_redis");
     }
 
     #[test]
