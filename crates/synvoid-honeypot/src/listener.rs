@@ -25,6 +25,9 @@ pub type PortResponderBinding = (u16, Option<Arc<dyn HoneypotResponder>>);
 /// A successfully bound socket together with its port binding.
 type BoundPort = (u16, Option<Arc<dyn HoneypotResponder>>, TcpListener);
 
+/// Maximum mock-protocol turns per TCP connection (bounded work).
+const MAX_RESPONDER_TURNS: usize = 32;
+
 /// Stable metric label for a responder response kind.
 fn response_kind_label(response_type: &ResponseType) -> &'static str {
     match response_type {
@@ -124,6 +127,7 @@ pub struct PortHoneypotListener {
     global_semaphore: Arc<Semaphore>,
     ai_budget: Option<Arc<AiResponderBudget>>,
     rate_limiter: Arc<RwLock<Option<Arc<dyn crate::runner::HoneypotRateLimiter + Send + Sync>>>>,
+    telemetry_sink: Arc<RwLock<Option<Arc<dyn crate::threat_intel::HoneypotTelemetrySink>>>>,
     last_bind_error: Arc<RwLock<Option<String>>>,
 }
 
@@ -167,8 +171,13 @@ impl PortHoneypotListener {
             global_semaphore: Arc::new(Semaphore::new(max_concurrent)),
             ai_budget,
             rate_limiter: Arc::new(RwLock::new(None)),
+            telemetry_sink: Arc::new(RwLock::new(None)),
             last_bind_error: Arc::new(RwLock::new(None)),
         }))
+    }
+
+    pub fn set_telemetry_sink(&self, sink: Arc<dyn crate::threat_intel::HoneypotTelemetrySink>) {
+        *self.telemetry_sink.write() = Some(sink);
     }
 
     pub fn current_port(&self) -> u16 {
@@ -463,6 +472,7 @@ impl PortHoneypotListener {
         let detector = self.detector.clone();
         let ai_budget = self.ai_budget.clone();
         let responder = responder.cloned();
+        let telemetry_sink = self.telemetry_sink.read().clone();
 
         metrics::counter!("honeypot_connections_accepted").increment(1);
 
@@ -479,6 +489,7 @@ impl PortHoneypotListener {
                 global_permit,
                 ip_guard,
                 ai_budget.as_ref(),
+                telemetry_sink.as_ref(),
             )
             .await;
         });
@@ -553,6 +564,7 @@ pub(crate) async fn handle_connection(
     _global_permit: OwnedSemaphorePermit,
     _ip_guard: IpConnGuard,
     ai_budget: Option<&Arc<AiResponderBudget>>,
+    telemetry_sink: Option<&Arc<dyn crate::threat_intel::HoneypotTelemetrySink>>,
 ) {
     let start = Instant::now();
     let max_payload = config.max_payload_size;
@@ -672,6 +684,12 @@ pub(crate) async fn handle_connection(
 
     let write_timeout = Duration::from_millis(config.connection_timeout_ms);
     let mut close_after_response = false;
+    let mut interactive_follow_up = responder_response
+        .as_ref()
+        .is_some_and(|r| r.follow_up_expected && !r.close_connection);
+    let mut interactive_turns = responder_response
+        .as_ref()
+        .is_some_and(|r| r.interactive_turns && interactive_follow_up);
 
     // Write the responder's bytes when it produced any; otherwise fall through
     // to the detector banner, which stays byte-identical to the pre-responder
@@ -721,14 +739,12 @@ pub(crate) async fn handle_connection(
         }
     }
 
-    // `close_connection` stops further reads; any other outcome keeps reading
-    // (today's behavior), so `follow_up_expected` responders can continue the
-    // conversation.
     if close_after_response {
         let _ = time::timeout(write_timeout, stream.shutdown()).await;
     } else {
-        // Phase 2: Subsequent reads with read timeout
+        // Phase 2: Subsequent reads with read timeout; optional mock-protocol turns.
         let read_timeout = Duration::from_millis(config.read_timeout_ms);
+        let mut turns = 0usize;
         loop {
             if payload.len() >= max_payload {
                 payload_truncated = true;
@@ -746,6 +762,56 @@ pub(crate) async fn handle_connection(
                     }
                     if n > remaining {
                         payload_truncated = true;
+                    }
+
+                    if interactive_turns
+                        && config.response_mode.uses_responder()
+                        && turns < MAX_RESPONDER_TURNS
+                    {
+                        if let Some(responder) = responder {
+                            turns += 1;
+                            let turn_payload = buf[..n].to_vec();
+                            let context = HoneypotContext {
+                                remote_ip: remote_addr.ip().to_string(),
+                                remote_port: remote_addr.port(),
+                                local_port,
+                                service: service.clone(),
+                                protocol: protocol.clone(),
+                                payload: turn_payload.clone(),
+                                payload_hex: hex::encode(&turn_payload),
+                                detected_pattern: detection.as_ref().map(|d| d.evidence.clone()),
+                                bytes_received: total_bytes_received as u32,
+                                duration_ms: start.elapsed().as_millis() as u32,
+                                connection_start: start,
+                            };
+                            let deadline = Duration::from_millis(config.read_timeout_ms.max(1));
+                            match time::timeout(
+                                deadline,
+                                responder.respond_async(&turn_payload, &context),
+                            )
+                            .await
+                            {
+                                Ok(response) if !response.data.is_empty() => {
+                                    total_bytes_sent += response.data.len();
+                                    let _ = time::timeout(
+                                        write_timeout,
+                                        stream.write_all(&response.data),
+                                    )
+                                    .await;
+                                    close_after_response = response.close_connection;
+                                    interactive_follow_up =
+                                        response.follow_up_expected && !response.close_connection;
+                                    interactive_turns =
+                                        response.interactive_turns && interactive_follow_up;
+                                    if close_after_response {
+                                        break;
+                                    }
+                                }
+                                _ => {
+                                    interactive_turns = false;
+                                }
+                            }
+                        }
                     }
                 }
                 Ok(Err(e)) => {
@@ -797,7 +863,7 @@ pub(crate) async fn handle_connection(
         payload_length: None,
     };
 
-    if let Err(error) = writer.try_write_record(record) {
+    if let Err(error) = writer.try_write_record(record.clone()) {
         match error {
             tokio::sync::mpsc::error::TrySendError::Full(_) => {
                 tracing::warn!("Honeypot record dropped: writer queue full");
@@ -811,6 +877,14 @@ pub(crate) async fn handle_connection(
             }
         }
         metrics::counter!("honeypot_storage_drops").increment(1);
+    } else if let Some(sink) = telemetry_sink {
+        let summary = crate::threat_intel::HoneypotIntelExtractor::summarize_for_telemetry(
+            &record,
+            &config.threat_intel.scoring,
+        );
+        if summary.counts_as_attack {
+            sink.on_port_hit(&summary);
+        }
     }
 
     tracing::debug!(

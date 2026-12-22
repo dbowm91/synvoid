@@ -184,7 +184,7 @@ impl ThreatScorer {
             return self.determine_level(score);
         }
 
-        let has_valid_baseline = baselines.iter().any(|b| b.samples > 10 && b.std_dev > 0.0);
+        let has_valid_baseline = baselines.iter().any(|b| b.samples >= 10 && b.std_dev > 0.0);
 
         if !has_valid_baseline {
             return self.determine_level(score);
@@ -244,7 +244,10 @@ impl Default for ThreatScorer {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreatStatus {
+    /// Score-derived level (matches admin charts and aggregate scoring).
     pub level: u8,
+    /// Level used for enforcement (manual override or auto-scaled `current_level`).
+    pub enforcement_level: u8,
     pub score: f64,
     pub request_score: f64,
     pub attack_score: f64,
@@ -253,6 +256,8 @@ pub struct ThreatStatus {
     pub is_learning: bool,
     pub learning_progress: f64,
     pub has_baseline: bool,
+    pub is_manual: bool,
+    pub auto_scale_enabled: bool,
 }
 
 #[cfg(test)]

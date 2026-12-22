@@ -577,16 +577,22 @@ impl PortHoneypotRunner {
         }
     }
 
+    pub fn set_telemetry_sink(&self, sink: Arc<dyn crate::threat_intel::HoneypotTelemetrySink>) {
+        self.listener.set_telemetry_sink(sink);
+    }
+
     #[cfg(feature = "mesh")]
     pub fn start_mesh_threat_publishing(
         self: &Arc<Self>,
         threat_intel: Arc<dyn crate::threat_intel::HoneypotThreatPublisher>,
         publish_interval_secs: u64,
+        origin_node_id: Option<String>,
     ) {
         let storage = self.storage.clone();
         let threat_intel = threat_intel.clone();
         let site_scope = self.config.site_scope.clone();
         let scoring_config = self.config.threat_intel.scoring.clone();
+        let origin_node_id = origin_node_id;
 
         tokio::spawn(async move {
             let mut interval = time::interval(Duration::from_secs(publish_interval_secs));
@@ -678,14 +684,30 @@ impl PortHoneypotRunner {
                                     tracing::warn!("Failed to persist announced indicator: {}", e);
                                 }
 
-                                threat_intel.publish_indicator(
+                                let attack_vectors = std::str::from_utf8(&record.payload)
+                                    .ok()
+                                    .map(crate::threat_intel::HoneypotIntelExtractor::detect_attack_types)
+                                    .unwrap_or_default();
+                                let threat_type = match indicator.indicator_type {
+                                    crate::threat_intel::IndicatorType::SourceIp => {
+                                        "ip_block".to_string()
+                                    }
+                                    _ => "suspicious_activity".to_string(),
+                                };
+                                let observation = crate::threat_intel::HoneypotMeshObservation {
                                     ip,
-                                    &indicator.indicator_type,
-                                    &indicator.severity,
-                                    indicator.description,
-                                    Some(scoring_config.mesh_ttl_secs),
-                                    &site_scope,
-                                );
+                                    indicator_type: indicator.indicator_type.clone(),
+                                    severity: indicator.severity.clone(),
+                                    threat_type,
+                                    signal_class: signal_class.clone(),
+                                    score: score.score,
+                                    action_class: score.action_class.clone(),
+                                    attack_vectors,
+                                    site_scope: site_scope.clone(),
+                                    ttl_seconds: Some(scoring_config.mesh_ttl_secs),
+                                    origin_node_id: origin_node_id.clone(),
+                                };
+                                threat_intel.publish_mesh_observation(observation);
 
                                 indicators_published += 1;
                                 tracing::debug!(

@@ -31,6 +31,9 @@ pub struct ThreatLevelStatusResponse {
     pub is_learning: bool,
     pub learning_progress: f64,
     pub has_baseline: bool,
+    pub is_manual: bool,
+    pub auto_scale_enabled: bool,
+    pub enforcement_level: u8,
     pub requests_per_second: u32,
     pub requests_per_minute: u32,
     pub attacks_per_minute: u32,
@@ -79,6 +82,16 @@ pub struct SetLevelRequest {
     pub level: u8,
 }
 
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SetAutoRequest {
+    #[serde(default = "default_set_auto_enabled")]
+    pub enabled: bool,
+}
+
+fn default_set_auto_enabled() -> bool {
+    true
+}
+
 #[utoipa::path(
     get,
     path = "/threat-level",
@@ -120,6 +133,9 @@ pub async fn get_status(
         is_learning: status.is_learning,
         learning_progress: status.learning_progress,
         has_baseline: status.has_baseline,
+        is_manual: status.is_manual,
+        auto_scale_enabled: status.auto_scale_enabled,
+        enforcement_level: status.enforcement_level,
         requests_per_second: metrics.requests_per_second,
         requests_per_minute: metrics.requests_per_minute,
         attacks_per_minute: metrics.attacks_per_minute,
@@ -330,10 +346,11 @@ pub async fn set_level(
 pub async fn set_auto(
     State(state): State<Arc<AdminState>>,
     _auth: OptionalAuth,
+    Json(body): Json<SetAutoRequest>,
 ) -> Result<Json<AdminMutationResult<String>>, StatusCode> {
     let threat_level = state.threat_level_manager().ok_or(StatusCode::NOT_FOUND)?;
 
-    threat_level.reset_to_auto();
+    threat_level.set_auto_scale_enabled(body.enabled);
 
     let audit_id = uuid::Uuid::new_v4().to_string();
     let audit_event = AdminAuditEvent {
@@ -342,7 +359,7 @@ pub async fn set_auto(
         actor: AdminActor::new(AdminMutationAuthority::AdminManual),
         action: "threat_level.auto".to_string(),
         target_kind: "threat_level".to_string(),
-        target_id: "auto".to_string(),
+        target_id: if body.enabled { "auto_on" } else { "auto_off" }.to_string(),
         prior_state: None,
         requested_state: None,
         resulting_state: None,
@@ -359,7 +376,11 @@ pub async fn set_auto(
         propagation: PropagationStatus::NotApplicable,
         event_id: None,
         audit_id: Some(audit_id),
-        message: "Threat level set to auto mode".to_string(),
+        message: if body.enabled {
+            "Auto-scaling enabled".to_string()
+        } else {
+            "Auto-scaling disabled".to_string()
+        },
     }))
 }
 
