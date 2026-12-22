@@ -40,7 +40,10 @@ fn strip_cfg_test_sections(source: &str) -> String {
             i += 1;
             continue;
         }
-        let next = lines.get(i + 1).map(str::trim).unwrap_or_default();
+        let next = lines
+            .get(i + 1)
+            .map(|line| line.trim())
+            .unwrap_or_default();
         if next == "mod tests {" {
             let mut depth = 0i32;
             let mut entered = false;
