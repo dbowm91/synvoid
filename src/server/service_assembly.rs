@@ -168,7 +168,7 @@ pub(crate) fn spawn_threat_autoscale(
                             _ = shutdown_rx.recv() => break,
                             result = level_rx.recv() => {
                                 match result {
-                                    Ok(_level) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                                         shaper.set_threat_level(Some(tl_sync.clone()));
                                     }
                                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
