@@ -13,6 +13,8 @@ mod probes;
 mod process_management;
 mod request_logs;
 mod settings;
+mod settings_defaults;
+mod settings_defaults_history;
 mod site_detail;
 mod site_editor;
 mod sites;
@@ -39,6 +41,10 @@ pub use probes::Probes;
 pub use process_management::ProcessManagement;
 pub use request_logs::RequestLogs;
 pub use settings::Settings;
+pub use settings_defaults::{
+    ChallengeDefaultsSection, DedicatedConfigJsonSection, DefaultsHubSection,
+};
+pub use settings_defaults_history::ConfigHistorySection;
 pub use site_detail::SiteDetail;
 pub use site_editor::SiteEditor;
 pub use sites::Sites;
