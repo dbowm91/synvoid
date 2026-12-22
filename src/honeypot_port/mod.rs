@@ -118,9 +118,7 @@ pub fn edge_responder_for_port(port: u16) -> (&'static str, &'static str) {
 /// Operator defaults from honeypot-mesh-targets: loopback bind, hash-only retention,
 /// responder mode with mock protocol servers, AI off.
 pub fn apply_edge_deception_profile(runtime: &mut synvoid_honeypot::PortHoneypotConfig) {
-    use synvoid_honeypot::{
-        PayloadRetentionMode, ResponseModeConfig, StablePortConfig,
-    };
+    use synvoid_honeypot::{PayloadRetentionMode, ResponseModeConfig, StablePortConfig};
 
     if runtime.bind_address.is_unspecified() {
         runtime.bind_address = "127.0.0.1".parse().expect("loopback");
@@ -860,7 +858,10 @@ mod tests {
             Path::new("/var/lib/synvoid"),
         );
         use synvoid_honeypot::{PayloadRetentionMode, ResponseModeConfig};
-        assert_eq!(runtime.response_mode.mode, ResponseModeConfig::MODE_RESPONDER);
+        assert_eq!(
+            runtime.response_mode.mode,
+            ResponseModeConfig::MODE_RESPONDER
+        );
         assert_eq!(
             runtime.storage.writer.payload_retention_mode,
             PayloadRetentionMode::HashOnly

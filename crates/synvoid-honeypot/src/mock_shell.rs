@@ -53,10 +53,7 @@ impl BoundedMockShell {
         };
 
         if !self.account_transcript(line.len()) {
-            return (
-                b"\r\n[session limit reached]\r\n".to_vec(),
-                true,
-            );
+            return (b"\r\n[session limit reached]\r\n".to_vec(), true);
         }
 
         if !self.authenticated {
@@ -64,10 +61,7 @@ impl BoundedMockShell {
         }
 
         if self.commands_executed >= MAX_SHELL_COMMANDS {
-            return (
-                b"\r\n[command budget exhausted]\r\n".to_vec(),
-                true,
-            );
+            return (b"\r\n[command budget exhausted]\r\n".to_vec(), true);
         }
         self.commands_executed += 1;
 
@@ -92,10 +86,7 @@ impl BoundedMockShell {
                 self.username = Some(text.to_string());
                 return (b"Password: ".to_vec(), false);
             }
-            return (
-                b"Login incorrect\r\nhoney-jumpbox login: ".to_vec(),
-                false,
-            );
+            return (b"Login incorrect\r\nhoney-jumpbox login: ".to_vec(), false);
         }
 
         // Any password length >= 4 accepts; shorter retries password prompt.
@@ -111,7 +102,10 @@ impl BoundedMockShell {
     fn synthetic_command_response(&self, command: &str) -> String {
         let cmd = command.trim().to_lowercase();
         if cmd.contains("whoami") {
-            return self.username.clone().unwrap_or_else(|| "ubuntu".to_string());
+            return self
+                .username
+                .clone()
+                .unwrap_or_else(|| "ubuntu".to_string());
         }
         if cmd.contains("id") {
             return "uid=1000(ubuntu) gid=1000(ubuntu) groups=1000(ubuntu)".to_string();

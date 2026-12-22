@@ -435,7 +435,11 @@ impl HoneypotIntelExtractor {
             .unwrap_or_default();
         let signal_class = if !attack_vectors.is_empty() {
             SignalClass::ExploitPayload
-        } else if record.detected_pattern.as_deref().is_some_and(|p| !p.is_empty()) {
+        } else if record
+            .detected_pattern
+            .as_deref()
+            .is_some_and(|p| !p.is_empty())
+        {
             SignalClass::KnownAttackPattern
         } else {
             SignalClass::ProtocolProbe

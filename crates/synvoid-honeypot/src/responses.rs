@@ -186,10 +186,7 @@ fn builtin_responders() -> Vec<(&'static str, std::sync::Arc<dyn HoneypotRespond
     use crate::responders::{StaticResponder, VulnerableAppResponder};
 
     vec![
-        (
-            "mock_ssh",
-            std::sync::Arc::new(MockSshResponder::new()),
-        ),
+        ("mock_ssh", std::sync::Arc::new(MockSshResponder::new())),
         (
             "mock_http",
             std::sync::Arc::new(MockHttpResponder) as std::sync::Arc<dyn HoneypotResponder>,

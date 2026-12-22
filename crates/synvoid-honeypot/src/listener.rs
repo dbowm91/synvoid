@@ -176,10 +176,7 @@ impl PortHoneypotListener {
         }))
     }
 
-    pub fn set_telemetry_sink(
-        &self,
-        sink: Arc<dyn crate::threat_intel::HoneypotTelemetrySink>,
-    ) {
+    pub fn set_telemetry_sink(&self, sink: Arc<dyn crate::threat_intel::HoneypotTelemetrySink>) {
         *self.telemetry_sink.write() = Some(sink);
     }
 
@@ -802,9 +799,10 @@ pub(crate) async fn handle_connection(
                                     )
                                     .await;
                                     close_after_response = response.close_connection;
-                                    interactive_follow_up = response.follow_up_expected
-                                        && !response.close_connection;
-                                    interactive_turns = response.interactive_turns && interactive_follow_up;
+                                    interactive_follow_up =
+                                        response.follow_up_expected && !response.close_connection;
+                                    interactive_turns =
+                                        response.interactive_turns && interactive_follow_up;
                                     if close_after_response {
                                         break;
                                     }

@@ -694,20 +694,19 @@ impl PortHoneypotRunner {
                                     }
                                     _ => "suspicious_activity".to_string(),
                                 };
-                                let observation =
-                                    crate::threat_intel::HoneypotMeshObservation {
-                                        ip,
-                                        indicator_type: indicator.indicator_type.clone(),
-                                        severity: indicator.severity.clone(),
-                                        threat_type,
-                                        signal_class: signal_class.clone(),
-                                        score: score.score,
-                                        action_class: score.action_class.clone(),
-                                        attack_vectors,
-                                        site_scope: site_scope.clone(),
-                                        ttl_seconds: Some(scoring_config.mesh_ttl_secs),
-                                        origin_node_id: origin_node_id.clone(),
-                                    };
+                                let observation = crate::threat_intel::HoneypotMeshObservation {
+                                    ip,
+                                    indicator_type: indicator.indicator_type.clone(),
+                                    severity: indicator.severity.clone(),
+                                    threat_type,
+                                    signal_class: signal_class.clone(),
+                                    score: score.score,
+                                    action_class: score.action_class.clone(),
+                                    attack_vectors,
+                                    site_scope: site_scope.clone(),
+                                    ttl_seconds: Some(scoring_config.mesh_ttl_secs),
+                                    origin_node_id: origin_node_id.clone(),
+                                };
                                 threat_intel.publish_mesh_observation(observation);
 
                                 indicators_published += 1;

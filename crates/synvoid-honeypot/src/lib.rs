@@ -35,6 +35,10 @@ pub use listener::PortHoneypotListener;
 pub use mesh_control::{
     HoneypotControlCommand, HoneypotControlError, HoneypotMeshController, HoneypotStatus,
 };
+pub use mock_protocol::{
+    MockHttpResponder, MockMysqlResponder, MockRedisResponder, MockSshResponder,
+};
+pub use mock_shell::{BoundedMockShell, MockShellSessionStore, MAX_SHELL_COMMANDS};
 pub use protocol::{Confidence, ProtocolDetector, ProtocolMatch, ServiceBanner};
 pub use responders::{
     default_ssh_system_prompt, http_system_prompt, mysql_system_prompt, redis_system_prompt,
@@ -49,8 +53,6 @@ pub use rotation::{PortInfo, PortManager, PortMode, StablePort};
 pub use runner::PortHoneypotRunner;
 pub use storage::HoneypotStorage;
 pub use storage_writer::HoneypotWriter;
-pub use mock_protocol::{MockHttpResponder, MockMysqlResponder, MockRedisResponder, MockSshResponder};
-pub use mock_shell::{BoundedMockShell, MockShellSessionStore, MAX_SHELL_COMMANDS};
 pub use threat_intel::{
     HoneypotIndicator, HoneypotIntelExtractor, HoneypotMeshObservation, HoneypotSignalScore,
     HoneypotTelemetrySink, HoneypotThreatPublisher, IndicatorActionClass, IndicatorType,

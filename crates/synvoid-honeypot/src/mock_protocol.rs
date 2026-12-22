@@ -50,16 +50,12 @@ impl MockSshResponder {
                 shell.handle_line(&line)
             },
         );
-        data.extend_from_slice(
-            &self
-                .sessions
-                .with_session(
-                    &context.remote_ip,
-                    context.remote_port,
-                    context.local_port,
-                    |shell| shell.prompt_suffix(),
-                ),
-        );
+        data.extend_from_slice(&self.sessions.with_session(
+            &context.remote_ip,
+            context.remote_port,
+            context.local_port,
+            |shell| shell.prompt_suffix(),
+        ));
         let mut resp =
             HoneypotResponse::with_options(data, ResponseType::VulnerableApp, close, !close);
         resp.interactive_turns = !close;
@@ -124,16 +120,14 @@ impl HoneypotResponder for MockMysqlResponder {
 
     fn respond(&self, payload: &[u8], _context: &HoneypotContext) -> HoneypotResponse {
         let data = if payload.is_empty() {
-            vec![0x0a, 0x35, 0x2e, 0x37, 0x2e, 0x34, 0x34, 0x2d, 0x64, 0x65, 0x63, 0x6f, 0x79]
+            vec![
+                0x0a, 0x35, 0x2e, 0x37, 0x2e, 0x34, 0x34, 0x2d, 0x64, 0x65, 0x63, 0x6f, 0x79,
+            ]
         } else {
             b"ERR 1045 Access denied (decoy)\r\n".to_vec()
         };
-        let mut resp = HoneypotResponse::with_options(
-            data,
-            ResponseType::Static,
-            false,
-            !payload.is_empty(),
-        );
+        let mut resp =
+            HoneypotResponse::with_options(data, ResponseType::Static, false, !payload.is_empty());
         resp.interactive_turns = !payload.is_empty();
         resp
     }
@@ -175,8 +169,7 @@ impl HoneypotResponder for MockRedisResponder {
             .copied()
             .take(MAX_REDIS_RESPONSE_BYTES)
             .collect();
-        let mut resp =
-            HoneypotResponse::with_options(data, ResponseType::Static, false, true);
+        let mut resp = HoneypotResponse::with_options(data, ResponseType::Static, false, true);
         resp.interactive_turns = true;
         resp
     }
