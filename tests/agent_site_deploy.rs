@@ -1,0 +1,309 @@
+//! Agent site deploy API — ownership, auth, allowlist, stats scoping.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use std::sync::Arc;
+use tower::ServiceExt;
+
+use synvoid::admin::create_admin_router_with_state;
+use synvoid::config::admin::{AdminCorsConfig, AdminRateLimitConfig};
+use synvoid::config::{AgentCredentialRecord, ConfigManager};
+use synvoid_admin::auth::hash_admin_token;
+use synvoid_admin::agent::AgentCredentialStore;
+
+const TEST_ADMIN_TOKEN: &str = "test_admin_token_that_is_at_least_32_chars_long";
+
+async fn setup_router(
+    config_dir: &std::path::Path,
+    agent_token_plain: &str,
+    agent_id: &str,
+) -> (Router, Arc<synvoid::admin::state::AdminState>) {
+    let agent_hash = hash_admin_token(agent_token_plain).expect("hash");
+    let mut store = AgentCredentialStore::load_from_dir(config_dir);
+    store.upsert_record(AgentCredentialRecord {
+        id: agent_id.to_string(),
+        token_hash: agent_hash,
+        enabled: true,
+    });
+    store.save().expect("save agents");
+
+    let main_toml = config_dir.join("main.toml");
+    let mut main_content = std::fs::read_to_string(&main_toml).expect("main.toml");
+    if !main_content.contains("[agent_deploy]") {
+        main_content.push_str(
+            "\n[agent_deploy]\nenabled = true\nupstream_allowlist = [\"http://127.0.0.1\"]\n",
+        );
+        std::fs::write(&main_toml, main_content).expect("write main");
+    }
+
+    let config = Arc::new(tokio::sync::RwLock::new(ConfigManager::new(
+        config_dir.to_path_buf(),
+    )));
+
+    let (router, state) = tokio::task::spawn_blocking({
+        let config = config.clone();
+        move || {
+            create_admin_router_with_state(
+                config,
+                TEST_ADMIN_TOKEN.to_string(),
+                AdminCorsConfig::default(),
+                AdminRateLimitConfig {
+                    requests_per_minute: u32::MAX,
+                    burst: u32::MAX,
+                },
+                vec![],
+                None,
+                None,
+                None,
+                None,
+                None,
+                #[cfg(feature = "mesh")]
+                None,
+                #[cfg(feature = "icmp-filter")]
+                None,
+            )
+        }
+    })
+    .await
+    .expect("spawn");
+
+    let state = state.expect("admin state");
+    state
+        .agent_credentials
+        .write()
+        .upsert_record(AgentCredentialRecord {
+            id: agent_id.to_string(),
+            token_hash: hash_admin_token(agent_token_plain).expect("hash"),
+            enabled: true,
+        });
+
+    (router, state)
+}
+
+async fn body_json(response: axum::http::Response<Body>) -> serde_json::Value {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+}
+
+#[tokio::test]
+async fn agent_cannot_access_without_token() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sites")).unwrap();
+    std::fs::write(
+        dir.path().join("main.toml"),
+        r#"
+[server]
+bind_address = "127.0.0.1"
+
+[fallback]
+upstream = "http://127.0.0.1:9"
+
+[admin]
+enabled = true
+token = "test_admin_token_that_is_at_least_32_chars_long"
+
+[logging]
+level = "info"
+
+[metrics]
+enabled = false
+
+[defaults]
+
+[agent_deploy]
+enabled = true
+upstream_allowlist = ["http://127.0.0.1"]
+"#,
+    )
+    .unwrap();
+
+    let (router, _) = setup_router(dir.path(), "agent_secret_token_32_chars_minimum_xx", "agent-a").await;
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/agent/sites")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn agent_ownership_and_allowlist() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sites")).unwrap();
+    std::fs::write(
+        dir.path().join("main.toml"),
+        r#"
+[server]
+bind_address = "127.0.0.1"
+
+[fallback]
+upstream = "http://127.0.0.1:9"
+
+[admin]
+enabled = true
+token = "test_admin_token_that_is_at_least_32_chars_long"
+
+[logging]
+level = "info"
+
+[metrics]
+enabled = false
+
+[defaults]
+
+[agent_deploy]
+enabled = true
+upstream_allowlist = ["http://127.0.0.1"]
+"#,
+    )
+    .unwrap();
+
+    let agent_token = "agent_secret_token_32_chars_minimum_xx";
+    let (router, state) = setup_router(dir.path(), agent_token, "agent-a").await;
+
+    let bad_upstream = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/agent/sites")
+                .header("authorization", format!("Bearer {agent_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"domains":["evil.example"],"default_upstream":"http://evil.example"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_upstream.status(), StatusCode::BAD_REQUEST);
+
+    let create = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/agent/sites")
+                .header("authorization", format!("Bearer {agent_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"domains":["app.agent.test"],"default_upstream":"http://127.0.0.1:9001"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create.status(), StatusCode::OK);
+
+    let other_token = "other_agent_token_32_chars_minimum_xy";
+    state
+        .agent_credentials
+        .write()
+        .upsert_record(AgentCredentialRecord {
+            id: "agent-b".into(),
+            token_hash: hash_admin_token(other_token).expect("hash"),
+            enabled: true,
+        });
+    let forbidden = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/agent/sites/app.agent.test")
+                .header("authorization", format!("Bearer {other_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn agent_stats_are_scoped() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sites")).unwrap();
+    std::fs::write(
+        dir.path().join("main.toml"),
+        r#"
+[server]
+bind_address = "127.0.0.1"
+
+[fallback]
+upstream = "http://127.0.0.1:9"
+
+[admin]
+enabled = true
+token = "test_admin_token_that_is_at_least_32_chars_long"
+
+[logging]
+level = "info"
+
+[metrics]
+enabled = false
+
+[defaults]
+
+[agent_deploy]
+enabled = true
+upstream_allowlist = ["http://127.0.0.1"]
+"#,
+    )
+    .unwrap();
+
+    let agent_token = "agent_secret_token_32_chars_minimum_xx";
+    let (router, state) = setup_router(dir.path(), agent_token, "agent-a").await;
+
+    {
+        let mut metrics = state.metrics.site_metrics.write();
+        metrics.insert(
+            "owned.test".into(),
+            Default::default(),
+        );
+        metrics.insert(
+            "foreign.test".into(),
+            Default::default(),
+        );
+    }
+    {
+        let mut cfg = state.process.config.write().await;
+        let owned = synvoid::config::site::SiteConfig::default_fallback_site(
+            "http://127.0.0.1:1".into(),
+        );
+        let mut owned = owned;
+        owned.ownership.agent_id = Some("agent-a".into());
+        owned.site.domains = vec!["owned.test".into()];
+        cfg.sites.insert("owned.test".into(), owned);
+
+        let mut foreign = synvoid::config::site::SiteConfig::default_fallback_site(
+            "http://127.0.0.1:2".into(),
+        );
+        foreign.ownership.agent_id = Some("agent-b".into());
+        foreign.site.domains = vec!["foreign.test".into()];
+        cfg.sites.insert("foreign.test".into(), foreign);
+    }
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/agent/stats/sites")
+                .header("authorization", format!("Bearer {agent_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    let arr = json.as_array().expect("array");
+    let ids: Vec<_> = arr
+        .iter()
+        .filter_map(|v| v.get("site_id").and_then(|s| s.as_str()))
+        .collect();
+    assert!(ids.contains(&"owned.test"));
+    assert!(!ids.contains(&"foreign.test"));
+}

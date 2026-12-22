@@ -20,6 +20,7 @@ mod file_manager;
 mod listen;
 mod misc;
 mod network;
+mod ownership;
 mod protocol_features;
 pub mod proxy;
 mod ratelimit;
@@ -44,6 +45,7 @@ pub use defensive::{
 pub use error_pages::{SiteErrorPagesConfig, SiteThemeConfig};
 pub use file_manager::SiteFileManagerConfig;
 pub use listen::{SiteInfo, UpstreamConfig};
+pub use ownership::SiteOwnershipConfig;
 pub use misc::{
     SiteImagePoisonConfig, SiteImageRightsConfig, SiteLogRotation, SiteLoggingConfig,
     SiteWorkerPoolConfig, DEFAULT_SITE_LOG_FORMAT, DEFAULT_SITE_LOG_KEEP,
@@ -138,6 +140,8 @@ pub struct SiteConfig {
     pub image_rights: SiteImageRightsConfig,
     #[serde(default)]
     pub file_manager: SiteFileManagerConfig,
+    #[serde(default)]
+    pub ownership: SiteOwnershipConfig,
 }
 
 impl SiteConfig {
@@ -182,6 +186,7 @@ impl SiteConfig {
             serverless_only: Default::default(),
             image_rights: Default::default(),
             file_manager: Default::default(),
+            ownership: Default::default(),
         }
     }
 

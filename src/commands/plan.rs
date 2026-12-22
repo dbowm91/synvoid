@@ -59,6 +59,11 @@ pub enum OneShotCommand {
     HashToken { token: String, cost: u32 },
     /// Check if a regex pattern is safe (ReDoS check).
     CheckRegex { pattern: String },
+    /// Mint an agent deploy bearer token into `agents.toml`.
+    MintAgentToken {
+        agent_id: String,
+        config_path: Option<PathBuf>,
+    },
 }
 
 /// A command that communicates with a running supervisor via IPC.
@@ -216,6 +221,11 @@ pub fn plan_command(args: &Args) -> Result<CommandPlan, CommandPlanError> {
         })
     } else if args.generatenewtoken {
         SynvoidCommandPlan::OneShot(OneShotCommand::GenerateNewToken {
+            config_path: args.config_path.clone(),
+        })
+    } else if let Some(agent_id) = args.mint_agent_token.clone() {
+        SynvoidCommandPlan::OneShot(OneShotCommand::MintAgentToken {
+            agent_id,
             config_path: args.config_path.clone(),
         })
     } else if args.status {

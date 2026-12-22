@@ -4,6 +4,7 @@
 //! including site configs, DNS, mesh, admin, and TLS settings.
 
 pub mod admin;
+pub mod agent_deploy;
 pub mod app_server;
 pub mod bandwidth;
 pub mod defaults;
@@ -35,6 +36,7 @@ pub mod upload;
 pub mod validation;
 
 pub use admin::{AdminConfig, AdminCorsConfig, MetricsConfig};
+pub use agent_deploy::{AgentCredentialRecord, AgentDeployConfig, AgentsFile};
 pub use app_server::{AppServerConfig, GranianInterface, GranianLogFormat, GranianLogLevel};
 pub use bandwidth::{MonthlyResetConfig, MonthlyResetMode};
 pub use defaults::{

@@ -34,6 +34,12 @@ owners = ["synvoid-admin"]
 reason = "validates admin router composition, public/protected delivery, and feature boundaries"
 
 [[test]]
+name = "agent_site_deploy"
+class = "composition"
+owners = ["synvoid-admin"]
+reason = "validates scoped agent site deploy API, ownership, allowlist, and stats"
+
+[[test]]
 name = "admin_route_contract"
 class = "static_policy"
 owners = ["synvoid-admin", "admin-ui"]

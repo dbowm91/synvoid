@@ -130,6 +130,13 @@ pub struct Args {
 
     #[arg(
         long,
+        value_name = "AGENT_ID",
+        help = "Mint a scoped agent API bearer token into config/agents.toml (prints secret once)"
+    )]
+    pub mint_agent_token: Option<String>,
+
+    #[arg(
+        long,
         value_name = "TOKEN",
         help = "Hash an admin token for use in config (reads token from stdin if not provided)"
     )]

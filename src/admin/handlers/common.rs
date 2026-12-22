@@ -13,7 +13,7 @@
 // for lint purposes; the allow keeps the full DTO facade (cf. `auth.rs`).
 #[allow(unused_imports)]
 pub use synvoid_admin::handlers::common::{
-    AuthenticatedUser, ErrorPage, OptionalAuth, PaginatedResponse, PaginationLimits,
+    AuthUser, AuthenticatedUser, ErrorPage, OptionalAuth, PaginatedResponse, PaginationLimits,
     PaginationQuery, RequiredRole, StatusResponse, ERROR_PAGES, PAGINATION_LIMITS_DEFAULT,
     PAGINATION_LIMITS_LARGE, PAGINATION_LIMITS_SMALL,
 };

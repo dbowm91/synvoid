@@ -15,6 +15,17 @@ use crate::admin::SESSION_COOKIE_NAME;
 
 pub use synvoid_admin::rate_limit::ClientIp;
 
+async fn authenticate_agent_bearer(
+    state: &super::state::AdminState,
+    token: &str,
+) -> Option<String> {
+    let enabled = state.process.config.read().await.main.agent_deploy.enabled;
+    if !enabled {
+        return None;
+    }
+    state.agent_credentials.verify_token_async(token).await
+}
+
 static TRUSTED_PROXIES: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn set_trusted_proxies(proxies: Vec<String>) {
@@ -141,10 +152,7 @@ pub async fn auth_middleware_with_state(
                 super::auth::AUTH_RATE_LIMITER.record_success(client_ip);
                 request
                     .extensions_mut()
-                    .insert(super::handlers::common::AuthenticatedUser {
-                        username: "admin".to_string(),
-                        role: super::handlers::common::RequiredRole::Admin,
-                    });
+                    .insert(super::handlers::common::AuthenticatedUser::admin());
                 return next.run(request).await;
             }
             // Overload is a server condition: 503, and deliberately NOT counted
@@ -164,14 +172,13 @@ pub async fn auth_middleware_with_state(
                     .into_response();
             }
             super::auth::AdminTokenResult::Invalid => {
-                // Only a presented-but-wrong bearer counts as a failed login:
-                // it is the brute-force vector against the bcrypt admin token.
-                // A missing or invalid session is not credential-guessing
-                // (session IDs are unguessable randoms; expiry is normal), so
-                // it must not consume the lockout budget — otherwise the
-                // panel's own logged-out boot traffic (theme, capabilities,
-                // session restore: 5 failures) locks the operator's IP out
-                // for 5 minutes before they can even log in.
+                if let Some(agent_id) = authenticate_agent_bearer(&state, &token).await {
+                    super::auth::AUTH_RATE_LIMITER.record_success(client_ip);
+                    request.extensions_mut().insert(
+                        super::handlers::common::AuthenticatedUser::agent(agent_id),
+                    );
+                    return next.run(request).await;
+                }
                 super::auth::AUTH_RATE_LIMITER.record_failure(client_ip);
             }
         }
@@ -182,10 +189,7 @@ pub async fn auth_middleware_with_state(
             super::auth::AUTH_RATE_LIMITER.record_success(client_ip);
             request
                 .extensions_mut()
-                .insert(super::handlers::common::AuthenticatedUser {
-                    username: "admin".to_string(),
-                    role: super::handlers::common::RequiredRole::Admin,
-                });
+                .insert(super::handlers::common::AuthenticatedUser::admin());
             return next.run(request).await;
         }
     }

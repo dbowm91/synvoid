@@ -11,6 +11,7 @@ pub mod api_discovery;
 pub mod auth;
 #[cfg(feature = "mesh")]
 pub mod behavioral_intel;
+pub mod agent_sites;
 pub mod common;
 #[allow(dead_code)]
 pub mod config;
