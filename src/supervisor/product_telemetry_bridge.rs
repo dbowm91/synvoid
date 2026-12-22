@@ -126,8 +126,12 @@ impl ProductBridgeState {
             };
             let delta = product_counter_delta(previous, current, generation_changed);
             if delta > 0 {
-                *self.cumulative.entry(metric).or_insert(0) =
-                    self.cumulative.get(&metric).copied().unwrap_or(0).saturating_add(delta);
+                *self.cumulative.entry(metric).or_insert(0) = self
+                    .cumulative
+                    .get(&metric)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(delta);
             }
             state.last_absolute.insert(metric, current);
         }
@@ -215,10 +219,7 @@ impl ProductTelemetrySnapshot {
         }
     }
 
-    fn with_blocked_reasons(
-        mut self,
-        reasons: &HashMap<String, u64>,
-    ) -> Self {
+    fn with_blocked_reasons(mut self, reasons: &HashMap<String, u64>) -> Self {
         self.blocked_by_reason = reasons.clone();
         self
     }
@@ -254,7 +255,8 @@ impl ProductTelemetryAggregator {
 
 fn publish_product_snapshot(handle: &PrometheusHandle, snapshot: &ProductTelemetrySnapshot) {
     let _ = handle;
-    counter_macro!(ProductMetric::RequestsTotal.prometheus_name()).absolute(snapshot.requests_total);
+    counter_macro!(ProductMetric::RequestsTotal.prometheus_name())
+        .absolute(snapshot.requests_total);
     counter_macro!(ProductMetric::BlockedTotal.prometheus_name()).absolute(snapshot.blocked_total);
     counter_macro!(ProductMetric::ChallengedTotal.prometheus_name())
         .absolute(snapshot.challenged_total);
@@ -329,15 +331,9 @@ mod tests {
         let mut payload = WorkerMetricsPayload::default();
         payload.blocked_by_type.insert("Sqli".to_string(), 4);
         state.apply_worker(WorkerId(2), 1, &payload);
-        assert_eq!(
-            state.cumulative_blocked_by_reason.get("Sqli"),
-            Some(&4)
-        );
+        assert_eq!(state.cumulative_blocked_by_reason.get("Sqli"), Some(&4));
         payload.blocked_by_type.insert("Sqli".to_string(), 7);
         state.apply_worker(WorkerId(2), 1, &payload);
-        assert_eq!(
-            state.cumulative_blocked_by_reason.get("Sqli"),
-            Some(&7)
-        );
+        assert_eq!(state.cumulative_blocked_by_reason.get("Sqli"), Some(&7));
     }
 }

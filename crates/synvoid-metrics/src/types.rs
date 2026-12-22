@@ -3,8 +3,8 @@ use crate::payloads::{
     HealthStatus, ServerlessMetrics, SiteMetricsPayload, TimingStatsPayload, WorkerMetricsPayload,
 };
 use crate::{
-    get_all_serverless_metrics, get_proxy_cache_hits, get_proxy_cache_misses, get_static_cache_hits,
-    get_static_cache_misses, LATENCY_SAMPLE_SIZE,
+    get_all_serverless_metrics, get_proxy_cache_hits, get_proxy_cache_misses,
+    get_static_cache_hits, get_static_cache_misses, LATENCY_SAMPLE_SIZE,
 };
 use dashmap::DashMap;
 use parking_lot::Mutex;

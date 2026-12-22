@@ -39,15 +39,11 @@ pub fn build_site_proxy_cache(cc: &ProxyCacheConfig) -> Option<SiteProxyCacheHan
     }
     let cache = Arc::new(ProxyCache::new(settings.clone()));
     let key_builder = CacheKeyBuilder::new(settings.key_pattern.clone(), settings.vary_by.clone());
-    Some(SiteProxyCacheHandle {
-        cache,
-        key_builder,
-    })
+    Some(SiteProxyCacheHandle { cache, key_builder })
 }
 
 pub fn proxy_cache_enabled(cc: Option<&ProxyCacheConfig>) -> bool {
-    cc.and_then(|c| c.enable)
-        .unwrap_or(false)
+    cc.and_then(|c| c.enable).unwrap_or(false)
 }
 
 #[cfg(test)]

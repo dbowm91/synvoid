@@ -60,14 +60,9 @@ pub async fn try_proxy_cache_hit(
         .unwrap_or_default();
     let uri = http::Uri::try_from(path).unwrap_or_else(|_| http::Uri::from_static("/"));
     let scheme = scheme_from_protocol(forwarded_protocol);
-    let cache_key = handle.key_builder.build(
-        scheme,
-        method,
-        host,
-        &uri,
-        request_headers,
-        site_id,
-    );
+    let cache_key = handle
+        .key_builder
+        .build(scheme, method, host, &uri, request_headers, site_id);
 
     let cached = handle.cache.get(&cache_key).await?;
     handle.cache.record_cache_hit();
@@ -103,22 +98,17 @@ pub fn maybe_store_proxy_cache(
         .unwrap_or_default();
     let uri = http::Uri::try_from(path).unwrap_or_else(|_| http::Uri::from_static("/"));
     let scheme = scheme_from_protocol(forwarded_protocol);
-    let cache_key = handle.key_builder.build(
-        scheme,
-        method,
-        host,
-        &uri,
-        request_headers,
-        site_id,
-    );
+    let cache_key = handle
+        .key_builder
+        .build(scheme, method, host, &uri, request_headers, site_id);
     let allowed_headers = settings.allowed_headers.clone();
-    let filtered =
-        filter_cacheable_headers(&upstream.headers, &allowed_headers);
+    let filtered = filter_cacheable_headers(&upstream.headers, &allowed_headers);
     let max_age = get_cache_max_age_static(&filtered);
     let body: Bytes = upstream.body.clone();
-    if let Err(e) = handle
-        .cache
-        .insert(cache_key, body, upstream.status.as_u16(), filtered, max_age)
+    if let Err(e) =
+        handle
+            .cache
+            .insert(cache_key, body, upstream.status.as_u16(), filtered, max_age)
     {
         tracing::warn!("Failed to store proxy cache entry: {}", e);
     }
@@ -140,7 +130,12 @@ mod tests {
         let misses_before = synvoid_metrics::get_proxy_cache_misses();
         let cc = ProxyCacheConfig {
             enable: Some(true),
-            path: Some(std::env::temp_dir().join("synvoid-http-cache-roundtrip").display().to_string()),
+            path: Some(
+                std::env::temp_dir()
+                    .join("synvoid-http-cache-roundtrip")
+                    .display()
+                    .to_string(),
+            ),
             memory_max: Some("2M".to_string()),
             disk_max: Some("4M".to_string()),
             valid_status: vec![200],

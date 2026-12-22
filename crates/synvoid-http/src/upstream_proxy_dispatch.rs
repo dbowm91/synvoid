@@ -107,10 +107,8 @@ where
     let dispatch_plan_upstream_timeout = dispatch_plan.upstream_target.timeout;
     let dispatch_plan_upstream_max_response_size = dispatch_plan.upstream_target.max_response_size;
     let dispatch_plan_headers_to_filter = dispatch_plan.headers_to_filter;
-    let site_proxy_cache = upstream_client_registry.site_proxy_cache(
-        &site_id,
-        target.site_config.proxy.cache.as_ref(),
-    );
+    let site_proxy_cache = upstream_client_registry
+        .site_proxy_cache(&site_id, target.site_config.proxy.cache.as_ref());
     let quictunnel_request = quictunnel_request;
     let mark_image_rights = mark_image_rights;
     handle_buffered_upstream_request(
