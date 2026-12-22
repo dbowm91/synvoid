@@ -149,8 +149,37 @@ pub(crate) fn spawn_threat_autoscale(
     waf: &WafHandle,
     shutdown_tx: &tokio::sync::broadcast::Sender<()>,
 ) {
-    let threat_level = waf.load().threat_level.clone();
+    let waf_core = waf.load();
+    let threat_level = waf_core.threat_level.clone();
     if let Some(ref tl) = threat_level {
+        if let Some(ref shaper) = waf_core.traffic_shaper {
+            shaper.set_threat_level(Some(tl.clone()));
+            let shaper = shaper.clone();
+            let tl_sync = tl.clone();
+            let mut level_rx = tl_sync.subscribe();
+            let mut shutdown_rx = shutdown_tx.subscribe();
+            spawn_registered_unit(
+                handles,
+                "threat_level_traffic_shaper",
+                RuntimeHandleClass::Maintenance,
+                async move {
+                    loop {
+                        tokio::select! {
+                            _ = shutdown_rx.recv() => break,
+                            result = level_rx.recv() => {
+                                match result {
+                                    Ok(_level) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                        shaper.set_threat_level(Some(tl_sync.clone()));
+                                    }
+                                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+        }
+
         let tl_scale = tl.clone();
         let mut shutdown_rx = shutdown_tx.subscribe();
         spawn_registered_unit(

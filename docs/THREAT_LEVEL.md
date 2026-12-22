@@ -177,31 +177,28 @@ Learning Period (10 minutes)
 
 ### Auto-Scaling
 
-After learning, the system automatically adjusts:
+After baseline learning completes, a maintenance task evaluates traffic every
+`scale_up_window_secs` (from `main.toml`, default 60s). Scaling runs only when
+`auto_scale = true` and the operator has not set a manual level.
 
-```
-         Attack Detected
-               |
-               v
-    ┌─────────────────────┐
-    │  Calculate Score:   │
-    │  attack * 2.0       │
-    │  + rate_limit * 1.5 │
-    └─────────────────────┘
-               |
-               v
-    ┌─────────────────────┐
-    │  Compare to Sigma   │
-    │  (baseline * 2.0)   │
-    └─────────────────────┘
-                |
-        ________|________
-               |                |
-           Above Sigma      Below Sigma
-               |                |
-               v                v
-       Increase Level     Decrease Level
-```
+Each evaluation:
+
+1. Reads live metrics from the WAF (`record_request`, `record_attack`,
+   `record_rate_limit_hit`, `record_blocked`).
+2. Computes an aggregate score (request, attack, and rate-limit components).
+3. Maps the score to a level with `determine_level_with_baseline` when baselines
+   exist, otherwise `determine_level`.
+4. May bump the level when `attacks_per_minute` ≥
+   `scale_up_attacks_per_min`.
+5. May step down after `auto_deescalate_timeout_mins` when attacks stay below
+   `scale_down_attacks_per_min`.
+
+`cooldown_secs` suppresses further level changes immediately after a change.
+
+`[threat_level.global_limits]` and `[threat_level.ban_durations]` are still
+**parsed only**; they do not yet change rate limits or ban math at runtime.
+Global bandwidth shaping **does** follow the live enforcement level via
+`GlobalTrafficShaper::set_threat_level` when traffic shaping is enabled.
 
 ## Admin API
 
@@ -216,6 +213,7 @@ Response:
 ```json
 {
   "level": 2,
+  "enforcement_level": 2,
   "score": 15.5,
   "request_score": 12.0,
   "attack_score": 9.0,
@@ -224,13 +222,20 @@ Response:
   "is_learning": false,
   "learning_progress": 100.0,
   "has_baseline": true,
-  "requests_per_second": 120.0,
-  "requests_per_minute": 7200.0,
-  "attacks_per_minute": 0.5,
+  "is_manual": false,
+  "auto_scale_enabled": true,
+  "requests_per_second": 120,
+  "requests_per_minute": 7200,
+  "attacks_per_minute": 0,
   "rate_limit_hits": 2,
-  "blocked": false
+  "blocked": 0
 }
 ```
+
+`level` is **score-derived** (charts and aggregate scoring). `enforcement_level`
+is what the worker uses for escalation and the realtime header badge when wired
+to `ThreatLevelManager::get_level()`. They can diverge briefly while auto-scale
+cooldowns or manual overrides are in play.
 
 ### Set Threat Level Manually
 
@@ -240,12 +245,18 @@ curl -X POST -H "Authorization: Bearer <token>" \
   http://localhost:8081/api/threat-level/set/3
 ```
 
-### Enable Auto Mode
+### Enable or Disable Auto-Scaling
 
 ```bash
 curl -X POST -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": true}' \
   http://localhost:8081/api/threat-level/auto
 ```
+
+`enabled: true` clears manual override and resumes automatic level changes.
+`enabled: false` stops auto-scaling but leaves the current enforcement level
+unchanged. An empty body defaults to `enabled: true` for backward compatibility.
 
 ### Get Baseline Stats
 

@@ -38,5 +38,11 @@ fn history_sampler_is_registered() {
         ));
     }
 
+    if !code.contains("shaper.set_threat_level") {
+        violations.push(format!(
+            "{SERVICE_ASSEMBLY} must call `shaper.set_threat_level` when threat level changes"
+        ));
+    }
+
     violations.assert_ok("threat level history sampler");
 }
