@@ -3754,12 +3754,18 @@ fn BotSection() -> Html {
                 let pow_enabled = pow_result
                     .as_ref()
                     .ok()
-                    .and_then(|d| d.get("config").and_then(|c| c.get("enabled").and_then(|v| v.as_bool())))
+                    .and_then(|d| {
+                        d.get("config")
+                            .and_then(|c| c.get("enabled").and_then(|v| v.as_bool()))
+                    })
                     .unwrap_or(true);
                 let css_enabled = css_result
                     .as_ref()
                     .ok()
-                    .and_then(|d| d.get("config").and_then(|c| c.get("enabled").and_then(|v| v.as_bool())))
+                    .and_then(|d| {
+                        d.get("config")
+                            .and_then(|c| c.get("enabled").and_then(|v| v.as_bool()))
+                    })
                     .unwrap_or(true);
                 let priority = priority_result
                     .as_ref()

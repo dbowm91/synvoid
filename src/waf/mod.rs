@@ -1444,9 +1444,7 @@ impl WafCore {
         None
     }
 
-    fn js_challenge_disabled(
-        site_bot_config: Option<&crate::config::site::SiteBotConfig>,
-    ) -> bool {
+    fn js_challenge_disabled(site_bot_config: Option<&crate::config::site::SiteBotConfig>) -> bool {
         site_bot_config
             .and_then(|site| site.enable_js_challenge)
             .is_some_and(|enabled| !enabled)

@@ -272,8 +272,7 @@ pub(crate) fn challenge_config_from(
     theme: &crate::theme::ThemeConfig,
     challenge: &crate::config::defaults::ChallengeDefaults,
 ) -> ChallengeConfig {
-    let challenge_priority =
-        challenge_priority_from_defaults(pow, css, &challenge.priority);
+    let challenge_priority = challenge_priority_from_defaults(pow, css, &challenge.priority);
 
     ChallengeConfig {
         cookie_name: bot.challenge_cookie_name.clone(),
