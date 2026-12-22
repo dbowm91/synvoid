@@ -1164,6 +1164,39 @@ impl ApiService {
         self.put("/config/bot-detection", config).await
     }
 
+    pub async fn get_css_challenge_defaults(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/defaults/css-challenge").await
+    }
+
+    pub async fn update_css_challenge_defaults(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        self.put("/config/defaults/css-challenge", config).await
+    }
+
+    pub async fn get_pow_challenge_defaults(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/defaults/pow-challenge").await
+    }
+
+    pub async fn update_pow_challenge_defaults(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        self.put("/config/defaults/pow-challenge", config).await
+    }
+
+    pub async fn get_challenge_defaults(&self) -> Result<serde_json::Value, ApiError> {
+        self.get("/config/defaults/challenge").await
+    }
+
+    pub async fn update_challenge_defaults(
+        &self,
+        config: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        self.put("/config/defaults/challenge", config).await
+    }
+
     pub async fn get_mesh_config(&self) -> Result<serde_json::Value, ApiError> {
         self.get("/config/mesh").await
     }

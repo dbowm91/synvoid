@@ -247,21 +247,32 @@ pub(crate) fn assemble_traffic_controls(
 /// names changes to exactly those keys; a new bot key read here must be added
 /// to its projection, and a bot key *not* read here must not be, or a
 /// reloadable field would be reported as restart-required.
+fn challenge_priority_from_defaults(
+    pow: &PowChallengeDefaults,
+    css: &CssChallengeDefaults,
+    priority: &str,
+) -> ChallengePriority {
+    match (pow.enabled, css.enabled) {
+        (true, false) => ChallengePriority::PowOnly,
+        (false, true) => ChallengePriority::CssOnly,
+        (false, false) => ChallengePriority::PowThenCss,
+        (true, true) => match priority.trim().to_ascii_lowercase().as_str() {
+            "css_then_pow" => ChallengePriority::CssThenPow,
+            "pow_only" => ChallengePriority::PowOnly,
+            "css_only" => ChallengePriority::CssOnly,
+            _ => ChallengePriority::PowThenCss,
+        },
+    }
+}
+
 pub(crate) fn challenge_config_from(
     bot: &BotDefaults,
     pow: &PowChallengeDefaults,
     css: &CssChallengeDefaults,
     theme: &crate::theme::ThemeConfig,
+    challenge: &crate::config::defaults::ChallengeDefaults,
 ) -> ChallengeConfig {
-    let challenge_priority = match (pow.enabled, css.enabled) {
-        (true, true) => ChallengePriority::PowThenCss,
-        (true, false) => ChallengePriority::PowOnly,
-        (false, true) => ChallengePriority::CssOnly,
-        // Neither mechanism is assembled. Keep the default ordering so the
-        // manager renders its explicit no-challenge page rather than
-        // pretending a mechanism exists.
-        (false, false) => ChallengePriority::PowThenCss,
-    };
+    let challenge_priority = challenge_priority_from_defaults(pow, css, &challenge.priority);
 
     ChallengeConfig {
         cookie_name: bot.challenge_cookie_name.clone(),
@@ -593,7 +604,7 @@ pub(crate) fn generate_trust_token_key() -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::config::defaults::{
-        BlockedDefaults, BotDefaults, CssChallengeDefaults, PowChallengeDefaults,
+        BlockedDefaults, BotDefaults, ChallengeDefaults, CssChallengeDefaults, PowChallengeDefaults,
     };
     use crate::config::limits::RateLimitMemoryConfig;
 
@@ -607,6 +618,7 @@ mod tests {
             &PowChallengeDefaults::default(),
             &CssChallengeDefaults::default(),
             &crate::theme::ThemeConfig::default(),
+            &ChallengeDefaults::default(),
         )
     }
 
@@ -647,7 +659,13 @@ mod tests {
             ..CssChallengeDefaults::default()
         };
 
-        let config = challenge_config_from(&bot, &pow, &css, &crate::theme::ThemeConfig::default());
+        let config = challenge_config_from(
+            &bot,
+            &pow,
+            &css,
+            &crate::theme::ThemeConfig::default(),
+            &ChallengeDefaults::default(),
+        );
 
         assert_eq!(config.cookie_name, "sv_challenge");
         assert_eq!(config.challenge_max_attempts, 3);
@@ -685,8 +703,25 @@ mod tests {
                 ..Default::default()
             },
             &crate::theme::ThemeConfig::default(),
+            &ChallengeDefaults::default(),
         );
         assert_eq!(both.challenge_priority, ChallengePriority::PowThenCss);
+        let css_first = challenge_config_from(
+            &bot,
+            &PowChallengeDefaults {
+                enabled: true,
+                ..Default::default()
+            },
+            &CssChallengeDefaults {
+                enabled: true,
+                ..Default::default()
+            },
+            &crate::theme::ThemeConfig::default(),
+            &ChallengeDefaults {
+                priority: "css_only".to_string(),
+            },
+        );
+        assert_eq!(css_first.challenge_priority, ChallengePriority::CssOnly);
         let pow_only = challenge_config_from(
             &bot,
             &PowChallengeDefaults {
@@ -698,6 +733,7 @@ mod tests {
                 ..Default::default()
             },
             &crate::theme::ThemeConfig::default(),
+            &ChallengeDefaults::default(),
         );
         assert_eq!(pow_only.challenge_priority, ChallengePriority::PowOnly);
         let css_only = challenge_config_from(
@@ -711,6 +747,7 @@ mod tests {
                 ..Default::default()
             },
             &crate::theme::ThemeConfig::default(),
+            &ChallengeDefaults::default(),
         );
         assert_eq!(css_only.challenge_priority, ChallengePriority::CssOnly);
     }

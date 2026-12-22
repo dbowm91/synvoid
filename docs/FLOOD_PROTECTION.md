@@ -157,6 +157,19 @@ When the global per-second limit is exceeded:
 There is no time-based exit — the limiter leaves blackhole on sampled evidence of recovery,
 not after a fixed `blackhole_duration_secs`.
 
+## Global rate limit on reverse-proxy listeners
+
+Plain HTTP and HTTPS accept loops apply the same **global sliding-window**
+check as the optional raw TCP listener: each accepted connection calls
+`check_global()` on the worker `RateLimiterManager` before per-connection work
+starts. When the global limiter is in **blackhole** mode, accepts are dropped
+without spawning a handler.
+
+Operator knobs are unchanged — tune `[defaults.ratelimit.global]` /
+`blackhole_entry_threshold` semantics documented above. This does **not**
+replace network-edge volumetric defense; pair SynVoid with upstream/CDN
+capacity for L3–L4 floods.
+
 ## Rate Limiting
 
 Per-IP and global rate limiting with sliding windows:
@@ -221,6 +234,10 @@ synvoid.ratelimit.global_limited            # Global rate limited
 synvoid.tcp.blackhole_drop                  # TCP connections dropped in blackhole
 synvoid.http.flood_blackhole                # HTTP requests dropped in flood blackhole
 synvoid.http.flood_limited                  # HTTP requests flood limited
+synvoid.http.global_blackhole_drop          # HTTP accept dropped in global blackhole
+synvoid.http.global_rate_limited            # HTTP accept dropped by global window
+synvoid.tls.global_blackhole_drop           # HTTPS accept dropped in global blackhole
+synvoid.tls.global_rate_limited             # HTTPS accept dropped by global window
 ```
 
 ## Tuning Guidelines
@@ -272,6 +289,15 @@ half_open_per_ip_max = 2
 per_second = 200
 ```
 
+
+## Optional ICMP volumetric control (`icmp-filter` feature)
+
+The `icmp-filter` Cargo feature (not in default features) adds nftables-based
+ICMP rate control for Linux lab hosts. It complements userspace accept caps but
+does not ship enabled in production binaries unless the operator builds with
+that feature. Qualification evidence for PR #56-style integrated runs should
+note when `icmp-filter` was exercised (`cargo test -p synvoid-icmp-filter
+--test nft_native_qualification`, feature-gated).
 
 ## See Also
 

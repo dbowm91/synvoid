@@ -90,7 +90,7 @@ use synvoid_auth::AuthManager;
 use synvoid_challenge::ChallengeManager;
 
 pub use flood::{FloodConfig, FloodDecision, FloodProtector};
-pub use ratelimit::{RateLimitResult, RateLimiterManager};
+pub use ratelimit::{AcceptGlobalRateAction, RateLimitResult, RateLimiterManager};
 
 #[cfg(feature = "mesh")]
 // YaraRulesManager is actually in mesh module
@@ -479,6 +479,7 @@ pub fn waf_policy_parts_from(
         &main_config.defaults.pow_challenge,
         &main_config.defaults.css_challenge,
         &error_page_theme,
+        &main_config.defaults.challenge,
     );
     if main_config.geoip.enabled {
         // `GeoIpManager::new` returns `Some` for every enabled configuration,
@@ -1459,6 +1460,12 @@ impl WafCore {
         None
     }
 
+    fn js_challenge_disabled(site_bot_config: Option<&crate::config::site::SiteBotConfig>) -> bool {
+        site_bot_config
+            .and_then(|site| site.enable_js_challenge)
+            .is_some_and(|enabled| !enabled)
+    }
+
     /// Per-request challenge decision for a site.
     ///
     /// The challenge *engine* is assembled once at startup; a site selects
@@ -1503,13 +1510,14 @@ impl WafCore {
             _ => global,
         };
 
-        if site.enable_js_challenge == Some(false) {
-            // Every assembled page needs JavaScript to solve. An operator who
-            // disables the JS challenge asked for no challenge page at all,
-            // so suppress the class rather than rendering a page that cannot
-            // complete.
-            if matches!(selection, ChallengeSelection::Only(_)) {
-                selection = ChallengeSelection::Suppress;
+        if Self::js_challenge_disabled(site_bot_config) {
+            // PoW and mesh-PoW pages need a JS solver. CSS-only verification
+            // does not, so keep that class available when the operator selects
+            // it or leaves CSS as the only assembled mechanism.
+            if let ChallengeSelection::Only(ref priority) = selection {
+                if *priority != ChallengePriority::CssOnly {
+                    selection = ChallengeSelection::Suppress;
+                }
             }
         }
 
@@ -2378,6 +2386,7 @@ mod enforcement_pipeline_tests {
                 &crate::config::defaults::PowChallengeDefaults::default(),
                 &crate::config::defaults::CssChallengeDefaults::default(),
                 &crate::theme::ThemeConfig::default(),
+                &crate::config::defaults::ChallengeDefaults::default(),
             ),
             whitelist: Vec::new(),
             attack_detection_config: Some(attack_detection_config),

@@ -40,7 +40,7 @@ pub struct HoneypotPortConfig {
 }
 
 fn default_honeypot_ports() -> Vec<u16> {
-    vec![8080, 8443, 9090]
+    vec![10022, 10080, 13306, 16379]
 }
 
 fn default_protocols() -> Vec<String> {
@@ -74,7 +74,7 @@ mod tests {
     fn defaults_are_disabled_and_tcp_only() {
         let config = HoneypotPortConfig::default();
         assert!(!config.enabled, "the honeypot must be opt-in");
-        assert_eq!(config.ports, [8080, 8443, 9090]);
+        assert_eq!(config.ports, [10022, 10080, 13306, 16379]);
         assert_eq!(config.protocols, ["tcp"]);
         assert_eq!(config.site_scope, "global");
         assert!(config.storage_path.is_none());
@@ -85,7 +85,7 @@ mod tests {
         let json = serde_json::to_value(config).unwrap();
         assert_eq!(json["enabled"], false);
         assert_eq!(json["mesh_control_enabled"], false);
-        assert_eq!(json["ports"][0], 8080);
+        assert_eq!(json["ports"][0], 10022);
         assert_eq!(json["protocols"][0], "tcp");
         assert_eq!(json["site_scope"], "global");
     }

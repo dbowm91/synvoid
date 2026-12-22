@@ -25,7 +25,7 @@ use crate::config::MainConfig;
 use crate::proxy::client_registry::UpstreamClientRegistry;
 use crate::proxy::ProxyServer;
 use crate::router::Router;
-use crate::waf::{FloodDecision, FloodProtector, WafHandle};
+use crate::waf::{AcceptGlobalRateAction, FloodDecision, FloodProtector, WafHandle};
 use crate::RunningFlag;
 use synvoid_http::response_helpers::{
     into_wire_response, wire_build_response_with_alt_svc, WireResponse,
@@ -533,6 +533,20 @@ impl HttpsServer {
                                         continue;
                                     }
                                     FloodDecision::Allowed => {}
+                                }
+                            }
+
+                            match waf.load().rate_limiter.accept_global_rate_action() {
+                                AcceptGlobalRateAction::Allow => {}
+                                AcceptGlobalRateAction::DropBlackhole => {
+                                    counter!("synvoid.tls.global_blackhole_drop").increment(1);
+                                    drop(stream);
+                                    continue;
+                                }
+                                AcceptGlobalRateAction::DropLimited => {
+                                    counter!("synvoid.tls.global_rate_limited").increment(1);
+                                    drop(stream);
+                                    continue;
                                 }
                             }
 
