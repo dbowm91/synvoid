@@ -22,14 +22,21 @@ cert. See [SMALL_VPS_MESH](../../docs/SMALL_VPS_MESH.md).
 
 ## Qualification before real hosts
 
-Run the maintained three-node loopback fixture (generates configs and CAs):
+Run the maintained three-node loopback fixture (generates configs and CAs).
+The binary must be mesh-enabled; default features alone do not qualify mesh
+forwarding.
 
 ```sh
-cargo build --locked --profile ci --bin synvoid
-python3 scripts/qualify-mesh-static.py --synvoid target/ci/synvoid
+cargo build --locked --profile ci --no-default-features --features mesh --bin synvoid
+python3 -I scripts/qualify-mesh-static.py --fixtures-only
+sudo unshare --net bash -euc '
+  ip link set lo up
+  exec python3 -I scripts/qualify-mesh-static.py --synvoid target/ci/synvoid
+'
 ```
 
-CI runs the same shape via [mesh-static-qualification](../../.github/workflows/mesh-static-qualification.yml).
+CI runs the same shape (including network isolation) via
+[mesh-static-qualification](../../.github/workflows/mesh-static-qualification.yml).
 
 ## DNS (two locations, stage 1)
 
