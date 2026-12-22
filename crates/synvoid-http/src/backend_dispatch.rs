@@ -563,6 +563,7 @@ where
         request_body_size,
         client_ip,
         forwarded_protocol,
+        Arc::clone(&upstream_client_registry),
         #[cfg(feature = "mesh")]
         mesh_transport,
         quictunnel_request,

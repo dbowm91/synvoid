@@ -1,14 +1,15 @@
 # Proxy Cache
 
-SynVoid ships the `synvoid-proxy-cache` crate and mesh egress integration, but
-**the canonical Unified Server upstream path (`synvoid-http` buffered dispatch for
-plain HTTP, HTTPS, and HTTP/3) does not consult `[proxy.cache]` yet.** Until that
-wiring lands, enabling `[proxy.cache]` in a site file is parsed and stored only; it
-does not cache responses on the default edge path.
+SynVoid ships the `synvoid-proxy-cache` crate and wires it on the canonical
+Unified Server upstream path: `synvoid-http` buffered dispatch (plain HTTP, HTTPS,
+and HTTP/3 via `synvoid-http` / `src/tls/server.rs`) consults per-site
+`[proxy.cache]` through `UpstreamClientRegistry::site_proxy_cache` before upstream
+I/O, stores cacheable responses before response transforms, and skips cache for
+QuicTunnel upstreams and `stream_event_responses` sites.
 
 | Deployment | Response cache behavior |
 |------------|-------------------------|
-| Standalone reverse proxy (default worker) | **Not active** on the canonical upstream path; see `src/tls/server.rs` and `crates/synvoid-http/src/upstream_buffered_dispatch.rs`. |
+| Standalone reverse proxy (default worker) | **Active when** `[site.proxy.cache] enable = true`; see `crates/synvoid-http/src/upstream_buffered_dispatch.rs` and `crates/synvoid-http/src/upstream_buffered_proxy_cache.rs`. |
 | Mesh egress (`MeshProxy`) | **Active when** a `ProxyCache` instance and `CacheKeyBuilder` are constructed for the proxy (standalone mesh backend can pass `MeshConfig.proxy_cache`; worker init currently passes `None` unless DHT `proxy_cache_preferences` populate the edge). |
 | Legacy `ProxyServer` / tests | Crate-level APIs and `execute_with_cache` remain for mesh-adjacent and unit tests. |
 

@@ -33,7 +33,7 @@ standalone-crate or RFC 9111 marketing claims. Implementation lives in
 ## Explicit non-goals on the canonical path (current build)
 
 - No cache for WebSocket upgrades, SSE, or chunked streaming upstream bodies on the eggfetch buffered lane.
-- No cache consult on `synvoid-http` `handle_buffered_upstream_request` until composition wires `ProxyCache` + governor semantics (`TeeBody` / `GlobalCacheGovernor` per performance closeout).
+- Canonical path: `handle_buffered_upstream_request` consults `SiteProxyCacheHandle` from `UpstreamClientRegistry` (pre-transform store/hit). Global cache governor / `TeeBody` streaming semantics remain mesh-adjacent-only per the performance closeout.
 
 ## Metrics
 

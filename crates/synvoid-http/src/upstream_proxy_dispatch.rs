@@ -10,8 +10,7 @@ use synvoid_http_client::eggfetch_transport::EggfetchResponseBody;
 #[cfg(feature = "mesh")]
 use synvoid_mesh::mesh::transport::MeshTransportManager;
 use synvoid_metrics::WorkerMetrics;
-use synvoid_proxy::RouteTarget;
-use synvoid_proxy::Router;
+use synvoid_proxy::{RouteTarget, Router, UpstreamClientRegistry};
 
 use crate::handle_buffered_upstream_request;
 use crate::handle_streaming_upstream_response;
@@ -34,6 +33,7 @@ pub async fn handle_pass_upstream_proxy_phase<MarkImageRightsFn, MarkImageRights
     request_body_size: u64,
     client_ip: std::net::IpAddr,
     forwarded_protocol: synvoid_proxy::ForwardedProtocol,
+    upstream_client_registry: Arc<UpstreamClientRegistry>,
     #[cfg(feature = "mesh")] mesh_transport: Option<Arc<MeshTransportManager>>,
     quictunnel_request: impl Fn(
         http::Method,
@@ -107,6 +107,10 @@ where
     let dispatch_plan_upstream_timeout = dispatch_plan.upstream_target.timeout;
     let dispatch_plan_upstream_max_response_size = dispatch_plan.upstream_target.max_response_size;
     let dispatch_plan_headers_to_filter = dispatch_plan.headers_to_filter;
+    let site_proxy_cache = upstream_client_registry.site_proxy_cache(
+        &site_id,
+        target.site_config.proxy.cache.as_ref(),
+    );
     let quictunnel_request = quictunnel_request;
     let mark_image_rights = mark_image_rights;
     handle_buffered_upstream_request(
@@ -128,6 +132,7 @@ where
         request_body_size,
         client_ip,
         forwarded_protocol,
+        site_proxy_cache,
         #[cfg(feature = "mesh")]
         mesh_transport,
         quictunnel_request,

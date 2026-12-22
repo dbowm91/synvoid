@@ -17,6 +17,7 @@ pub mod router;
 pub mod router_adapter;
 pub mod routing;
 pub mod server;
+pub mod site_proxy_cache;
 pub mod streaming;
 
 pub use cache::{
@@ -46,4 +47,8 @@ pub use retry::{
 pub use router::{BackendType, RouteResult, RouteTarget, Router};
 pub use router_adapter::RouterRouteResolver;
 pub use server::{ProxyResponse, ProxyServer, QuicTunnelSender, WafDecision};
+pub use site_proxy_cache::{
+    build_site_proxy_cache, proxy_cache_enabled, proxy_cache_settings_from_config,
+    SiteProxyCacheHandle,
+};
 pub use streaming::TeeBody;

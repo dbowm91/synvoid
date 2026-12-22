@@ -3,8 +3,11 @@ use std::time::Duration;
 
 use dashmap::DashMap;
 
+use synvoid_config::site::ProxyCacheConfig;
 use synvoid_http_client::eggfetch_transport::EggfetchUpstreamClient;
 use synvoid_http_client::UpstreamTlsConfig;
+
+use crate::site_proxy_cache::{build_site_proxy_cache, SiteProxyCacheHandle};
 
 /// Phase 62: policy-aware outer registry key.
 ///
@@ -39,13 +42,32 @@ pub struct UpstreamClientRegistry {
     // `UpstreamTlsConfig::default()`), so they now resolve to distinct
     // lanes instead of collapsing to whichever was inserted first.
     lane_clients: DashMap<LaneRegistryKey, Arc<EggfetchUpstreamClient>>,
+    /// Per-site upstream response caches for canonical buffered dispatch.
+    site_proxy_caches: DashMap<String, Arc<SiteProxyCacheHandle>>,
 }
 
 impl UpstreamClientRegistry {
     pub fn new() -> Self {
         Self {
             lane_clients: DashMap::new(),
+            site_proxy_caches: DashMap::new(),
         }
+    }
+
+    /// Lazily construct or return the site proxy cache when `[proxy.cache].enable = true`.
+    pub fn site_proxy_cache(
+        &self,
+        site_id: &str,
+        cache_cfg: Option<&ProxyCacheConfig>,
+    ) -> Option<Arc<SiteProxyCacheHandle>> {
+        let cc = cache_cfg?;
+        let handle = build_site_proxy_cache(cc)?;
+        Some(
+            self.site_proxy_caches
+                .entry(site_id.to_string())
+                .or_insert_with(|| Arc::new(handle))
+                .clone(),
+        )
     }
 
     /// Phase 62: eggfetch lane handle for a (site, TLS policy).
@@ -107,10 +129,12 @@ impl UpstreamClientRegistry {
     /// Documented per Phase 62 Workstream B.
     pub fn invalidate(&self, site_id: &str) {
         self.lane_clients.retain(|k, _| k.site_id != site_id);
+        self.site_proxy_caches.remove(site_id);
     }
 
     pub fn clear(&self) {
         self.lane_clients.clear();
+        self.site_proxy_caches.clear();
     }
 
     #[cfg(test)]
@@ -206,6 +230,31 @@ mod tests {
 
     fn hit_count(fixture: &LoopbackFixture) -> usize {
         fixture.hits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn site_proxy_cache_reuses_handle_per_site() {
+        let registry = UpstreamClientRegistry::new();
+        let cc = ProxyCacheConfig {
+            enable: Some(true),
+            path: Some("/tmp/synvoid-registry-proxy-cache".into()),
+            memory_max: Some("1M".into()),
+            ..ProxyCacheConfig::default()
+        };
+        let first = registry
+            .site_proxy_cache("edge-site", Some(&cc))
+            .expect("enabled cache");
+        let second = registry
+            .site_proxy_cache("edge-site", Some(&cc))
+            .expect("same site");
+        assert!(Arc::ptr_eq(&first, &second));
+        registry.invalidate("edge-site");
+        let after = registry.site_proxy_cache("edge-site", Some(&cc));
+        assert!(after.is_some());
+        assert!(
+            !Arc::ptr_eq(&first, after.as_ref().unwrap()),
+            "invalidate must drop the cached handle"
+        );
     }
 
     #[test]
