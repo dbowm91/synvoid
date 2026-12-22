@@ -451,7 +451,8 @@ fn legacy_plans(
 
     if main.http3.enabled {
         if !main.tls.enabled {
-            return Err(err("http3.enabled", "HTTP/3 requires [tls].enabled = true"));
+            // HTTP/3 defaults on, but plain-HTTP deployments stay valid until TLS is enabled.
+            return Ok(plans);
         }
         let v4 = parse_legacy_bind(&main.server.host, main.http3.port, "http3.port")?;
         plans.push(HttpListenerPlan {
@@ -948,6 +949,20 @@ fn validate_cross_family(
     Ok(())
 }
 
+/// When `[http3].enabled` (default true) and TLS is on, canonical `[[http.listeners]]`
+/// TLS sockets also bind QUIC unless the operator set `http3 = false`. Legacy synthesis
+/// already adds `default-http3` in [`legacy_plans`].
+fn apply_http3_defaults(main: &MainConfig, plans: &mut [HttpListenerPlan]) {
+    if !main.http3.enabled || !main.tls.enabled || main.http.listeners.is_empty() {
+        return;
+    }
+    for plan in plans.iter_mut() {
+        if plan.tls && plan.tcp && !plan.http3 {
+            plan.http3 = true;
+        }
+    }
+}
+
 fn build_plans(
     main: &MainConfig,
     sites: Option<&HashMap<String, SiteConfig>>,
@@ -1005,7 +1020,8 @@ pub fn normalize_http_listeners(
             ),
         ));
     }
-    let plans = build_plans(main, Some(sites))?;
+    let mut plans = build_plans(main, Some(sites))?;
+    apply_http3_defaults(main, &mut plans);
     validate_plan_conflicts(&plans)?;
     validate_cross_family(main, &plans)?;
     validate_vhost_key_collisions(&plans, sites)?;
@@ -1056,6 +1072,50 @@ mod tests {
         assert_eq!(plans.len(), 2);
         assert_eq!(plans[0].site_ids, vec!["example.com"]);
         assert_eq!(plans[1].id.as_str(), "internal-http");
+    }
+
+    #[test]
+    fn http3_defaults_on_and_attaches_to_canonical_tls_listener() {
+        let mut main = main_with(vec![HttpListenerConfig {
+            tls: true,
+            http2: true,
+            ..listener("public-https", "127.0.0.1", 8443)
+        }]);
+        main.tls.enabled = true;
+        assert!(main.http3.enabled, "HTTP/3 must default to enabled");
+        let mut sites = HashMap::new();
+        sites.insert("example.com".to_string(), site("example.com", vec![]));
+        let plans = normalize_http_listeners(&main, &sites).unwrap();
+        let https = plans
+            .iter()
+            .find(|p| p.id.as_str() == "public-https")
+            .expect("https listener");
+        assert!(
+            https.http3,
+            "canonical TLS listener must gain QUIC when [http3] is on"
+        );
+    }
+
+    #[test]
+    fn http3_default_without_tls_stays_inert() {
+        let main = MainConfig::default_config();
+        assert!(main.http3.enabled);
+        let plans = normalize_http_listeners(&main, &HashMap::new()).unwrap();
+        assert!(
+            plans.iter().all(|p| !p.http3),
+            "plain HTTP configs must stay valid without QUIC listeners"
+        );
+    }
+
+    #[test]
+    fn legacy_tls_enables_synthesized_http3_listener_by_default() {
+        let mut main = MainConfig::default_config();
+        main.server.host = "127.0.0.1".to_string();
+        main.tls.enabled = true;
+        main.tls.port = 8443;
+        main.http3.port = 8443;
+        let plans = normalize_http_listeners(&main, &HashMap::new()).unwrap();
+        assert!(plans.iter().any(|p| p.http3 && !p.tcp));
     }
 
     #[test]

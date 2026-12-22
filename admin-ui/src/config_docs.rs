@@ -316,9 +316,9 @@ pub const FIELDS: &[(&str, &str, ConfigFieldDoc)] = &[
         default: "(none)",
     }),
     ("tls", "prefer_post_quantum", ConfigFieldDoc {
-        label: "Prefer Post-Quantum Ciphers",
-        description: "Prefer post-quantum secure cipher suites when available.",
-        impact: Some("Provides forward security against quantum computers with minor performance impact."),
+        label: "Post-Quantum Telemetry",
+        description: "Telemetry only: hybrid PQ key exchange is always compiled in for inbound TLS; classical fallback remains available.",
+        impact: Some("Emits metrics/logs when true; does not disable hybrid KEX or classical negotiation."),
         default: "true",
     }),
     ("tls", "watch_dir", ConfigFieldDoc {
@@ -361,9 +361,9 @@ pub const FIELDS: &[(&str, &str, ConfigFieldDoc)] = &[
 
     ("http3", "enabled", ConfigFieldDoc {
         label: "Enable HTTP/3",
-        description: "Enable HTTP/3 (QUIC) protocol support. Requires TLS to be enabled.",
-        impact: Some("Provides faster connection setup and better performance on unstable networks."),
-        default: "false",
+        description: "Enable HTTP/3 (QUIC) on TLS listeners. Set false to disable QUIC while keeping HTTPS.",
+        impact: Some("Clients without QUIC use HTTP/2 or HTTP/1.1 on the TLS TCP listener."),
+        default: "true",
     }),
     ("http3", "port", ConfigFieldDoc {
         label: "HTTP/3 Port",
