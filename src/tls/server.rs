@@ -237,12 +237,8 @@ pub struct HttpsServer {
 ///   `enable_tls_12_fallback`, so printing "TLS 1.3" unconditionally was wrong on
 ///   exactly the configurations that most needed a reader to know.
 ///
-/// The PQC clause is therefore driven by `cfg!(feature = "post-quantum")` to match
-/// the adjacent `Post-quantum cryptography:` log. That root feature is a marker
-/// covering http-client and admin *egress*; inbound TLS takes the hybrid group from
-/// `synvoid-tls`'s own unconditional rustls features. The two can disagree, and where
-/// they do this banner now names the inbound truth while that log describes the
-/// egress marker.
+/// Hybrid PQ availability follows `synvoid-tls`'s unconditional rustls features,
+/// not the root `post-quantum` marker or `prefer_post_quantum` telemetry.
 fn tls_profile_description(config: &InternalTlsConfig) -> String {
     let protocols = if config.tls_1_3_only {
         "TLS 1.3 only"
@@ -251,12 +247,7 @@ fn tls_profile_description(config: &InternalTlsConfig) -> String {
     } else {
         "TLS 1.3 + TLS 1.2 (compatibility mode)"
     };
-    let pqc = if cfg!(feature = "post-quantum") {
-        "PQC marker feature on"
-    } else {
-        "PQC marker feature off"
-    };
-    format!("{protocols}, hybrid PQ key exchange compiled in; {pqc}")
+    format!("{protocols}, hybrid PQ key exchange compiled in")
 }
 
 impl HttpsServer {
@@ -419,10 +410,11 @@ impl HttpsServer {
             return Ok(());
         }
 
-        #[cfg(feature = "post-quantum")]
-        tracing::info!("Post-quantum cryptography: ENABLED");
-        #[cfg(not(feature = "post-quantum"))]
-        tracing::info!("Post-quantum cryptography: disabled (feature not enabled)");
+        if synvoid_tls::HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN {
+            tracing::info!(
+                "Post-quantum cryptography: hybrid TLS key exchange compiled in (rustls prefer-post-quantum)"
+            );
+        }
 
         let alpn: &[&[u8]] = if self.listener_http2 {
             &[b"h2", b"http/1.1"]

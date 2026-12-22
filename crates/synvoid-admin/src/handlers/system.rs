@@ -101,8 +101,9 @@ pub async fn get_capabilities<S: AdminStateProvider>(
     #[cfg(feature = "flood-ebpf")]
     features.push("eBPF Flood Protection".to_string());
 
-    #[cfg(feature = "post-quantum")]
-    features.push("Post-Quantum Cryptography".to_string());
+    if synvoid_tls::HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN {
+        features.push("Post-Quantum Cryptography".to_string());
+    }
 
     #[cfg(feature = "macos-sandbox")]
     features.push("macOS Sandbox".to_string());
@@ -115,7 +116,7 @@ pub async fn get_capabilities<S: AdminStateProvider>(
         platform: std::env::consts::OS.to_string(),
         architecture: std::env::consts::ARCH.to_string(),
         sandboxing: cfg!(feature = "macos-sandbox") || cfg!(target_os = "linux"),
-        post_quantum: cfg!(feature = "post-quantum"),
+        post_quantum: synvoid_tls::HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN,
         ebpf_support: cfg!(feature = "flood-ebpf") || cfg!(feature = "icmp-filter"),
         mesh_admin: cfg!(feature = "mesh"),
         dns_admin: cfg!(feature = "dns"),

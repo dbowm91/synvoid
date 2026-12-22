@@ -44,12 +44,8 @@ pub(crate) fn eggfetch_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> 
     static PROVIDER_LOGGED: std::sync::Once = std::sync::Once::new();
     PROVIDER_LOGGED.call_once(|| {
         tracing::info!(
-            "Eggfetch TLS translator initialized with explicit aws-lc-rs provider (PQ support: {})",
-            if cfg!(feature = "post-quantum") {
-                "enabled"
-            } else {
-                "not available"
-            }
+            "Eggfetch TLS translator initialized with explicit aws-lc-rs provider \
+             (PQ support: enabled — rustls prefer-post-quantum compiled in)"
         );
     });
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())

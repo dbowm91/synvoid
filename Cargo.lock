@@ -8381,6 +8381,7 @@ dependencies = [
  "synvoid-ipc",
  "synvoid-metrics",
  "synvoid-static-files",
+ "synvoid-tls",
  "synvoid-waf",
  "tokio",
  "tower",
