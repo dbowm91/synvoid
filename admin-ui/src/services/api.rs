@@ -764,10 +764,13 @@ impl ApiService {
 
     pub async fn set_threat_level_auto(
         &self,
-        _enabled: bool,
+        enabled: bool,
     ) -> Result<serde_json::Value, ApiError> {
-        self.post("/threat-level/auto", &serde_json::json!({}))
-            .await
+        self.post(
+            "/threat-level/auto",
+            &serde_json::json!({ "enabled": enabled }),
+        )
+        .await
     }
 
     pub async fn list_threat_level_backups(
@@ -1012,7 +1015,9 @@ impl ApiService {
         self.post("/rules/check", &serde_json::json!({})).await
     }
 
-    pub async fn apply_rule_feed_pending(&self) -> Result<crate::types::AdminMutationResult, ApiError> {
+    pub async fn apply_rule_feed_pending(
+        &self,
+    ) -> Result<crate::types::AdminMutationResult, ApiError> {
         self.post("/rules/apply", &serde_json::json!({})).await
     }
 

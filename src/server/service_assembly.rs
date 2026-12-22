@@ -143,7 +143,7 @@ pub(crate) fn assemble_http_runtime_context(
     }
 }
 
-/// Register the threat-level auto-scale maintenance task when enabled.
+/// Register threat-level auto-scale and history sampling maintenance tasks.
 pub(crate) fn spawn_threat_autoscale(
     handles: &mut UnifiedServerRuntimeHandles,
     waf: &WafHandle,
@@ -151,26 +151,42 @@ pub(crate) fn spawn_threat_autoscale(
 ) {
     let threat_level = waf.load().threat_level.clone();
     if let Some(ref tl) = threat_level {
-        let config = tl.get_legacy_config();
-        if config.auto_scale {
-            let tl_clone = tl.clone();
-            let mut shutdown_rx = shutdown_tx.subscribe();
-            spawn_registered_unit(
-                handles,
-                "threat_level_auto_scale",
-                RuntimeHandleClass::Maintenance,
-                async move {
-                    loop {
-                        tokio::select! {
-                            _ = shutdown_rx.recv() => break,
-                            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
-                                tl_clone.check_and_scale();
-                            }
+        let tl_scale = tl.clone();
+        let mut shutdown_rx = shutdown_tx.subscribe();
+        spawn_registered_unit(
+            handles,
+            "threat_level_auto_scale",
+            RuntimeHandleClass::Maintenance,
+            async move {
+                loop {
+                    tokio::select! {
+                        _ = shutdown_rx.recv() => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+                            tl_scale.check_and_scale();
                         }
                     }
-                },
-            );
-        }
+                }
+            },
+        );
+
+        let tl_history = tl.clone();
+        let interval_secs = tl_history.history_sample_interval_secs();
+        let mut shutdown_rx = shutdown_tx.subscribe();
+        spawn_registered_unit(
+            handles,
+            "threat_level_history_sampler",
+            RuntimeHandleClass::Maintenance,
+            async move {
+                loop {
+                    tokio::select! {
+                        _ = shutdown_rx.recv() => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(interval_secs)) => {
+                            tl_history.record_history_sample();
+                        }
+                    }
+                }
+            },
+        );
     }
 }
 
