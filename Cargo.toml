@@ -280,7 +280,6 @@ prost = "0.14"
 # prost-build: removed from root (RHP-R02 batch 1); 0 uses anywhere; was in wrong [dependencies] section
 lru_time_cache = "0.11"
 # linked-hash-map: removed (see plans/root_dependency_ownership.md)
-indexmap = "2"
 ahash = "0.8"
 # smallvec: Phase 31 removed; 0 root src uses
 # aes-gcm: Phase 31 removed; 0 root src uses (canonical use in domain crates)

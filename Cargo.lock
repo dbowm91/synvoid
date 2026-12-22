@@ -8270,7 +8270,6 @@ dependencies = [
  "httpdate",
  "hyper",
  "hyper-util",
- "indexmap",
  "libc",
  "libfuzzer-sys",
  "lru_time_cache",

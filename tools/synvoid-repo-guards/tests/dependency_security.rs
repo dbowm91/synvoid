@@ -81,12 +81,12 @@ fn wasmtime_direct_version_matches_baseline() {
         "baseline must not describe 42.0.2 as patched for RUSTSEC-2026-0269"
     );
     assert!(
-        baseline.contains("direct 36.0.24 LTS line is patched"),
-        "baseline must record the direct 36.0.24 LTS line as patched"
+        baseline.contains("direct 36.0.25 LTS line is patched"),
+        "baseline must record the direct 36.0.25 LTS line is patched"
     );
     assert!(
-        baseline.contains("transitive 48.0.11 line is patched"),
-        "baseline must record the transitive 48.0.11 line as patched"
+        baseline.contains("transitive 48.0.12 line is patched"),
+        "baseline must record the transitive 48.0.12 line is patched"
     );
 }
 
