@@ -40,6 +40,9 @@ pub struct HoneypotResponse {
     pub response_type: ResponseType,
     pub close_connection: bool,
     pub follow_up_expected: bool,
+    /// When set, subsequent attacker reads invoke the responder again (mock shells).
+    /// `follow_up_expected` alone only keeps the read loop open without auto-replying.
+    pub interactive_turns: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +61,7 @@ impl HoneypotResponse {
             response_type: ResponseType::Static,
             close_connection: false,
             follow_up_expected: false,
+            interactive_turns: false,
         }
     }
 
@@ -72,6 +76,7 @@ impl HoneypotResponse {
             response_type,
             close_connection,
             follow_up_expected,
+            interactive_turns: false,
         }
     }
 }
@@ -175,9 +180,28 @@ impl HoneypotResponder for DefaultResponder {
 /// the same set `PortManager::get_cycle_services` cycles through, and they are
 /// the keys `stable_ports[].service` can name.
 fn builtin_responders() -> Vec<(&'static str, std::sync::Arc<dyn HoneypotResponder>)> {
+    use crate::mock_protocol::{
+        MockHttpResponder, MockMysqlResponder, MockRedisResponder, MockSshResponder,
+    };
     use crate::responders::{StaticResponder, VulnerableAppResponder};
 
     vec![
+        (
+            "mock_ssh",
+            std::sync::Arc::new(MockSshResponder::new()),
+        ),
+        (
+            "mock_http",
+            std::sync::Arc::new(MockHttpResponder) as std::sync::Arc<dyn HoneypotResponder>,
+        ),
+        (
+            "mock_mysql",
+            std::sync::Arc::new(MockMysqlResponder) as std::sync::Arc<dyn HoneypotResponder>,
+        ),
+        (
+            "mock_redis",
+            std::sync::Arc::new(MockRedisResponder) as std::sync::Arc<dyn HoneypotResponder>,
+        ),
         (
             "ssh",
             std::sync::Arc::new(VulnerableAppResponder::ubuntu_ssh()),

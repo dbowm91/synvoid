@@ -7,6 +7,8 @@ mod config_tests;
 pub mod controller;
 pub mod listener;
 pub mod mesh_control;
+pub mod mock_protocol;
+pub mod mock_shell;
 pub mod protocol;
 pub mod responders;
 pub mod responses;
@@ -47,9 +49,12 @@ pub use rotation::{PortInfo, PortManager, PortMode, StablePort};
 pub use runner::PortHoneypotRunner;
 pub use storage::HoneypotStorage;
 pub use storage_writer::HoneypotWriter;
+pub use mock_protocol::{MockHttpResponder, MockMysqlResponder, MockRedisResponder, MockSshResponder};
+pub use mock_shell::{BoundedMockShell, MockShellSessionStore, MAX_SHELL_COMMANDS};
 pub use threat_intel::{
-    HoneypotIndicator, HoneypotIntelExtractor, HoneypotSignalScore, HoneypotThreatPublisher,
-    IndicatorActionClass, IndicatorType, ScoringConfig, SeverityLevel, SignalClass,
+    HoneypotIndicator, HoneypotIntelExtractor, HoneypotMeshObservation, HoneypotSignalScore,
+    HoneypotTelemetrySink, HoneypotThreatPublisher, IndicatorActionClass, IndicatorType,
+    PortHoneypotHitSummary, ScoringConfig, SeverityLevel, SignalClass,
 };
 
 #[cfg(test)]

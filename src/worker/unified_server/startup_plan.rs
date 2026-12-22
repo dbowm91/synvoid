@@ -207,6 +207,14 @@ pub async fn build_worker_startup(
     if honeypot_runtime.spawn_owned_runner() {
         tracing::info!("Port honeypot runner task is owned by the controller");
     }
+    if let (Some(runner), Some(threat_level)) = (
+        honeypot_runtime.runner.as_ref(),
+        unified_server.get_threat_level_manager(),
+    ) {
+        runner.set_telemetry_sink(Arc::new(
+            crate::honeypot_port::ThreatLevelPortTelemetry::new(threat_level),
+        ));
+    }
 
     // ---- Phase 8: mesh + threat intel ----
     let mesh_init = super::init_mesh::init_mesh_and_threat_intel(
