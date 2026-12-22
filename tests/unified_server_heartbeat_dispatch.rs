@@ -390,6 +390,7 @@ async fn routed_heartbeat_propagates_through_bridge_to_prometheus() {
         )
         .expect("install bridge recorder");
     synvoid::supervisor::telemetry_bridge::register_inventory(&handle);
+    synvoid::supervisor::product_telemetry_bridge::register_product_inventory(&handle);
 
     let pm = test_process_manager(IpcRateLimitConfig::default());
     let worker = WorkerId(7);
@@ -451,6 +452,12 @@ async fn routed_heartbeat_propagates_through_bridge_to_prometheus() {
         )
         .as_deref(),
         Some("counter")
+    );
+    assert_eq!(
+        exposition_value(&rendered, "synvoid_edge_blocked_total"),
+        Some(11.0),
+        "product telemetry must bridge WAF blocked counter:\n{}",
+        relevant_lines(&rendered)
     );
 
     // Second refresh proves supervisor-lifetime counter truth survives the
