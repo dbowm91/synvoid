@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use crate::storage::HoneypotRecord;
 use crate::threat_intel::{
     HoneypotIntelExtractor, HoneypotMeshObservation, HoneypotSignalScore, HoneypotTelemetrySink,
-    IndicatorActionClass, IndicatorType, PortHoneypotHitSummary, ScoringConfig, SignalClass,
+    IndicatorType, PortHoneypotHitSummary, ScoringConfig, SignalClass,
 };
 
 /// Rolling per-source stats used when scoring a new connection (bounded memory).

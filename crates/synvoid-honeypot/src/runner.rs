@@ -604,7 +604,6 @@ impl PortHoneypotRunner {
         let threat_intel = threat_intel.clone();
         let site_scope = self.config.site_scope.clone();
         let scoring_config = self.config.threat_intel.scoring.clone();
-        let origin_node_id = origin_node_id;
 
         tokio::spawn(async move {
             let mut interval = time::interval(Duration::from_secs(publish_interval_secs));
