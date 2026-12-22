@@ -11,7 +11,7 @@
 //! data paths `country.iso_code`, `country.names.en`, `subdivisions[0].names.en`,
 //! `city.names.en`, `autonomous_system_number`, and
 //! `autonomous_system_organization`. Encodings are taken from the reader
-//! implementation in `maxminddb-0.27.3` (`src/decoder.rs`, `src/reader.rs`) so
+//! implementation in `maxminddb` (`src/decoder.rs`, `src/reader.rs`) so
 //! the fixture and the consumer agree by construction.
 
 use std::net::Ipv4Addr;
@@ -184,7 +184,7 @@ pub fn uint16(value: u16) -> Vec<u8> {
     out
 }
 
-fn uint32(value: u32) -> Vec<u8> {
+pub fn uint32(value: u32) -> Vec<u8> {
     let mut out = Vec::new();
     write_ctrl(&mut out, TYPE_UINT32, bytes_for(value as u64));
     out.extend_from_slice(&integer_bytes(value as u64, bytes_for(value as u64)));

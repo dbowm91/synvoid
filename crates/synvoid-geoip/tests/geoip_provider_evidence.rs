@@ -17,7 +17,7 @@ mod support;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
-use support::mmdb::{array, build, map, string, uint16, Record};
+use support::mmdb::{array, build, map, string, uint32, Record};
 use synvoid_config::geoip::GeoIpConfig;
 use synvoid_geoip::GeoIpManager;
 
@@ -44,7 +44,7 @@ fn us_record() -> Vec<u8> {
             "city",
             map(&[("names", map(&[("en", string("Mountain View"))]))]),
         ),
-        ("autonomous_system_number", uint16(15169)),
+        ("autonomous_system_number", uint32(15169)),
         ("autonomous_system_organization", string("GOOGLE")),
     ])
 }
@@ -68,7 +68,7 @@ fn bare_iso_code_record() -> Vec<u8> {
 /// A record with an ASN but no country at all.
 fn asn_only_record() -> Vec<u8> {
     map(&[
-        ("autonomous_system_number", uint16(64500)),
+        ("autonomous_system_number", uint32(64500)),
         ("autonomous_system_organization", string("EXAMPLE-AS")),
     ])
 }
