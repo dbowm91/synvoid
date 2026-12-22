@@ -1,6 +1,24 @@
 # Proxy Cache
 
-SynVoid includes a built-in HTTP response cache to reduce upstream load, improve response times, and handle traffic spikes more effectively.
+SynVoid ships the `synvoid-proxy-cache` crate and wires it on the canonical
+Unified Server upstream path: `synvoid-http` buffered dispatch (plain HTTP, HTTPS,
+and HTTP/3 via `synvoid-http` / `src/tls/server.rs`) consults per-site
+`[proxy.cache]` through `UpstreamClientRegistry::site_proxy_cache` before upstream
+I/O, stores cacheable responses before response transforms, and skips cache for
+QuicTunnel upstreams and `stream_event_responses` sites.
+
+| Deployment | Response cache behavior |
+|------------|-------------------------|
+| Standalone reverse proxy (default worker) | **Active when** `[site.proxy.cache] enable = true`; see `crates/synvoid-http/src/upstream_buffered_dispatch.rs` and `crates/synvoid-http/src/upstream_buffered_proxy_cache.rs`. |
+| Mesh egress (`MeshProxy`) | **Active when** a `ProxyCache` instance and `CacheKeyBuilder` are constructed for the proxy (standalone mesh backend can pass `MeshConfig.proxy_cache`; worker init currently passes `None` unless DHT `proxy_cache_preferences` populate the edge). |
+| Legacy `ProxyServer` / tests | Crate-level APIs and `execute_with_cache` remain for mesh-adjacent and unit tests. |
+
+Operators should treat `docs/PROXY_CACHE_SEMANTICS.md` as the supported semantic
+contract. Do not enable proxy cache on inference or SSE routes (see Eggpool gate B:
+`stream_event_responses` and similar opt-outs must stay uncached when wiring ships).
+
+When wired on the canonical path, the cache reduces upstream load, improves response
+times, and helps with traffic spikes.
 
 ## Overview
 
@@ -161,8 +179,13 @@ curl -H "Authorization: Bearer <token>" http://127.0.0.1:8081/api/metrics
 
 ### Cache Metrics
 
-There is no `synvoid_cache*` Prometheus metric family. Cache counters are exposed as
-fields of the admin metrics payload (`crates/synvoid-metrics/src/payloads.rs`):
+Loopback Prometheus exposes aggregate cache counters under
+`synvoid_edge_proxy_cache_hits_total` / `synvoid_edge_proxy_cache_misses_total`
+(`synvoid.product-telemetry.v1`) when `[metrics]` is enabled. Admin payloads still
+carry the same fields:
+
+Cache counters are also fields of the admin metrics payload
+(`crates/synvoid-metrics/src/payloads.rs`):
 
 | Field | Description |
 |-------|-------------|

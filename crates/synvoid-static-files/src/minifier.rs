@@ -350,11 +350,13 @@ impl MinifierCache {
         let access = self.next_access.fetch_add(1, Ordering::Relaxed) + 1;
         self.lru.lock().insert(key.clone(), access);
         self.cache_hits.fetch_add(1, Ordering::Relaxed);
+        synvoid_metrics::record_static_cache_hit();
         Some(entry)
     }
 
     fn record_miss(&self) {
         self.cache_misses.fetch_add(1, Ordering::Relaxed);
+        synvoid_metrics::record_static_cache_miss();
     }
 
     fn set_cache_bytes_metric(&self, site_id: &str) {

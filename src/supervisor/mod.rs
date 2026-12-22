@@ -11,6 +11,7 @@ pub mod drain_manager;
 pub mod ipc;
 pub mod mesh;
 pub mod process;
+pub mod product_telemetry_bridge;
 pub mod reload;
 pub mod shutdown;
 pub mod state;
