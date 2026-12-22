@@ -57,16 +57,16 @@ impl UnifiedServerResources {
         let tls_config = crate::tls::config::InternalTlsConfig::from(main_config.tls.clone());
 
         // WAF — use plan's pre-scaled rate limits
-        let waf = WafHandle::new(Self::create_waf(
+        let mut waf_core = Self::create_waf(
             main_config,
             &plan.scaled_ip_rate_limit,
             &plan.scaled_global_rate_limit,
-        ));
+        );
 
         // TCP pool + flood protector. Listeners are built from the global
         // [tcp.protocols.*] map and bound exactly once here.
         let (tcp_pool, flood_protector) = if plan.tcp_enabled {
-            let (pool, fp) = Self::create_tcp_pool(main_config, waf.load())
+            let (pool, fp) = Self::create_tcp_pool(main_config, &waf_core)
                 .map_err(|e| UnifiedServerResourceError::TcpPool(e.to_string()))?;
             for listener in
                 crate::server::aux_listener_config::build_tcp_listener_configs(main_config)
@@ -86,6 +86,11 @@ impl UnifiedServerResources {
         } else {
             (None, None)
         };
+
+        if let Some(ref fp) = flood_protector {
+            waf_core.set_flood_protector(fp.clone());
+        }
+        let waf = WafHandle::new(waf_core);
 
         // UDP pool (bound here, receive loops started in run())
         let udp_pool = if plan.udp_enabled {
@@ -338,7 +343,7 @@ impl UnifiedServerResources {
 
     fn create_tcp_pool(
         main_config: &MainConfig,
-        waf: Arc<WafCore>,
+        waf: &WafCore,
     ) -> Result<
         (crate::tcp::listener::TcpListenerPool, Arc<FloodProtector>),
         Box<dyn std::error::Error + Send + Sync>,
