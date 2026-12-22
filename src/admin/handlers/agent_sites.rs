@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::sync::Arc;
 use synvoid_admin::agent::site_proxy_upstream;
 use synvoid_core::admin_mutation::{
