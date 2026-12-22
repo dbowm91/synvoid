@@ -1,7 +1,7 @@
 //! Scoped agent site deploy API (`/api/agent/*`).
 
-use super::common::{config_path, AuthUser, AuthenticatedUser};
 use super::super::state::AdminState;
+use super::common::{config_path, AuthUser, AuthenticatedUser};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -154,7 +154,11 @@ pub async fn create_agent_site(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let site_id = req.domains.first().cloned().ok_or(StatusCode::BAD_REQUEST)?;
+    let site_id = req
+        .domains
+        .first()
+        .cloned()
+        .ok_or(StatusCode::BAD_REQUEST)?;
 
     let agent_id = if user.role.is_admin() {
         None

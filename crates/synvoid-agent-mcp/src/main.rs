@@ -37,9 +37,10 @@ struct Config {
 }
 
 fn env_config() -> Config {
-    let admin_base = std::env::var("SYNVOID_ADMIN_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
-    let bearer = std::env::var("SYNVOID_AGENT_TOKEN").or_else(|_| std::env::var("SYNVOID_ADMIN_TOKEN"))
+    let admin_base =
+        std::env::var("SYNVOID_ADMIN_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
+    let bearer = std::env::var("SYNVOID_AGENT_TOKEN")
+        .or_else(|_| std::env::var("SYNVOID_ADMIN_TOKEN"))
         .expect("SYNVOID_AGENT_TOKEN or SYNVOID_ADMIN_TOKEN must be set");
     Config {
         admin_base: admin_base.trim_end_matches('/').to_string(),
@@ -112,7 +113,10 @@ fn call_tool(cfg: &Config, name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "list_agent_sites" => agent_get(cfg, "/api/agent/sites"),
         "get_agent_site" => {
-            let site_id = args.get("site_id").and_then(|v| v.as_str()).ok_or("site_id required")?;
+            let site_id = args
+                .get("site_id")
+                .and_then(|v| v.as_str())
+                .ok_or("site_id required")?;
             agent_get(cfg, &format!("/api/agent/sites/{site_id}"))
         }
         "create_agent_site" => {
@@ -127,18 +131,30 @@ fn call_tool(cfg: &Config, name: &str, args: &Value) -> Result<Value, String> {
             Ok(val)
         }
         "update_agent_site" => {
-            let site_id = args.get("site_id").and_then(|v| v.as_str()).ok_or("site_id required")?;
+            let site_id = args
+                .get("site_id")
+                .and_then(|v| v.as_str())
+                .ok_or("site_id required")?;
             let config = args.get("config").cloned().ok_or("config required")?;
             let body = json!({ "config": config });
-            let (status, val) = agent_json(cfg, "PUT", &format!("/api/agent/sites/{site_id}"), Some(body))?;
+            let (status, val) = agent_json(
+                cfg,
+                "PUT",
+                &format!("/api/agent/sites/{site_id}"),
+                Some(body),
+            )?;
             if status >= 400 {
                 return Err(format!("HTTP {status}: {val}"));
             }
             Ok(val)
         }
         "delete_agent_site" => {
-            let site_id = args.get("site_id").and_then(|v| v.as_str()).ok_or("site_id required")?;
-            let (status, val) = agent_json(cfg, "DELETE", &format!("/api/agent/sites/{site_id}"), None)?;
+            let site_id = args
+                .get("site_id")
+                .and_then(|v| v.as_str())
+                .ok_or("site_id required")?;
+            let (status, val) =
+                agent_json(cfg, "DELETE", &format!("/api/agent/sites/{site_id}"), None)?;
             if status >= 400 {
                 return Err(format!("HTTP {status}: {val}"));
             }
@@ -186,7 +202,11 @@ fn handle_request(cfg: &Arc<Config>, req: JsonRpcRequest) -> JsonRpcResponse {
             error: None,
         },
         "tools/call" => {
-            let name = req.params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let name = req
+                .params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let args = req.params.get("arguments").cloned().unwrap_or(Value::Null);
             match call_tool(cfg, name, &args) {
                 Ok(value) => JsonRpcResponse {

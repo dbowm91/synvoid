@@ -174,9 +174,9 @@ pub async fn auth_middleware_with_state(
             super::auth::AdminTokenResult::Invalid => {
                 if let Some(agent_id) = authenticate_agent_bearer(&state, &token).await {
                     super::auth::AUTH_RATE_LIMITER.record_success(client_ip);
-                    request.extensions_mut().insert(
-                        super::handlers::common::AuthenticatedUser::agent(agent_id),
-                    );
+                    request
+                        .extensions_mut()
+                        .insert(super::handlers::common::AuthenticatedUser::agent(agent_id));
                     return next.run(request).await;
                 }
                 super::auth::AUTH_RATE_LIMITER.record_failure(client_ip);

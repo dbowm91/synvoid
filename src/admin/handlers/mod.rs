@@ -3,6 +3,7 @@ pub use synvoid_admin::handlers::probes;
 pub use synvoid_admin::handlers::stats;
 pub use synvoid_admin::handlers::system;
 
+pub mod agent_sites;
 #[allow(dead_code)]
 pub mod alerting;
 #[allow(dead_code)]
@@ -11,7 +12,6 @@ pub mod api_discovery;
 pub mod auth;
 #[cfg(feature = "mesh")]
 pub mod behavioral_intel;
-pub mod agent_sites;
 pub mod common;
 #[allow(dead_code)]
 pub mod config;

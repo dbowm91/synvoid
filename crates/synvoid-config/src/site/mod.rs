@@ -45,7 +45,6 @@ pub use defensive::{
 pub use error_pages::{SiteErrorPagesConfig, SiteThemeConfig};
 pub use file_manager::SiteFileManagerConfig;
 pub use listen::{SiteInfo, UpstreamConfig};
-pub use ownership::SiteOwnershipConfig;
 pub use misc::{
     SiteImagePoisonConfig, SiteImageRightsConfig, SiteLogRotation, SiteLoggingConfig,
     SiteWorkerPoolConfig, DEFAULT_SITE_LOG_FORMAT, DEFAULT_SITE_LOG_KEEP,
@@ -55,6 +54,7 @@ pub use network::{
     SitePortConfig, SiteProtocolFilterConfig, SiteTcpConfig, SiteTunnelConfig, SiteUdpConfig,
     SiteUdpPortConfig,
 };
+pub use ownership::SiteOwnershipConfig;
 pub use protocol_features::{SiteGrpcConfig, SiteWebSocketConfig};
 pub use proxy::{
     BufferingConfig, ProxyCacheConfig, ProxyHeadersConfig, ProxyUpstreamConfig, RetryConfig,

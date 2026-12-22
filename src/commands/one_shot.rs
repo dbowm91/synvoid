@@ -227,18 +227,17 @@ fn execute_mint_agent_token(
     }
     let config_dir = config_path.unwrap_or_else(|| PathBuf::from("config"));
     let token = generate_token_hex();
-    let hash = synvoid_admin::auth::hash_admin_token(&token).map_err(|e| {
-        OneShotError::ConfigInvalid(format!("failed to hash agent token: {e}"))
-    })?;
+    let hash = synvoid_admin::auth::hash_admin_token(&token)
+        .map_err(|e| OneShotError::ConfigInvalid(format!("failed to hash agent token: {e}")))?;
     let mut store = synvoid_admin::agent::AgentCredentialStore::load_from_dir(&config_dir);
     store.upsert_record(synvoid_config::AgentCredentialRecord {
         id: agent_id.clone(),
         token_hash: hash,
         enabled: true,
     });
-    store.save().map_err(|e| {
-        OneShotError::ConfigInvalid(format!("failed to write agents.toml: {e}"))
-    })?;
+    store
+        .save()
+        .map_err(|e| OneShotError::ConfigInvalid(format!("failed to write agents.toml: {e}")))?;
     eprintln!(
         "Agent token minted for id={agent_id}. Store the bearer secret now; it is not shown again."
     );

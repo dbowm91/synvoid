@@ -10,8 +10,8 @@ use tower::ServiceExt;
 use synvoid::admin::create_admin_router_with_state;
 use synvoid::config::admin::{AdminCorsConfig, AdminRateLimitConfig};
 use synvoid::config::{AgentCredentialRecord, ConfigManager};
-use synvoid_admin::auth::hash_admin_token;
 use synvoid_admin::agent::AgentCredentialStore;
+use synvoid_admin::auth::hash_admin_token;
 
 const TEST_ADMIN_TOKEN: &str = "test_admin_token_that_is_at_least_32_chars_long";
 
@@ -119,7 +119,12 @@ upstream_allowlist = ["http://127.0.0.1"]
     )
     .unwrap();
 
-    let (router, _) = setup_router(dir.path(), "agent_secret_token_32_chars_minimum_xx", "agent-a").await;
+    let (router, _) = setup_router(
+        dir.path(),
+        "agent_secret_token_32_chars_minimum_xx",
+        "agent-a",
+    )
+    .await;
     let resp = router
         .oneshot(
             Request::builder()
@@ -260,28 +265,20 @@ upstream_allowlist = ["http://127.0.0.1"]
 
     {
         let mut metrics = state.metrics.site_metrics.write();
-        metrics.insert(
-            "owned.test".into(),
-            Default::default(),
-        );
-        metrics.insert(
-            "foreign.test".into(),
-            Default::default(),
-        );
+        metrics.insert("owned.test".into(), Default::default());
+        metrics.insert("foreign.test".into(), Default::default());
     }
     {
         let mut cfg = state.process.config.write().await;
-        let owned = synvoid::config::site::SiteConfig::default_fallback_site(
-            "http://127.0.0.1:1".into(),
-        );
+        let owned =
+            synvoid::config::site::SiteConfig::default_fallback_site("http://127.0.0.1:1".into());
         let mut owned = owned;
         owned.ownership.agent_id = Some("agent-a".into());
         owned.site.domains = vec!["owned.test".into()];
         cfg.sites.insert("owned.test".into(), owned);
 
-        let mut foreign = synvoid::config::site::SiteConfig::default_fallback_site(
-            "http://127.0.0.1:2".into(),
-        );
+        let mut foreign =
+            synvoid::config::site::SiteConfig::default_fallback_site("http://127.0.0.1:2".into());
         foreign.ownership.agent_id = Some("agent-b".into());
         foreign.site.domains = vec!["foreign.test".into()];
         cfg.sites.insert("foreign.test".into(), foreign);
