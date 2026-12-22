@@ -90,7 +90,7 @@ use synvoid_auth::AuthManager;
 use synvoid_challenge::ChallengeManager;
 
 pub use flood::{FloodConfig, FloodDecision, FloodProtector};
-pub use ratelimit::{RateLimitResult, RateLimiterManager};
+pub use ratelimit::{AcceptGlobalRateAction, RateLimitResult, RateLimiterManager};
 
 #[cfg(feature = "mesh")]
 // YaraRulesManager is actually in mesh module

@@ -385,6 +385,30 @@ impl RateLimiterManager {
     pub fn get_global_stats(&self) -> core::GlobalRateLimitStats {
         self.state.global_limiter.get_stats()
     }
+
+    /// Accept-path gate for reverse-proxy listeners (plain HTTP, HTTPS).
+    ///
+    /// Matches the optional raw TCP pool (`src/tcp/listener.rs`): blackhole
+    /// short-circuit, then global sliding-window accounting per accepted
+    /// connection.
+    pub fn accept_global_rate_action(&self) -> AcceptGlobalRateAction {
+        if self.is_in_blackhole() {
+            return AcceptGlobalRateAction::DropBlackhole;
+        }
+        match self.check_global() {
+            RateLimitResult::Allowed => AcceptGlobalRateAction::Allow,
+            RateLimitResult::Blackholed => AcceptGlobalRateAction::DropBlackhole,
+            RateLimitResult::Limited { .. } => AcceptGlobalRateAction::DropLimited,
+        }
+    }
+}
+
+/// Result of [`RateLimiterManager::accept_global_rate_action`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptGlobalRateAction {
+    Allow,
+    DropBlackhole,
+    DropLimited,
 }
 
 pub struct GlobalConnectionPermit {
@@ -520,6 +544,40 @@ mod tests {
             RateLimitResult::Allowed
         ));
         assert_eq!(manager.get_total_entries(), 2);
+    }
+
+    #[test]
+    fn accept_global_rate_action_denies_after_global_budget() {
+        let manager = RateLimiterManager::new(
+            IpRateLimitConfig {
+                per_second: 100,
+                per_minute: 1000,
+                per_5min: 5000,
+                per_10min: 10_000,
+                per_hour: 50_000,
+                per_day: 500_000,
+                burst: 0,
+            },
+            GlobalRateLimitConfig {
+                per_second: 5,
+                per_minute: 10_000,
+                per_5min: 50_000,
+                max_connections: 100,
+            },
+            0,
+            RateLimitMemoryConfig::default(),
+        );
+        let mut saw_allow = false;
+        let mut saw_deny = false;
+        for _ in 0..20 {
+            match manager.accept_global_rate_action() {
+                AcceptGlobalRateAction::Allow => saw_allow = true,
+                AcceptGlobalRateAction::DropLimited | AcceptGlobalRateAction::DropBlackhole => {
+                    saw_deny = true;
+                }
+            }
+        }
+        assert!(saw_allow && saw_deny);
     }
 
     #[tokio::test]
