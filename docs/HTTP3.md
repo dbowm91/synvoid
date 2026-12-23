@@ -1,6 +1,6 @@
 # HTTP/3 (QUIC) Support
 
-SynVoid provides full support for HTTP/3 (QUIC protocol), offering improved performance and security over traditional HTTP/2.
+SynVoid provides full support for HTTP/3 (QUIC protocol), offering improved performance and security over traditional HTTP/2. `[http3].enabled` defaults to **true**; when TLS is enabled, QUIC listeners are created automatically and clients without HTTP/3 continue on HTTP/2 or HTTP/1.1 over the TLS TCP socket.
 
 ## Why HTTP/3?
 
@@ -52,7 +52,7 @@ alt_svc_max_age = 86400
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `enabled` | `false` | Enable HTTP/3 support |
+| `enabled` | `true` | Enable HTTP/3 on TLS listeners (`false` disables QUIC only) |
 | `port` | `443` | HTTP/3 listen port |
 | `host_v6` | none | IPv6 bind address (`::`); IPv4 uses the `[server] host` |
 | `alt_svc_max_age` | `86400` | Alt-Svc header max-age (seconds) |

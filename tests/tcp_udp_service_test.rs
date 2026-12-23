@@ -75,6 +75,73 @@ async fn spawn_udp_echo() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_pool_hosts_multiple_tcp_and_udp_listeners() {
+    let (tcp_upstream_a, _a) = spawn_tcp_echo().await;
+    let (tcp_upstream_b, _b) = spawn_tcp_echo().await;
+    let (udp_upstream_a, _ua) = spawn_udp_echo().await;
+    let (udp_upstream_b, _ub) = spawn_udp_echo().await;
+
+    let tcp_pool = TcpListenerPool::new(TcpListenerPoolConfig {
+        worker_pool_size: 1,
+        connection_timeout_secs: 2,
+        max_connections: 16,
+        socket_options: TcpSocketOptions::default(),
+        buffer_size: 64 * 1024,
+        enable_concurrency_limit: true,
+    });
+    tcp_pool.add_listener(tcp_listener(0, tcp_upstream_a.to_string(), "http"));
+    tcp_pool.add_listener(tcp_listener(0, tcp_upstream_b.to_string(), "http"));
+    tcp_pool.bind_all().await.expect("tcp bind");
+    let tcp_addrs = tcp_pool.bound_addresses();
+    assert_eq!(tcp_addrs.len(), 2);
+    tcp_pool.start().await;
+
+    for addr in &tcp_addrs {
+        let mut client = TcpStream::connect(addr).await.expect("tcp client");
+        let payload = format!("ping-{}", addr.port());
+        client
+            .write_all(payload.as_bytes())
+            .await
+            .expect("tcp write");
+        let mut buf = vec![0u8; payload.len()];
+        timeout(Duration::from_secs(3), client.read_exact(&mut buf))
+            .await
+            .expect("tcp response")
+            .expect("tcp read");
+        assert_eq!(buf, payload.as_bytes());
+    }
+    tcp_pool.shutdown().await;
+
+    let udp_pool = UdpListenerPool::new(UdpListenerPoolConfig {
+        worker_pool_size: 1,
+        buffer_size: 8192,
+        socket_options: UdpSocketOptions::default(),
+    });
+    udp_pool.add_listener(udp_listener(0, udp_upstream_a.to_string(), 1000, 16));
+    udp_pool.add_listener(udp_listener(0, udp_upstream_b.to_string(), 1000, 16));
+    udp_pool.bind_all().await.expect("udp bind");
+    let udp_addrs = udp_pool.bound_addresses();
+    assert_eq!(udp_addrs.len(), 2);
+    udp_pool.start().await;
+
+    for addr in &udp_addrs {
+        let client = UdpSocket::bind("127.0.0.1:0").await.expect("udp client");
+        let payload = format!("udp-{}", addr.port());
+        client
+            .send_to(payload.as_bytes(), addr)
+            .await
+            .expect("udp send");
+        let mut buf = [0u8; 64];
+        let (n, _) = timeout(Duration::from_secs(3), client.recv_from(&mut buf))
+            .await
+            .expect("udp response")
+            .expect("udp recv");
+        assert_eq!(&buf[..n], payload.as_bytes());
+    }
+    udp_pool.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tcp_pool_binds_once_and_proxies_request_response() {
     let (upstream, _echo) = spawn_tcp_echo().await;
 

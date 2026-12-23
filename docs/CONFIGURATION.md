@@ -20,7 +20,7 @@ Complete configuration reference for SynVoid.
 - [HTTP/3](#http3-configuration)
 - [FastCGI](#fastcgi-configuration)
 - [WAF Mesh](#waf-mesh-configuration)
-- [TCP and UDP Proxying (Beta)](#tcp-and-udp-proxying-beta)
+- [TCP and UDP Proxying](#tcp-and-udp-proxying)
 - [Worker Pool](#worker-pool)
 - [Process Management](#process-management)
 - [CPU Offload IPC Pool Environment Overrides](#cpu-offload-ipc-pool-environment-overrides)
@@ -654,8 +654,10 @@ TCP/UDP listeners remain global `[tcp.protocols.*]` / `[udp.protocols.*]`
 maps. Per-site TCP/UDP ownership is not part of this model.
 
 Multi-worker deployments share the same listener plan. HTTP/3 with
-`unified_server_workers > 1` is rejected until single-owner/migration-safe
-behavior is qualified; keep one worker when H3 is enabled.
+`unified_server_workers > 1` is rejected: QUIC session state and Alt-Svc are
+owned per worker process, and `SO_REUSEPORT` sharing is not qualified for HTTP/3
+yet. The canonical path is **one** UnifiedServerWorker with `[http3]` enabled
+(default); scale with `worker_threads` and `tcp.worker_pool_size` instead.
 
 ### Upstreams that require a single client address
 
@@ -1064,7 +1066,7 @@ update_interval_hours = 6
 max_permanent_blocks = 100000
 ```
 
-## TCP and UDP Proxying (Beta)
+## TCP and UDP Proxying
 
 The global **top-level** `[tcp.protocols.*]` and `[udp.protocols.*]` maps are the
 runtime listener definitions. Each entry expands into one listener per declared
@@ -1115,10 +1117,12 @@ A privileged port is allowed but needs root or `CAP_NET_BIND_SERVICE`.
 `false` for a custom protocol the detector does not recognize. `strict_mode`
 (default `true`) controls whether a mismatch is rejected or only logged.
 
-TCP and UDP listeners are **Beta**. TCP runs `worker_pool_size` accept loops per
-listener over one bound socket, applies the declared protocol filter, and closes
-an idle proxied connection after `idle_timeout_secs`. UDP maintains a bounded
-per-client request/response flow with a connected upstream socket, enforces
+One **UnifiedServerWorker** hosts every declared `[tcp.protocols.*]` and
+`[udp.protocols.*]` listener in the same process; each protocol entry may bind
+multiple ports. TCP runs `worker_pool_size` accept loops per bound listener,
+applies the declared protocol filter, and closes an idle proxied connection
+after `idle_timeout_secs`. UDP maintains a bounded per-client request/response
+flow with a connected upstream socket, enforces
 `max_packet_size`, `max_flows`, `flow_idle_timeout_secs`, the per-IP rate limit
 and the global flood limits, and returns upstream replies to the original
 client.

@@ -717,14 +717,43 @@ fn the_internal_tls_config_default_is_tls_1_3_only() {
     );
 }
 
+#[test]
+fn classical_kx_fallback_completes_when_client_offers_only_x25519() {
+    use rustls::crypto::aws_lc_rs::kx_group::X25519;
+
+    let pki = pki("versions-classical-fallback");
+    let resolver = loaded_resolver(&pki, |config| {
+        config.tls_1_3_only = true;
+    });
+    let server_config = resolver
+        .build_server_config(&[])
+        .expect("server config builds");
+
+    let handshake = handshake(
+        Arc::clone(&server_config),
+        ClientOptions {
+            server_name: "example.com",
+            versions: vec![&rustls::version::TLS13],
+            kx_groups: Some(vec![X25519]),
+            ..Default::default()
+        },
+    );
+
+    handshake
+        .client
+        .as_ref()
+        .unwrap_or_else(|e| panic!("classical-only client must connect: {e}"));
+    handshake
+        .server
+        .as_ref()
+        .unwrap_or_else(|e| panic!("server must accept classical X25519: {e}"));
+}
+
 /// A-7d (F-7): `prefer_post_quantum` is not a gate. It only emits a debug log
 /// and a counter; it does not select key-exchange groups. A client that offers
 /// *only* the hybrid group still completes a handshake against a server built
 /// with the flag off, because the compiled-in `prefer-post-quantum` rustls
 /// feature — not this setting — determines the group's availability.
-///
-/// A DNS-owned trait in Phase 134 must therefore not be described as
-/// "honouring a post-quantum preference": there is no preference to honour.
 #[test]
 fn prefer_post_quantum_does_not_gate_the_hybrid_key_exchange() {
     use rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768;
