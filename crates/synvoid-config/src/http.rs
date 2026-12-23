@@ -171,9 +171,13 @@ impl HttpConfig {
 /// changes its minimum, `src/http/h1_policy.rs` documents the coupling.
 pub const MIN_H1_PARSER_BUFFER_SIZE: usize = 8192;
 
-#[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema, ToSchema)]
+fn default_http3_enabled() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, JsonSchema, ToSchema)]
 pub struct Http3Config {
-    #[serde(default)]
+    #[serde(default = "default_http3_enabled")]
     pub enabled: bool,
     #[serde(default = "default_http3_port")]
     pub port: u16,
@@ -195,6 +199,18 @@ fn default_alt_svc_max_age() -> u64 {
 
 fn default_http3_max_request_size() -> usize {
     10 * 1024 * 1024 // 10MB default for HTTP/3
+}
+
+impl Default for Http3Config {
+    fn default() -> Self {
+        Self {
+            enabled: default_http3_enabled(),
+            port: default_http3_port(),
+            host_v6: None,
+            alt_svc_max_age: default_alt_svc_max_age(),
+            max_request_size: default_http3_max_request_size(),
+        }
+    }
 }
 
 impl Http3Config {

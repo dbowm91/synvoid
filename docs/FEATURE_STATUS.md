@@ -29,6 +29,10 @@ These features are supported but not in the default profile. Enable them via fea
 | Buffer Pool | `buffer` | Sharded buffer pool with ABA-safe design | All |
 | rkyv Serialization | `rkyv` | Zero-copy serialization for DNS/DHT types | All |
 | FastCGI Streaming | `fastcgi_streaming` | Streaming FastCGI response handling | All |
+| Hybrid PQ TLS (inbound) | — | TLS 1.3 with rustls hybrid PQ KEX (e.g. `X25519MLKEM768`) on every build; classical groups when the client does not offer PQ | Yes — `prefer_post_quantum_does_not_gate_the_hybrid_key_exchange`, `classical_kx_fallback_completes_when_client_offers_only_x25519` |
+| Outbound PQ TLS | — | `synvoid-http-client` / admin egress use the same rustls `prefer-post-quantum` build; root `post-quantum` is a compatibility marker only | Yes — `synvoid-http-client` CI qualification |
+| HTTP/3 (QUIC) | — | On by default (`[http3].enabled = true`); H2/H1 on the TLS TCP listener when QUIC is unavailable | Yes |
+| TCP/UDP protocol proxy | — | Global `[tcp.protocols.*]` / `[udp.protocols.*]` pools on one unified worker, multiple ports per pool | Yes — `tcp_udp_service_test` |
 | Flood eBPF | `flood-ebpf` | XDP SYN-level dropping via `ebpf-flood` (needs Aya tooling + CAP_NET_ADMIN/root) | Linux |
 | DNS HSM | `dns-hsm` | Opt-in PKCS#11/HSM backing for DNSSEC via the keystore custody boundary (off by default: no `cryptoki` in graph) | All (with HSM) |
 | GeoIP | none (config-gated) | `[geoip]` section in `main.toml`, default-disabled. Composition builds the provider, threads it into the DNS construction path (Phase 138) and into the WAF ASN tracker (reload-truthfulness Phase 05), so `[geoip]` can make `waf.asn` active. **No DNS firewall rule can be declared yet** — `DnsFirewallConfig` has no `rules` field — so the capability is present but not yet consumed by any rule. Enabled with no usable database logs a warning rather than refusing to start | All |
@@ -75,8 +79,7 @@ These features compile cleanly but have limited real-world validation or hard ru
 | Feature | Flag | Platform Requirement | Runtime Constraints | Known Gaps |
 |---------|------|---------------------|---------------------|------------|
 | eBPF ICMP Filter | `icmp-ebpf` | Linux only | Requires kernel BTF, CAP_NET_ADMIN or root, precompiled eBPF object | Falls back to nftables when unavailable; integration tests require BTF-capable kernel |
-| Post-Quantum TLS | `post-quantum` | Any | Marker feature for **outbound** http-client/admin TLS egress. Inbound hybrid PQ key exchange is **always available** regardless of this flag (`synvoid-tls` unconditionally enables rustls `prefer-post-quantum`) | Limited real-world validation of the egress path |
-| Post-Quantum Verify | `verify-pq` | Any | Post-quantum signature verification | Limited real-world validation |
+| Post-Quantum Verify (`verify-pq`) | `verify-pq` | Any | Optional compile marker; mesh ML-DSA-44 message signatures and broader PQ signature interop remain limited real-world validation | Not CI-gated as production |
 | macOS Sandbox | `macos-sandbox` | macOS only | Seatbelt via deprecated `sandbox_init` (opt-in experimental; not App Sandbox; Linux is production strict-isolation target) | Native child-process tests on macOS host only; cross-compile is not enforcement evidence |
 
 ### Beta Feature Build Commands
@@ -85,10 +88,10 @@ These features compile cleanly but have limited real-world validation or hard ru
 # eBPF ICMP filter (Beta)
 cargo build --release -p synvoid-icmp-filter --features icmp-ebpf
 
-# Post-quantum TLS (Beta)
+# Compatibility marker (PQ TLS is already in default builds)
 cargo build --release --features post-quantum
 
-# Post-quantum verification (Beta)
+# Mesh PQ signature / verify-pq marker (Beta)
 cargo build --release --features verify-pq
 
 # NOTE: never treat --all-features as a build profile —
@@ -106,23 +109,17 @@ cargo build --release --features verify-pq
 - **Fallback**: When eBPF is unavailable, falls back to nftables-based ICMP filtering
 - **Build**: Requires `synvoid-icmp-filter` crate with `icmp-ebpf` feature
 
-#### Post-Quantum Features (`post-quantum`, `verify-pq`)
+#### Post-Quantum (production vs residual Beta)
 
-- **Platform**: All supported platforms
-- **Status**: Functional but limited real-world validation
-- **Inbound TLS**: hybrid post-quantum key exchange (e.g. `X25519MLKEM768`) is
-  compiled into **every** build — `synvoid-tls` unconditionally enables rustls's
-  `prefer-post-quantum` cargo feature. This is **not** gated by the root
-  `post-quantum` feature, and `tls.prefer_post_quantum` is telemetry only
-  (classified `PERSISTURE` in `architecture/dns_config_runtime_matrix.md`).
-  Never describe it as a switch.
-- **Outbound**: the root `post-quantum` feature is a marker covering
-  http-client and admin TLS **egress** only
-- **Verification** (`verify-pq`): post-quantum signature verification
-
-Promoted by Phase 140 (`architecture/dns_provider_inversion_phase140_closeout.md`);
-the inbound truthfulness is pinned by the unmodified handshake test
-`prefer_post_quantum_does_not_gate_the_hybrid_key_exchange`.
+- **Inbound TLS (Supported)**: hybrid PQ key exchange is compiled into every
+  build (`synvoid-tls` → rustls `prefer-post-quantum`). Clients without PQ groups
+  negotiate classical TLS 1.3 (see `classical_kx_fallback_completes_when_client_offers_only_x25519`).
+  `tls.prefer_post_quantum` is telemetry only — not a disable switch.
+- **Outbound TLS (Supported)**: `synvoid-http-client` enables the same rustls PQ
+  groups; the root `post-quantum` feature is a backward-compatible marker.
+- **PQ signatures (Beta)**: ML-DSA-44 mesh signing and the `verify-pq` feature
+  flag are not promoted; operators should treat mesh PQ signatures as functional
+  but not fully field-validated.
 
 ## Promotion Criteria
 

@@ -112,6 +112,9 @@ impl UnifiedServerStartupPlan {
                 }
             })?;
 
+        // QUIC state (session tickets, Alt-Svc, connection IDs) is owned per process.
+        // `SO_REUSEPORT` multi-worker mode shares binds but not that state safely yet,
+        // so the canonical path remains one UnifiedServerWorker for HTTP/3.
         if worker_count > 1 && http_listeners.iter().any(|listener| listener.http3) {
             return Err(UnifiedServerStartupPlanError::InvalidFeatureCombination(
                 "HTTP/3 with unified_server_workers > 1 is not qualified; keep one worker or disable http3"
@@ -387,6 +390,22 @@ mod tests {
             matches!(err, UnifiedServerStartupPlanError::ListenerConflict(_)),
             "expected ListenerConflict, got: {:?}",
             err
+        );
+    }
+
+    #[test]
+    fn single_worker_default_http3_plan_builds_with_tls() {
+        let mut cfg = make_test_main_config();
+        cfg.tls.enabled = true;
+        cfg.tls.port = 8443;
+        cfg.http3.port = 8443;
+        assert!(cfg.http3.enabled, "HTTP/3 defaults on in production config");
+
+        let plan =
+            UnifiedServerStartupPlan::from_config_snapshot(&cfg, 1).expect("single worker H3");
+        assert!(
+            plan.http_listeners.iter().any(|listener| listener.http3),
+            "TLS + default [http3] must produce a QUIC listener on the canonical worker path"
         );
     }
 

@@ -29,7 +29,6 @@ impl QuicMeshTransport {
     ) -> Self {
         let cert_manager = Arc::new(RwLock::new(MeshCertManager::new(&config)));
 
-        #[cfg(feature = "verify-pq")]
         cert_manager.read().verify_post_quantum();
 
         let inner = Arc::new(crate::transport::MeshTransport::new(
