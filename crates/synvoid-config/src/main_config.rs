@@ -246,6 +246,8 @@ pub struct MainConfig {
     pub supervisor: SupervisorConfig,
     #[serde(default)]
     pub honeypot_port: HoneypotPortConfig,
+    #[serde(default)]
+    pub agent_deploy: super::agent_deploy::AgentDeployConfig,
 }
 
 /// Compile-time capability set for fail-closed config preflight (Phase 41).
@@ -376,6 +378,7 @@ impl MainConfig {
         self.fallback.validate()?;
         self.logging.validate()?;
         self.admin.validate()?;
+        self.agent_deploy.validate()?;
         // Phase 04: the admin panel is worker-local. Make the multi-worker
         // acknowledgement explicit at the top level so a config that also
         // enables `[admin]` gets the admin-specific limitation in the error.
@@ -563,6 +566,7 @@ impl MainConfig {
             process_manager: super::ProcessManagerConfig::default(),
             supervisor: super::SupervisorConfig::default(),
             honeypot_port: HoneypotPortConfig::default(),
+            agent_deploy: super::agent_deploy::AgentDeployConfig::default(),
         }
     }
 }

@@ -1,4 +1,5 @@
-use axum::http::StatusCode;
+use axum::extract::FromRequestParts;
+use axum::http::{request::Parts, StatusCode};
 use axum_extra::{
     headers::{authorization::Bearer, Authorization},
     TypedHeader,
@@ -12,6 +13,7 @@ pub type OptionalAuth = Option<TypedHeader<Authorization<Bearer>>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequiredRole {
     Admin,
+    Agent,
     User,
 }
 
@@ -19,11 +21,63 @@ pub enum RequiredRole {
 pub struct AuthenticatedUser {
     pub username: String,
     pub role: RequiredRole,
+    /// Set when `role` is `Agent`; stable agent principal id.
+    pub agent_id: Option<String>,
+}
+
+impl AuthenticatedUser {
+    pub fn admin() -> Self {
+        Self {
+            username: "admin".to_string(),
+            role: RequiredRole::Admin,
+            agent_id: None,
+        }
+    }
+
+    pub fn agent(agent_id: impl Into<String>) -> Self {
+        let id = agent_id.into();
+        Self {
+            username: id.clone(),
+            role: RequiredRole::Agent,
+            agent_id: Some(id),
+        }
+    }
+
+    pub fn is_privileged(&self) -> bool {
+        self.role.is_admin() || self.role == RequiredRole::Agent
+    }
+
+    pub fn effective_agent_id(&self) -> Option<&str> {
+        if self.role.is_admin() {
+            return None;
+        }
+        self.agent_id.as_deref()
+    }
 }
 
 impl RequiredRole {
     pub fn is_admin(&self) -> bool {
         matches!(self, RequiredRole::Admin)
+    }
+}
+
+/// Authenticated principal installed by admin auth middleware.
+#[derive(Debug, Clone)]
+pub struct AuthUser(pub AuthenticatedUser);
+
+impl<S> FromRequestParts<S> for AuthUser
+where
+    S: Send + Sync,
+{
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        parts
+            .extensions
+            .get::<AuthenticatedUser>()
+            .cloned()
+            .map(AuthUser)
+            .ok_or(StatusCode::UNAUTHORIZED)
     }
 }
 

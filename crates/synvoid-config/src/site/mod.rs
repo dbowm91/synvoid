@@ -20,6 +20,7 @@ mod file_manager;
 mod listen;
 mod misc;
 mod network;
+mod ownership;
 mod protocol_features;
 pub mod proxy;
 mod ratelimit;
@@ -53,6 +54,7 @@ pub use network::{
     SitePortConfig, SiteProtocolFilterConfig, SiteTcpConfig, SiteTunnelConfig, SiteUdpConfig,
     SiteUdpPortConfig,
 };
+pub use ownership::SiteOwnershipConfig;
 pub use protocol_features::{SiteGrpcConfig, SiteWebSocketConfig};
 pub use proxy::{
     BufferingConfig, ProxyCacheConfig, ProxyHeadersConfig, ProxyUpstreamConfig, RetryConfig,
@@ -138,6 +140,8 @@ pub struct SiteConfig {
     pub image_rights: SiteImageRightsConfig,
     #[serde(default)]
     pub file_manager: SiteFileManagerConfig,
+    #[serde(default)]
+    pub ownership: SiteOwnershipConfig,
 }
 
 impl SiteConfig {
@@ -182,6 +186,7 @@ impl SiteConfig {
             serverless_only: Default::default(),
             image_rights: Default::default(),
             file_manager: Default::default(),
+            ownership: Default::default(),
         }
     }
 

@@ -3,6 +3,7 @@ pub use synvoid_admin::handlers::probes;
 pub use synvoid_admin::handlers::stats;
 pub use synvoid_admin::handlers::system;
 
+pub mod agent_sites;
 #[allow(dead_code)]
 pub mod alerting;
 #[allow(dead_code)]

@@ -209,7 +209,25 @@ pub fn execute_one_shot_command(command: OneShotCommand) -> Result<OneShotOutcom
         OneShotCommand::GenerateNewToken { config_path } => execute_generate_new_token(config_path),
         OneShotCommand::HashToken { token, cost } => execute_hash_token(token, cost),
         OneShotCommand::CheckRegex { pattern } => execute_check_regex(pattern),
+        OneShotCommand::MintAgentToken {
+            agent_id,
+            config_path,
+        } => execute_mint_agent_token(agent_id, config_path),
     }
+}
+
+fn execute_mint_agent_token(
+    agent_id: String,
+    config_path: Option<PathBuf>,
+) -> Result<OneShotOutcome, OneShotError> {
+    let config_dir = config_path.unwrap_or_else(|| PathBuf::from("config"));
+    let token = crate::admin::mint_agent_token(&agent_id, &config_dir)
+        .map_err(OneShotError::ConfigInvalid)?;
+    eprintln!(
+        "Agent token minted for id={agent_id}. Store the bearer secret now; it is not shown again."
+    );
+    println!("{token}");
+    Ok(OneShotOutcome::TokenGenerated { token })
 }
 
 fn execute_config_test(config_path: Option<PathBuf>) -> Result<OneShotOutcome, OneShotError> {

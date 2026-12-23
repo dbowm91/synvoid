@@ -317,6 +317,8 @@ pub struct AdminState {
     /// process-wide behaviour. The reload path reconciles this same handle,
     /// so a reload swaps the files behind it without re-installing a sink.
     site_logs: Arc<crate::log_controller::SiteLogRegistry>,
+
+    pub agent_credentials: synvoid_admin::agent::SharedAgentCredentials,
 }
 
 #[derive(Clone)]
@@ -441,7 +443,16 @@ impl AdminState {
             honeypot_runtime: Arc::new(RwLock::new(None)),
             honeypot_controller: Arc::new(RwLock::new(None)),
             site_logs: crate::log_controller::global_site_log_registry(),
+            agent_credentials: synvoid_admin::agent::SharedAgentCredentials::default(),
         }
+    }
+
+    pub fn with_agent_credentials(
+        mut self,
+        credentials: synvoid_admin::agent::SharedAgentCredentials,
+    ) -> Self {
+        self.agent_credentials = credentials;
+        self
     }
 
     pub fn with_waf_handle(mut self, handle: crate::waf::WafHandle) -> Self {

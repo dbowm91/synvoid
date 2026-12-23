@@ -27,6 +27,8 @@ pub enum AdminMutationAuthority {
     /// Compatibility paths must use this variant explicitly rather than
     /// silently defaulting to admin authority.
     CompatibilityLegacy,
+    /// Scoped agent API (site deploy surface).
+    AgentApi,
 }
 
 impl std::fmt::Display for AdminMutationAuthority {
@@ -39,6 +41,7 @@ impl std::fmt::Display for AdminMutationAuthority {
             Self::LocalDetector => write!(f, "Local Detector"),
             Self::WorkerIpc => write!(f, "Worker IPC"),
             Self::CompatibilityLegacy => write!(f, "Compatibility Legacy"),
+            Self::AgentApi => write!(f, "Agent API"),
         }
     }
 }

@@ -32,15 +32,15 @@ pub struct MockSshResponder {
 
 impl Default for MockSshResponder {
     fn default() -> Self {
-        Self::new()
+        Self {
+            sessions: Arc::new(MockShellSessionStore::new()),
+        }
     }
 }
 
 impl MockSshResponder {
     pub fn new() -> Self {
-        Self {
-            sessions: Arc::new(MockShellSessionStore::new()),
-        }
+        Self::default()
     }
 
     fn respond_sync(&self, payload: &[u8], context: &HoneypotContext) -> HoneypotResponse {

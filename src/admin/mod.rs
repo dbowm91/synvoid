@@ -5,6 +5,7 @@
 //! broadcasting, and OpenAPI documentation. Handles authentication,
 //! rate limiting, CSRF protection, and CORS via middleware layers.
 
+mod agent_mint;
 pub mod alerting;
 mod audit;
 mod auth;
@@ -22,6 +23,7 @@ pub mod state;
 #[allow(dead_code)]
 mod ws;
 
+pub use agent_mint::mint_agent_token;
 pub use audit::{AuditLog, AuditState, ConfigVersion, ConfigVersionManager};
 pub use auth::{
     hash_admin_token, hash_admin_token_with_cost, verify_admin_token, verify_admin_token_async,
@@ -211,7 +213,10 @@ pub(crate) fn build_admin_state(
     };
 
     let config_dir = config.blocking_read().config_dir.clone();
-    let config_versions = ConfigVersionManager::new(config_dir);
+    let config_versions = ConfigVersionManager::new(config_dir.clone());
+    let agent_credentials = synvoid_admin::agent::SharedAgentCredentials::new(
+        synvoid_admin::agent::AgentCredentialStore::load_from_dir(&config_dir),
+    );
     let secure_cookie = config.blocking_read().main.admin.secure_cookie;
 
     let state_builder = AdminState::new(config, token_hash)
@@ -228,7 +233,9 @@ pub(crate) fn build_admin_state(
     } else {
         state_builder
     };
-    let state_builder = state_builder.with_secure_cookie(secure_cookie);
+    let state_builder = state_builder
+        .with_secure_cookie(secure_cookie)
+        .with_agent_credentials(agent_credentials);
 
     #[cfg(feature = "mesh")]
     let state_builder = state_builder
@@ -380,6 +387,7 @@ pub(crate) fn build_router_from_state(
         .merge(routes::observability_routes())
         .merge(routes::stats_routes())
         .merge(routes::sites_upstreams_routes())
+        .merge(routes::agent_routes())
         .merge(routes::config_routes())
         .merge(routes::infra_probes_threat_rules_routes())
         .merge(routes::system_process_routes())

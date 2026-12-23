@@ -30,6 +30,7 @@ metrics-024 = { package = "metrics", version = "0.24" }
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 tracing = "0.1"
+toml = "0.8"
 uuid = { version = "1", features = ["v4", "serde"] }
 axum-core = "0.5"
 

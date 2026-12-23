@@ -59,6 +59,25 @@ pub(crate) fn stats_routes() -> AdminRouter {
         .route("/stats/requests", get(handlers::stats::get_request_logs))
 }
 
+pub(crate) fn agent_routes() -> AdminRouter {
+    Router::new()
+        .route(
+            "/agent/sites",
+            get(handlers::agent_sites::list_agent_sites)
+                .post(handlers::agent_sites::create_agent_site),
+        )
+        .route(
+            "/agent/sites/{site_id}",
+            get(handlers::agent_sites::get_agent_site)
+                .put(handlers::agent_sites::update_agent_site)
+                .delete(handlers::agent_sites::delete_agent_site),
+        )
+        .route(
+            "/agent/stats/sites",
+            get(handlers::agent_sites::get_agent_sites_stats),
+        )
+}
+
 /// Sites + upstreams (always available).
 pub(crate) fn sites_upstreams_routes() -> AdminRouter {
     Router::new()
