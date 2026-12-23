@@ -97,8 +97,8 @@ impl PortHoneypotIntelBridge {
             &reason,
             ttl,
             &observation.site_scope,
-            synvoid_core::block_store::BlockProvenance {
-                kind: synvoid_core::block_store::BlockProvenanceKind::LocalHoneypot,
+            crate::block_store::BlockProvenance {
+                kind: crate::block_store::BlockProvenanceKind::LocalHoneypot,
                 source: Some(format!("port_honeypot:{}", observation.ip)),
             },
         );
