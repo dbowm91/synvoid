@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use crate::config::*;
+    use crate::intel_pipeline::IpHitAggregator;
     use crate::listener::{handle_connection, IpConnGuard};
     use crate::protocol::ProtocolDetector;
     use crate::storage::*;
@@ -449,6 +450,10 @@ mod tests {
             guard,
             None,
             None,
+            None,
+            &IpHitAggregator::new(3600),
+            None,
+            false,
         )
         .await;
 
@@ -505,6 +510,10 @@ mod tests {
             guard,
             None,
             None,
+            None,
+            &IpHitAggregator::new(3600),
+            None,
+            false,
         )
         .await;
 
@@ -559,6 +568,10 @@ mod tests {
             guard,
             None,
             None,
+            None,
+            &IpHitAggregator::new(3600),
+            None,
+            false,
         )
         .await;
 
@@ -614,6 +627,10 @@ mod tests {
             guard,
             None,
             None,
+            None,
+            &IpHitAggregator::new(3600),
+            None,
+            false,
         )
         .await;
 
@@ -660,6 +677,10 @@ mod tests {
             guard,
             None,
             None,
+            None,
+            &IpHitAggregator::new(3600),
+            None,
+            false,
         )
         .await;
 

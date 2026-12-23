@@ -734,6 +734,8 @@ mod tests {
             per_site: HashMap::new(),
             static_cache_hits: 0,
             static_cache_misses: 0,
+            proxy_cache_hits: 0,
+            proxy_cache_misses: 0,
             bandwidth: crate::metrics::bandwidth::BandwidthPayload::default(),
             serverless_metrics: Vec::new(),
             health_score: 100.0,

@@ -26,6 +26,171 @@ impl synvoid_honeypot::HoneypotTelemetrySink for ThreatLevelPortTelemetry {
     }
 }
 
+/// Applies scored honeypot intel: threat-level telemetry, local blocks, and mesh announce.
+pub struct PortHoneypotIntelBridge {
+    #[cfg(feature = "mesh")]
+    threat_intel: Option<std::sync::Arc<synvoid_mesh::ThreatIntelligenceManager>>,
+    block_store: Option<std::sync::Arc<crate::block_store::BlockStore>>,
+    threat_level: Option<std::sync::Arc<crate::waf::ThreatLevelManager>>,
+    announced: parking_lot::Mutex<std::collections::HashSet<String>>,
+}
+
+impl PortHoneypotIntelBridge {
+    pub fn new(
+        block_store: Option<std::sync::Arc<crate::block_store::BlockStore>>,
+        threat_level: Option<std::sync::Arc<crate::waf::ThreatLevelManager>>,
+        #[cfg(feature = "mesh")] threat_intel: Option<
+            std::sync::Arc<synvoid_mesh::ThreatIntelligenceManager>,
+        >,
+    ) -> Self {
+        Self {
+            #[cfg(feature = "mesh")]
+            threat_intel,
+            block_store,
+            threat_level,
+            announced: parking_lot::Mutex::new(std::collections::HashSet::new()),
+        }
+    }
+
+    #[cfg(feature = "mesh")]
+    fn publish_mesh_observation(&self, observation: synvoid_honeypot::HoneypotMeshObservation) {
+        let Some(manager) = self.threat_intel.as_ref() else {
+            return;
+        };
+        let threat_type = match observation.indicator_type {
+            synvoid_honeypot::IndicatorType::SourceIp => {
+                synvoid_mesh::protocol::ThreatType::IpBlock
+            }
+            _ => synvoid_mesh::protocol::ThreatType::SuspiciousActivity,
+        };
+        let severity = match observation.severity {
+            synvoid_honeypot::SeverityLevel::Critical => {
+                synvoid_mesh::protocol::ThreatSeverity::Critical
+            }
+            synvoid_honeypot::SeverityLevel::High => synvoid_mesh::protocol::ThreatSeverity::High,
+            synvoid_honeypot::SeverityLevel::Medium => {
+                synvoid_mesh::protocol::ThreatSeverity::Medium
+            }
+            synvoid_honeypot::SeverityLevel::Low => synvoid_mesh::protocol::ThreatSeverity::Low,
+        };
+        manager.announce_honeypot_indicator(
+            observation.ip,
+            threat_type,
+            severity,
+            observation.to_mesh_reason_json(),
+            observation.ttl_seconds,
+            &observation.site_scope,
+        );
+    }
+
+    fn block_locally(&self, outcome: &synvoid_honeypot::PortHoneypotIntelOutcome) {
+        let Some(observation) = outcome.mesh_observation.as_ref() else {
+            return;
+        };
+        let Some(store) = self.block_store.as_ref() else {
+            return;
+        };
+        let ttl = observation.ttl_seconds.unwrap_or(3600);
+        let reason = observation.to_mesh_reason_json();
+        store.block_ip_with_provenance(
+            observation.ip,
+            &reason,
+            ttl,
+            &observation.site_scope,
+            crate::block_store::BlockProvenance {
+                kind: crate::block_store::BlockProvenanceKind::LocalHoneypot,
+                source: Some(format!("port_honeypot:{}", observation.ip)),
+            },
+        );
+    }
+}
+
+impl synvoid_honeypot::HoneypotIntelSink for PortHoneypotIntelBridge {
+    fn on_intel_outcome(&self, outcome: &synvoid_honeypot::PortHoneypotIntelOutcome) {
+        if outcome.telemetry.counts_as_attack {
+            if let Some(level) = self.threat_level.as_ref() {
+                level.record_attack();
+            }
+        }
+
+        if outcome.enforce_local_rate_limit {
+            #[cfg(feature = "mesh")]
+            if let Some(manager) = self.threat_intel.as_ref() {
+                let site_scope = outcome
+                    .mesh_observation
+                    .as_ref()
+                    .map(|o| o.site_scope.as_str())
+                    .unwrap_or("global");
+                manager.announce_local_rate_limit(
+                    outcome.remote_ip,
+                    20,
+                    60,
+                    site_scope.to_string(),
+                );
+            }
+        }
+
+        if outcome.publish_mesh {
+            if let Some(key) = &outcome.dedupe_key {
+                let mut announced = self.announced.lock();
+                if !announced.insert(key.clone()) {
+                    return;
+                }
+            }
+            if let Some(observation) = outcome.mesh_observation.clone() {
+                #[cfg(feature = "mesh")]
+                self.publish_mesh_observation(observation);
+            }
+        } else if outcome.enforce_local_block {
+            let severity_high_or_critical = outcome.mesh_observation.as_ref().is_some_and(|obs| {
+                matches!(
+                    obs.severity,
+                    synvoid_honeypot::SeverityLevel::High
+                        | synvoid_honeypot::SeverityLevel::Critical
+                )
+            });
+            #[cfg(feature = "mesh")]
+            if severity_high_or_critical {
+                if let Some(observation) = outcome.mesh_observation.clone() {
+                    self.publish_mesh_observation(observation);
+                }
+            } else {
+                self.block_locally(outcome);
+            }
+            #[cfg(not(feature = "mesh"))]
+            {
+                let _ = severity_high_or_critical;
+                self.block_locally(outcome);
+            }
+        }
+    }
+}
+
+/// Wire per-hit intel creation and enforcement for the port honeypot runner.
+pub fn wire_port_honeypot_intel_enforcement(
+    runner: Option<&std::sync::Arc<synvoid_honeypot::PortHoneypotRunner>>,
+    block_store: Option<std::sync::Arc<crate::block_store::BlockStore>>,
+    threat_level: Option<std::sync::Arc<crate::waf::ThreatLevelManager>>,
+    origin_node_id: Option<String>,
+    mesh_publication_enabled: bool,
+    #[cfg(feature = "mesh")] threat_intel: Option<
+        std::sync::Arc<synvoid_mesh::ThreatIntelligenceManager>,
+    >,
+) {
+    let Some(runner) = runner else {
+        return;
+    };
+    let bridge = std::sync::Arc::new(PortHoneypotIntelBridge::new(
+        block_store,
+        threat_level,
+        #[cfg(feature = "mesh")]
+        threat_intel,
+    ));
+    runner.set_intel_sink(bridge);
+    runner.set_origin_node_id(origin_node_id);
+    runner.set_mesh_publication_enabled(mesh_publication_enabled);
+}
+
 /// Translate the persisted admin/config DTO into runtime settings while
 /// retaining runtime defaults for settings the persisted DTO does not expose.
 ///
