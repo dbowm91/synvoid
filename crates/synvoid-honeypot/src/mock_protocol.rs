@@ -30,6 +30,12 @@ pub struct MockSshResponder {
     sessions: Arc<MockShellSessionStore>,
 }
 
+impl Default for MockSshResponder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MockSshResponder {
     pub fn new() -> Self {
         Self {
@@ -157,9 +163,7 @@ impl HoneypotResponder for MockRedisResponder {
             b"$64\r\nredis_version:7.2.0-decoy\r\nrole:master\r\nconnected_clients:1\r\n\r\n"
         } else if upper.contains("CONFIG") {
             b"-ERR Config is read-only (decoy)\r\n"
-        } else if upper.contains("AUTH") {
-            b"+OK\r\n"
-        } else if payload.is_empty() {
+        } else if upper.contains("AUTH") || payload.is_empty() {
             b"+OK\r\n"
         } else {
             b"-ERR unknown command (decoy)\r\n"

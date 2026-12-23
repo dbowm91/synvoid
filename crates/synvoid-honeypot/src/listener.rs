@@ -128,6 +128,10 @@ pub struct PortHoneypotListener {
     ai_budget: Option<Arc<AiResponderBudget>>,
     rate_limiter: Arc<RwLock<Option<Arc<dyn crate::runner::HoneypotRateLimiter + Send + Sync>>>>,
     telemetry_sink: Arc<RwLock<Option<Arc<dyn crate::threat_intel::HoneypotTelemetrySink>>>>,
+    intel_sink: Arc<RwLock<Option<Arc<dyn crate::intel_pipeline::HoneypotIntelSink>>>>,
+    ip_aggregator: Arc<crate::intel_pipeline::IpHitAggregator>,
+    origin_node_id: Arc<RwLock<Option<String>>>,
+    mesh_publication_enabled: Arc<AtomicBool>,
     last_bind_error: Arc<RwLock<Option<String>>>,
 }
 
@@ -153,6 +157,7 @@ impl PortHoneypotListener {
         let (shutdown_tx, _) = broadcast::channel(1);
         let max_concurrent = config.max_concurrent_connections;
 
+        let aggregator_window = config.threat_intel.scoring.decay_half_life_secs;
         Ok(Arc::new(Self {
             config: Arc::new(config),
             writer: Arc::new(writer),
@@ -172,12 +177,31 @@ impl PortHoneypotListener {
             ai_budget,
             rate_limiter: Arc::new(RwLock::new(None)),
             telemetry_sink: Arc::new(RwLock::new(None)),
+            intel_sink: Arc::new(RwLock::new(None)),
+            ip_aggregator: Arc::new(crate::intel_pipeline::IpHitAggregator::new(
+                aggregator_window,
+            )),
+            origin_node_id: Arc::new(RwLock::new(None)),
+            mesh_publication_enabled: Arc::new(AtomicBool::new(false)),
             last_bind_error: Arc::new(RwLock::new(None)),
         }))
     }
 
     pub fn set_telemetry_sink(&self, sink: Arc<dyn crate::threat_intel::HoneypotTelemetrySink>) {
         *self.telemetry_sink.write() = Some(sink);
+    }
+
+    pub fn set_intel_sink(&self, sink: Arc<dyn crate::intel_pipeline::HoneypotIntelSink>) {
+        *self.intel_sink.write() = Some(sink);
+    }
+
+    pub fn set_origin_node_id(&self, node_id: Option<String>) {
+        *self.origin_node_id.write() = node_id;
+    }
+
+    pub fn set_mesh_publication_enabled(&self, enabled: bool) {
+        self.mesh_publication_enabled
+            .store(enabled, Ordering::Relaxed);
     }
 
     pub fn current_port(&self) -> u16 {
@@ -473,6 +497,10 @@ impl PortHoneypotListener {
         let ai_budget = self.ai_budget.clone();
         let responder = responder.cloned();
         let telemetry_sink = self.telemetry_sink.read().clone();
+        let intel_sink = self.intel_sink.read().clone();
+        let ip_aggregator = self.ip_aggregator.clone();
+        let origin_node_id = self.origin_node_id.read().clone();
+        let mesh_publication_enabled = self.mesh_publication_enabled.load(Ordering::Relaxed);
 
         metrics::counter!("honeypot_connections_accepted").increment(1);
 
@@ -490,6 +518,10 @@ impl PortHoneypotListener {
                 ip_guard,
                 ai_budget.as_ref(),
                 telemetry_sink.as_ref(),
+                intel_sink.as_ref(),
+                &ip_aggregator,
+                origin_node_id.as_deref(),
+                mesh_publication_enabled,
             )
             .await;
         });
@@ -565,6 +597,10 @@ pub(crate) async fn handle_connection(
     _ip_guard: IpConnGuard,
     ai_budget: Option<&Arc<AiResponderBudget>>,
     telemetry_sink: Option<&Arc<dyn crate::threat_intel::HoneypotTelemetrySink>>,
+    intel_sink: Option<&Arc<dyn crate::intel_pipeline::HoneypotIntelSink>>,
+    ip_aggregator: &crate::intel_pipeline::IpHitAggregator,
+    origin_node_id: Option<&str>,
+    mesh_publication_enabled: bool,
 ) {
     let start = Instant::now();
     let max_payload = config.max_payload_size;
@@ -877,14 +913,18 @@ pub(crate) async fn handle_connection(
             }
         }
         metrics::counter!("honeypot_storage_drops").increment(1);
-    } else if let Some(sink) = telemetry_sink {
-        let summary = crate::threat_intel::HoneypotIntelExtractor::summarize_for_telemetry(
-            &record,
-            &config.threat_intel.scoring,
-        );
-        if summary.counts_as_attack {
-            sink.on_port_hit(&summary);
-        }
+    } else {
+        let dispatch = crate::intel_pipeline::IntelDispatchContext {
+            scoring: &config.threat_intel.scoring,
+            aggregator: ip_aggregator,
+            site_scope: &config.site_scope,
+            origin_node_id,
+            threat_intel_enabled: config.threat_intel.enabled,
+            mesh_publication_enabled: config.threat_intel.mesh_enabled || mesh_publication_enabled,
+            telemetry_sink,
+            intel_sink,
+        };
+        crate::intel_pipeline::dispatch_intel(&record, &dispatch);
     }
 
     tracing::debug!(

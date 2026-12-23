@@ -277,6 +277,34 @@ impl HoneypotStorage {
         ips.collect()
     }
 
+    pub fn count_events_for_ip(
+        &self,
+        remote_ip: &str,
+        since_timestamp: i64,
+    ) -> Result<u32, rusqlite::Error> {
+        let conn = self.conn.lock();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM honeypot_connections WHERE remote_ip = ?1 AND timestamp > ?2",
+            params![remote_ip, since_timestamp],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as u32)
+    }
+
+    pub fn distinct_ports_for_ip(
+        &self,
+        remote_ip: &str,
+        since_timestamp: i64,
+    ) -> Result<u32, rusqlite::Error> {
+        let conn = self.conn.lock();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(DISTINCT local_port) FROM honeypot_connections WHERE remote_ip = ?1 AND timestamp > ?2",
+            params![remote_ip, since_timestamp],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as u32)
+    }
+
     pub fn get_service_counts(
         &self,
         since_timestamp: i64,

@@ -326,13 +326,28 @@ impl DataPlaneServicesBuilder {
     ///
     /// After this call, the returned `DataPlaneServices` is ready for
     /// installation into `UnifiedServerWorkerState`.
-    pub fn build_and_cross_wire(self, _unified_server: &Arc<UnifiedServer>) -> DataPlaneServices {
+    pub fn build_and_cross_wire(self, unified_server: &Arc<UnifiedServer>) -> DataPlaneServices {
         let services = self.build();
+
+        #[cfg(feature = "mesh")]
+        let mesh_publication_enabled = services.threat_intel.is_some();
+        #[cfg(not(feature = "mesh"))]
+        let mesh_publication_enabled = false;
+
+        crate::honeypot_port::wire_port_honeypot_intel_enforcement(
+            services.port_honeypot_runner.as_ref(),
+            unified_server.get_block_store(),
+            unified_server.get_threat_level_manager(),
+            None,
+            mesh_publication_enabled,
+            #[cfg(feature = "mesh")]
+            services.threat_intel.clone(),
+        );
 
         #[cfg(feature = "mesh")]
         {
             services.apply_threat_intel_policy_context();
-            cross_wire_mesh_services(_unified_server, &services);
+            cross_wire_mesh_services(unified_server, &services);
         }
 
         services
@@ -383,6 +398,10 @@ pub fn cross_wire_mesh_services(unified_server: &Arc<UnifiedServer>, services: &
         .as_ref()
         .and_then(|tm| tm.get_quic_transport())
         .map(|quic| quic.get_inner().get_node_id());
+    if let Some(runner) = services.port_honeypot_runner.as_ref() {
+        runner.set_origin_node_id(origin_node_id.clone());
+        runner.set_mesh_publication_enabled(services.threat_intel.is_some());
+    }
     crate::worker::unified_server::init_mesh::wire_port_honeypot_to_mesh(
         &services.port_honeypot_runner,
         &services.threat_intel,

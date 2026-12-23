@@ -5,14 +5,14 @@ use tokio::sync::watch;
 use tokio::time;
 
 use crate::config::{AiResponderMode, PortHoneypotConfig};
+#[cfg(feature = "mesh")]
+use crate::intel_pipeline::HoneypotIntelProcessor;
 use crate::listener::{PortHoneypotListener, PortResponderBinding};
 use crate::responders::{AiHoneypotResponder, AiResponderBudget};
 use crate::responses::{AiResponder, HoneypotResponderRegistry};
 use crate::rotation::PortManager;
 use crate::storage::HoneypotStorage;
 use crate::storage_writer::HoneypotWriter;
-#[cfg(feature = "mesh")]
-use crate::threat_intel::HoneypotIntelExtractor;
 /// Phase 57: private runner lifecycle ownership, separate from the
 /// user-visible `is_running()` status.
 ///
@@ -581,6 +581,18 @@ impl PortHoneypotRunner {
         self.listener.set_telemetry_sink(sink);
     }
 
+    pub fn set_intel_sink(&self, sink: Arc<dyn crate::intel_pipeline::HoneypotIntelSink>) {
+        self.listener.set_intel_sink(sink);
+    }
+
+    pub fn set_origin_node_id(&self, node_id: Option<String>) {
+        self.listener.set_origin_node_id(node_id);
+    }
+
+    pub fn set_mesh_publication_enabled(&self, enabled: bool) {
+        self.listener.set_mesh_publication_enabled(enabled);
+    }
+
     #[cfg(feature = "mesh")]
     pub fn start_mesh_threat_publishing(
         self: &Arc<Self>,
@@ -592,7 +604,6 @@ impl PortHoneypotRunner {
         let threat_intel = threat_intel.clone();
         let site_scope = self.config.site_scope.clone();
         let scoring_config = self.config.threat_intel.scoring.clone();
-        let origin_node_id = origin_node_id;
 
         tokio::spawn(async move {
             let mut interval = time::interval(Duration::from_secs(publish_interval_secs));
@@ -620,103 +631,63 @@ impl PortHoneypotRunner {
 
                     for record in &records {
                         records_processed += 1;
-                        let indicators = HoneypotIntelExtractor::extract_indicators(record);
+                        let window_start = record
+                            .timestamp
+                            .saturating_sub(scoring_config.decay_half_life_secs as i64);
+                        let event_count = storage
+                            .count_events_for_ip(&record.remote_ip, window_start)
+                            .unwrap_or(1)
+                            .max(1);
+                        let distinct_ports = storage
+                            .distinct_ports_for_ip(&record.remote_ip, window_start)
+                            .unwrap_or(1)
+                            .max(1);
 
-                        for indicator in indicators {
-                            let signal_class = match indicator.indicator_type {
-                                crate::threat_intel::IndicatorType::SourceIp => {
-                                    crate::threat_intel::SignalClass::ProtocolProbe
-                                }
-                                crate::threat_intel::IndicatorType::AttackPattern => {
-                                    crate::threat_intel::SignalClass::KnownAttackPattern
-                                }
-                                crate::threat_intel::IndicatorType::AttackVector => {
-                                    crate::threat_intel::SignalClass::ExploitPayload
-                                }
-                                crate::threat_intel::IndicatorType::Payload => {
-                                    crate::threat_intel::SignalClass::ExploitPayload
-                                }
-                            };
+                        let eval_ctx = crate::intel_pipeline::IntelEvaluationContext {
+                            scoring: &scoring_config,
+                            event_count,
+                            distinct_ports,
+                            attack_patterns: 0,
+                            site_scope: &site_scope,
+                            origin_node_id: origin_node_id.as_deref(),
+                            mesh_enabled: true,
+                        };
+                        let Some(outcome) = HoneypotIntelProcessor::evaluate(record, &eval_ctx)
+                        else {
+                            last_timestamp = record.timestamp.max(last_timestamp);
+                            continue;
+                        };
 
-                            let dedupe_key =
-                                crate::threat_intel::HoneypotIntelExtractor::compute_dedupe_key(
-                                    &indicator.indicator_type,
-                                    &indicator.value,
-                                );
+                        if !outcome.publish_mesh {
+                            indicators_skipped += 1;
+                            last_timestamp = record.timestamp.max(last_timestamp);
+                            continue;
+                        }
 
-                            if announced_keys.contains(&dedupe_key) {
-                                indicators_skipped += 1;
-                                continue;
+                        let Some(dedupe_key) = outcome.dedupe_key.as_ref() else {
+                            last_timestamp = record.timestamp.max(last_timestamp);
+                            continue;
+                        };
+
+                        if announced_keys.contains(dedupe_key) {
+                            indicators_skipped += 1;
+                            last_timestamp = record.timestamp.max(last_timestamp);
+                            continue;
+                        }
+
+                        if let Some(observation) = outcome.mesh_observation {
+                            announced_keys.insert(dedupe_key.clone());
+                            if let Err(e) = storage.mark_indicator_announced(dedupe_key) {
+                                tracing::warn!("Failed to persist announced indicator: {}", e);
                             }
-
-                            let score =
-                                crate::threat_intel::HoneypotIntelExtractor::score_indicator(
-                                    &scoring_config,
-                                    record,
-                                    &signal_class,
-                                    1,
-                                    1,
-                                    0,
-                                );
-
-                            if !score.action_class.allows_mesh_propagation() {
-                                indicators_skipped += 1;
-                                tracing::debug!(
-                                    "Honeypot indicator {} scored {:.2} action={:?}, skipping mesh publish",
-                                    dedupe_key,
-                                    score.score,
-                                    score.action_class
-                                );
-                                continue;
-                            }
-
-                            let publish_ip = match indicator.indicator_type {
-                                crate::threat_intel::IndicatorType::SourceIp => {
-                                    indicator.value.parse::<std::net::IpAddr>().ok()
-                                }
-                                _ => record.remote_ip.parse::<std::net::IpAddr>().ok(),
-                            };
-
-                            if let Some(ip) = publish_ip {
-                                announced_keys.insert(dedupe_key.clone());
-
-                                if let Err(e) = storage.mark_indicator_announced(&dedupe_key) {
-                                    tracing::warn!("Failed to persist announced indicator: {}", e);
-                                }
-
-                                let attack_vectors = std::str::from_utf8(&record.payload)
-                                    .ok()
-                                    .map(crate::threat_intel::HoneypotIntelExtractor::detect_attack_types)
-                                    .unwrap_or_default();
-                                let threat_type = match indicator.indicator_type {
-                                    crate::threat_intel::IndicatorType::SourceIp => {
-                                        "ip_block".to_string()
-                                    }
-                                    _ => "suspicious_activity".to_string(),
-                                };
-                                let observation = crate::threat_intel::HoneypotMeshObservation {
-                                    ip,
-                                    indicator_type: indicator.indicator_type.clone(),
-                                    severity: indicator.severity.clone(),
-                                    threat_type,
-                                    signal_class: signal_class.clone(),
-                                    score: score.score,
-                                    action_class: score.action_class.clone(),
-                                    attack_vectors,
-                                    site_scope: site_scope.clone(),
-                                    ttl_seconds: Some(scoring_config.mesh_ttl_secs),
-                                    origin_node_id: origin_node_id.clone(),
-                                };
-                                threat_intel.publish_mesh_observation(observation);
-
-                                indicators_published += 1;
-                                tracing::debug!(
-                                    "Published honeypot indicator: key={} score={:.2} action={:?}",
-                                    dedupe_key,
-                                    score.score,
-                                    score.action_class
-                                );
-                            }
+                            threat_intel.publish_mesh_observation(observation);
+                            indicators_published += 1;
+                            tracing::debug!(
+                                "Published honeypot indicator: key={} score={:.2} action={:?}",
+                                dedupe_key,
+                                outcome.score.score,
+                                outcome.score.action_class
+                            );
                         }
 
                         last_timestamp = record.timestamp.max(last_timestamp);
