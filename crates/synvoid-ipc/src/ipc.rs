@@ -3305,6 +3305,8 @@ mod tests {
             per_site: std::collections::HashMap::new(),
             static_cache_hits: 500,
             static_cache_misses: 50,
+            proxy_cache_hits: 12,
+            proxy_cache_misses: 3,
             bandwidth: synvoid_metrics::bandwidth::BandwidthPayload::default(),
             serverless_metrics: Vec::new(),
             health_score: 100.0,

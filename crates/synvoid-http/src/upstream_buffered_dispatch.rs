@@ -15,10 +15,14 @@ use synvoid_metrics::bandwidth::{BandwidthProtocol, EgressDirection};
 use synvoid_metrics::WorkerMetrics;
 
 use synvoid_proxy::{apply_response_size_limit, filter_response_headers_buf};
-use synvoid_proxy::{ForwardedProtocol, RouteTarget, Router};
+use synvoid_proxy::{ForwardedProtocol, RouteTarget, Router, SiteProxyCacheHandle};
 
 use crate::response_helpers::{
     apply_security_headers_for_origin, wire_build_response_with_alt_svc, WireBody, WireResponse,
+};
+use crate::upstream_buffered_proxy_cache::{
+    maybe_store_proxy_cache, record_proxy_cache_lookup_miss, should_consult_proxy_cache,
+    try_proxy_cache_hit,
 };
 use crate::upstream_response_transform::{
     rewrite_upstream_cookies_if_enabled, transform_upstream_response,
@@ -45,6 +49,7 @@ pub async fn handle_buffered_upstream_request<MarkImageRightsFn, MarkImageRights
     request_body_size: u64,
     client_ip: std::net::IpAddr,
     forwarded_protocol: ForwardedProtocol,
+    site_proxy_cache: Option<Arc<SiteProxyCacheHandle>>,
     #[cfg(feature = "mesh")] mesh_transport: Option<Arc<MeshTransportManager>>,
     quictunnel_request: impl Fn(
         http::Method,
@@ -84,7 +89,44 @@ where
             .unwrap_or(&synvoid_config::site::ProxyHeadersConfig::default()),
         forwarded_protocol,
     );
-    let resp = if synvoid_http_client::is_quictunnel_url(&target.upstream) {
+    let quictunnel_upstream = synvoid_http_client::is_quictunnel_url(&target.upstream);
+    let consult_proxy_cache = should_consult_proxy_cache(
+        site_proxy_cache.as_deref(),
+        &method,
+        &parts.headers,
+        target.site_config.proxy.stream_event_responses,
+        quictunnel_upstream,
+    );
+
+    let mut cache_hit = false;
+    let resp = if consult_proxy_cache {
+        if let Some(handle) = site_proxy_cache.as_ref() {
+            if let Some(hit) = try_proxy_cache_hit(
+                handle,
+                &method,
+                &path,
+                &site_id,
+                &parts.headers,
+                forwarded_protocol,
+            )
+            .await
+            {
+                cache_hit = true;
+                Some(Ok(hit))
+            } else {
+                record_proxy_cache_lookup_miss();
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let resp = if let Some(already) = resp {
+        already
+    } else if quictunnel_upstream {
         quictunnel_request(
             method.clone(),
             &upstream_url,
@@ -154,6 +196,20 @@ where
     match resp {
         Ok(resp) => {
             on_upstream_success();
+
+            if consult_proxy_cache && !cache_hit {
+                if let Some(handle) = site_proxy_cache.as_ref() {
+                    maybe_store_proxy_cache(
+                        handle,
+                        &method,
+                        &path,
+                        &site_id,
+                        &parts.headers,
+                        forwarded_protocol,
+                        &resp,
+                    );
+                }
+            }
 
             let status = resp.status_code();
             let content_type = resp

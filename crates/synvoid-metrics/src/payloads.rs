@@ -126,6 +126,11 @@ pub struct WorkerMetricsPayload {
     pub admin_rate_limited_minute_total: u64,
     #[serde(default)]
     pub admin_rate_limited_second_total: u64,
+    /// Process-wide proxy cache counters (same source as admin `get_proxy_cache_*`).
+    #[serde(default)]
+    pub proxy_cache_hits: u64,
+    #[serde(default)]
+    pub proxy_cache_misses: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

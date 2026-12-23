@@ -5,6 +5,7 @@ pub mod config;
 #[cfg(test)]
 mod config_tests;
 pub mod controller;
+pub mod intel_pipeline;
 pub mod listener;
 pub mod mesh_control;
 pub mod mock_protocol;
@@ -31,6 +32,10 @@ pub use config::{
     MAX_STORAGE_QUEUE_CAPACITY,
 };
 pub use controller::PortHoneypotController;
+pub use intel_pipeline::{
+    dispatch_intel, HoneypotIntelProcessor, HoneypotIntelSink, IntelDispatchContext,
+    IntelEvaluationContext, IpHitAggregator, PortHoneypotIntelOutcome,
+};
 pub use listener::PortHoneypotListener;
 pub use mesh_control::{
     HoneypotControlCommand, HoneypotControlError, HoneypotMeshController, HoneypotStatus,
