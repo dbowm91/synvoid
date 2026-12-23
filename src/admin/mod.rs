@@ -5,6 +5,7 @@
 //! broadcasting, and OpenAPI documentation. Handles authentication,
 //! rate limiting, CSRF protection, and CORS via middleware layers.
 
+mod agent_mint;
 pub mod alerting;
 mod audit;
 mod auth;
@@ -22,6 +23,7 @@ pub mod state;
 #[allow(dead_code)]
 mod ws;
 
+pub use agent_mint::mint_agent_token;
 pub use audit::{AuditLog, AuditState, ConfigVersion, ConfigVersionManager};
 pub use auth::{
     hash_admin_token, hash_admin_token_with_cost, verify_admin_token, verify_admin_token_async,
