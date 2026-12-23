@@ -15,6 +15,38 @@ use synvoid_admin::auth::hash_admin_token;
 
 const TEST_ADMIN_TOKEN: &str = "test_admin_token_that_is_at_least_32_chars_long";
 
+fn empty_site_metrics() -> synvoid::metrics::SiteMetricsPayload {
+    synvoid::metrics::SiteMetricsPayload {
+        total_requests: 0,
+        blocked: 0,
+        challenged: 0,
+        proxied: 0,
+        errors: 0,
+        current_concurrent: 0,
+        peak_concurrent: 0,
+        avg_latency_ms: 0.0,
+        p50_latency_ms: 0.0,
+        p95_latency_ms: 0.0,
+        p99_latency_ms: 0.0,
+        blocked_by_type: std::collections::HashMap::new(),
+        upstream_healthy: synvoid::metrics::HealthStatus::Unknown,
+        proxy_cache_hits: 0,
+        proxy_cache_misses: 0,
+        static_cache_hits: 0,
+        static_cache_misses: 0,
+        bytes_received: 0,
+        bytes_sent: 0,
+        proxied_bytes_sent: 0,
+        proxied_bytes_received: 0,
+        mesh_bytes_sent: 0,
+        mesh_bytes_received: 0,
+        healthy_backends: 0,
+        unhealthy_backends: 0,
+        total_backends: 0,
+        metrics_timestamp_ms: 0,
+    }
+}
+
 async fn setup_router(
     config_dir: &std::path::Path,
     agent_token_plain: &str,
@@ -265,8 +297,8 @@ upstream_allowlist = ["http://127.0.0.1"]
 
     {
         let mut metrics = state.metrics.site_metrics.write();
-        metrics.insert("owned.test".into(), Default::default());
-        metrics.insert("foreign.test".into(), Default::default());
+        metrics.insert("owned.test".into(), empty_site_metrics());
+        metrics.insert("foreign.test".into(), empty_site_metrics());
     }
     {
         let mut cfg = state.process.config.write().await;

@@ -339,6 +339,7 @@ mod tests {
             site_id: None,
             genesis: false,
             show_node_info: false,
+            mint_agent_token: None,
         }
     }
 
