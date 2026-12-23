@@ -91,6 +91,7 @@ default high port when the stable-port service is `auto` and the responder is
 
 All mock output is deterministic and synthetic — no real backends, host shell,
 or AI generation on this path.
+
 ### Isolated observation pilot
 
 Start on a disposable instance with no production credentials or traffic:

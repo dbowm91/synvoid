@@ -9185,6 +9185,7 @@ dependencies = [
  "synvoid-app-handlers",
  "synvoid-config",
  "synvoid-ipc",
+ "synvoid-metrics",
  "synvoid-theme",
  "synvoid-utils",
  "tempfile",

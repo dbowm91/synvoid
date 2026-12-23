@@ -152,6 +152,16 @@ pub(crate) static DROPPED_YARA_BROADCASTS: LazyLock<AtomicU64> = LazyLock::new(|
   counting, production pruning, and an Eggbench-`PrometheusMappingV1`
   mapping artifact.
   See `plans/eggbench_security_qualification_m003_telemetry_interop_corrective.md`.
+- **Supervisor (product telemetry bridge)**: The same loopback `:metrics` listener
+  also exposes `synvoid.product-telemetry.v1` counters aggregated from worker
+  heartbeats: `synvoid_edge_requests_total`, `synvoid_edge_blocked_total`,
+  `synvoid_edge_challenged_total`, `synvoid_edge_proxied_total`,
+  `synvoid_edge_errors_total`, plus proxy/static cache hit/miss totals. These are
+  **cluster-aggregate** counters (no per-site labels) and are independent of the
+  Eggbench `synvoid_subject_*` inventory. Implementation:
+  `src/supervisor/product_telemetry_bridge.rs`.
+  Block taxonomy is exported as `synvoid_edge_blocked_by_reason_total{reason="..."}`
+  with at most 16 distinct `reason` values per worker (bounded `AttackType` labels).
 
 ---
 

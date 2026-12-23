@@ -206,6 +206,16 @@ egress_max_mb_s = 1000
 
 ## Metrics
 
+Loopback Prometheus (`[metrics]` on `127.0.0.1`, default port `9090`) exposes two families:
+
+| Family | Contract | Use |
+|--------|----------|-----|
+| `synvoid_subject_*` | `synvoid.eggbench-telemetry.v2` | Process health, offload, admin rate limits (Eggbench qualification) |
+| `synvoid_edge_*` | `synvoid.product-telemetry.v1` | Aggregate WAF/traffic counters (requests, blocked, challenged, proxied, errors, cache hits/misses) plus `synvoid_edge_blocked_by_reason_total{reason}` (bounded attack types) |
+
+Rich per-site dashboards remain on the admin WebSocket (`/api/ws/metrics`) and REST stats;
+Prometheus is not a full WAF analytics replacement.
+
 The traffic shaper exports no dedicated Prometheus series. Enforcement outcomes are counted
 on the internal metrics registry:
 
