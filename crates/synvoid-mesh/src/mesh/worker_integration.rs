@@ -1,4 +1,4 @@
-//! Worker-facing contract for mesh lifecycle management (Phase 14-15).
+//! Worker-facing contract for mesh lifecycle management.
 //!
 //! Defines the `ManagedMeshService` trait that decouples worker supervision
 //! from concrete mesh transport internals, and the `MeshFailureCause` type

@@ -1,18 +1,6 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates mesh task ownership across transport, lifecycle, and worker
-//!
-//! Mesh task ownership guardrail tests (Phase 17).
-//!
-//! Verifies that mesh transport runtime files follow the task-ownership
-//! invariants established in Iteration 68:
-//!
-//! 1. No unowned long-lived `tokio::spawn()` in audited mesh runtime files
-//! 2. Periodic loops require cancellation selection (`tokio::select!` with shutdown)
-//! 3. Critical loops must be registered with the mesh task group
-//! 4. Per-peer children must enter the child group (JoinSet in accept loop)
-//! 5. `start()` must use `MeshLifecycleState` (not bare boolean)
-//! 6. Failed startup must not commit to Running
-//! 7. Shutdown must abort and await timed-out tasks via `join_all`
+//! Mesh transport tasks must be owned, cancellable, and joined during shutdown.
+//! Startup must use lifecycle state and roll back failed attempts.
 
 use std::fs;
 
@@ -29,7 +17,6 @@ fn count_occurrences(haystack: &str, needle: &str) -> usize {
 /// as a rough heuristic. Returns the full file if the function isn't found.
 fn extract_function(content: &str, fn_name: &str) -> String {
     if let Some(start) = content.find(&format!("fn {fn_name}")) {
-        // Find the opening brace
         if let Some(brace_start) = content[start..].find('{') {
             let abs_brace = start + brace_start;
             let mut depth = 0i32;
@@ -50,8 +37,6 @@ fn extract_function(content: &str, fn_name: &str) -> String {
     content.to_string()
 }
 
-// ── Test 1: No unowned long-lived spawns in transport.rs start() ────────────
-
 #[test]
 fn no_detached_spawns_in_transport_start() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -70,7 +55,6 @@ fn no_detached_spawns_in_transport_start() {
         find_bare_spawn_lines(&start_body)
     );
 
-    // Verify the task group is actually used for spawning
     assert!(
         group_spawn_count >= 2,
         "run_startup_phases() should spawn at least 2 tasks via stage.task_group.spawn_*(), found {group_spawn_count}"
@@ -91,14 +75,11 @@ fn find_bare_spawn_lines(body: &str) -> String {
     violations.join("; ")
 }
 
-// ── Test 2: Periodic loops have cancellation selection ───────────────────────
-
 #[test]
 fn periodic_loops_have_cancellation() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let start_body = extract_function(&content, "start");
 
-    // Find all spawn blocks that contain a loop with interval (periodic tasks)
     // and verify each has a tokio::select! with shutdown
     let lines: Vec<(usize, &str)> = start_body.lines().enumerate().collect();
 
@@ -134,7 +115,6 @@ fn periodic_loops_have_cancellation() {
                 }
             }
 
-            // If this block contains a loop with interval, it's a periodic task
             if block.contains("loop {") && block.contains("tokio::time::interval") {
                 let has_select = block.contains("tokio::select!");
                 let has_shutdown = block.contains("shutdown")
@@ -169,13 +149,10 @@ fn extract_task_name(spawn_line: &str) -> &str {
     "unknown"
 }
 
-// ── Test 3: start() uses MeshLifecycleState ─────────────────────────────────
-
 #[test]
 fn start_uses_lifecycle_state() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
 
-    // Must import and use MeshLifecycleState
     assert!(
         content.contains("MeshLifecycleState"),
         "transport.rs must import and use MeshLifecycleState"
@@ -183,45 +160,36 @@ fn start_uses_lifecycle_state() {
 
     let start_body = extract_function(&content, "start_with_policy");
 
-    // Must transition to Starting before committing work
     assert!(
         start_body.contains("transition_to_starting"),
         "start_with_policy() must transition lifecycle to Starting before spawning tasks"
     );
 
-    // Must transition to Running after all tasks are registered
-    // (now in commit_startup, called by start_with_policy)
     assert!(
         content.contains("transition_to_running"),
         "commit_startup() must transition lifecycle to Running after task registration"
     );
 
-    // Must validate can_start() before proceeding
     assert!(
         start_body.contains("can_start"),
         "start_with_policy() must check can_start() to validate state machine"
     );
 
-    // Must store the task group after all spawns
     assert!(
         start_body.contains("task_group"),
         "start_with_policy() must store the MeshTaskGroup after spawning tasks"
     );
 }
 
-// ── Test 4: start() does not set running before commit ──────────────────────
-
 #[test]
 fn start_does_not_commit_prematurely() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let start_body = extract_function(&content, "start");
 
-    // Find the line number of transition_to_running
     let running_line = start_body
         .lines()
         .position(|l| l.contains("transition_to_running"));
 
-    // Find the line number of the last group.spawn_* call
     let last_spawn_line = start_body
         .lines()
         .enumerate()
@@ -239,16 +207,11 @@ fn start_does_not_commit_prematurely() {
     }
 }
 
-// ── Test 5: Failed startup transitions to Failed, not Running ───────────────
-
 #[test]
 fn failed_startup_uses_failed_state() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let start_body = extract_function(&content, "start_with_policy");
 
-    // The function body (between braces) won't contain the Result< signature.
-    // Instead verify that the body uses error-returning patterns:
-    // `return Err(...)` or `?` operator or `map_err` for startup failures.
     let has_error_returns = start_body.contains("return Err(")
         || start_body.contains("map_err")
         || start_body.contains("StartupFailed");
@@ -258,77 +221,63 @@ fn failed_startup_uses_failed_state() {
          to handle startup failures without committing to Running"
     );
 
-    // Verify MeshTransportError is used for startup failure reporting
     assert!(
         start_body.contains("StartupFailed") || start_body.contains("LifecycleConflict"),
         "start_with_policy() must map errors to MeshTransportError variants for startup failures"
     );
 }
 
-// ── Test 6: Shutdown uses task group for bounded join ────────────────────────
-
 #[test]
 fn shutdown_uses_task_group() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
 
-    // Must have shutdown_with_timeout method
     let shutdown_body = extract_function(&content, "shutdown_with_timeout");
     assert!(
         !shutdown_body.contains("fn shutdown_with_timeout") || shutdown_body.len() > 50,
         "shutdown_with_timeout method must exist"
     );
 
-    // Must use MeshShutdownReport as return type
     assert!(
         content.contains("MeshShutdownReport"),
         "shutdown must return MeshShutdownReport"
     );
 
-    // Must call group.begin_shutdown() to signal tasks
     assert!(
         shutdown_body.contains("begin_shutdown"),
         "shutdown must call group.begin_shutdown() to signal all tasks"
     );
 
-    // Must call group.join_all() with timeout to await tasks
     assert!(
         shutdown_body.contains("join_all"),
         "shutdown must call group.join_all(timeout) to join with deadline"
     );
 
-    // Must transition lifecycle state
     assert!(
         shutdown_body.contains("transition_to_stopping") || shutdown_body.contains("can_stop"),
         "shutdown must transition lifecycle to Stopping"
     );
 
-    // Must transition to Stopped after join
     assert!(
         shutdown_body.contains("transition_to_stopped"),
         "shutdown must transition to Stopped after all tasks join"
     );
 
-    // Must record shutdown_started flag
     assert!(
         shutdown_body.contains("shutdown_started"),
         "shutdown must set shutdown_started flag for task exit classification"
     );
 }
 
-// ── Test 7: Peer children use JoinSet in accept loop ────────────────────────
-
 #[test]
 fn accept_loop_uses_joinset_for_children() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let accept_body = extract_function(&content, "mesh_accept_loop");
 
-    // Must use JoinSet for per-peer child tasks
     assert!(
         accept_body.contains("JoinSet"),
         "mesh_accept_loop must use JoinSet for per-peer child tasks"
     );
 
-    // Must have shutdown-aware select! in main loop
     assert!(
         accept_body.contains("tokio::select!"),
         "mesh_accept_loop must use tokio::select! for cancellation"
@@ -338,26 +287,21 @@ fn accept_loop_uses_joinset_for_children() {
         "mesh_accept_loop select! must watch shutdown receiver"
     );
 
-    // Must abort remaining children on timeout
     assert!(
         accept_body.contains("abort_all") || accept_body.contains("abort"),
         "mesh_accept_loop must abort timed-out child tasks"
     );
 
-    // Must drain with a timeout
     assert!(
         accept_body.contains("drain_timeout") || accept_body.contains("deadline"),
         "mesh_accept_loop must drain children with a bounded timeout"
     );
 }
 
-// ── Test 8: transport_connection.rs loops use select! with shutdown ─────────
-
 #[test]
 fn transport_connection_loops_have_shutdown() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport_connection.rs");
 
-    // Find all loop blocks and verify they use select! with shutdown
     let mut violations = Vec::new();
     let lines: Vec<&str> = content.lines().collect();
     let mut i = 0;
@@ -365,7 +309,6 @@ fn transport_connection_loops_have_shutdown() {
     while i < lines.len() {
         let trimmed = lines[i].trim();
         if trimmed == "loop {" {
-            // Check if this loop has a tokio::select! within the next 5 lines
             let mut has_select = false;
             let mut has_shutdown = false;
             for inner_line in lines.iter().take(lines.len().min(i + 10)).skip(i + 1) {
@@ -393,25 +336,20 @@ fn transport_connection_loops_have_shutdown() {
     );
 }
 
-// ── Test 9: MeshTransport struct has required ownership fields ───────────────
-
 #[test]
 fn mesh_transport_has_ownership_fields() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
 
-    // Must have task_group field
     assert!(
         content.contains("task_group:"),
         "MeshTransport must have a task_group field"
     );
 
-    // Must have lifecycle_state field
     assert!(
         content.contains("lifecycle_state:"),
         "MeshTransport must have a lifecycle_state field"
     );
 
-    // Must have shutdown_started flag
     assert!(
         content.contains("shutdown_started:"),
         "MeshTransport must have a shutdown_started field"
@@ -430,14 +368,11 @@ fn mesh_transport_has_ownership_fields() {
     );
 }
 
-// ── Test 10: start() initializes lifecycle and group in correct order ────────
-
 #[test]
 fn start_initializes_in_correct_order() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let start_body = extract_function(&content, "start");
 
-    // Phase 1: lifecycle state check must come first
     let can_start_pos = start_body.find("can_start");
     let transition_starting_pos = start_body.find("transition_to_starting");
     let group_new_pos = start_body.find("MeshTaskGroup::new");
@@ -481,8 +416,6 @@ fn start_initializes_in_correct_order() {
     }
 }
 
-// ── Test 11: Bare tokio::spawn in transport.rs are justified one-shots ──────
-
 #[test]
 fn bare_spawns_in_transport_are_one_shots() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -509,7 +442,6 @@ fn bare_spawns_in_transport_are_one_shots() {
             continue;
         }
 
-        // Look ahead up to 30 lines for loop/interval patterns (long-lived)
         let mut is_long_lived = false;
         let mut brace_depth = 0i32;
         let mut found_open = false;
@@ -548,8 +480,6 @@ fn bare_spawns_in_transport_are_one_shots() {
     );
 }
 
-// ── Test 12: rollback_startup exists in transport.rs ─────────────────────────
-
 #[test]
 fn rollback_startup_exists() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -558,8 +488,6 @@ fn rollback_startup_exists() {
         "transport.rs must contain rollback_startup function"
     );
 }
-
-// ── Test 13: mesh_exit_tx field exists on MeshTransport ──────────────────────
 
 #[test]
 fn mesh_exit_tx_field_exists() {
@@ -574,16 +502,12 @@ fn mesh_exit_tx_field_exists() {
     );
 }
 
-// ── Test 14: subscribe_exits is NOT async ────────────────────────────────────
-
 #[test]
 fn subscribe_exits_is_sync() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
-    // Find the subscribe_exits function and verify it's not async
     let lines: Vec<&str> = content.lines().collect();
     for (i, line) in lines.iter().enumerate() {
         if line.contains("fn subscribe_exits") {
-            // Check the line does NOT contain "async"
             assert!(
                 !line.contains("async"),
                 "subscribe_exits at line ~{} must not be async; found: {}",
@@ -595,8 +519,6 @@ fn subscribe_exits_is_sync() {
     }
     panic!("subscribe_exits function not found in transport.rs");
 }
-
-// ── Test 15: MeshTaskGroup has forward_tx field ──────────────────────────────
 
 #[test]
 fn forward_tx_in_task_group() {
@@ -610,8 +532,6 @@ fn forward_tx_in_task_group() {
         "MeshTaskGroup must have new_with_forward constructor"
     );
 }
-
-// ── Test 16: peer_sessions field exists on MeshTransport ─────────────────────
 
 #[test]
 fn peer_sessions_field_exists() {
@@ -627,8 +547,6 @@ fn peer_sessions_field_exists() {
     );
 }
 
-// ── Test 17: MeshServiceExit variant exists in WorkerShutdownCause ───────────
-
 #[test]
 fn mesh_service_exit_cause_exists() {
     let content = read_file("src/worker/task_registry.rs");
@@ -641,8 +559,6 @@ fn mesh_service_exit_cause_exists() {
         "task_registry.rs must import MeshTaskExit from synvoid_mesh::lifecycle"
     );
 }
-
-// ── Test 18: commit_startup errors cannot bypass rollback (Iteration 71) ────
 
 #[test]
 fn commit_errors_cannot_bypass_rollback() {
@@ -657,14 +573,11 @@ fn commit_errors_cannot_bypass_rollback() {
     );
 }
 
-// ── Test 19: lifecycle transitions to Running only after task group install ──
-
 #[test]
 fn running_after_task_group_install() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let commit_body = extract_function(&content, "commit_startup");
 
-    // Find task_group and transition_to_running positions
     let tg_pos = commit_body.find("task_group");
     let running_pos = commit_body.find("transition_to_running");
 
@@ -675,8 +588,6 @@ fn running_after_task_group_install() {
         );
     }
 }
-
-// ── Test 20: StagedPeerResource recording methods exist ─────────────────────
 
 #[test]
 fn staged_peer_resource_recording_exists() {
@@ -696,21 +607,16 @@ fn staged_peer_resource_recording_exists() {
     );
 }
 
-// ── Test 21: rollback removes peer connections by session_id ─────────────────
-
 #[test]
 fn rollback_removes_by_session_id() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let rollback_body = extract_function(&content, "rollback_startup");
 
-    // Must look up connections by session_id (the DashMap key)
     assert!(
         rollback_body.contains("session_id"),
         "rollback_startup must use session_id to look up peer_connections (DashMap key)"
     );
 }
-
-// ── Test 22: topology rollback code exists ───────────────────────────────────
 
 #[test]
 fn topology_rollback_code_exists() {
@@ -723,8 +629,6 @@ fn topology_rollback_code_exists() {
     );
 }
 
-// ── Test 23: runtime_started has cleanup path ────────────────────────────────
-
 #[test]
 fn runtime_cleanup_path_exists() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -735,8 +639,6 @@ fn runtime_cleanup_path_exists() {
         "rollback_startup must handle runtime_started cleanup"
     );
 }
-
-// ── Test 24: rollback session cleanup uses abort ─────────────────────────────
 
 #[test]
 fn rollback_session_cleanup_uses_abort() {
@@ -749,8 +651,6 @@ fn rollback_session_cleanup_uses_abort() {
     );
 }
 
-// ── Test 25: StartupRollbackFailed constructed in startup flow ───────────────
-
 #[test]
 fn startup_rollback_failed_constructed() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -759,8 +659,6 @@ fn startup_rollback_failed_constructed() {
         "MeshTransportError::StartupRollbackFailed must be constructed in startup flow"
     );
 }
-
-// ── Test 26: Handshake report fields are wired (Iteration 71) ────────────────
 
 #[test]
 fn handshake_report_fields_wired() {
@@ -788,8 +686,6 @@ fn handshake_report_fields_wired() {
     );
 }
 
-// ── Test 27: BeforeLifecycleCommit hook exists ───────────────────────────────
-
 #[test]
 fn before_lifecycle_commit_hook_exists() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -802,8 +698,6 @@ fn before_lifecycle_commit_hook_exists() {
         "AfterLifecycleCommit should be renamed to BeforeLifecycleCommit"
     );
 }
-
-// ── Test 28: verify_rollback_complete checks key invariants ──────────────────
 
 #[test]
 fn verify_rollback_complete_checks_invariants() {
@@ -824,8 +718,6 @@ fn verify_rollback_complete_checks_invariants() {
     );
 }
 
-// ── Test 29: can_start() rejects Failed state (Iteration 72) ─────────────────
-
 #[test]
 fn can_start_rejects_failed_state() {
     let content = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
@@ -839,8 +731,6 @@ fn can_start_rejects_failed_state() {
     );
 }
 
-// ── Test 30: recover_failed_state exists on MeshTransport ────────────────────
-
 #[test]
 fn recover_failed_state_exists() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -849,8 +739,6 @@ fn recover_failed_state_exists() {
         "recover_failed_state method must exist on MeshTransport"
     );
 }
-
-// ── Test 31: StagedPeerResource has previous_topology field ──────────────────
 
 #[test]
 fn staged_peer_resource_has_previous_topology() {
@@ -865,8 +753,6 @@ fn staged_peer_resource_has_previous_topology() {
     );
 }
 
-// ── Test 32: StagedPeerResource has dht_mutation field ───────────────────
-
 #[test]
 fn staged_peer_resource_has_dht_tracking() {
     let content = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
@@ -875,8 +761,6 @@ fn staged_peer_resource_has_dht_tracking() {
         "StagedPeerResource must have dht_mutation field of type DhtPeerMutation"
     );
 }
-
-// ── Test 33: StagedPeerResource uses session_task_id, not boolean ────────────
 
 #[test]
 fn staged_peer_resource_has_session_task_id() {
@@ -891,8 +775,6 @@ fn staged_peer_resource_has_session_task_id() {
     );
 }
 
-// ── Test 34: PeerSessionTask struct exists ───────────────────────────────────
-
 #[test]
 fn peer_session_task_struct_exists() {
     let content = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
@@ -901,8 +783,6 @@ fn peer_session_task_struct_exists() {
         "PeerSessionTask struct must exist"
     );
 }
-
-// ── Test 35: peer_sessions uses HashMap keyed registry ───────────────────────
 
 #[test]
 fn peer_sessions_is_keyed_registry() {
@@ -913,8 +793,6 @@ fn peer_sessions_is_keyed_registry() {
     );
 }
 
-// ── Test 36: MeshAcceptLoopReport has generation field ───────────────────────
-
 #[test]
 fn accept_loop_report_has_generation() {
     let content = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
@@ -923,8 +801,6 @@ fn accept_loop_report_has_generation() {
         "MeshAcceptLoopReport must have generation field"
     );
 }
-
-// ── Test 37: rollback_startup removes DHT entries ───────────────────────────
 
 #[test]
 fn rollback_removes_dht_entries() {
@@ -939,8 +815,6 @@ fn rollback_removes_dht_entries() {
     );
 }
 
-// ── Test 38: rollback restores topology from snapshots ──────────────────────
-
 #[test]
 fn rollback_restores_topology_snapshots() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -953,8 +827,6 @@ fn rollback_restores_topology_snapshots() {
     );
 }
 
-// ── Test 39: commit_startup checks old task group is empty ──────────────────
-
 #[test]
 fn commit_startup_checks_task_group_empty() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -965,8 +837,6 @@ fn commit_startup_checks_task_group_empty() {
     );
 }
 
-// ── Test 40: preflight uses spawn_child during startup ──────────────────────
-
 #[test]
 fn preflight_owned_during_startup() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -976,8 +846,6 @@ fn preflight_owned_during_startup() {
         "Preflight must be owned by staged task group during startup"
     );
 }
-
-// ── Test 41: rollback abort count derived from exit reasons ─────────────────
 
 #[test]
 fn rollback_abort_count_from_exits() {
@@ -990,14 +858,11 @@ fn rollback_abort_count_from_exits() {
     );
 }
 
-// ── Test 42: commit_startup checks task group emptiness before replacement ──
-
 #[test]
 fn commit_startup_rejects_nonempty_task_group() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let commit_body = extract_function(&content, "commit_startup");
 
-    // Must check active_count() BEFORE std::mem::replace
     let active_count_pos = commit_body.find("active_count()");
     let replace_pos = commit_body.find("std::mem::replace");
 
@@ -1016,14 +881,11 @@ fn commit_startup_rejects_nonempty_task_group() {
         );
     }
 
-    // Must reject non-empty groups (return Err)
     assert!(
         commit_body.contains("non-empty"),
         "commit_startup must return error when replacing non-empty task group"
     );
 }
-
-// ── Test 43: topology snapshot captured before add_peer ──────────────────────
 
 #[test]
 fn topology_snapshot_before_add_peer() {
@@ -1050,8 +912,6 @@ fn topology_snapshot_before_add_peer() {
     }
 }
 
-// ── Test 44: DHT mutation not derived from rm.is_enabled() alone ─────────────
-
 #[test]
 fn dht_mutation_not_from_is_enabled() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -1072,12 +932,10 @@ fn dht_mutation_not_from_is_enabled() {
         if trimmed.starts_with("DhtPeerMutation::") {
             continue;
         }
-        // Check for construction: `= DhtPeerMutation::Created` or `DhtPeerMutation::Created,`
         if trimmed.contains("DhtPeerMutation::Created")
             && (trimmed.contains("= DhtPeerMutation::Created")
                 || trimmed.contains("DhtPeerMutation::Created,"))
         {
-            // Look backwards up to 10 lines for the guard pattern
             let mut found_snapshot_check = false;
             for line in lines.iter().take(i).skip(i.saturating_sub(10)) {
                 if line.1.contains("dht_snapshot_before") {
@@ -1100,8 +958,6 @@ fn dht_mutation_not_from_is_enabled() {
         violations.join("\n")
     );
 }
-
-// ── Test 45: recover_failed_state consumes timeout parameter ─────────────────
 
 #[test]
 fn recover_failed_state_uses_timeout() {
@@ -1129,8 +985,6 @@ fn recover_failed_state_uses_timeout() {
         "recover_failed_state must use the timeout for bounding operations"
     );
 }
-
-// ── Test 46: abort followed by await in shutdown/recovery paths ──────────────
 
 #[test]
 fn abort_awaited_after_handle() {
@@ -1165,8 +1019,6 @@ fn abort_awaited_after_handle() {
     );
 }
 
-// ── Test 47: no bare preflight spawn in steady-state paths ──────────────────
-
 #[test]
 fn no_bare_preflight_spawn() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -1183,7 +1035,6 @@ fn no_bare_preflight_spawn() {
             && trimmed.contains("preflight")
             && !trimmed.starts_with("//")
         {
-            // Check if this is the steady-state preflight path
             // It should be followed by auxiliary_tasks registration
             let mut found_aux_register = false;
             for ahead_line in lines.iter().take(lines.len().min(i + 20)).skip(i + 1) {
@@ -1209,8 +1060,6 @@ fn no_bare_preflight_spawn() {
     );
 }
 
-// ── Test 48: PeerSessionExitReason enum exists ──────────────────────────────
-
 #[test]
 fn peer_session_exit_reason_exists() {
     let content = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
@@ -1218,7 +1067,6 @@ fn peer_session_exit_reason_exists() {
         content.contains("pub enum PeerSessionExitReason"),
         "PeerSessionExitReason enum must exist in lifecycle.rs"
     );
-    // Must have key variants for exit classification
     assert!(
         content.contains("PeerSessionExitReason::Clean"),
         "PeerSessionExitReason must have Clean variant"
@@ -1233,8 +1081,6 @@ fn peer_session_exit_reason_exists() {
     );
 }
 
-// ── Test 49: MeshShutdownReport has failed_peer_sessions field ───────────────
-
 #[test]
 fn shutdown_report_has_failed_peer_sessions() {
     let content = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
@@ -1243,8 +1089,6 @@ fn shutdown_report_has_failed_peer_sessions() {
         "MeshShutdownReport must have failed_peer_sessions field"
     );
 }
-
-// ── Phase 26: Preflight Ownership Tests ──────────────────────────────────────
 
 #[test]
 fn auxiliary_task_has_session_binding() {
@@ -1290,8 +1134,6 @@ fn steady_state_preflight_uses_auxiliary_registry() {
         "steady-state preflight must register in auxiliary_tasks"
     );
 }
-
-// ── Phase 27: Session Reaper Tests ───────────────────────────────────────────
 
 #[test]
 fn session_reaper_exists() {
@@ -1348,8 +1190,6 @@ fn generation_wired_from_stage_to_session_task() {
     );
 }
 
-// ── Phase 19: Accept-Loop Generation Tests ───────────────────────────────────
-
 #[test]
 fn startup_generation_field_exists() {
     let code = include_str!("../crates/synvoid-mesh/src/mesh/transport.rs");
@@ -1368,52 +1208,42 @@ fn shutdown_verifies_accept_loop_generation() {
     );
 }
 
-// ── Test 50: recover_failed_state verifies registries ───────────────────────
-
 #[test]
 fn recover_failed_state_verifies_registries() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let recover_body = extract_function(&content, "recover_failed_state");
 
-    // Must verify task group is empty
     assert!(
         recover_body.contains("active_count()"),
         "recover_failed_state must check task group active count"
     );
 
-    // Must verify peer sessions are empty
     assert!(
         recover_body.contains("peer_sessions"),
         "recover_failed_state must verify peer session registry"
     );
 
-    // Must verify auxiliary tasks are empty
     assert!(
         recover_body.contains("auxiliary_tasks") || recover_body.contains("aux."),
         "recover_failed_state must verify auxiliary task registry"
     );
 }
 
-// ── Phase 52: Guardrail Tests ───────────────────────────────────────────────
-
 #[test]
 fn test_recover_failed_state_applies_residue() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let recovery_fn = extract_function(&source, "recover_failed_state");
 
-    // Must take residue before clearing
     assert!(
         recovery_fn.contains(".take()"),
         "recover_failed_state must take residue via .take()"
     );
 
-    // Must iterate residue peers
     assert!(
         recovery_fn.contains("residue.peers") || recovery_fn.contains("for peer in"),
         "recover_failed_state must iterate residue peers"
     );
 
-    // Must use restore_peer_logical_state or restore_and_verify_peer_logical_state
     assert!(
         recovery_fn.contains("restore_peer_logical_state")
             || recovery_fn.contains("restore_and_verify_peer_logical_state"),
@@ -1426,14 +1256,12 @@ fn test_topology_rollback_uses_native_restore() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let rollback_fn = extract_function(&source, "rollback_startup");
 
-    // Must use restore_peer_logical_state or restore_and_verify_peer_logical_state
     assert!(
         rollback_fn.contains("restore_peer_logical_state")
             || rollback_fn.contains("restore_and_verify_peer_logical_state"),
         "rollback_startup must use shared restore helper"
     );
 
-    // Must NOT use lossy MeshPeerInfo conversion
     assert!(
         !rollback_fn.contains("MeshPeerInfo {"),
         "rollback_startup must not reconstruct through MeshPeerInfo"
@@ -1456,13 +1284,11 @@ fn test_session_reaper_selects_on_shutdown() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let reaper_fn = extract_function(&source, "spawn_session_reaper");
 
-    // Must use select!
     assert!(
         reaper_fn.contains("tokio::select!"),
         "session reaper must use tokio::select!"
     );
 
-    // Must check shutdown
     assert!(
         reaper_fn.contains("shutdown"),
         "session reaper must select on shutdown signal"
@@ -1474,7 +1300,6 @@ fn test_session_reaper_awaits_handle() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let reaper_fn = extract_function(&source, "spawn_session_reaper");
 
-    // Must await handle after removal
     assert!(
         reaper_fn.contains("handle.await") || reaper_fn.contains(".await"),
         "session reaper must await removed handles"
@@ -1503,7 +1328,6 @@ fn test_steady_state_uses_global_generation() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let connect_fn = extract_function(&source, "connect_to_peer");
 
-    // Must use session_generation.fetch_add
     let compact_connect_fn: String = connect_fn.split_whitespace().collect();
     assert!(
         compact_connect_fn.contains("session_generation.fetch_add"),
@@ -1516,7 +1340,6 @@ fn test_accept_report_freshness_check() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let shutdown_fn = extract_function(&source, "shutdown_with_timeout");
 
-    // Must check freshness
     assert!(
         shutdown_fn.contains("report_is_fresh") || shutdown_fn.contains("generation"),
         "shutdown must check accept-loop report freshness"
@@ -1528,7 +1351,6 @@ fn test_no_dns_serving_healthy_false_hardcoded() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let rollback_fn = extract_function(&source, "rollback_startup");
 
-    // Must NOT hardcode dns_serving_healthy: false
     assert!(
         !rollback_fn.contains("dns_serving_healthy: false"),
         "rollback must not hardcode dns_serving_healthy: false"
@@ -1540,7 +1362,6 @@ fn test_recovery_verifies_logical_state() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let recover_fn = extract_function(&source, "recover_failed_state");
 
-    // Must verify topology and DHT — either directly or via combined helper
     assert!(
         recover_fn.contains("topology_matches_snapshot")
             || recover_fn.contains("peer_matches_snapshot")
@@ -1554,7 +1375,6 @@ fn test_rollback_verifies_logical_state() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let rollback_fn = extract_function(&source, "rollback_startup");
 
-    // Must verify topology and DHT — either directly or via combined helper
     assert!(
         rollback_fn.contains("topology_matches_snapshot")
             || rollback_fn.contains("peer_matches_snapshot")
@@ -1572,17 +1392,12 @@ fn test_topology_matches_snapshot_exists() {
         "topology.rs must have topology_matches_snapshot method"
     );
 
-    // Must compare key fields, not just check existence
     let method = extract_function(&source, "topology_matches_snapshot");
     assert!(
         method.contains("address") && method.contains("role") && method.contains("latency_ms"),
         "topology_matches_snapshot must compare key fields"
     );
 }
-
-// ── Phase 39: Iteration 75 Guardrail Tests ──────────────────────────────────
-
-// ── Test 51: DHT force-replacement API exists ───────────────────────────────
 
 #[test]
 fn dht_force_restore_contact_exists() {
@@ -1591,15 +1406,12 @@ fn dht_force_restore_contact_exists() {
         source.contains("fn force_restore_contact"),
         "RoutingTable must expose force_restore_contact method"
     );
-    // Must unconditionally replace (not apply PoW checks like try_insert)
     let method = extract_function(&source, "force_restore_contact");
     assert!(
         !method.contains("try_insert"),
         "force_restore_contact must not delegate to try_insert (it must unconditionally replace)"
     );
 }
-
-// ── Test 52: DHT restore uses force-replace, not try_insert ─────────────────
 
 #[test]
 fn dht_restore_uses_force_not_try_insert() {
@@ -1617,14 +1429,11 @@ fn dht_restore_uses_force_not_try_insert() {
     );
 }
 
-// ── Test 53: restore_peer_state() removes non-global from global_nodes ──────
-
 #[test]
 fn restore_peer_state_removes_non_global_from_global_nodes() {
     let source = read_file("crates/synvoid-mesh/src/mesh/topology.rs");
     let method = extract_function(&source, "restore_peer_state");
 
-    // Must handle the is_global branch: insert when true, remove when false
     assert!(
         method.contains("global.insert"),
         "restore_peer_state must insert into global_nodes when is_global is true"
@@ -1633,14 +1442,11 @@ fn restore_peer_state_removes_non_global_from_global_nodes() {
         method.contains("global.remove"),
         "restore_peer_state must remove from global_nodes when is_global is false"
     );
-    // Must check is_global flag
     assert!(
         method.contains("is_global"),
         "restore_peer_state must check is_global flag for global_nodes membership"
     );
 }
-
-// ── Test 54: remove_peer() removes from global_nodes ────────────────────────
 
 #[test]
 fn topology_remove_peer_removes_from_global_nodes() {
@@ -1652,21 +1458,17 @@ fn topology_remove_peer_removes_from_global_nodes() {
         method.contains("global.remove"),
         "remove_peer must remove node_id from global_nodes secondary index"
     );
-    // Must acquire write lock on global_nodes
     assert!(
         method.contains("global_nodes.write"),
         "remove_peer must acquire write lock on global_nodes"
     );
 }
 
-// ── Test 55: topology_matches_snapshot includes comprehensive comparisons ────
-
 #[test]
 fn topology_matches_snapshot_comprehensive() {
     let source = read_file("crates/synvoid-mesh/src/mesh/topology.rs");
     let method = extract_function(&source, "topology_matches_snapshot");
 
-    // Must compare capabilities (all sub-fields)
     assert!(
         method.contains("capabilities.can_route"),
         "topology_matches_snapshot must compare capabilities.can_route"
@@ -1676,32 +1478,26 @@ fn topology_matches_snapshot_comprehensive() {
         "topology_matches_snapshot must compare capabilities.can_proxy"
     );
 
-    // Must compare timestamps
     assert!(
         method.contains("first_seen") && method.contains("last_seen"),
         "topology_matches_snapshot must compare first_seen and last_seen timestamps"
     );
 
-    // Must compare previous_reputation
     assert!(
         method.contains("previous_reputation"),
         "topology_matches_snapshot must compare previous_reputation"
     );
 
-    // Must verify global_nodes secondary index consistency
     assert!(
         method.contains("global_nodes"),
         "topology_matches_snapshot must verify global_nodes secondary index consistency"
     );
 
-    // Must compare geo
     assert!(
         method.contains("geo"),
         "topology_matches_snapshot must compare geo fields"
     );
 }
-
-// ── Test 56: Rollback stops sessions before restoration ─────────────────────
 
 #[test]
 fn rollback_stops_sessions_before_restoration() {
@@ -1729,20 +1525,16 @@ fn rollback_stops_sessions_before_restoration() {
     }
 }
 
-// ── Test 57: Recovery retains verification-failed peers ─────────────────────
-
 #[test]
 fn recovery_retains_verification_failed_peers() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let recover_fn = extract_function(&source, "recover_failed_state");
 
-    // Must use restore_and_verify (not bare restore)
     assert!(
         recover_fn.contains("restore_and_verify_peer_logical_state"),
         "recover_failed_state must use restore_and_verify_peer_logical_state"
     );
 
-    // Must retain unresolved peers
     assert!(
         recover_fn.contains("remaining_peers"),
         "recover_failed_state must track remaining_peers for unresolved entries"
@@ -1752,33 +1544,26 @@ fn recovery_retains_verification_failed_peers() {
         "recover_failed_state must push failed peers to remaining_peers"
     );
 
-    // Must re-persist residue when peers remain unresolved
     assert!(
         recover_fn.contains("FailedStartupResidue"),
         "recover_failed_state must re-create FailedStartupResidue for unresolved peers"
     );
 }
 
-// ── Test 58: peer_message_loop() contains a JoinSet ────────────────────────
-
 #[test]
 fn peer_message_loop_uses_joinset() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
     let method = extract_function(&source, "peer_message_loop");
 
-    // Must declare a JoinSet for stream handlers
     assert!(
         method.contains("JoinSet"),
         "peer_message_loop must use JoinSet for stream handler management"
     );
-    // Must spawn into the JoinSet (not bare tokio::spawn)
     assert!(
         method.contains("stream_handlers.spawn"),
         "peer_message_loop must spawn stream handlers into the JoinSet"
     );
 }
-
-// ── Test 59: No bare stream-handler tokio::spawn() ──────────────────────────
 
 #[test]
 fn no_bare_stream_handler_spawn() {
@@ -1810,8 +1595,6 @@ fn no_bare_stream_handler_spawn() {
     );
 }
 
-// ── Test 60: Stream handlers drained before PeerSessionExit ─────────────────
-
 #[test]
 fn stream_handlers_drained_before_exit() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
@@ -1838,7 +1621,7 @@ fn stream_handlers_drained_before_exit() {
     }
 }
 
-// ── Phase 40: Rollback ordering guard ───────────────────────────────────────
+// Rollback ordering guard
 
 #[test]
 fn rollback_ordering_sessions_before_restoration() {
@@ -1849,7 +1632,6 @@ fn rollback_ordering_sessions_before_restoration() {
     // session teardown) before calling restore_peer_logical_state. This ensures no
     // live task can mutate topology/DHT during restoration.
 
-    // Collect positions of key operations in order of appearance
     let stop_activity_pos = rollback_fn.find("stop_staged_peer_activity");
     let join_all_pos = rollback_fn.find("join_all");
     let restore_verify_pos = rollback_fn.find("restore_and_verify_peer_logical_state");
@@ -1873,7 +1655,7 @@ fn rollback_ordering_sessions_before_restoration() {
     }
 }
 
-// ── Phase 41: Snapshot completeness guards ──────────────────────────────────
+// Snapshot completeness guards
 
 #[test]
 fn dht_peer_snapshot_stores_complete_contact() {
@@ -1886,7 +1668,6 @@ fn dht_peer_snapshot_stores_complete_contact() {
         "DhtPeerSnapshot must store a complete PeerContact (not individual fields)"
     );
 
-    // Verify it is NOT storing individual fields (the anti-pattern we're guarding against)
     let struct_start = source
         .find("pub struct DhtPeerSnapshot")
         .expect("DhtPeerSnapshot struct not found");
@@ -1910,7 +1691,6 @@ fn staged_topology_snapshot_stores_complete_peer_state() {
         "StagedTopologySnapshot must store a complete PeerState (not individual fields)"
     );
 
-    // Verify it is NOT storing individual fields
     let struct_start = source
         .find("pub struct StagedTopologySnapshot")
         .expect("StagedTopologySnapshot struct not found");
@@ -1929,7 +1709,6 @@ fn restore_peer_logical_state_uses_complete_snapshot() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let method = extract_function(&source, "restore_peer_logical_state");
 
-    // Must restore via complete snapshot objects, not field-by-field reconstruction
     assert!(
         method.contains("restore_peer_state(snapshot.peer_state.clone())"),
         "restore_peer_logical_state must pass complete PeerState to restore_peer_state"
@@ -1956,12 +1735,8 @@ fn rollback_retains_unresolved_peers() {
     );
 }
 
-// ── Iteration 76: Part A — Zero-budget rollback finalization guard ───────
+// Zero budget rollback finalization guard
 
-/// Guardrail: `rollback_startup` must NOT skip `join_all` when the
-/// remaining budget is zero. The pre-Iteration-76 code path did
-/// `if task_remaining.is_zero() { Vec::new() }` which left tasks
-/// orphaned in the task registry without exit reporting.
 #[test]
 fn iter76_rollback_does_not_skip_join_all_on_zero_budget() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -1969,19 +1744,15 @@ fn iter76_rollback_does_not_skip_join_all_on_zero_budget() {
 
     assert!(
         !rollback_fn.contains("if task_remaining.is_zero()"),
-        "rollback_startup must not skip join_all on zero remaining budget (Iteration 76 Part A)"
+        "rollback_startup must not skip join_all on zero remaining budget"
     );
 
-    // The post-fix call is the unconditional one.
     assert!(
         rollback_fn.contains("let exits = stage.task_group.join_all(remaining(deadline))"),
         "rollback_startup must always call join_all(remaining(deadline))"
     );
 }
 
-/// Guardrail: `recover_failed_state` must NOT skip `join_all` on a zero
-/// budget. Recovery is a sibling of rollback and inherits the same
-/// finalization contract.
 #[test]
 fn iter76_recovery_does_not_skip_join_all_on_zero_budget() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -1989,17 +1760,10 @@ fn iter76_recovery_does_not_skip_join_all_on_zero_budget() {
 
     assert!(
         !recovery_fn.contains("if task_remaining.is_zero()"),
-        "recover_failed_state must not skip join_all on zero remaining budget (Iteration 76 Part A)"
+        "recover_failed_state must not skip join_all on zero remaining budget"
     );
 }
 
-// ── Iteration 76: Part B — Cooperative cancellation guard ────────────────
-
-/// Guardrail: every `PeerSessionTask` construction site in `transport.rs`
-/// must include the `shutdown_tx` field. This is the type-level
-/// invariant: any new construction that forgets the cooperative
-/// cancellation carrier will fail to compile, but this test catches the
-/// case where the field is removed from the struct definition itself.
 #[test]
 fn iter76_peer_session_task_has_shutdown_tx_field() {
     let lifecycle_src = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
@@ -2032,10 +1796,6 @@ fn iter76_peer_session_task_has_shutdown_tx_field() {
     );
 }
 
-/// Guardrail: `peer_message_loop` in `transport_peer.rs` must select on
-/// the cooperative shutdown signal BEFORE other branches. Using
-/// `tokio::select! { biased; ... }` ensures the cancel branch wins the
-/// race against a steady stream of incoming events.
 #[test]
 fn iter76_peer_message_loop_uses_biased_select_on_shutdown() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
@@ -2050,12 +1810,10 @@ fn iter76_peer_message_loop_uses_biased_select_on_shutdown() {
         || source.contains("select!{biased;");
     assert!(
         has_biased_select,
-        "transport_peer.rs must use tokio::select! {{ biased; ... }} for cooperative shutdown (Iteration 76 Part B)"
+        "transport_peer.rs must use tokio::select! {{ biased; ... }} for cooperative shutdown"
     );
 }
 
-/// Guardrail: `stop_staged_peer_activity` must always send the
-/// cooperative shutdown signal before draining/aborting the session.
 #[test]
 fn iter76_stop_staged_peer_activity_sends_signal_first() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -2074,12 +1832,6 @@ fn iter76_stop_staged_peer_activity_sends_signal_first() {
     );
 }
 
-// ── Iteration 76: Part C — Safe DHT force restoration guard ──────────────
-
-/// Guardrail: `KBucket::force_replace` must return a `Result` so that a
-/// full bucket with an absent target fails closed instead of silently
-/// evicting an unrelated contact. The pre-Iteration-76 signature
-/// `Option<PeerContact>` could corrupt the bucket during rollback.
 #[test]
 fn iter76_kbucket_force_replace_returns_result() {
     let source = read_file("crates/synvoid-mesh/src/mesh/dht/routing/bucket.rs");
@@ -2094,7 +1846,7 @@ fn iter76_kbucket_force_replace_returns_result() {
 
     assert!(
         return_type.contains("Result"),
-        "force_replace must return Result, not Option (Iteration 76 Part C)"
+        "force_replace must return Result, not Option"
     );
     assert!(
         return_type.contains("ForceRestoreError"),
@@ -2102,9 +1854,6 @@ fn iter76_kbucket_force_replace_returns_result() {
     );
 }
 
-/// Guardrail: `RoutingTable::force_restore_contact` must propagate
-/// bucket-level errors as `ForceRestoreContactError`. Rollback and
-/// recovery use this to decide whether to surface unresolved peers.
 #[test]
 fn iter76_routing_table_force_restore_uses_typed_error() {
     let source = read_file("crates/synvoid-mesh/src/mesh/dht/routing/table.rs");
@@ -2119,12 +1868,8 @@ fn iter76_routing_table_force_restore_uses_typed_error() {
     );
 }
 
-// ── Iteration 76: Part E — Stream timeout semantics guard ───────────────
+// Stream timeout semantics guard
 
-/// Guardrail: peer stream read timeout and total stream lifetime timeout
-/// must be distinct, independently configurable values. The two have
-/// different semantics: read timeout bounds per-message I/O, total
-/// timeout bounds the entire stream lifetime.
 #[test]
 fn iter76_distinct_stream_timeout_config_fields() {
     let cfg_src = read_file("crates/synvoid-config/src/mesh.rs");
@@ -2144,17 +1889,13 @@ fn iter76_distinct_stream_timeout_config_fields() {
     );
 }
 
-/// Guardrail: In Iteration 76, `apply_read_timeouts` wrapped the entire
-/// handler future. In Iteration 77, this was removed — read timeout is
-/// now passed into `handle_peer_message` and applied at actual read
-/// operations only. This test verifies the old pattern is gone.
 #[test]
 fn iter77_apply_read_timeouts_removed_read_timeout_at_reads() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
 
     assert!(
         !source.contains("fn apply_read_timeouts"),
-        "apply_read_timeouts must be removed in Iteration 77 — read timeout is now at actual reads"
+        "apply_read_timeouts must be removed — read timeout is now at actual reads"
     );
     assert!(
         source.contains("fn read_exact_with_timeout"),
@@ -2170,12 +1911,6 @@ fn iter77_apply_read_timeouts_removed_read_timeout_at_reads() {
     );
 }
 
-// ── Iteration 77: Nested-Cleanup Corrective Guardrails ────────────────────
-
-/// Guardrail: `drain_peer_stream_handlers` must use `tokio::time::timeout`
-/// around `join_next()` so a single hung handler cannot block beyond the
-/// cooperative deadline. Bare `join_next().await` without timeout is the
-/// defect corrected in this iteration.
 #[test]
 fn iter77_drain_uses_timeout_around_join_next() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
@@ -2194,10 +1929,6 @@ fn iter77_drain_uses_timeout_around_join_next() {
     );
 }
 
-/// Guardrail: Zero-budget forced parent abort must return
-/// `ForcedParentAbort`, not `Failed("parent cancelled")`. The
-/// `force_abort_peer_session` helper ensures both zero-budget and
-/// cooperative-timeout paths use identical classification.
 #[test]
 fn iter77_forced_abort_returns_forced_parent_abort_not_failed() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -2213,14 +1944,10 @@ fn iter77_forced_abort_returns_forced_parent_abort_not_failed() {
     );
 }
 
-/// Guardrail: `stop_staged_peer_activity` must handle all three
-/// `PeerSessionStopOutcome` variants. `Failed` outcomes must produce
-/// rollback errors, not be silently ignored.
 #[test]
 fn iter77_stop_staged_handles_all_outcomes() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
 
-    // Must match on all three variants
     assert!(
         source.contains("PeerSessionStopOutcome::Drained(_) => {}"),
         "stop_staged_peer_activity must handle Drained variant"
@@ -2234,7 +1961,6 @@ fn iter77_stop_staged_handles_all_outcomes() {
         "stop_staged_peer_activity must handle Failed variant"
     );
 
-    // Phase 14: Error messages must include session_generation for context
     assert!(
         source.contains("peer.session_generation"),
         "stop_staged_peer_activity error messages must include session_generation (Phase 14)"
@@ -2245,10 +1971,6 @@ fn iter77_stop_staged_handles_all_outcomes() {
     );
 }
 
-/// Guardrail: `recover_failed_state` must merge `session_errors` into
-/// the final `issues` vector. Without this merge, session cleanup
-/// failures are silently dropped and recovery falsely transitions to
-/// `Stopped`.
 #[test]
 fn iter77_recovery_merges_session_errors_into_issues() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -2259,24 +1981,16 @@ fn iter77_recovery_merges_session_errors_into_issues() {
     );
 }
 
-/// Guardrail: `recover_failed_state` must handle all three
-/// `PeerSessionStopOutcome` variants in its session drain loop.
-/// `Failed` outcomes must produce session errors, not be silently
-/// ignored.
 #[test]
 fn iter77_recovery_handles_all_session_outcomes() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
 
-    // Find the recovery session drain loop and verify all outcomes handled
     assert!(
         source.contains("PeerSessionStopOutcome::Failed(error) =>"),
         "recover_failed_state must handle Failed variant in session drain loop"
     );
 }
 
-/// Guardrail: `start_datagram_handler` must no longer use bare
-/// `tokio::spawn()` for incoming datagrams. Handlers must be owned by
-/// a `JoinSet` and drained/aborted before the function returns.
 #[test]
 fn iter77_no_bare_datagram_spawn_in_handler() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
@@ -2298,23 +2012,16 @@ fn iter77_no_bare_datagram_spawn_in_handler() {
     );
 }
 
-/// Guardrail: Datagram handler JoinSet must be drained before
-/// `start_datagram_handler` returns. The drain pattern uses a
-/// deadline-aware timeout around `join_next()` followed by
-/// `abort_all()` for remaining handlers.
-/// Phase 22: Extracted to `drain_datagram_handlers` standalone helper.
 #[test]
 fn iter77_datagram_handler_drained_before_return() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
 
-    // Verify start_datagram_handler calls the drain helper
     let handler_body = extract_function(&source, "start_datagram_handler");
     assert!(
         handler_body.contains("drain_datagram_handlers("),
         "start_datagram_handler must call drain_datagram_handlers helper"
     );
 
-    // Verify drain_datagram_handlers implements the correct drain pattern
     let drain_body = extract_function(&source, "drain_datagram_handlers");
     assert!(
         drain_body.contains("abort_all()"),
@@ -2330,8 +2037,6 @@ fn iter77_datagram_handler_drained_before_return() {
     );
 }
 
-/// Guardrail: Datagram concurrency must be bounded by
-/// `max_concurrent_datagram_handlers` config field.
 #[test]
 fn iter77_datagram_concurrency_bounded_by_config() {
     let cfg_src = read_file("crates/synvoid-config/src/mesh.rs");
@@ -2347,8 +2052,6 @@ fn iter77_datagram_concurrency_bounded_by_config() {
     );
 }
 
-/// Guardrail: Peer stream drain timeout must be configurable via
-/// `peer_stream_drain_timeout_secs`.
 #[test]
 fn iter77_drain_timeout_configurable() {
     let cfg_src = read_file("crates/synvoid-config/src/mesh.rs");
@@ -2364,9 +2067,6 @@ fn iter77_drain_timeout_configurable() {
     );
 }
 
-/// Guardrail: `handle_peer_message` must accept a `read_timeout`
-/// parameter and thread it into actual `RecvStream` read operations,
-/// not wrap the entire handler future.
 #[test]
 fn iter77_handle_peer_message_accepts_read_timeout() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
@@ -2381,8 +2081,6 @@ fn iter77_handle_peer_message_accepts_read_timeout() {
     );
 }
 
-/// Guardrail: HTTP header framing must be bounded (stop at \r\n\r\n)
-/// instead of reading until EOF via `BufReader::read_to_string`.
 #[test]
 fn iter77_http_header_framing_bounded() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
@@ -2397,9 +2095,6 @@ fn iter77_http_header_framing_bounded() {
     );
 }
 
-/// Guardrail: The `peer_message_loop` spawn block must not call
-/// `apply_read_timeouts`. The read timeout is passed into
-/// `handle_peer_message` directly.
 #[test]
 fn iter77_spawn_block_no_apply_read_timeouts() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
@@ -2412,42 +2107,27 @@ fn iter77_spawn_block_no_apply_read_timeouts() {
     );
 }
 
-/// Guardrail: Phase 24 audit — `handle_incoming_datagram` contains one
-/// fire-and-forget spawn for edge replica notification. This is a
-/// documented exception: the edge replica is a cache, and stale data
-/// is acceptable. The spawn is not blocking critical state.
 #[test]
 fn iter77_datagram_nested_spawn_has_documented_exception() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
+    let datagram_body = extract_function(&source, "handle_incoming_datagram");
+    assert!(
+        !datagram_body.contains("tokio::spawn("),
+        "datagram handler must not create an unowned spawn"
+    );
 
-    let handler_body = extract_function(&source, "handle_incoming_datagram");
-
-    // Check if there are any tokio::spawn calls in handle_incoming_datagram
-    let has_spawn = handler_body.contains("tokio::spawn(async move");
-
-    if has_spawn {
-        // If spawn exists, verify it has a documented exception comment
-        assert!(
-            handler_body.contains("fire-and-forget"),
-            "handle_incoming_datagram contains tokio::spawn without documented exception comment"
-        );
-        assert!(
-            handler_body.contains("edge replica"),
-            "handle_incoming_datagram spawn must be edge replica notification (the only acceptable fire-and-forget case)"
-        );
-        assert!(
-            handler_body.contains("cache"),
-            "handle_incoming_datagram spawn must document that edge replica is a cache (stale data acceptable)"
-        );
-    }
-    // If no spawn found, that's fine — the exception is only for the
-    // edge replica notification which is intentionally fire-and-forget
+    let message_body = extract_function(&source, "handle_peer_message");
+    assert!(
+        message_body.contains("AuxiliaryTaskKind::EdgeReplicaRefresh")
+            && message_body.contains("spawn_auxiliary_task("),
+        "edge-replica refresh must use the auxiliary-task owner"
+    );
+    assert!(
+        !message_body.contains("tokio::spawn("),
+        "peer message handler must not create an unowned spawn"
+    );
 }
 
-/// Guardrail (Phase 33): All bare `tokio::spawn()` calls in datagram
-/// handler paths must have documented exception comments explaining why
-/// fire-and-forget is acceptable. Unreviewed bare spawns in datagram
-/// paths are rejected.
 #[test]
 fn iter77_all_datagram_path_spawns_have_documented_exceptions() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
@@ -2465,9 +2145,6 @@ fn iter77_all_datagram_path_spawns_have_documented_exceptions() {
     // iter77_datagram_nested_spawn_has_documented_exception).
 }
 
-/// Guardrail (Phase 34): Timeout naming must be truthful. A "read"
-/// timeout must wrap only read operations, not the complete handler.
-/// A "total" or "lifetime" timeout wraps the complete handler.
 #[test]
 fn iter77_timeout_naming_is_truthful() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
@@ -2494,14 +2171,12 @@ fn iter77_timeout_naming_is_truthful() {
         "complete-handler timeout must be named total_timeout or peer_stream_total_timeout (not read_timeout)"
     );
 
-    // Verify the read timeout is NOT used to wrap the complete handler
     // (it should only appear inside handle_peer_message at read sites)
     let handler_sig = source.find("async fn handle_peer_message");
     if let Some(_sig_pos) = handler_sig {
         // The read_timeout parameter should only appear in handle_peer_message
         // and its inner helpers, not wrapping the entire handler in peer_message_loop
         let loop_section = &loop_body[..loop_body.len().min(2000)];
-        // The loop should NOT have: timeout(read_timeout, handler)
         assert!(
             !loop_section.contains("timeout(read_timeout,") && !loop_section.contains("timeout( read_timeout,"),
             "peer_message_loop must not wrap the complete handler with read_timeout — use total_timeout"
@@ -2509,8 +2184,6 @@ fn iter77_timeout_naming_is_truthful() {
     }
 }
 
-/// Guardrail: `read_to_end_with_timeout` must not exist as dead code.
-/// All read helpers must be actively used.
 #[test]
 fn iter77_no_dead_read_helpers() {
     let source = read_file("crates/synvoid-mesh/src/mesh/transport_peer.rs");
@@ -2521,18 +2194,14 @@ fn iter77_no_dead_read_helpers() {
     );
 }
 
-// ── Iteration 78: HTTP framing and edge-replica ownership ──
-
 #[test]
 fn iter78_http_header_framing_uses_remaining_capacity() {
     let src = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport_peer.rs")
         .expect("read transport_peer.rs");
-    // The read_http_request_head helper must compute remaining_capacity
     assert!(
         src.contains("remaining_capacity"),
         "read_http_request_head must compute remaining_capacity before each read"
     );
-    // Must not use header_cap.min(...) without buffer length
     assert!(
         !src.contains("header_cap.min("),
         "must not use header_cap.min without remaining capacity"
@@ -2543,17 +2212,14 @@ fn iter78_http_header_framing_uses_remaining_capacity() {
 fn iter78_body_framing_after_header_terminator() {
     let src = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport_peer.rs")
         .expect("read transport_peer.rs");
-    // Must have Content-Length parsing
     assert!(
         src.contains("parse_http_body_framing"),
         "must parse body framing from headers"
     );
-    // Must have body_prefix handling
     assert!(
         src.contains("body_prefix"),
         "must preserve body_prefix bytes after header terminator"
     );
-    // Must have read_fixed_http_body
     assert!(
         src.contains("read_fixed_http_body"),
         "must have fixed body read helper"
@@ -2564,9 +2230,7 @@ fn iter78_body_framing_after_header_terminator() {
 fn iter78_content_length_parsed_or_chunked_rejected() {
     let src = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport_peer.rs")
         .expect("read transport_peer.rs");
-    // Must have Content-Length parsing
     assert!(src.contains("content_length"), "must parse Content-Length");
-    // Must reject chunked explicitly
     assert!(
         src.contains("Chunked") || src.contains("chunked"),
         "must handle chunked transfer encoding"
@@ -2577,10 +2241,7 @@ fn iter78_content_length_parsed_or_chunked_rejected() {
 fn iter78_complete_request_forwarded_not_headers_only() {
     let src = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport_peer.rs")
         .expect("read transport_peer.rs");
-    // The peer handler receives the framed head plus the receive stream, so the
-    // body is forwarded at the backend boundary instead of being dropped after
-    // the headers. (Phase 04 moved body reads into the handler to apply the
-    // per-service policy and streaming.)
+    // preserving the body and applying per-service streaming policy.
     assert!(
         src.contains("head: FramedHttpRequestHead") && src.contains("recv_stream: &mut RecvStream"),
         "handle_http_proxy_stream must receive the head and the request stream"
@@ -2617,10 +2278,8 @@ fn iter78_no_unused_accumulated_variable() {
     let src = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport_peer.rs")
         .expect("read transport_peer.rs");
     // The old code had `let mut accumulated = 0usize;` which is now unused
-    // The new read_http_request_head must not have it
     let lines: Vec<&str> = src.lines().collect();
     let in_header_framing = lines.iter().any(|l| l.contains("let mut accumulated"));
-    // Check it's not in the read_http_request_head function area
     // (the function is near the top of the file, before handle_peer_message)
     assert!(
         !in_header_framing || !src.contains("fn read_http_request_head"),
@@ -2640,7 +2299,7 @@ fn iter78_connect_upgrade_rejected() {
 
 #[test]
 fn iter78_edge_replica_uses_auxiliary_task() {
-    // Iteration 79: edge-replica spawn delegated to spawn_auxiliary_task helper
+    // Edge-replica spawn delegated to spawn_auxiliary_task helper
     let src_peer = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport_peer.rs")
         .expect("read transport_peer.rs");
     assert!(
@@ -2723,8 +2382,6 @@ fn iter78_backend_idle_timeout_exists() {
     );
 }
 
-// ── Iteration 78 (completion pass): additional guardrails ──
-
 #[test]
 fn iter78_child_task_failed_variant_exists() {
     let src = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/lifecycle.rs")
@@ -2757,7 +2414,7 @@ fn iter78_shutdown_report_has_stream_handler_drain() {
 
 #[test]
 fn iter78_edge_replica_has_backpressure() {
-    // Iteration 79: concurrency limit moved to spawn_auxiliary_task helper in transport.rs
+    // Concurrency limit moved to spawn_auxiliary_task helper in transport.rs
     let src_transport = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport.rs")
         .expect("read transport.rs");
     assert!(
@@ -2770,8 +2427,6 @@ fn iter78_edge_replica_has_backpressure() {
 fn iter78_stop_peer_session_task_has_test_adapter() {
     let src = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport.rs")
         .expect("read transport.rs");
-    // Iteration 79, Phase 31: The test adapter was removed. Module-local
-    // tests now call the private stop_peer_session_task() directly.
     assert!(
         !src.contains("stop_peer_session_task_for_test"),
         "stop_peer_session_task_for_test adapter must be removed (tests call private fn directly)"
@@ -2806,8 +2461,6 @@ fn iter78_aggregate_handler_counters_exist() {
     );
 }
 
-// ── Iteration 78 (final): dedup, visibility, config validation ──
-
 #[test]
 fn iter78_auxiliary_task_has_dedup_key() {
     let src = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/lifecycle.rs")
@@ -2820,7 +2473,7 @@ fn iter78_auxiliary_task_has_dedup_key() {
 
 #[test]
 fn iter78_edge_replica_deduplication_exists() {
-    // Iteration 79: dedup_key passed to spawn_auxiliary_task helper
+    // dedup_key passed to spawn_auxiliary_task helper
     let src_peer = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport_peer.rs")
         .expect("read transport_peer.rs");
     assert!(
@@ -2839,8 +2492,6 @@ fn iter78_edge_replica_deduplication_exists() {
 fn iter78_stop_peer_session_task_is_pub_crate() {
     let src = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport.rs")
         .expect("read transport.rs");
-    // Iteration 79, Phase 31: The pub(crate) adapter was removed entirely.
-    // Module-local tests now call the private function directly.
     assert!(
         !src.contains("pub(crate) async fn stop_peer_session_task_for_test"),
         "stop_peer_session_task_for_test adapter must be removed"
@@ -2856,10 +2507,6 @@ fn iter78_config_has_serde_http_framing_tests() {
         "config must have serde validation tests for HTTP framing fields"
     );
 }
-
-// ── Iteration 79: Guardrails (Phases 51–54) ────────────────────────────────
-
-// ── Phase 51: HTTP Response Framing Guardrails ──────────────────────────────
 
 #[test]
 fn iter79_response_framing_exists() {
@@ -2900,8 +2547,6 @@ fn iter79_no_body_response_handled() {
     assert!(tp.contains("is_head"), "Must check HEAD method for no-body");
 }
 
-// ── Phase 52: Header-Only Metadata Guardrails ───────────────────────────────
-
 #[test]
 fn iter79_request_metadata_from_headers_only() {
     let tp = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport_peer.rs").unwrap();
@@ -2913,7 +2558,7 @@ fn iter79_request_metadata_from_headers_only() {
         tp.contains("parse_http_request_meta"),
         "parse_http_request_meta must exist"
     );
-    // Iteration 80: Obsolete whole-header metadata helpers are removed.
+    // Obsolete whole-header metadata helpers are removed.
     // All callers must use ParsedHttpRequestMeta instead.
     assert!(
         !tp.contains("fn extract_host_from_http("),
@@ -2932,8 +2577,6 @@ fn iter79_request_metadata_from_headers_only() {
         "Substring upgrade detection must be removed"
     );
 }
-
-// ── Phase 53: Auxiliary Ownership Guardrails ─────────────────────────────────
 
 #[test]
 fn iter79_auxiliary_spawn_helper_exists() {
@@ -2957,32 +2600,29 @@ fn iter79_edge_refresh_uses_spawn_helper() {
     );
 }
 
-// ── Phase 54: Public API Guard ──────────────────────────────────────────────
+// Public API guard
 
 #[test]
 fn iter79_stop_peer_session_task_for_test_not_public() {
     let tr = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport.rs").unwrap();
-    // Iteration 79, Phase 31: The adapter was removed entirely. Module-local
-    // tests now call the private stop_peer_session_task() directly, so no
-    // public or pub(crate) test adapter remains.
+    // Module-local tests call the private stop_peer_session_task() directly;
+    // no public or pub(crate) test adapter is needed.
     assert!(
         !tr.contains("stop_peer_session_task_for_test"),
         "stop_peer_session_task_for_test must not exist — tests call private fn directly"
     );
 }
 
-// ── Iteration 88: Final Corrective Pass Guardrails ─────────────────────────
-
 #[test]
 fn iter88_dht_init_before_peer_connect() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
-    // DHT initialization (Phase 3.5) must appear before seed bootstrap (Phase 4)
-    let dht_init_pos = content
-        .find("Phase 3.5: Initialize or restore DHT routing table")
-        .expect("DHT init phase must exist");
-    let seed_pos = content
-        .find("Phase 4: Bootstrap from seeds")
-        .expect("Seed bootstrap phase must exist");
+    let start_body = extract_function(&content, "run_startup_phases");
+    let dht_init_pos = start_body
+        .find("rm.init().await")
+        .expect("DHT routing initialization must exist");
+    let seed_pos = start_body
+        .find("self.bootstrap_from_seeds(stage).await")
+        .expect("seed bootstrap call must exist");
     assert!(
         dht_init_pos < seed_pos,
         "DHT initialization must occur before seed bootstrap: dht_init at {}, seed at {}",
@@ -2994,12 +2634,13 @@ fn iter88_dht_init_before_peer_connect() {
 #[test]
 fn iter88_dht_init_before_peer_connect_phase5() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
-    let dht_init_pos = content
-        .find("Phase 3.5: Initialize or restore DHT routing table")
-        .expect("DHT init phase must exist");
-    let peer_pos = content
-        .find("Phase 5: Connect configured peers")
-        .expect("Peer connect phase must exist");
+    let start_body = extract_function(&content, "run_startup_phases");
+    let dht_init_pos = start_body
+        .find("rm.init().await")
+        .expect("DHT routing initialization must exist");
+    let peer_pos = start_body
+        .find("self.connect_to_peers(stage).await")
+        .expect("configured peer connection call must exist");
     assert!(
         dht_init_pos < peer_pos,
         "DHT initialization must occur before peer connection: dht_init at {}, peer at {}",
@@ -3112,28 +2753,16 @@ fn iter88_cancel_then_join_tasks_exists() {
 #[test]
 fn iter90_no_timeout_around_aborted_handle() {
     let content = read_file("src/worker/task_registry.rs");
-    // Find the cancel_then_join_tasks function body
-    let fn_start = content
-        .find("pub async fn cancel_then_join_tasks")
-        .expect("cancel_then_join_tasks must exist");
-    let fn_body = &content[fn_start..];
-    // Find the forced abort phase (Phase 3)
-    let abort_marker = "Phase 3: Force abort";
-    let phase3_start = fn_body
-        .find(abort_marker)
-        .expect("Phase 3 comment must exist");
-    let phase3_body = &fn_body[phase3_start..];
-    // After abort(), there must be no timeout_at wrapping the handle
+    let fn_body = extract_function(&content, "cancel_then_join_tasks");
+    let forced_abort_start = fn_body
+        .find("for task in still_pending")
+        .expect("pending-task abort loop must exist");
+    let forced_abort_body = &fn_body[forced_abort_start..];
     assert!(
-        !phase3_body.contains("timeout_at"),
-        "Phase 3 must not wrap aborted handles in timeout_at — \
-         ownership is preserved by awaiting the handle directly"
-    );
-    // The forced_deadline variable must not be created in Phase 3
-    assert!(
-        !phase3_body.contains("forced_deadline"),
-        "forced_deadline must not be created in Phase 3 — \
-         no timeout is applied after abort"
+        !forced_abort_body.contains("timeout_at")
+            && forced_abort_body.contains("task.handle.abort();")
+            && forced_abort_body.contains("let join_result = task.handle.await;"),
+        "forced abort must await each handle directly without a timeout"
     );
 }
 
@@ -3197,13 +2826,11 @@ fn iter88_after_dht_initialization_hook_exists() {
 #[test]
 fn iter88_mesh_support_tasks_no_dht_init() {
     let content = read_file("src/worker/unified_server/mod.rs");
-    // The summary line of the doc comment should not list DHT init as a support task.
     // (The comment correctly notes DHT init belongs to MeshTransport, but the summary
     // line should only list DNS verification and YARA broadcast.)
     let summary_start = content
         .find("/// Register mesh generation support tasks")
         .expect("MeshSupportTasks doc comment must exist");
-    // Find the end of the summary line (first non-doc line or next doc line)
     let summary_end = content[summary_start..].find('\n').unwrap_or(200);
     let summary_line = &content[summary_start..summary_start + summary_end];
     assert!(

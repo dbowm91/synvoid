@@ -1,6 +1,6 @@
 //! Canonical error types for unsafe native extensions.
 //!
-//! Phase 28: canonical owner is `synvoid-native-extension`. The
+//! Canonical owner is `synvoid-native-extension`. The
 //! `synvoid-plugin-runtime` crate re-exports these when its
 //! `unsafe-native-extensions` feature is enabled and provides a compatible
 //! stub (including [`UnsafeNativePluginError::Unsupported`]) when disabled.
@@ -33,5 +33,5 @@ pub enum UnsafeNativePluginError {
     Unsupported,
 }
 
-/// Backward-compatible alias (Phase 8 rename from "Axum plugins").
+/// Backward-compatible alias.
 pub type AxumPluginError = UnsafeNativePluginError;

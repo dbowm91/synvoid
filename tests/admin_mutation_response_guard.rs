@@ -111,14 +111,12 @@ fn admin_mutation_response_guard() {
             let content = strip_comments_and_strings(&raw);
             let lines: Vec<&str> = content.lines().collect();
 
-            // Track if we're inside a mutating handler function
             let mut in_mutation_handler = false;
             let mut brace_depth = 0;
 
             for (line_num, line) in lines.iter().enumerate() {
                 let trimmed = line.trim();
 
-                // Detect handler function signatures (pub async fn ban_*, pub async fn unban, etc.)
                 if trimmed.contains("pub async fn")
                     && (trimmed.contains("ban_")
                         || trimmed.contains("unban")
@@ -169,7 +167,6 @@ fn admin_mutation_response_guard() {
                         }
                     }
 
-                    // End of function when braces close
                     if brace_depth == 0 && line.contains('}') {
                         in_mutation_handler = false;
                     }
@@ -190,7 +187,6 @@ fn admin_mutation_response_guard() {
 
 #[test]
 fn admin_mutation_authority_variants_documented() {
-    // Verify that all AdminMutationAuthority variants are present in the architecture doc
     let doc_path = Path::new("architecture/admin_control_plane_authority.md");
     if !doc_path.exists() {
         eprintln!("Skipping: architecture/admin_control_plane_authority.md not found");

@@ -1,4 +1,4 @@
-//! Shared helpers for the residual Phase 06 guards.
+//! Shared helpers for honeypot and YARA contract guards.
 //!
 //! Guards are textual, so they must look at *production* code only: comments,
 //! string-literal contents, and `#[cfg(test)]` modules are removed before any

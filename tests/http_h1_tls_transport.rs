@@ -1,35 +1,10 @@
 //! Root-test ownership: COMPOSITION
-//! Rationale: Phase 72 real TLS-H1 transport evidence. Performs an actual
-//! Rustls handshake (client trusts only the test certificate, ALPN
-//! `http/1.1`) and then drives Hyper H1 over the resulting server
-//! `tokio_rustls::server::TlsStream` through the production
-//! `synvoid::http::h1_policy::configure_h1_builder` mapping with
-//! `.with_upgrades()` retained.
-//!
-//! Narrow seam under test:
-//!
-//! ```text
-//! TCP
-//!  -> real rustls server/client handshake
-//!  -> negotiated ALPN http/1.1
-//!  -> server TlsStream
-//!  -> production configure_h1_builder
-//!  -> Hyper H1 serve_connection(...).with_upgrades()
-//! ```
-//!
-//! This is NOT full `HttpsServer` coverage: it does not construct WAF,
-//! router, or backend infrastructure. The production TLS-H1 call site in
-//! `src/tls/server.rs` is pinned to the same helper by the source guard in
-//! `tests/http_h1_parser_parity.rs`; together they prove the transport
-//! mapping without duplicating the root server. The TLS H2 branch is owned
-//! by that same guard (`max_header_list_size(h2_header_list_size)`
-//! unchanged); no new H2 framework is claimed here.
-//!
-//! Certificate convention follows the repository's established test pattern
-//! (`crates/synvoid-http-client/tests/egress_parity.rs`): `rcgen`
-//! self-signed leaf for `localhost`, DER handed directly to both peers, no
-//! new supply-chain surface. No private Hyper error strings are asserted
-//! (status classes only).
+//! Performs a real Rustls handshake with a test certificate and ALPN
+//! `http/1.1`, then drives Hyper H1 over the server `TlsStream` using the
+//! production builder mapping and upgrade support. This is not full
+//! `HttpsServer` coverage; source checks in `http_h1_parser_parity.rs` pin the
+//! production helper call sites and unchanged H2 configuration. Only response
+//! status classes are asserted, not private Hyper error strings.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -188,8 +163,6 @@ fn wait_for_server_alpn(server_alpn: &Arc<Mutex<Option<Vec<u8>>>>) -> Option<Vec
     }
 }
 
-// ─── ALPN + normal request control over a real TLS stream ────────────────────
-
 #[tokio::test]
 async fn tls_h1_real_alpn_negotiates_http11_and_serves_control() {
     let (cert_der, key_der) = rcgen_self_signed_der();
@@ -212,8 +185,6 @@ async fn tls_h1_real_alpn_negotiates_http11_and_serves_control() {
         "server must observe ALPN http/1.1 from the real handshake"
     );
 }
-
-// ─── max headers over a real TLS stream ──────────────────────────────────────
 
 #[tokio::test]
 async fn tls_h1_real_max_headers() {
@@ -244,8 +215,6 @@ async fn tls_h1_real_max_headers() {
     );
 }
 
-// ─── parser-buffer ceiling over a real TLS stream ────────────────────────────
-
 #[tokio::test]
 async fn tls_h1_real_parser_buffer_ceiling() {
     let (cert_der, key_der) = rcgen_self_signed_der();
@@ -271,7 +240,7 @@ async fn tls_h1_real_parser_buffer_ceiling() {
     );
 }
 
-// ─── header-read timeout is active over a real TLS stream ────────────────────
+// Header-read timeout over TLS
 
 #[tokio::test]
 async fn tls_h1_real_header_read_timeout() {
@@ -322,8 +291,6 @@ async fn tls_h1_real_header_read_timeout() {
         "termination took too long: {elapsed:?}"
     );
 }
-
-// ─── WebSocket upgrade over a real TLS stream ─────────────────────────────────
 
 #[tokio::test]
 async fn tls_h1_real_websocket_upgrade() {

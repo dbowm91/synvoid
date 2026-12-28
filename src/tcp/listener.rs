@@ -118,7 +118,9 @@ fn create_socket_with_options(
         {
             socket.set_reuse_port(true)?;
             if options.reuse_port_ebpf {
-                let _ = attach_reuseport_ebpf(&socket);
+                if let Err(error) = attach_reuseport_ebpf(&socket) {
+                    tracing::warn!(%error, "reuse_port_ebpf requested but unavailable");
+                }
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -142,28 +144,11 @@ fn attach_reuseport_ebpf(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use std::os::fd::AsRawFd;
 
-    // In a real implementation, we would load the BPF bytecode from a file or embedded bytes.
-    // For this architectural improvement, we provide the loader infrastructure.
-    tracing::debug!(
-        "Attaching eBPF reuseport balancer to socket {}",
+    Err(format!(
+        "eBPF reuseport balancer is not implemented (socket {})",
         socket.as_raw_fd()
-    );
-
-    // Placeholder for actual BPF loading logic:
-    // let mut bpf = aya::Bpf::load(BPF_BYTES)?;
-    // let program: &mut aya::programs::SkReuseport = bpf.program_mut("balance_workers")?.try_into()?;
-    // program.load()?;
-    // program.attach(socket.as_raw_fd())?;
-
-    Ok(())
-}
-
-fn format_bind_address(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
+    )
+    .into())
 }
 
 #[derive(Debug, Clone)]
@@ -385,7 +370,8 @@ impl TcpListenerPool {
         let workers = self.config.worker_pool_size.max(1);
 
         for entry in registered {
-            let bind_addr = format_bind_address(&entry.config.bind_address, entry.config.port);
+            let bind_addr =
+                crate::utils::format_bind_address(&entry.config.bind_address, entry.config.port);
 
             #[cfg(unix)]
             let listener = {
@@ -612,7 +598,7 @@ impl TcpListenerPool {
         buffer_size: usize,
         connection_timeout_secs: u64,
     ) {
-        let bind_addr = format_bind_address(&config.bind_address, config.port);
+        let bind_addr = crate::utils::format_bind_address(&config.bind_address, config.port);
 
         tracing::info!(
             address = %bind_addr,
@@ -804,7 +790,6 @@ impl TcpListenerPool {
             }
         };
 
-        // Handle TCP and Unix upstreams
         let bandwidth = get_global_bandwidth_tracker_or_log();
         match upstream_addr {
             UpstreamAddress::Tcp(addr) => {

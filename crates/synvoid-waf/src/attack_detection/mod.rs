@@ -269,10 +269,8 @@ impl AttackDetector {
         headers: &http::HeaderMap,
         body: Option<&[u8]>,
     ) -> (Option<AttackDetectionResult>, u32) {
-        // Phase 50: synchronous detectors evaluate inline on borrowed inputs.
-        // No per-request `JoinSet` fanout, no `Arc` snapshots, no
-        // `NormalizedInputs::into_owned()` for task ownership. The async
-        // signature is preserved for caller compatibility.
+        // Detectors run inline on borrowed inputs, without per-request task
+        // fanout or owned snapshots. The async signature remains for callers.
         let outcome = self.check_request_sync(client_ip, path, query_string, headers, body, &[]);
         Self::record_detection_metric(outcome.0.as_ref());
         outcome
@@ -364,13 +362,9 @@ impl AttackDetector {
             );
         }
 
-        // Standalone cap. The application pipeline owns its own 413 and
-        // constructs this detector with `max_request_body_size = None`, so this
-        // branch is unreachable there; it stays because a detector built by
-        // another caller with an explicit cap must still fail closed (a
-        // shipped integration test pins that contract), and because removing a
-        // fail-closed check is worse than keeping one the app path never
-        // reaches. Phase 03 (W5c) deleted only the application-side copy.
+        // This cap remains for direct callers that explicitly configure it.
+        // The application pipeline sets it to `None` and owns its 413 response;
+        // independent detector use still fails closed at the configured limit.
         if let Some(max_size) = self.config.max_request_body_size {
             if let Some(body) = body {
                 if body.len() > max_size {
@@ -409,10 +403,6 @@ impl AttackDetector {
             };
         }
 
-        // Phase 50: evaluate smuggling + JWT inline on borrowed inputs.
-        // `Vec` collects at most two pending (result, score) pairs in spawn
-        // order; drained below with the same scoring/priority semantics the
-        // `JoinSet` drain previously applied.
         let mut pending: Vec<(AttackDetectionResult, u32)> = Vec::new();
 
         if self.config.request_smuggling.enabled {
@@ -459,8 +449,8 @@ impl AttackDetector {
             || self.config.open_redirect.enabled;
 
         if needs_normalized_inputs {
-            // Phase 50: borrowed normalization — no `into_owned()` for task
-            // ownership. `body_bytes` borrows the caller's slice.
+            // Normalization borrows request inputs, including the caller's
+            // body bytes; no owned task snapshot is needed.
             let inputs = NormalizedInputs::normalize_all(
                 &self.normalizer,
                 Some(path),
@@ -498,9 +488,6 @@ impl AttackDetector {
                 }
             }
 
-            // Phase 50: inline detector evaluation in previous spawn order.
-            // Each entry is (detection, score); anomaly-disabled mode returns
-            // the first hit (outcome-first, as before).
             let mut inline_results: Vec<(AttackDetectionResult, u32)> = Vec::new();
 
             if site_on(AttackType::Sqli, self.config.sqli.enabled) {
@@ -580,9 +567,6 @@ impl AttackDetector {
                 }
             }
 
-            // Drain in evaluation order with the same scoring/priority
-            // semantics the `JoinSet` drain previously applied: smuggling/JWT
-            // first (spawn order), then detectors.
             for (result, score) in pending.into_iter().chain(inline_results) {
                 if anomaly_off {
                     return (Some(result), 0);
@@ -607,7 +591,6 @@ impl AttackDetector {
             return self.decide_anomaly(first_result, total_score);
         }
 
-        // No normalized detector family enabled: only smuggling/JWT ran.
         for (result, score) in pending {
             if anomaly_off {
                 return (Some(result), 0);
@@ -672,9 +655,8 @@ impl AttackDetector {
         }
     }
 
-    /// Phase 50: borrowed JWT evaluation. Identical detection semantics to the
-    /// previous spawned task; operates on borrowed headers/query/body without
-    /// `HeaderMap`/`String`/body-vector clones.
+    /// Evaluate JWT rules on borrowed headers, query, and body bytes without
+    /// cloning request data.
     fn check_jwt_inline(
         &self,
         headers: &http::HeaderMap,
@@ -934,21 +916,15 @@ impl AttackDetector {
         None
     }
 
-    /// Byte-safe body pattern pass for detectors whose only text pass runs
-    /// over the normalized, lossy rendering (Phase 03, W4/W5b).
+    /// Byte-safe second pass for detectors whose text scans use lossy UTF-8.
     ///
     /// `inputs.body` is the decoded/lossy UTF-8 view. When the original bytes
     /// were not valid UTF-8 that view can splice an ASCII literal across a
     /// replacement character (`b"..\xff/"` no longer contains `../`), so the
-    /// text pass can miss a payload the upstream would still execute. This
-    /// pass runs the detector's *own* compiled automaton over the caller's
-    /// exact bytes — no second pattern set, so a hit is the same rule found in
-    /// bytes rather than in the lossy rendering.
+    /// Scan exact input bytes with the detector's own automaton.
     ///
-    /// Gated on `NormalizationFlags::INVALID_UTF8`: valid-UTF-8 bodies, the
-    /// overwhelming majority, pay one flag test and nothing else. That is the
-    /// answer to the plan's double-scanning risk — the extra work only exists
-    /// for bodies where the text pass is demonstrably lossy.
+    /// The pass is gated on `NormalizationFlags::INVALID_UTF8`; valid bodies
+    /// pay only a flag test.
     // Generic rather than `&dyn`: `PatternDetector` carries the generic
     // `detect_in_headers<F>` helper, so it has no vtable. Monomorphising per
     // detector is what the five call sites want anyway.
@@ -959,8 +935,6 @@ impl AttackDetector {
     ) -> Option<AttackDetectionResult> {
         match inputs.body.as_ref() {
             Some(body) if body.flags.contains(NormalizationFlags::INVALID_UTF8) => {}
-            // Valid UTF-8: the lossy view *is* the input, nothing to recover.
-            // Absent body: nothing to scan.
             _ => return None,
         }
         let raw = inputs.body_bytes.as_deref()?;
@@ -1023,8 +997,6 @@ impl AttackDetector {
             }
         }
 
-        // Byte-safe second pass over the raw body (Phase 03). No-op unless the
-        // body failed UTF-8 validation.
         if let Some(result) =
             self.raw_body_pattern_pass(inputs, self.cmd_injection_detector.as_ref())
         {
@@ -1077,8 +1049,6 @@ impl AttackDetector {
             }
         }
 
-        // Byte-safe second pass over the raw body (Phase 03). No-op unless the
-        // body failed UTF-8 validation.
         if let Some(result) =
             self.raw_body_pattern_pass(inputs, self.path_traversal_detector.as_ref())
         {
@@ -1119,8 +1089,6 @@ impl AttackDetector {
             }
         }
 
-        // Byte-safe second pass over the raw body (Phase 03). No-op unless the
-        // body failed UTF-8 validation.
         if let Some(result) = self.raw_body_pattern_pass(inputs, self.rfi_detector.as_ref()) {
             return Some(result);
         }
@@ -1159,8 +1127,6 @@ impl AttackDetector {
             }
         }
 
-        // Byte-safe second pass over the raw body (Phase 03). No-op unless the
-        // body failed UTF-8 validation.
         if let Some(result) = self.raw_body_pattern_pass(inputs, self.ssrf_detector.as_ref()) {
             return Some(result);
         }
@@ -1199,8 +1165,6 @@ impl AttackDetector {
             }
         }
 
-        // Byte-safe second pass over the raw body (Phase 03). No-op unless the
-        // body failed UTF-8 validation.
         if let Some(result) = self.raw_body_pattern_pass(inputs, self.xxe_detector.as_ref()) {
             return Some(result);
         }
@@ -1829,8 +1793,6 @@ mod anomaly_decision_tests {
 
     #[test]
     fn anomaly_mode_telemetry_keeps_the_priority_winner_and_does_not_block_on_score() {
-        // A threshold far above the accumulated score: Telemetry must still
-        // report the priority winner because the score never decides.
         let detector = detector(AnomalyMode::Telemetry, 1000);
         let (result, score) = detect(
             &detector,
@@ -1853,8 +1815,6 @@ mod anomaly_decision_tests {
 
     #[test]
     fn anomaly_mode_enforce_blocks_at_the_threshold_and_not_below_it() {
-        // Libinjection-only SQLi in the query string: medium confidence, 50
-        // points, so the threshold decides.
         let query = Some("q=1 AND 2=2");
 
         let (below, below_score) = detect(
@@ -1982,9 +1942,6 @@ mod anomaly_decision_tests {
     fn enforce_blocks_at_the_configured_threshold_end_to_end() {
         let recorder = ThresholdCounterRecorder::default();
         metrics::with_local_recorder(&recorder, || {
-            // Libinjection-only SQLi is a Medium-confidence hit. Discover its
-            // score with a threshold just above it, then use that exact score
-            // as the configured threshold for the enforcing detector.
             let query = Some("q=1 AND 2=2");
             let (below, score) = detect(
                 &detector(AnomalyMode::Enforce, 1000),
@@ -2058,13 +2015,10 @@ mod body_scanning_tests {
         )
     }
 
-    /// W5b: the buffered body path must report that it was never valid text.
-    /// It previously looked deliberate (the fragment path sets the flag) while
-    /// being merely inconsistent.
+    /// Buffered bodies preserve the invalid-UTF-8 flag and exact raw bytes.
     #[test]
     fn invalid_utf8_body_sets_the_flag_and_is_bytes_scanned() {
         let headers = http::HeaderMap::new();
-        // Lone continuation bytes: no valid UTF-8 interpretation.
         let body: &[u8] = b"' OR '1'='1' -- \xff\xfe";
 
         let normalized = inputs(&headers, Some(body));
@@ -2083,8 +2037,6 @@ mod body_scanning_tests {
             "byte-safe scanners must see exactly what arrived"
         );
 
-        // The byte-safe passes still see the payload even though the text view
-        // carries replacement characters: SQLi/XSS scan body_bytes directly.
         let detector = AttackDetector::new(AttackDetectionConfig::default());
         let (result, _) =
             detector.check_request_sync(TEST_IP, "/upload", None, &headers, Some(body), &[]);
@@ -2094,8 +2046,6 @@ mod body_scanning_tests {
             "expected a byte-safe detector hit, got {result:?}"
         );
 
-        // Gated raw pass: it must not duplicate the text pass for a payload no
-        // detector pattern matches.
         assert!(
             detector
                 .raw_body_pattern_pass(&normalized, detector.path_traversal_detector.as_ref())
@@ -2139,8 +2089,7 @@ mod body_scanning_tests {
         );
     }
 
-    /// W4/W5b: Content-Type is client-controlled, so it must never decide
-    /// whether the body is inspected.
+    /// Client-controlled Content-Type must not exempt a body from inspection.
     #[test]
     fn content_type_does_not_disable_body_scanning() {
         let mut headers = http::HeaderMap::new();
@@ -2159,9 +2108,7 @@ mod body_scanning_tests {
         assert!(matches!(result.attack_type, AttackType::Xss), "{result:?}");
     }
 
-    /// W5c: the cap keeps exactly one owner. The pipeline renders the 413;
-    /// check_request_sync must not synthesise a body_size attack, while the
-    /// standalone seam keeps its own limit for direct callers and tests.
+    /// The pipeline owns its 413 response; direct callers retain detector-level caps.
     #[test]
     fn standalone_detector_still_honours_its_own_cap() {
         let detector = AttackDetector::new(AttackDetectionConfig {
@@ -2182,8 +2129,6 @@ mod body_scanning_tests {
             "the standalone seam keeps the historical fingerprint, got {capped:?}"
         );
 
-        // The same cap applies on the request path, which is the contract a
-        // standalone caller relies on.
         let (result, _) =
             detector.check_request_sync(TEST_IP, "/upload", None, &headers, Some(body), &[]);
         let reported = result.expect("the standalone cap also applies on the request path");
@@ -2195,8 +2140,6 @@ mod body_scanning_tests {
             "the request path keeps the historical fingerprint, got {reported:?}"
         );
 
-        // The application builds its detector with `None` because the request
-        // pipeline owns the only 413, so this branch is unreachable there.
         let app_detector = AttackDetector::new(AttackDetectionConfig {
             max_request_body_size: None,
             ..Default::default()

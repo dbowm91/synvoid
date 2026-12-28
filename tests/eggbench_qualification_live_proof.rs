@@ -1,15 +1,10 @@
 //! Root-test ownership: QUALIFICATION
-//! Rationale: owner-side live reverse-proxy semantic proof for the
-//! Eggbench Security Qualification M002 asset contract
-//! (policy `synvoid.eggbench-qualification.v1`). Exercises the exported
-//! corpus through the real minimal (`--no-default-features`) SynVoid
-//! binary against a controlled loopback origin and proves every case
-//! agrees with its generated observable expectation: Pass controls reach
-//! the origin (200), Detect cases are blocked (403) and never reach it.
+//! Owner-side live reverse-proxy proof for the Eggbench security corpus.
+//! A minimal SynVoid binary must pass control requests and block detections
+//! before they reach a controlled loopback origin.
 //!
-//! Opt-in: `#[ignore]`d and additionally gated on
-//! `SYNVOID_EGGBENCH_LIVE_PROOF=1` (binds loopback ports, spawns the
-//! supervisor + origin, ~60-120s). Never a routine-CI gate.
+//! This test is opt-in through `SYNVOID_EGGBENCH_LIVE_PROOF=1` and is ignored
+//! by routine test runs because it starts child processes and binds loopback.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -92,7 +87,7 @@ struct OriginState {
 
 /// Serve the controlled origin until `shutdown` fires. Records every
 /// request; answers 200 with a small body, or a 64 KiB body on the
-/// `/qualbench/stream` perf path (Workstream H).
+/// `/qualbench/stream` perf path.
 async fn run_origin(
     listener: TcpListener,
     state: Arc<Mutex<OriginState>>,
@@ -106,8 +101,6 @@ async fn run_origin(
                 let state = state.clone();
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 65536];
-                    // Best-effort single read: enough to capture the
-                    // request line + headers of qualification requests.
                     let Ok(n) = stream.read(&mut buf).await else { return };
                     let head = String::from_utf8_lossy(&buf[..n]);
                     let path = head
@@ -176,7 +169,6 @@ async fn drive_case(
         target.push('?');
         target.push_str(qs);
     }
-    // Transport rule: raw SP is illegal in a request-target.
     let target = target.replace(' ', "%20");
 
     let body_bytes: Vec<u8> = match &case.body {
@@ -249,11 +241,9 @@ async fn eggbench_v1_live_semantic_proof() {
     }
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
-    // Binary selection: explicit override wins (used to pin the exact
-    // minimal binary by path + digest), then Cargo's built binary, then
-    // the conventional debug output. The qualification run MUST resolve
-    // to a `--no-default-features` build; the closeout records the exact
-    // build command and binary SHA-256 alongside this proof.
+    // Prefer an explicit binary path, then Cargo's built binary, then the
+    // conventional debug output. The selected binary must be a
+    // `--no-default-features` build for this proof.
     let binary = std::env::var("SYNVOID_EGGBENCH_SYNVOID_BIN")
         .map(PathBuf::from)
         .or_else(|_| {
@@ -275,7 +265,6 @@ async fn eggbench_v1_live_semantic_proof() {
     let origin_port = free_port();
     assert_ne!(listen_port, origin_port, "port collision");
 
-    // 1. Controlled loopback origin.
     let origin_listener = TcpListener::bind(("127.0.0.1", origin_port))
         .await
         .expect("origin bind");
@@ -398,7 +387,7 @@ async fn eggbench_v1_live_semantic_proof() {
         }
     }
 
-    // 5. Workstream H: deterministic origin-facing perf paths proxy clean.
+    // 5. Deterministic origin-facing perf paths proxy clean.
     for perf_path in ["/qualbench/small", "/qualbench/stream"] {
         let perf_case = CorpusCase {
             id: format!("perf{perf_path}"),
@@ -425,7 +414,6 @@ async fn eggbench_v1_live_semantic_proof() {
         }
     }
 
-    // 6. Cleanup: stop origin, drop supervisor guard (kills tree), scrub dir.
     let _ = shutdown_tx.send(());
     origin_task.abort();
     drop(supervisor);

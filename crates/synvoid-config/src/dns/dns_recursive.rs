@@ -385,7 +385,7 @@ impl RecursiveDnsConfig {
             ));
         }
 
-        // Phase 45: invalid addresses must fail here, before listener startup.
+        // Reject invalid addresses during config validation, before startup.
         if self.bind_address.parse::<IpAddr>().is_err() {
             return Err(DnsConfigError::InvalidRecursive(format!(
                 "dns.recursive.bind_address '{}' is not a parseable IP address.",
@@ -465,9 +465,8 @@ impl RecursiveDnsConfig {
             ));
         }
 
-        // Phase 45 fail-closed contract: EDNS scope is parsed but never
-        // emitted in recursive responses, so requesting it would silently
-        // do nothing.
+        // Recursive responses do not emit EDNS scope; reject this setting
+        // rather than accepting a request that has no effect.
         if self.ecs.include_scope_in_response {
             return Err(unsupported(
                 "dns.recursive.ecs.include_scope_in_response",

@@ -1,5 +1,4 @@
-//! Phase 85 required tests: canonicalization, conversion, validation,
-//! scope, and the no-JSON-bridge source invariant.
+//! Tests canonicalization, conversion, validation, scope, and the no-JSON-bridge invariant.
 
 use std::net::IpAddr;
 use synvoid_icmp_filter::{
@@ -117,7 +116,6 @@ fn exhaustive_conversion_preserves_intent() {
 // 4. Invalid IP/interface/backend-option rejection.
 #[test]
 fn invalid_inputs_rejected_with_typed_errors() {
-    // Interface with illegal chars / overlong.
     let bad_iface = IcmpFilterConfig::new()
         .with_interfaces(InterfaceSpec::Specific(vec!["bad name!".to_string()]));
     let err = adapt_config_to_policy(&bad_iface).unwrap_err();
@@ -156,7 +154,6 @@ fn v4_v6_families_never_confused() {
     assert_ne!(v4[0].selector, v6[0].selector);
 }
 
-// 6. Named and raw type/code round-trip through the policy model.
 #[test]
 fn named_and_raw_round_trip() {
     let named = IcmpSelector::V6 {
@@ -223,7 +220,6 @@ fn rfc_safety_findings_and_strict_ptb() {
     assert!(!acked.iter().any(|f| f.code == "icmpv6_ptb_blocked"));
 }
 
-// 9. Rate-limit scope serializes as explicit global; disabled maps to none.
 #[test]
 fn rate_limit_scope_explicit_global() {
     let mut cfg = IcmpFilterConfig::new();
@@ -262,8 +258,6 @@ fn no_json_bridge_between_icmp_models() {
         let text =
             std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("source must exist: {rel}"));
         let stripped = strip_line_comments(&text);
-        // Prohibited: serializing one model's value then deserializing as the
-        // other model's IcmpFilterConfig (either direction).
         if stripped.contains("serde_json::to_value(cfg)")
             || stripped.contains("serde_json::to_value(&cfg)")
         {

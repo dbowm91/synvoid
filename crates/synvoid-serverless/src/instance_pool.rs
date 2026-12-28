@@ -242,7 +242,6 @@ impl InstancePool {
     }
 
     pub async fn get_instance(&self) -> Result<Arc<ServerlessInstance>, InstancePoolError> {
-        // Try to get from idle pool
         let instance = {
             let mut idle = self.idle_instances.write();
             idle.pop()

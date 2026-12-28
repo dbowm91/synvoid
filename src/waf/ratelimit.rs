@@ -109,20 +109,13 @@ fn core_ip_config_from(config: &IpRateLimitConfig) -> CoreIpConfig {
 impl RateLimiterManager {
     /// Rebuild the manager for a reloaded rate-limit policy.
     ///
-    /// Carried (shared `Arc`, so counters survive a reload): `site_shards`
-    /// (per-IP second windows and their allocation permits), `global_limiter` (sliding windows
-    /// and blackhole state), `slotted_ip_limiter` (counter arrays), and the
-    /// connection `semaphore`.
-    ///
-    /// Regenerated: the per-site limits in `config`, and the policy thresholds
-    /// inside the two shared limiters, which are updated in place with
-    /// `update_config` because their counters are the same objects. A request
-    /// already holding the previous generation can therefore evaluate one
-    /// decision against the new limits; what a reload must never do is clear
-    /// counters, which is the property D1 requires.
-    ///
-    /// Not carried: `memory_config` (shard topology) is startup state and is
-    /// taken from the existing state.
+    /// Carried (shared `Arc`, so counters survive): `site_shards`,
+    /// `global_limiter`, `slotted_ip_limiter`, and the connection `semaphore`.
+    /// Regenerated in place: per-site `config` and policy thresholds inside the
+    /// limiters. A request holding the previous generation may evaluate one
+    /// decision against new limits; a reload must never clear counters.
+    /// `memory_config` (shard topology) is startup state and is taken from the
+    /// existing state.
     pub fn with_carried_state(
         ip_config: IpRateLimitConfig,
         global_config: GlobalRateLimitConfig,
@@ -158,8 +151,8 @@ impl RateLimiterManager {
 
         let global_limiter = Arc::new(GlobalRateLimiter::new(core_global_config));
 
-        // Use shared rate limit table if available (Phase 1 Improvement;
-        // Phase 42: typed table handle, never raw mmap).
+        // Use the shared rate-limit table when available; takes a typed table
+        // handle, never raw mmap.
         let slotted_ip_limiter = if let Some(table) =
             crate::upstream::shared_state::SharedRateLimitTable::get_global()
         {
@@ -253,7 +246,6 @@ impl RateLimiterManager {
     }
 
     pub async fn check_rate_limit(&self, site_id: Option<&str>, ip: IpAddr) -> RateLimitResult {
-        // Global IP limit check
         if site_id.is_none() || site_id == Some("global") {
             let decision = self.state.slotted_ip_limiter.check_and_increment(ip);
             if !matches!(decision, RateLimitDecision::Allowed) {
@@ -269,7 +261,6 @@ impl RateLimiterManager {
 
         let site_id_str = site_id.unwrap_or("global");
 
-        // Per-site IP limit check (Site Isolation)
         let shards_entry = self
             .state
             .site_shards
@@ -604,18 +595,15 @@ mod tests {
 
         let ip: IpAddr = "1.1.1.1".parse().unwrap();
 
-        // Site 1 allowed first request
         assert!(matches!(
             manager.check_rate_limit(Some("site1"), ip).await,
             RateLimitResult::Allowed
         ));
-        // Site 1 limited second request
         assert!(matches!(
             manager.check_rate_limit(Some("site1"), ip).await,
             RateLimitResult::Limited { .. }
         ));
 
-        // Site 2 allowed first request for same IP (Isolation!)
         assert!(matches!(
             manager.check_rate_limit(Some("site2"), ip).await,
             RateLimitResult::Allowed

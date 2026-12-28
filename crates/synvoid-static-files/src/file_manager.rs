@@ -1,35 +1,12 @@
 #![allow(unexpected_cfgs)]
 
-//! Canonical file-manager implementation.
+//! File manager for filesystem validation, listing, mutation, and upload restrictions.
 //!
-//! `FileManager` is reusable domain logic (filesystem validation, directory
-//! listing/mutations, upload restrictions) owned by `synvoid-static-files`.
-//! HTTP status mapping and admin authentication stay in the root HTTP/admin
-//! adapters; this module only exposes transport-neutral
-//! `FileManagerError::status_code() -> u16`.
-//!
-//! Upload security capabilities (malware scanning, upload rate limiting,
-//! content MIME detection) are injected through the narrow
-//! [`FileManagerSecurityBackend`] trait. The composition root (which may use
-//! `synvoid-upload` types) implements the trait and passes
-//! `Arc<dyn FileManagerSecurityBackend>` to [`FileManager::new`]. This keeps
-//! `synvoid-static-files` free of the `synvoid-upload` dependency (which
-//! would cycle via `synvoid-mesh` → `synvoid-proxy` → `synvoid-static-files`)
-//! and free of the root `synvoid` crate.
-//!
-//! Rule-update lifecycle: the security backend owns its scanner generation.
-//! There is deliberately no periodic-refresh background task in this module —
-//! a background operation must not report successful work that is not
-//! performed. To pick up new YARA rules, the owner constructs a new backend
-//! (or restarts the owning service). Mesh-distributed rule feeds are owned by
-//! `synvoid-upload`'s `UploadValidator`, not by this manager. The active rule
-//! version is observable via [`FileManager::yara_rule_version`].
-//!
-//! Archive extraction (`extract_archive` zip/tar paths) is currently inactive:
-//! the `archive`-gated decoders are not wired to a Cargo feature, so those
-//! formats return `FileManagerError::OperationNotPermitted`. This preserves
-//! the pre-extraction behavior; enabling archive support is future work,
-//! not part of this ownership closure.
+//! Root adapters own HTTP and admin concerns. Composition supplies
+//! [`FileManagerSecurityBackend`], keeping this crate independent of upload
+//! policy and the root application. The backend owns scanner generation; no
+//! periodic refresh runs here. Archive extraction is inactive and returns
+//! `FileManagerError::OperationNotPermitted`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

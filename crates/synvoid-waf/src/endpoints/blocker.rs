@@ -32,8 +32,7 @@ impl EndpointBlockerManager {
         block_response_code: u16,
         block_page_html: Option<String>,
     ) -> Self {
-        // Compile each pattern once (see M-06): previously `validate_patterns`
-        // compiled every regex and `new` recompiled the valid ones.
+        // Compile each pattern once and retain only valid expressions.
         let mut blocked_patterns = Vec::new();
         let mut invalid_patterns = Vec::new();
         for p in &paths {

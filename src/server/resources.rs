@@ -56,7 +56,6 @@ impl UnifiedServerResources {
     ) -> Result<Self, UnifiedServerResourceError> {
         let tls_config = crate::tls::config::InternalTlsConfig::from(main_config.tls.clone());
 
-        // WAF — use plan's pre-scaled rate limits
         let mut waf_core = Self::create_waf(
             main_config,
             &plan.scaled_ip_rate_limit,
@@ -115,7 +114,6 @@ impl UnifiedServerResources {
             None
         };
 
-        // TLS cert resolver
         let cert_resolver = if tls_config.enabled {
             let resolver = Arc::new(crate::tls::cert_resolver::CertResolver::new(
                 tls_config.clone(),
@@ -140,7 +138,6 @@ impl UnifiedServerResources {
             None
         };
 
-        // Tunnel manager
         let tunnel_manager = if plan.tunnel_enabled {
             let tunnel_config = plan.tunnel_config.clone().ok_or_else(|| {
                 UnifiedServerResourceError::Tunnel("missing tunnel config".into())
@@ -150,7 +147,6 @@ impl UnifiedServerResources {
             None
         };
 
-        // Tunnel router (QUIC)
         let tunnel_router = if plan.tunnel_quic_enabled {
             let tunnel_config = plan.tunnel_config.clone().ok_or_else(|| {
                 UnifiedServerResourceError::Tunnel("missing tunnel config".into())
@@ -168,7 +164,6 @@ impl UnifiedServerResources {
 
         let app_servers = Arc::new(RwLock::new(HashMap::new()));
 
-        // DNS (feature-gated)
         #[cfg(feature = "dns")]
         let (dns_server, acme_manager) = if plan.dns_enabled {
             let dns_cfg = main_config.dns.clone();
@@ -189,22 +184,8 @@ impl UnifiedServerResources {
             // explicitly below. Cloned before the move, exactly like the TSIG
             // keys above.
             let configured_zones = runtime_cfg.zones.clone();
-            // Phase 134: DNS receives a DNS-owned capability, not the concrete
-            // `CertResolver`. The adapter is the only place that knows how a
-            // certificate provider becomes a rustls `ServerConfig`, so this
-            // crate keeps no `synvoid-tls` edge.
-            // Phase 138: DNS receives a DNS-owned capability, not the concrete
-            // provider. `[geoip]` gained a real `MainConfig` field in this
-            // phase, so there is finally a configuration source; it defaults
-            // to disabled, which yields `None` and leaves the Phase 135
-            // fail-closed posture intact.
-            //
-            // `&[]` for site configs because `SiteGeoipConfig` is in the same
-            // position `GeoIpConfig` was: declared, exported, and accepted by
-            // `GeoIpManager::new`, but owned by no site config struct, so no
-            // per-site geo policy is deserialisable either. Wiring a site-level
-            // section is a second schema change and was not authorised with
-            // this one; it is recorded as residual work.
+            // DNS receives narrow capabilities so its runtime types do not depend on
+            // TLS or GeoIP providers. GeoIP is optional and disabled by default.
             let country_lookup = crate::geo::country_lookup_from_config(&main_config.geoip, &[]);
             let mut dns_server = crate::dns::DnsServer::new(
                 runtime_cfg,
@@ -212,18 +193,8 @@ impl UnifiedServerResources {
                 country_lookup,
             );
 
-            // Phase 132: activate zones declared in `main.toml`.
-            //
-            // These were previously validated, converted record-by-record, and
-            // then discarded, so an operator copying a shipped example got an
-            // authoritative server that served nothing for the zone it declared.
-            //
-            // Fail closed, and deliberately asymmetric with the TSIG wiring
-            // below: TSIG authorizes zone *transfers* and degrades to a warning
-            // because a missing verifier is survivable, whereas a zone the
-            // operator declared but that cannot be activated is a configuration
-            // error. Serving authoritative DNS without it is worse than
-            // refusing to start.
+            // Fail startup if a declared authoritative zone cannot be activated;
+            // serving without configured zone data would misrepresent readiness.
             if !configured_zones.is_empty() {
                 let zone_count = configured_zones.len();
                 dns_server.load_zones(configured_zones).map_err(|e| {

@@ -246,10 +246,8 @@ pub async fn handle_websocket_to_appserver(
         .with_max_message_size(ws_config.max_message_size.unwrap_or(16 * 1024 * 1024))
         .with_mask_required(ws_config.mask_required.unwrap_or(false));
 
-    // Phase 79: the AppServer peer listens on a Unix socket (Granian
-    // `socket_path`). `connect_async` only dials TCP, so the Unix stream is
-    // connected explicitly and the WS client handshake runs over it. The
-    // authority is loopback-local; the request path selects the app route.
+    // The AppServer peer uses a Unix socket, so connect it explicitly before
+    // running the WebSocket handshake over the stream.
     #[cfg(unix)]
     let upstream_ws = {
         let stream = match tokio::net::UnixStream::connect(&socket_path).await {

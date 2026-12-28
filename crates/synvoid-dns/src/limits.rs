@@ -3,22 +3,13 @@ use std::time::{Duration, Instant};
 
 use crate::lifecycle::{DegradationState, Draining, LifecycleState};
 
-/// Phase 45 (Workstream D): bound on sequential queries served per
-/// DNS-over-TCP / DNS-over-TLS connection (RFC 7766 connection reuse).
-///
-/// A sequential persistent connection is a bounded improvement over
-/// one-query-per-connection: this cap prevents a single client from holding
-/// a connection (and its connection permit) indefinitely while still
-/// allowing generous reuse. Pipelining / multiplexed reordering is
-/// explicitly NOT supported — at most one outstanding query per connection.
+/// Maximum sequential queries per DNS-over-TCP or DNS-over-TLS connection.
+/// Pipelining is unsupported; each connection has at most one outstanding query.
 pub const MAX_TCP_QUERIES_PER_CONNECTION: usize = 1000;
 
 pub struct ConnectionLimits {
     max_tcp_connections: usize,
-    /// Cap on concurrent accepted connections per encrypted listener
-    /// (DoT, DoH, DoQ). Defaults to `max_tcp_connections` when built from the
-    /// pre-phase-03 constructor; `DnsServer::new` replaces it with the
-    /// configured `dns.limits.max_encrypted_connections`.
+    /// Concurrent connection cap per encrypted listener.
     max_encrypted_connections: usize,
     max_concurrent_queries: usize,
     max_query_size: usize,
@@ -151,12 +142,7 @@ impl ConnectionLimits {
         self.max_encrypted_connections
     }
 
-    /// Override the encrypted-listener connection cap.
-    ///
-    /// A zero value is stored as-is: the encrypted accept loops then refuse
-    /// every connection rather than silently substituting a different cap.
-    /// `DnsLimitsConfig::validate` rejects zero at config load, so zero is
-    /// reachable only through a hand-built runtime value.
+    /// Override the encrypted-listener connection cap. Zero rejects all connections.
     pub fn set_max_encrypted_connections(&mut self, max: usize) {
         self.max_encrypted_connections = max;
     }
@@ -457,16 +443,7 @@ impl ConnectionStats {
 
 impl Default for ConnectionLimits {
     fn default() -> Self {
-        Self::new(
-            1000,  // max_tcp_connections
-            5000,  // max_concurrent_queries
-            65535, // max_query_size (RFC 1035 + EDNS0, use config to override)
-            65535, // max_response_size
-            1000,  // max_records_per_response
-            300,   // max_tcp_idle_time_secs (5 minutes)
-            30,    // max_tcp_query_time_secs
-            false, // enable_graceful_degradation
-        )
+        Self::new(1000, 5000, 65535, 65535, 1000, 300, 30, false)
     }
 }
 
@@ -565,8 +542,7 @@ mod tests {
         ));
     }
 
-    /// Phase 03 (D33): the encrypted cap defaults to the plain-TCP cap and
-    /// can be overridden without touching any other limit.
+    /// The encrypted cap defaults to the plain-TCP cap and can be overridden independently.
     #[test]
     fn encrypted_connection_cap_defaults_to_tcp_and_is_overridable() {
         let mut limits = ConnectionLimits::new(7, 10, 65535, 65535, 1000, 300, 30, false);

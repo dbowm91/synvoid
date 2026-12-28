@@ -1,4 +1,4 @@
-//! Mesh-local task group for Iteration 68, 70.
+//! Mesh-local task group.
 //!
 //! `MeshTaskGroup` manages the lifecycle of mesh tasks — critical services,
 //! background work, and bounded children — with unified shutdown propagation
@@ -571,7 +571,6 @@ mod tests {
 
         group.begin_shutdown().await;
 
-        // Wait for the watch update to propagate.
         rx.changed().await.unwrap();
         assert!(*rx.borrow());
     }
@@ -782,7 +781,6 @@ mod tests {
         ));
     }
 
-    // ── Iteration 76, Phase 4: Zero-budget contract ──────────────────────
     //
     // `join_all(Duration::ZERO)` must abort, await, and report every
     // owned task — it must not skip cleanup. This test defines the
@@ -816,7 +814,6 @@ mod tests {
         // `UnexpectedCompletion`).
         assert_eq!(exits[0].reason, MeshTaskExitReason::Aborted);
 
-        // The group is empty.
         assert!(group.is_empty());
         assert_eq!(group.active_count(), (0, 0, 0));
     }

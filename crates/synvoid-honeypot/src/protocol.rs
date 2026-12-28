@@ -60,12 +60,12 @@ impl ProtocolDetector {
             return None;
         }
 
-        // Phase 1: Binary fixed-prefix checks (no UTF-8 required)
+        // Check binary prefixes before attempting UTF-8 conversion.
         if let Some(detection) = Self::detect_binary(payload) {
             return Some(detection);
         }
 
-        // Phase 2: Text protocol checks (requires valid UTF-8 for text protocols)
+        // Text protocol detectors require valid UTF-8.
         if let Ok(text) = std::str::from_utf8(payload) {
             if let Some(detection) = Self::detect_text(text) {
                 return Some(detection);
@@ -101,7 +101,6 @@ impl ProtocolDetector {
             }
         }
 
-        // SSH: starts with "SSH-"
         if payload.len() >= 4 && &payload[..4] == b"SSH-" {
             return Some(ProtocolMatch {
                 protocol: "ssh".to_string(),
@@ -111,7 +110,6 @@ impl ProtocolDetector {
             });
         }
 
-        // VNC: starts with "RFB "
         if payload.len() >= 4 && &payload[..4] == b"RFB " {
             return Some(ProtocolMatch {
                 protocol: "vnc".to_string(),
@@ -121,7 +119,6 @@ impl ProtocolDetector {
             });
         }
 
-        // SMB1: \xffSMB or \xfeSMB
         if payload.len() >= 4
             && (payload[0] == 0xff || payload[0] == 0xfe)
             && payload[1] == 0x53
@@ -163,7 +160,6 @@ impl ProtocolDetector {
             });
         }
 
-        // RDP TPKT: 0x03 0x00
         if payload.len() >= 4 && payload[0] == 0x03 && payload[1] == 0x00 {
             return Some(ProtocolMatch {
                 protocol: "rdp".to_string(),
@@ -223,7 +219,6 @@ impl ProtocolDetector {
     }
 
     fn try_detect_redis_resp(payload: &[u8]) -> Option<ProtocolMatch> {
-        // *N\r\n where N is a digit
         if payload[0] == b'*' {
             let mut i = 1;
             while i < payload.len() && payload[i].is_ascii_digit() {
@@ -242,7 +237,6 @@ impl ProtocolDetector {
     }
 
     fn looks_like_redis_inline(payload: &[u8]) -> bool {
-        // Check for common inline commands: PING, AUTH, SET, GET, etc.
         let text = String::from_utf8_lossy(payload);
         let upper = text.to_uppercase();
         upper.starts_with("PING")
@@ -266,7 +260,6 @@ impl ProtocolDetector {
             });
         }
 
-        // HTTP response
         if text.starts_with("HTTP/") {
             return Some(ProtocolMatch {
                 protocol: "http".to_string(),
@@ -276,17 +269,14 @@ impl ProtocolDetector {
             });
         }
 
-        // SMTP
         if let Some(d) = Self::detect_smtp(text) {
             return Some(d);
         }
 
-        // FTP
         if let Some(d) = Self::detect_ftp(text) {
             return Some(d);
         }
 
-        // POP3
         if text.starts_with("+OK") {
             return Some(ProtocolMatch {
                 protocol: "pop3".to_string(),
@@ -296,7 +286,6 @@ impl ProtocolDetector {
             });
         }
 
-        // IMAP
         if text.starts_with("* OK") {
             return Some(ProtocolMatch {
                 protocol: "imap".to_string(),
@@ -306,7 +295,6 @@ impl ProtocolDetector {
             });
         }
 
-        // Redis inline commands (text form)
         if Self::looks_like_redis_inline(text.as_bytes()) {
             return Some(ProtocolMatch {
                 protocol: "redis".to_string(),
@@ -316,7 +304,6 @@ impl ProtocolDetector {
             });
         }
 
-        // MongoDB JSON wire protocol
         if text.starts_with('{') && text.contains("\"ismaster\"") {
             return Some(ProtocolMatch {
                 protocol: "mongodb".to_string(),
@@ -590,8 +577,6 @@ mod tests {
         Box::leak(s.into_boxed_str())
     }
 
-    // --- TLS ---
-
     #[test]
     fn test_tls_10() {
         assert_eq!(detect_proto(&[0x16, 0x03, 0x01, 0x00, 0x2e, 0x01]), "tls");
@@ -642,12 +627,9 @@ mod tests {
 
     #[test]
     fn test_tls_invalid_version() {
-        // 0x16 0x03 0x05 is out of range
         let detector = ProtocolDetector::new();
         assert!(detector.detect(&[0x16, 0x03, 0x05, 0x00, 0x01]).is_none());
     }
-
-    // --- SSH ---
 
     #[test]
     fn test_ssh_banner() {
@@ -658,8 +640,6 @@ mod tests {
     fn test_ssh_high_confidence() {
         assert_eq!(detect_confidence(b"SSH-2.0-OpenSSH_8.9"), Confidence::High);
     }
-
-    // --- HTTP ---
 
     #[test]
     fn test_http_get() {
@@ -706,8 +686,6 @@ mod tests {
         assert_eq!(detect_confidence(b"GET / HTTP/1.1"), Confidence::High);
     }
 
-    // --- SMTP ---
-
     #[test]
     fn test_smtp_ehlo() {
         assert_eq!(detect_proto(b"EHLO example.com"), "smtp");
@@ -727,8 +705,6 @@ mod tests {
     fn test_smtp_banner() {
         assert_eq!(detect_proto(b"220 mail.example.com ESMTP Postfix"), "smtp");
     }
-
-    // --- FTP ---
 
     #[test]
     fn test_ftp_user() {
@@ -750,28 +726,20 @@ mod tests {
         assert_eq!(detect_proto(b"220 (vsFTPd 3.0.3)"), "ftp");
     }
 
-    // --- POP3 ---
-
     #[test]
     fn test_pop3() {
         assert_eq!(detect_proto(b"+OK POP3 server ready"), "pop3");
     }
-
-    // --- IMAP ---
 
     #[test]
     fn test_imap() {
         assert_eq!(detect_proto(b"* OK [CAPABILITY] Dovecot ready"), "imap");
     }
 
-    // --- MySQL ---
-
     #[test]
     fn test_mysql_handshake() {
         assert_eq!(detect_proto(&[0x0a, 0x00, 0x00, 0x01, 0xff, 0x15]), "mysql");
     }
-
-    // --- Redis ---
 
     #[test]
     fn test_redis_resp_array() {
@@ -788,8 +756,6 @@ mod tests {
         assert_eq!(detect_proto(b"AUTH password"), "redis");
     }
 
-    // --- PostgreSQL ---
-
     #[test]
     fn test_postgres_ssl_request() {
         assert_eq!(
@@ -797,8 +763,6 @@ mod tests {
             "postgres"
         );
     }
-
-    // --- SMB ---
 
     #[test]
     fn test_smb1() {
@@ -810,26 +774,18 @@ mod tests {
         assert_eq!(detect_proto(&[0xfe, 0x53, 0x4d, 0x42]), "smb");
     }
 
-    // --- RDP ---
-
     #[test]
     fn test_rdp() {
         assert_eq!(detect_proto(&[0x03, 0x00, 0x00, 0x0b, 0x06, 0xd0]), "rdp");
     }
-
-    // --- VNC ---
 
     #[test]
     fn test_vnc() {
         assert_eq!(detect_proto(b"RFB 003.008\n"), "vnc");
     }
 
-    // --- DNS ---
-
     #[test]
     fn test_dns_query() {
-        // Standard DNS query header: ID=0x0000, flags=0x0100 (standard query, recursion desired),
-        // QDCOUNT=1, ANCOUNT=0, NSCOUNT=0, ARCOUNT=0
         assert_eq!(
             detect_proto(&[0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
             "dns"
@@ -853,15 +809,11 @@ mod tests {
         assert!(detector.detect(&payload).is_none());
     }
 
-    // --- Empty ---
-
     #[test]
     fn test_empty_payload() {
         let detector = ProtocolDetector::new();
         assert!(detector.detect(b"").is_none());
     }
-
-    // --- Banner lookup ---
 
     #[test]
     fn test_banner_lookup_normalized() {
@@ -900,8 +852,6 @@ mod tests {
             .unwrap();
         assert_eq!(banner.service, "SSH");
     }
-
-    // --- Evidence field ---
 
     #[test]
     fn test_evidence_field_populated() {

@@ -16,7 +16,6 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    // Test 1: Raw message deserialization
     if let Ok(msg) = postcard::from_bytes::<Message>(data) {
         let _ = msg.validate();
     }
@@ -30,7 +29,6 @@ fuzz_target!(|data: &[u8]| {
 
         let signer = IpcSigner::new(&key);
 
-        // Try to deserialize as signed message
         if let Ok(msg) = SignedIpcMessage::deserialize_signed::<Message>(&data[32..], &signer) {
             let _ = msg.validate();
         }
@@ -39,7 +37,6 @@ fuzz_target!(|data: &[u8]| {
     // Test 3: Construct various message types with fuzzed string data
     let fuzz_string = String::from_utf8_lossy(data).to_string();
 
-    // Test WorkerError
     let _ = Message::WorkerError {
         id: WorkerId(0),
         error: fuzz_string.clone(),
@@ -47,7 +44,6 @@ fuzz_target!(|data: &[u8]| {
         error_code: ErrorCode::Unknown,
     };
 
-    // Test ThreatIndicatorAnnounce
     let _ = Message::ThreatIndicatorAnnounce {
         worker_id: 0,
         threat_type: synvoid::process::ThreatIndicatorType::IpBlock,
@@ -61,7 +57,6 @@ fuzz_target!(|data: &[u8]| {
         suspicious_pattern: None,
     };
 
-    // Test SocketHandoffFailed
     let _ = Message::SocketHandoffFailed { error: fuzz_string };
 });
 

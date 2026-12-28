@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase 63 immutable-revision transport comparison (manual-only, never CI).
+# Immutable-revision transport comparison (manual-only, never CI).
 #
 # Overlays the committed harness onto detached worktrees of the immutable
 # legacy revision and the current proof-bearing revision, builds each

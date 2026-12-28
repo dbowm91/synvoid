@@ -1,4 +1,4 @@
-//! Differential parity harness (Phase 59-G): legacy Hyper lane vs eggfetch lane.
+//! Differential parity harness: legacy Hyper lane vs eggfetch lane.
 //!
 //! Same hermetic fixtures, both lanes, observable results compared (status /
 //! body / headers / success-vs-error). Private error strings and internal
@@ -6,7 +6,7 @@
 //! eggfetch lane preserves byte-identically by contract.
 //!
 //! In-crate (`#[cfg(test)]`) rather than `tests/` so the transport lane can
-//! stay out of the public/root re-export surface during Phase 59.
+//! stay out of the public/root re-export surface.
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -197,9 +197,7 @@ async fn spawn_tls_h2_static(
     addr
 }
 
-// ---------------------------------------------------------------------------
 // Lane drivers (same observable shape)
-// ---------------------------------------------------------------------------
 
 const CONNECT: Duration = Duration::from_secs(5);
 
@@ -804,10 +802,6 @@ async fn differential_h2_tls() {
         "both lanes must negotiate HTTP/2"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Streaming bodies on both lanes
-// ---------------------------------------------------------------------------
 
 struct ChunkBody {
     chunks: VecDeque<Bytes>,

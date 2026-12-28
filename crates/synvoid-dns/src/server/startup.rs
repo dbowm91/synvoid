@@ -47,10 +47,8 @@ impl DnsServer {
     }
 
     pub async fn start(&mut self) -> Result<(), String> {
-        // R3: the realized flags are set where the thing is realized. The
-        // handlers are attached by composition before `start()`, so this is the
-        // first point that can see them; `init_health_state` records only what
-        // configuration requested.
+        // Record transfer and update capabilities from the handlers attached
+        // before startup, rather than from configuration alone.
         self.health.set_axfr_enabled(
             self.zone_transfer
                 .as_ref()
@@ -67,9 +65,7 @@ impl DnsServer {
             .set_notify_enabled(self.notify_handler.is_some());
 
         if self.dnssec_runtime.enabled {
-            // A configured signed zone that cannot be signed is a startup
-            // error, not a degraded mode: serving it unsigned would be a
-            // silent downgrade of every RRset the zone claims to sign (R3).
+            // Fail startup rather than serve a configured signed zone unsigned.
             self.initialize_dnssec().map_err(|e| {
                 tracing::error!("Failed to initialize DNSSEC: {}", e);
                 self.health.set_dnssec_signing_enabled(false);
@@ -80,11 +76,9 @@ impl DnsServer {
             // zone must hold a ZSK handle for the health claim to be true.
             self.health
                 .set_dnssec_signing_enabled(self.has_signing_zone());
-            // Phase 05 R4: there is no runtime key-rotation task. Rotation is
-            // a manual runbook operation (docs/dns-dnssec-architecture.md):
-            // the served zone's key handles are reload-only, so rotating the
-            // keystore while the server runs would change the validator's key
-            // without changing the published DNSKEY.
+            // Key rotation is a manual operation: served key handles are
+            // reload-only, so changing the keystore alone would desynchronize
+            // the validator key from the published DNSKEY.
         }
 
         if self.recursive.enabled {
@@ -194,7 +188,6 @@ impl DnsServer {
 
         tracing::info!("DNS server listening on {} (UDP + TCP)", bind_addr);
 
-        // Listener is bound — liveness is now Healthy.
         self.health.set_listener_bound(true);
 
         let state = self.build_handler_state();

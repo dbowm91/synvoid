@@ -276,21 +276,11 @@ fn digest_prefix(digest_sha256: &str) -> &str {
     &digest_sha256[..end]
 }
 
-/// Apply a supervisor-pushed mesh YARA rule generation.
+/// Apply a supervisor-pushed mesh YARA generation.
 ///
-/// Order matters and is deliberately fail-closed:
-///
-/// 1. the input is bounded again at the consumer (the IPC decode bound is the
-///    first gate, this is the second);
-/// 2. `sha256(rules_text)` must equal the supervisor's digest;
-/// 3. the selected executor compiles the source text locally. Success stores
-///    the generation in the worker-local snapshot; a compile failure records
-///    the error and leaves both the snapshot and the active executor
-///    generation untouched, so the worker never ends up without rules.
-///
-/// A worker that has not built its upload validator yet (startup ordering)
-/// stores the verified generation instead; `init_waf` then uses it as the
-/// initial source. No compiled bytes are involved at any point.
+/// Recheck size and digest, then compile source locally. Failure preserves the
+/// active generation; verified input arriving before validator startup is
+/// retained for initial compilation. Compiled bytes are never accepted.
 #[cfg(feature = "mesh")]
 pub fn apply_mesh_yara_rules_update(
     version: &str,

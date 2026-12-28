@@ -1,16 +1,7 @@
-//! Runtime launch boundary for Iteration 106.
+//! Runtime launch planning and execution.
 //!
-//! Separates runtime-launch planning (pure, testable) from runtime-launch
-//! execution (side-effecting). `execute.rs` delegates to this module for
-//! all runtime mode handling.
-//!
-//! ## Design
-//!
-//! - `RuntimeLaunchContext`: structured launch inputs derived from `CommandPlan`.
-//! - `RuntimeLaunchPlan`: pure description of what to launch, one per runtime mode.
-//! - `plan_runtime_launch()`: converts context into a plan. No I/O, no runtimes.
-//! - `execute_runtime_launch()`: performs the side effects (runtime build, PID
-//!   file, logging, panic handlers). Returns a process exit code.
+//! Planning is pure; execution owns runtime construction and other launch
+//! side effects.
 
 use std::path::PathBuf;
 
@@ -26,10 +17,6 @@ use crate::worker::{
 };
 
 use super::plan::{CommandPlan, RuntimeCommand};
-
-// ---------------------------------------------------------------------------
-// RuntimeLaunchContext — structured inputs derived from CommandPlan
-// ---------------------------------------------------------------------------
 
 /// Structured launch inputs for runtime modes, derived from `CommandPlan`.
 ///
@@ -66,10 +53,6 @@ impl RuntimeLaunchContext {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// RuntimeLaunchPlan — pure description of what to launch
-// ---------------------------------------------------------------------------
 
 /// Pure description of a runtime launch. One variant per runtime mode.
 ///
@@ -109,10 +92,6 @@ pub enum RuntimeLaunchPlan {
     YaraJail,
 }
 
-// ---------------------------------------------------------------------------
-// RuntimeLaunchOutcome — structured result of a launch attempt
-// ---------------------------------------------------------------------------
-
 /// Outcome of a runtime launch attempt.
 #[derive(Debug, Clone)]
 pub enum RuntimeLaunchOutcome {
@@ -131,10 +110,6 @@ impl RuntimeLaunchOutcome {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// plan_runtime_launch — pure planner, no side effects
-// ---------------------------------------------------------------------------
 
 /// Convert a `RuntimeCommand` and `RuntimeLaunchContext` into a
 /// `RuntimeLaunchPlan`.
@@ -173,16 +148,11 @@ pub fn plan_runtime_launch(
     }
 }
 
-// ---------------------------------------------------------------------------
-// execute_runtime_launch — side-effecting launcher
-// ---------------------------------------------------------------------------
-
 /// Execute a runtime launch plan by performing all necessary side effects.
 ///
 /// This function builds Tokio runtimes, sets up panic handlers, acquires
 /// PID files, initializes logging, and launches the appropriate runtime.
 ///
-/// Behavior is preserved exactly from the original `execute_runtime()`.
 pub fn execute_runtime_launch(plan: RuntimeLaunchPlan) -> RuntimeLaunchOutcome {
     match plan {
         RuntimeLaunchPlan::Supervisor {
@@ -247,10 +217,9 @@ pub fn execute_runtime_launch(plan: RuntimeLaunchPlan) -> RuntimeLaunchOutcome {
                 reuse_port,
             );
 
-            // Phase 08: the worker filesystem sandbox must be entered before
-            // the Tokio runtime creates threads (Landlock's
-            // CurrentThreadPlusDescendants scope covers only future threads).
-            // The witness is retained for the whole worker lifetime below.
+            // Enter the sandbox before Tokio creates threads so Landlock's
+            // descendant scope covers the worker runtime. Keep the guard alive
+            // for the worker's full lifetime.
             let _worker_sandbox_guard =
                 match crate::server::worker_sandbox::apply_worker_sandbox_for_config(
                     &unified_worker_args.config_path,
@@ -310,10 +279,6 @@ pub fn execute_runtime_launch(plan: RuntimeLaunchPlan) -> RuntimeLaunchOutcome {
     }
 }
 
-// ---------------------------------------------------------------------------
-// execute_runtime — thin adapter used by execute.rs
-// ---------------------------------------------------------------------------
-
 /// Execute a runtime command by planning then launching.
 ///
 /// This is the bridge called by `execute.rs`. It handles the test-mode
@@ -328,10 +293,6 @@ pub fn execute_runtime(command: RuntimeCommand, plan: &CommandPlan) -> i32 {
     let launch = plan_runtime_launch(command, &ctx);
     execute_runtime_launch(launch).exit_code()
 }
-
-// ===========================================================================
-// Tests
-// ===========================================================================
 
 #[cfg(test)]
 mod tests {
@@ -368,8 +329,6 @@ mod tests {
         }
     }
 
-    // --- From CommandPlan ---
-
     #[test]
     fn context_from_command_plan_copies_all_fields() {
         let mut plan = base_plan();
@@ -394,8 +353,6 @@ mod tests {
         assert_eq!(ctx.total_workers, Some(4));
         assert!(ctx.reuse_port);
     }
-
-    // --- CPU worker ---
 
     #[test]
     fn cpu_worker_plan_preserves_id_and_config() {
@@ -433,8 +390,6 @@ mod tests {
             _ => panic!("expected CpuWorker variant"),
         }
     }
-
-    // --- Unified server worker ---
 
     #[test]
     fn unified_worker_plan_preserves_all_fields() {
@@ -488,8 +443,6 @@ mod tests {
         }
     }
 
-    // --- Supervisor ---
-
     #[test]
     fn supervisor_plan_preserves_config_foreground_test_flags() {
         let ctx = RuntimeLaunchContext {
@@ -513,8 +466,6 @@ mod tests {
             _ => panic!("expected Supervisor variant"),
         }
     }
-
-    // --- Mesh agent ---
 
     #[test]
     fn mesh_agent_plan_preserves_config_and_foreground() {
@@ -550,8 +501,6 @@ mod tests {
         }
     }
 
-    // --- Jails ---
-
     #[test]
     fn wasm_jail_plan_is_unit() {
         let ctx = base_context();
@@ -566,8 +515,6 @@ mod tests {
         assert!(matches!(plan, RuntimeLaunchPlan::YaraJail));
     }
 
-    // --- Outcome ---
-
     #[test]
     fn outcome_completed_exits_zero() {
         assert_eq!(RuntimeLaunchOutcome::Completed.exit_code(), 0);
@@ -577,8 +524,6 @@ mod tests {
     fn outcome_failed_exits_one() {
         assert_eq!(RuntimeLaunchOutcome::Failed("test".into()).exit_code(), 1);
     }
-
-    // --- All modes covered ---
 
     #[test]
     fn all_runtime_commands_produce_valid_plan() {

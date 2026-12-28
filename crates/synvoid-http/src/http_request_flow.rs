@@ -1,15 +1,9 @@
-//! # HTTP/1 Request Pipeline Stages
+//! # HTTP/1 Request Pipeline
 //!
-//! This module implements the HTTP/1 request dispatch pipeline.
-//! Each stage maps to the shared vocabulary in `architecture/http_request_pipeline.md`:
-//!
-//! 1. **Metadata Normalization** — `request_frontdoor::prepare_request_frontdoor()` + `request_parse::extract_request_metadata()`
-//! 2. **Route Resolution** — `request_preparation::prepare_request_preflight()` → `router.route_with_listener_id()`
-//! 3. **Body Policy** — `body_policy::collect_and_scan_request_body()`
-//! 4. **WAF Evaluation** — `buffered_request_waf_dispatch::maybe_handle_buffered_request_waf()` (trust-token bypass via `request_parse::should_skip_waf_from_trust_cookie()`; the former always-`Pass` early stage was removed in Phase 19)
-//! 5. **Terminal Response** — `request_frontdoor::dispatch_internal_endpoint()`
-//! 6. **Backend Dispatch** — `backend_dispatch::handle_pass_backend_dispatch()`
-//! 7. **Accounting** — `http_request_postlude::RequestMetricsAdapter`
+//! The request path normalizes metadata, resolves a route, applies body policy
+//! and WAF checks, handles terminal endpoints, dispatches to a backend, and
+//! records accounting. Trust-token bypass is evaluated in request parsing.
+//! See `architecture/http_request_pipeline.md`.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;

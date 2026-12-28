@@ -1,13 +1,3 @@
-//! Phase 62 Workstream A: higher-level buffered+streaming ordering regression.
-//!
-//! Reproduces the exact acquisition order from
-//! `upstream_proxy_dispatch_plan::prepare_upstream_proxy_dispatch_plan`:
-//! the no-site-TLS buffered path requests `allow_plaintext: true` first,
-//! then the streaming plan requests `UpstreamTlsConfig::default()`.
-//! On the pre-Phase-62 tree the outer site-keyed registry collapsed both to
-//! the first lane; this test proves they stay distinct and behaviorally
-//! separated (strict lane rejects `http://` before I/O).
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,9 +16,8 @@ fn streaming_legacy_default() -> UpstreamTlsConfig {
     UpstreamTlsConfig::default()
 }
 
-// Phase 63: hermetic loopback fixture. Binds port 0, counts accepted TCP
-// connections, serves one minimal HTTP/1.1 200 per connection. Zero hits
-// proves fail-before-I/O; one hit proves the request passed the policy gate.
+// Hermetic loopback fixture; its connection count proves whether a request
+// passed the policy gate.
 async fn start_loopback_fixture() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -79,7 +68,6 @@ async fn start_loopback_fixture() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
 async fn buffered_then_streaming_plan_order_stays_separate() {
     let registry = UpstreamClientRegistry::new();
     let site = "plan-order-site";
-    // Exact plan order: buffered first, streaming second.
     let buffered = registry
         .get_or_create_lane(site, &buffered_legacy_default())
         .expect("buffered legacy default must build");
@@ -90,7 +78,6 @@ async fn buffered_then_streaming_plan_order_stays_separate() {
     let (addr, hits) = start_loopback_fixture().await;
     let url = format!("http://{addr}/plan-order");
 
-    // Behavioral proof: strict (streaming) lane rejects plaintext before I/O.
     let err = streaming
         .send_buffered(
             http::Method::GET,
@@ -106,7 +93,6 @@ async fn buffered_then_streaming_plan_order_stays_separate() {
         err.to_string().contains("plaintext"),
         "unexpected streaming-lane error: {err}"
     );
-    // Settle window: any stray connection attempt would land here.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         hits.load(Ordering::SeqCst),
@@ -143,14 +129,12 @@ async fn invalid_ca_never_reaches_upstream_and_recovers_after_invalidation() {
         ca_cert_path: Some("/nonexistent/phase62-recovery-ca.pem".to_string()),
         ..UpstreamTlsConfig::default()
     };
-    // Fail-closed: no lane, no default substitution.
     let err = match registry.get_or_create_lane(site, &bad) {
         Ok(_) => panic!("invalid CA must fail"),
         Err(e) => e,
     };
     assert!(err.to_string().contains(site));
 
-    // Corrected policy for a different site works immediately.
     registry
         .get_or_create_lane("other-site", &UpstreamTlsConfig::default())
         .expect("valid policy must build");

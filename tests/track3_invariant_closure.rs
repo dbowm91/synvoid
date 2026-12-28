@@ -1,10 +1,8 @@
 //! Root-test ownership: COMPOSITION
-//! Rationale: Phase 24 Track 3 invariant closure. Exercises the canonical
-//! enforcement contract through the public composition boundary (adapters in
-//! synvoid-waf / synvoid-proxy / synvoid-http projected onto
-//! synvoid-core::enforcement), proving reducer precedence, order
-//! independence, idempotence, exhaustive adapter mappings, source/reason
-//! preservation, and that allow/observe can never weaken terminal actions.
+//! Public adapters in synvoid-waf, synvoid-proxy, and synvoid-http must preserve
+//! the canonical synvoid-core enforcement contract: reducer precedence, order
+//! independence, idempotence, source and reason fields, and terminal actions
+//! that cannot be weakened by allow or observe decisions.
 
 use synvoid_challenge::ChallengeType;
 use synvoid_core::enforcement::{
@@ -40,8 +38,6 @@ fn candidate(class: EnforcementClass) -> EnforcementCandidate {
     )
 }
 
-// ─── Reducer precedence ─────────────────────────────────────────────────────
-
 #[test]
 fn reducer_pairwise_precedence_matches_rank() {
     for &a in &ALL_CLASSES {
@@ -56,7 +52,6 @@ fn reducer_pairwise_precedence_matches_rank() {
                 winner.class, expected,
                 "reduce({a:?}, {b:?}) must select higher precedence rank"
             );
-            // Symmetric call must agree on class.
             let winner_rev = reduce(candidate(b), candidate(a));
             assert_eq!(winner_rev.class, expected);
         }
@@ -133,7 +128,6 @@ fn reduce_all_is_order_independent() {
     let mut reversed = set.to_vec();
     reversed.reverse();
     assert_eq!(reduce_all(reversed), Some(forward));
-    // Rotations must agree as well.
     for i in 1..set.len() {
         let mut rotated = set.to_vec();
         rotated.rotate_left(i);
@@ -175,8 +169,6 @@ fn winner_preserves_source_and_reason() {
     let tie_winner = reduce(tie_a, tie_b);
     assert!(tie_winner == tie_a || tie_winner == tie_b);
 }
-
-// ─── Exhaustive adapter mappings ────────────────────────────────────────────
 
 #[test]
 fn flood_adapter_is_exhaustive() {
@@ -337,8 +329,6 @@ fn http_framing_mapping_is_terminal_fail_closed() {
 
 #[test]
 fn composed_adapters_resolve_through_reducer() {
-    // A realistic multi-detector claim set must resolve to the strongest terminal
-    // action with the winner's provenance intact.
     let claims = [
         flood_candidate(FloodDecision::RateLimited).unwrap(),
         bot_candidate(&BotDetectionResult::Tarpit {
@@ -351,7 +341,6 @@ fn composed_adapters_resolve_through_reducer() {
     ];
     let winner = reduce_all(claims).expect("claims reduce");
     assert_eq!(winner.class, EnforcementClass::Block);
-    // A Drop anywhere must dominate every Block.
     let with_drop = [
         flood_candidate(FloodDecision::RateLimited).unwrap(),
         flood_candidate(FloodDecision::Blackholed).unwrap(),

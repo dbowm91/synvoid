@@ -1,12 +1,10 @@
 //! Root-test ownership: QUALIFICATION
-//! Rationale: Phase 76 plaintext production adoption loopback. Covers the
-//! matrix items beyond the Phase 75 differential: slow-header timeout
-//! parity, parser maxima parity, streamed upstream parity, slow-drip
-//! resilience, client disconnect, server shutdown, and end-to-end
-//! tunneled WebSocket echo through the real pipeline on both lanes.
+//! Plaintext loopback tests cover timeout and parser limits, streamed upstreams,
+//! slow-drip behavior, disconnects, shutdown, and tunneled WebSocket echo on
+//! both lanes.
 //!
-//! The Hyper lane here is the narrow test-only differential lane (Track H),
-//! removable at Phase 78; production plaintext is EggServe-driven.
+//! Hyper is exercised only as a test differential lane; production plaintext
+//! uses EggServe.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -25,10 +23,6 @@ use synvoid_proxy::ForwardedProtocol;
 use synvoid_proxy::Router;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
-
-// ---------------------------------------------------------------------------
-// Shared stub context (mirrors the differential harness with stub WAF).
-// ---------------------------------------------------------------------------
 
 #[derive(Clone)]
 struct StubWaf {
@@ -233,7 +227,6 @@ fn build_shared(echo_addr: SocketAddr, ws_echo_addr: SocketAddr) -> Shared {
     site.security_headers.server_token = Some("adopt".to_string());
     site.security_headers.date_header = Some(false);
     sites.insert("site-a".to_string(), site);
-    // WebSocket upstream route for tunneled-echo parity.
     let mut ws_site = SiteConfig::default_fallback_site(format!("ws://{ws_echo_addr}/ws"));
     ws_site.site.domains = vec!["ws.test".to_string()];
     ws_site.security_headers.server_token = Some("adopt".to_string());
@@ -298,7 +291,6 @@ async fn spawn_upstream_echo() -> SocketAddr {
                         let (parts, body) = req.into_parts();
                         let bytes = body.collect().await.unwrap().to_bytes();
                         if path == "/stream" {
-                            // Unknown-length chunked drip: three delayed frames.
                             let stream = futures::stream::unfold(0, |n| async move {
                                 if n >= 3 {
                                     None
@@ -319,7 +311,6 @@ async fn spawn_upstream_echo() -> SocketAddr {
                             return Ok::<_, std::convert::Infallible>(resp);
                         }
                         if path == "/drip" {
-                            // Slow unbounded drip for disconnect resilience.
                             let stream = futures::stream::unfold(0u64, |n| async move {
                                 tokio::time::sleep(Duration::from_millis(50)).await;
                                 Some((
@@ -521,10 +512,6 @@ fn normalize_wire(wire: &str) -> String {
     out.join("\n")
 }
 
-// ---------------------------------------------------------------------------
-// Matrix
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn slow_header_timeout_parity() {
     let echo = spawn_upstream_echo().await;
@@ -551,7 +538,6 @@ async fn slow_header_timeout_parity() {
             .write_all(b"GET /slow HTTP/1.1\r\nHost: a.test\r\n")
             .await
             .unwrap();
-        // Stall past the 1s header timeout, then finish.
         tokio::time::sleep(Duration::from_millis(2500)).await;
         socket
             .write_all(b"Connection: close\r\n\r\n")
@@ -560,7 +546,6 @@ async fn slow_header_timeout_parity() {
         let mut buf = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(10), socket.read_to_end(&mut buf)).await;
         let wire = String::from_utf8_lossy(&buf).into_owned();
-        // Both lanes must refuse to serve a timed-out head: 408 or close.
         let timed_out = wire.starts_with("HTTP/1.1 408") || wire.is_empty();
         assert!(timed_out, "slow headers not refused: {wire:?}");
     }
@@ -571,8 +556,6 @@ async fn parser_maxima_parity() {
     let echo = spawn_upstream_echo().await;
     let ws_echo = spawn_ws_echo().await;
     let shared = build_shared(echo, ws_echo);
-    // Header count ceiling well below SynVoid default, ingress ceiling wide
-    // open to isolate the count parser bound.
     let count_config = synvoid_config::http::HttpConfig {
         max_headers: 8,
         max_header_size_ingress: 1024 * 1024,
@@ -602,8 +585,6 @@ async fn parser_maxima_parity() {
         );
     }
 
-    // Parser buffer ceiling: minimum 8 KiB buffer with a 16 KiB header
-    // (mirrors the established parser-parity ratio).
     let buf_config = synvoid_config::http::HttpConfig {
         max_request_size: 8192,
         max_header_size_ingress: 1024 * 1024,
@@ -624,7 +605,6 @@ async fn parser_maxima_parity() {
         "GET / HTTP/1.1\r\nHost: a.test\r\nx-big: {}\r\nConnection: close\r\n\r\n",
         "z".repeat(16 * 1024)
     );
-    // Buffer overflow kills the connection at the parser (RST/empty is a
     // rejection); assert per-lane refusal rather than a specific status.
     for addr in [hyper_addr, egg_addr] {
         let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -721,7 +701,6 @@ async fn server_shutdown_closes_idle_connection() {
         slot.clone(),
     )
     .await;
-    // Idle keep-alive connection (no close).
     let mut socket = tokio::net::TcpStream::connect(egg_addr).await.unwrap();
     socket
         .write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n")
@@ -763,7 +742,6 @@ fn ws_masked_frame(payload: &[u8]) -> Vec<u8> {
 }
 
 fn ws_masked_frame_big(payload: &[u8]) -> Vec<u8> {
-    // 16-bit extended length client frame.
     assert!(payload.len() < 65536);
     let len = payload.len() as u16;
     let mut frame = vec![
@@ -847,7 +825,6 @@ async fn tunneled_websocket_echo_parity() {
         let head = String::from_utf8_lossy(&wire).into_owned();
         assert!(head.starts_with("HTTP/1.1 101"), "{head}");
         assert!(head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "{head}");
-        // Full tunneled echo through the upstream WS server.
         socket
             .write_all(&ws_masked_frame(b"ping-tunnel"))
             .await
@@ -982,14 +959,13 @@ async fn tunneled_half_close_and_resilience() {
             }
         }
         assert!(String::from_utf8_lossy(&wire).starts_with("HTTP/1.1 101"));
-        // Client close frame: tunnel must end without hanging the lane.
         socket
             .write_all(&[0x88, 0x80, 0x11, 0x22, 0x33, 0x44])
             .await
             .unwrap();
         let mut buf = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(10), socket.read_to_end(&mut buf)).await;
-        // Lane survives: fresh exchange works.
+        // The lane remains usable after the tunnel closes.
         let wire = raw_exchange(
             addr,
             b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n",

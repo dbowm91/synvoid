@@ -1,11 +1,9 @@
 //! Composition-boundary adapter: application config -> portable policy.
 //!
-//! Phase 85 replaces the admin JSON round-trip
-//! (`serde_json::to_value`/`from_value` between two `IcmpFilterConfig`
-//! types) with this exhaustive typed conversion. It lives at the composition
-//! boundary (root `src/icmp_filter`), not inside the portable
-//! `synvoid-icmp-filter` policy model, so the reusable contract stays free
-//! of SynVoid config/admin types.
+//! Exhaustive typed conversion replaces the admin JSON round-trip between two
+//! `IcmpFilterConfig` types. It lives at the composition boundary, not in the
+//! portable `synvoid-icmp-filter` policy model, so the reusable contract stays
+//! free of SynVoid config/admin types.
 
 use std::net::IpAddr;
 use synvoid_icmp_filter::policy::{
@@ -64,17 +62,13 @@ fn is_valid_table(name: &str) -> bool {
 
 /// Adapt application config to `(portable policy, backend options)`.
 ///
-/// Mapping contract (documented, no silent reinterpretation):
-/// - `icmp_type_rules` map under family V4; `icmpv6_type_rules` map under
-///   family V6. Legacy configs without a v6 list yield zero v6 rules.
-/// - Exempt addresses parse exactly once here; the first invalid address
-///   aborts with [`ConfigAdaptError::InvalidExemptIp`].
-/// - Rate-limit `enabled=false` (or absent semantics) maps to `None`.
-///   `scope` must be the explicit `global` spelling the config DTO carries;
-///   any other scope value is a hard error (no emulation).
-/// - Backend knobs (`table_name`, eBPF path, requested backend) validate
-///   separately from protocol policy. `synvoid_icmp` normalizes to the
-///   canonical `synvoid-icmp`.
+/// Mapping contract (no silent reinterpretation): `icmp_type_rules` map under
+/// family V4 and `icmpv6_type_rules` under V6 (legacy configs without a v6 list
+/// yield zero v6 rules); exempt addresses parse once and the first invalid
+/// address aborts with [`ConfigAdaptError::InvalidExemptIp`]; rate-limit
+/// `enabled=false` maps to `None`, and `scope` must be the explicit `global`
+/// spelling or it is a hard error. Backend knobs validate separately from
+/// protocol policy; `synvoid_icmp` normalizes to the canonical `synvoid-icmp`.
 pub fn adapt_app_config_to_policy(
     cfg: &synvoid_config::icmp_filter::IcmpFilterConfig,
 ) -> Result<(IcmpPolicy, BackendOptions), ConfigAdaptError> {

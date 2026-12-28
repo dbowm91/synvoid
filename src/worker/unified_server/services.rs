@@ -1,14 +1,8 @@
 // Data-plane service assembly boundary.
 //
-// Owns construction and cross-wiring of request-path service handles used by
-// the unified worker. Startup code may provide concrete runtime components,
-// but request-path modules should consume the narrow RequestServices handle
-// rather than UnifiedServerWorkerState or startup modules.
-//
-// Field ownership is documented on DataPlaneServices to distinguish:
-//   - Request-path handles (installed into WAF/request dispatch)
-//   - Optional runtime/application services (cross-wired at startup)
-//   - Mesh/threat-intel data-plane inputs (consumed by composition root only)
+// Owns construction and cross-wiring of request-path handles used by the
+// unified worker. Request-path modules consume `RequestServices` rather than
+// `UnifiedServerWorkerState` or startup modules.
 
 use std::sync::Arc;
 
@@ -31,18 +25,13 @@ use synvoid_mesh::mesh::behavioral_intel::BehavioralIntelligenceManager;
 
 /// Bundled data-plane services constructed during worker bootstrap.
 ///
-/// # Ownership contract
+/// `request_services` is installed into WAF/request dispatch and consumed by
+/// request-path modules. Runtime/application services (`serverless_manager`,
+/// `port_honeypot_runner`) are cross-wired at startup. Mesh/threat-intel inputs
+/// are consumed by the composition root for cross-wiring and IPC updates.
 ///
-/// - **Request-path handle**: `request_services` — installed into WAF/request
-///   dispatch and consumed by request-path modules.
-/// - **Runtime/application services**: `serverless_manager`, `port_honeypot_runner`
-///   — cross-wired at startup, consumed by composition root and request path.
-/// - **Mesh/threat-intel inputs**: `mesh_transport_manager`, `threat_intel`,
-///   `threat_intel_policy`, `record_store` — consumed by composition root
-///   for cross-wiring and IPC updates; not directly used by request-path code.
-///
-/// Request-path modules must consume `RequestServices` (or a narrow trait
-/// derived from it), not `DataPlaneServices` or `UnifiedServerWorkerState`.
+/// Request-path modules must consume `RequestServices` (or a narrow trait),
+/// not `DataPlaneServices` or `UnifiedServerWorkerState`.
 pub struct DataPlaneServices {
     // -- Request-path handle installed into WAF/request dispatch --
     /// Narrow service handle for request execution. Installed into WAF via
@@ -60,7 +49,6 @@ pub struct DataPlaneServices {
     /// validator was never initialized; startup now fails instead).
     pub upload_health: Option<Arc<synvoid_upload::UploadCapabilities>>,
 
-    // -- Mesh/threat-intel data-plane inputs --
     /// Mesh transport manager, provides mesh routing capabilities.
     #[cfg(feature = "mesh")]
     pub mesh_transport_manager: Option<Arc<MeshTransportManager>>,
@@ -82,15 +70,10 @@ pub struct DataPlaneServices {
 /// Builder for [`DataPlaneServices`].
 ///
 /// Collects the outputs of the various init phases and produces a single
-/// bundled handle. The builder is intentionally narrow: it does not replace
-/// the individual init functions, it only gathers their outputs.
-///
-/// # Cross-wiring
+/// bundled handle without replacing the individual init functions.
 ///
 /// Use [`build_and_cross_wire`](Self::build_and_cross_wire) to construct
-/// services and perform all post-build cross-wiring in one step. This
-/// replaces the inline Phase 9 cross-wiring that was previously scattered
-/// across `run_unified_server_worker`.
+/// services and perform all post-build cross-wiring in one step.
 pub struct DataPlaneServicesBuilder {
     serverless_manager: Arc<ServerlessManager>,
     port_honeypot_runner: Option<Arc<PortHoneypotRunner>>,
@@ -369,9 +352,7 @@ impl DataPlaneServices {
 /// Cross-wire mesh-dependent services. Called internally by
 /// [`DataPlaneServicesBuilder::build_and_cross_wire`].
 ///
-/// Wires serverless-to-mesh and port-honeypot-to-mesh. This replaces
-/// the inline Phase 9 cross-wiring that was previously in
-/// `run_unified_server_worker`.
+/// Wires serverless-to-mesh and port-honeypot-to-mesh.
 #[cfg(feature = "mesh")]
 pub fn cross_wire_mesh_services(unified_server: &Arc<UnifiedServer>, services: &DataPlaneServices) {
     crate::worker::unified_server::init_mesh::wire_serverless_to_mesh(
@@ -555,16 +536,11 @@ mod tests {
     /// that contract and will fail to compile if the import is added.
     #[test]
     fn builder_does_not_use_global_plugin_manager() {
-        // If this file imports get_global_plugin_manager, the build will
-        // fail with an unused-import warning (deny(unused_imports) or
-        // the import itself is the regression). This test exists to
-        // document the contract explicitly.
-        //
-        // We verify the built services only contain explicitly provided
-        // fields — no hidden global state leakage.
+        // If this file imported `get_global_plugin_manager`, the build would
+        // fail on the unused import; this documents the contract explicitly.
+        // The built services contain only explicitly provided fields.
         let sm = Arc::new(ServerlessManager::new());
         let services = DataPlaneServicesBuilder::new(sm.clone()).build();
-        // serverless_manager is the one we passed in
         assert!(Arc::ptr_eq(&services.serverless_manager, &sm));
         // No other global handles are present in the built struct
         assert!(services.port_honeypot_runner.is_none());
@@ -735,7 +711,7 @@ mod tests {
         assert_eq!(lookup.threat_level_for_ip(ip), Some(3));
     }
 
-    /// Iteration 27: Worker bootstrap deliberately passes `None` for
+    /// Worker bootstrap deliberately passes `None` for
     /// canonical trust. This test documents that when only an advisory
     /// source is present (as in worker bootstrap), the policy context
     /// remains `None` — no synthetic canonical trust is introduced.

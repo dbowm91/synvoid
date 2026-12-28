@@ -1,14 +1,9 @@
 //! Root-test ownership: COMPOSITION
-//! Rationale: Phase 24 HTTP differential/property closure. Proves the
-//! canonical parse + normalization path is deterministic, that routing and
-//! WAF consume the same security-relevant normalized target, that HTTP/1 and
-//! HTTP/3 representations agree where semantics overlap, that
-//! percent-encoding/dot-segment variants cannot bypass path rules, that
-//! forwarding headers cannot override direct client identity, and that
-//! body/framing rejection is deterministic and fail-closed.
-//!
-//! Table/property style: no duplicate expected parser is maintained; each
-//! case asserts equivalence or fail-closed behavior across two consumers.
+//! HTTP differential tests pin deterministic parsing and normalization,
+//! consistent routing/WAF targets, and equivalent HTTP/1 and HTTP/3 semantics
+//! where applicable. Encoded path variants cannot bypass policy, forwarding
+//! headers cannot override peer identity, and body/framing rejection fails
+//! closed. Each case compares consumers without maintaining a duplicate parser.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -28,8 +23,6 @@ fn normalizer() -> InputNormalizer {
 fn normalized_owned(input: &str) -> String {
     normalizer().normalize(input).as_str().to_owned()
 }
-
-// ─── Determinism ────────────────────────────────────────────────────────────
 
 #[test]
 fn canonical_normalization_is_deterministic() {
@@ -59,16 +52,13 @@ fn canonical_normalization_is_deterministic() {
 
 #[test]
 fn framing_rejection_is_deterministic_and_fail_closed() {
-    // Every ambiguous framing must reject with 400 + terminal Block, repeatedly.
     let cases: Vec<HeaderMap> = vec![
-        // Duplicate Content-Length (even identical values reject).
         {
             let mut h = HeaderMap::new();
             h.append(http::header::CONTENT_LENGTH, HeaderValue::from_static("5"));
             h.append(http::header::CONTENT_LENGTH, HeaderValue::from_static("5"));
             h
         },
-        // CL + Transfer-Encoding together.
         {
             let mut h = HeaderMap::new();
             h.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("5"));
@@ -78,7 +68,6 @@ fn framing_rejection_is_deterministic_and_fail_closed() {
             );
             h
         },
-        // Unsupported coding.
         {
             let mut h = HeaderMap::new();
             h.insert(
@@ -87,7 +76,6 @@ fn framing_rejection_is_deterministic_and_fail_closed() {
             );
             h
         },
-        // Malformed length.
         {
             let mut h = HeaderMap::new();
             h.insert(
@@ -96,7 +84,6 @@ fn framing_rejection_is_deterministic_and_fail_closed() {
             );
             h
         },
-        // Duplicate Host.
         {
             let mut h = HeaderMap::new();
             h.append(http::header::HOST, HeaderValue::from_static("a.example"));
@@ -109,7 +96,6 @@ fn framing_rejection_is_deterministic_and_fail_closed() {
             let transfer = validate_transfer_framing(headers);
             let uri: Uri = "/".parse().unwrap();
             let host = validate_host_authority(headers, &uri, Version::HTTP_11);
-            // At least one of the two validators must reject every hostile case.
             assert!(
                 transfer.is_err() || host.is_err(),
                 "hostile framing case {i} must reject"
@@ -122,8 +108,6 @@ fn framing_rejection_is_deterministic_and_fail_closed() {
         }
     }
 }
-
-// ─── Routing and WAF share the normalized target ────────────────────────────
 
 #[test]
 fn routing_and_waf_observe_same_normalized_target() {
@@ -182,11 +166,8 @@ fn percent_encoding_variants_cannot_bypass_exact_route() {
     assert!(matcher.match_uri(&normalized).is_some());
 }
 
-// ─── HTTP/1 vs HTTP/3 equivalence ───────────────────────────────────────────
-
 #[test]
 fn http1_and_http3_host_validation_agree_where_semantics_overlap() {
-    // Same Host header + origin-form target: both versions accept.
     let mut headers = HeaderMap::new();
     headers.insert(http::header::HOST, HeaderValue::from_static("example.com"));
     let uri: Uri = "/path".parse().unwrap();
@@ -196,14 +177,12 @@ fn http1_and_http3_host_validation_agree_where_semantics_overlap() {
     assert!(h3.is_ok());
     assert_eq!(h1.unwrap().host, h3.unwrap().host);
 
-    // Duplicate Host fails closed on both versions.
     let mut dup = HeaderMap::new();
     dup.append(http::header::HOST, HeaderValue::from_static("example.com"));
     dup.append(http::header::HOST, HeaderValue::from_static("example.com"));
     assert!(validate_host_authority(&dup, &uri, Version::HTTP_11).is_err());
     assert!(validate_host_authority(&dup, &uri, Version::HTTP_3).is_err());
 
-    // Absolute-form / Host conflict fails closed on both versions.
     let mut conflict = HeaderMap::new();
     conflict.insert(
         http::header::HOST,
@@ -224,8 +203,6 @@ fn http1_and_http3_host_validation_agree_where_semantics_overlap() {
     assert!(validate_request_framing(&clash, &uri, Version::HTTP_11).is_err());
     assert!(validate_request_framing(&clash, &uri, Version::HTTP_3).is_err());
 }
-
-// ─── Forwarding identity ────────────────────────────────────────────────────
 
 #[test]
 fn forwarding_headers_cannot_override_direct_client_identity() {
@@ -262,7 +239,6 @@ fn forwarding_headers_cannot_override_direct_client_identity() {
         .unwrap_or("");
     assert_eq!(real_ip, direct.to_string());
 
-    // Benign request without spoofing still carries direct identity.
     let plain = HeaderMap::new();
     let forwarded = build_forward_headers(direct, &plain, &config, ForwardedProtocol::Http);
     assert_eq!(
@@ -276,8 +252,6 @@ fn forwarding_headers_cannot_override_direct_client_identity() {
         Some("http")
     );
 }
-
-// ─── Method / target sanity ─────────────────────────────────────────────────
 
 #[test]
 fn valid_methods_cover_dispatch_surface() {

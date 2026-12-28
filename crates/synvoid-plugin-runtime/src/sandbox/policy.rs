@@ -10,28 +10,18 @@ use super::types::{
 };
 use crate::wasm_runtime::{WasmPluginError, WasmResourceLimits};
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Source Identity
-// ═══════════════════════════════════════════════════════════════════════════════
-
 /// Cryptographic and provenance metadata for a loaded plugin.
-/// Phase 1 populates path/name/version/trust_tier; Phase 2 will expand
-/// with binary_sha256, manifest_sha256, and key_id.
 #[derive(Debug, Clone, Default)]
 pub struct PluginSourceIdentity {
     /// Filesystem path to the `.wasm` binary, if file-based.
     pub path: Option<PathBuf>,
-    /// SHA-256 of the plugin binary (hex). Populated in Phase 2.
+    /// SHA-256 of the plugin binary (hex).
     pub binary_sha256: Option<String>,
-    /// SHA-256 of the manifest signing payload (hex). Populated in Phase 2.
+    /// SHA-256 of the manifest signing payload (hex).
     pub manifest_sha256: Option<String>,
-    /// Trusted key ID used for signature verification. Populated in Phase 2.
+    /// Trusted key ID used for signature verification.
     pub key_id: Option<String>,
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Effective Plugin Policy
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// The complete, immutable runtime policy for a loaded plugin.
 ///
@@ -59,10 +49,6 @@ pub struct EffectivePluginPolicy {
     pub state_model: PluginStateModel,
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Prepared Plugin Load
-// ═══════════════════════════════════════════════════════════════════════════════
-
 /// Returned by `prepare_plugin_load()` after policy enforcement.
 ///
 /// The caller uses these effective limits to construct the `WasmRuntime`,
@@ -83,21 +69,14 @@ pub struct PreparedPluginLoad {
     pub verified_signature: Option<VerifiedPluginSignature>,
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Manifest → Runtime Conversion
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Convert a `PluginManifest` into `WasmResourceLimits` by merging
-/// manifest-declared values with operator-supplied defaults.
+/// Convert a `PluginManifest` into `WasmResourceLimits` by merging manifest
+/// values with operator defaults.
 ///
-/// Invariant: The resulting `capabilities` field is always set from the
-/// manifest — never from the defaults. This ensures per-plugin capability
-/// enforcement at runtime.
+/// `capabilities` always comes from the manifest, never from defaults.
 ///
-/// Fuel is the primary CPU interruption mechanism for synchronous guest
-/// execution. Production sandboxed tiers (`SignedSandboxed`, `LocalSandboxed`)
-/// require a non-zero fuel budget to ensure CPU containment. Wall-clock
-/// timeout is a secondary budget applied via `tokio::time::timeout`.
+/// Fuel is the primary CPU interruption mechanism for synchronous guest code;
+/// production sandboxed tiers require non-zero fuel. Wall-clock timeout is a
+/// secondary budget applied via `tokio::time::timeout`.
 pub fn limits_from_manifest(
     manifest: &PluginManifest,
     defaults: &WasmResourceLimits,
@@ -114,7 +93,7 @@ pub fn limits_from_manifest(
     // Capabilities: always from the manifest, never from defaults.
     limits.capabilities = Arc::new(manifest.capabilities.clone());
 
-    // Fuel: manifest overrides default if present.
+    // Manifest fuel overrides the default when set.
     if let Some(fuel) = manifest.limits.fuel {
         limits.max_cpu_fuel = fuel;
     }
@@ -156,7 +135,6 @@ pub fn limits_from_manifest(
         }
     }
 
-    // State model: inherit from manifest limits.
     limits.state_model = manifest.limits.state_model;
 
     // SignedSandboxed plugins default to HostContextIsolated.
@@ -174,10 +152,6 @@ pub fn limits_from_manifest(
 
     Ok(limits)
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════════════════════════════
 
 #[cfg(test)]
 mod tests {
@@ -267,7 +241,6 @@ mod tests {
         let mut manifest = minimal_manifest();
         manifest.limits.memory_pages = Some(32);
         let limits = limits_from_manifest(&manifest, &default_limits()).unwrap();
-        // 32 pages * 64 KiB = 2 MiB → max_memory_mb = 2
         assert_eq!(limits.max_memory_mb, 2);
     }
 
@@ -365,8 +338,6 @@ mod tests {
         );
     }
 
-    // ─── Fuel validation tests ────────────────────────────────────────────
-
     #[test]
     fn test_zero_fuel_rejected_for_signed_sandboxed() {
         let mut manifest = minimal_manifest();
@@ -399,8 +370,8 @@ mod tests {
 
     #[test]
     fn test_zero_fuel_allowed_for_unsigned() {
-        // Default trust tier is LocalSandboxed, which IS sandboxed.
-        // Use DevelopmentHotReload to test a non-sandboxed tier with zero fuel.
+        // Default trust tier is LocalSandboxed (sandboxed); pick a non-sandboxed
+        // tier to exercise zero fuel.
         let mut manifest = minimal_manifest();
         manifest.trust_tier = PluginTrustTier::DevelopmentHotReload;
         manifest.limits.fuel = Some(0);

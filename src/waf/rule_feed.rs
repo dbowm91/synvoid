@@ -418,7 +418,6 @@ impl RuleFeedManager {
 
         let manager = Arc::new(Self {
             config,
-            // Phase 60: operator-plane lane via the entitled facade.
             client: operator_lane_client(),
             current_version: Arc::new(RwLock::new(None)),
             applied_digest: Arc::new(RwLock::new(None)),
@@ -436,7 +435,6 @@ impl RuleFeedManager {
             before_apply_validate: RwLock::new(None),
         });
 
-        // Try to load rules from disk on startup
         if let Err(e) = manager.load_from_disk() {
             tracing::debug!("No existing rules loaded from disk: {}", e);
         }
@@ -479,7 +477,6 @@ impl RuleFeedManager {
         let rules: ParsedRules =
             serde_json::from_str(&json).map_err(|e| format!("Failed to parse rules: {}", e))?;
 
-        // Apply loaded rules
         apply_rule_set_to_detection(&rules.rules, None);
 
         *self.current_version.write() = Some(rules.version.clone());
@@ -512,7 +509,6 @@ impl RuleFeedManager {
             );
         }
 
-        // If a real base64-encoded 32-byte Ed25519 public key is provided, use it
         if let Ok(bytes) = decode_b64_compat(key_str) {
             if bytes.len() == 32 {
                 let Ok(arr) = <[u8; 32]>::try_from(&bytes[..]) else {
@@ -550,10 +546,10 @@ impl RuleFeedManager {
                 let worker = Arc::clone(&self_clone);
                 if let Err(e) = tokio::spawn(async move {
                     // `refresh` reports failure through the returned `Err` and
-                    // through `last_error`; dropping the value here would make
-                    // a permanently failing feed indistinguishable from a
-                    // healthy one in the logs. `last_check` still advances
-                    // (Phase 05), so the log line is the operator's signal.
+                    // through `last_error`; dropping the value would make a
+                    // permanently failing feed indistinguishable from a healthy
+                    // one in the logs. `last_check` still advances, so the log
+                    // line is the operator's signal.
                     match worker.refresh().await {
                         Ok(outcome) => {
                             tracing::debug!(?outcome, "Rule feed refresh completed");
@@ -1513,7 +1509,7 @@ mod tests {
             sqli: Some(RuleCategory {
                 enabled: true,
                 threshold: None,
-                patterns: None, // no patterns, should set to None
+                patterns: None,
             }),
             ..RuleSet::default()
         };
@@ -1568,7 +1564,6 @@ mod tests {
 
     #[test]
     fn test_parse_embedded_key_valid_base64() {
-        // Generate a real Ed25519 key, encode as base64, and verify parse works
         use ed25519_dalek::SigningKey;
         let signing_key = SigningKey::from_bytes(&[42u8; 32]);
         let verifying_key = signing_key.verifying_key();
@@ -1592,19 +1587,15 @@ mod tests {
             changelog: vec![],
         };
         let payload = RuleFeedManager::create_payload_for_signature(&response);
-        // Signature field should be empty in payload
         assert!(payload.contains(r#""signature":""#));
         assert!(payload.contains(r#""version":"1.0.0""#));
-        // Original signature should NOT be in payload
         assert!(!payload.contains("somesig"));
     }
 
     #[test]
     fn test_multi_category_pattern_merge() {
-        // This tests the same merge logic used by reload_attack_detector
         let site_id = "test_multi_category";
 
-        // Simulate patterns from rule feed for multiple categories
         update_site_patterns_for_category(
             site_id,
             "path_traversal",
@@ -1617,14 +1608,12 @@ mod tests {
             vec!["; custom_cmd".to_string()],
         );
 
-        // ssti and xxe have no feed patterns
         assert!(has_custom_patterns("path_traversal", Some(site_id)));
         assert!(has_custom_patterns("rfi", Some(site_id)));
         assert!(has_custom_patterns("cmd_injection", Some(site_id)));
         assert!(!has_custom_patterns("ssti", Some(site_id)));
         assert!(!has_custom_patterns("xxe", Some(site_id)));
 
-        // Simulate the merge that reload_attack_detector does
         let categories = [
             ("path_traversal", vec!["config_traversal".to_string()]),
             ("rfi", vec!["config_rfi".to_string()]),
@@ -1649,14 +1638,14 @@ mod tests {
                 }
                 "cmd_injection" => {
                     assert!(merged.contains(&"; custom_cmd".to_string()));
-                    assert_eq!(merged.len(), 1); // config was empty, only feed
+                    assert_eq!(merged.len(), 1);
                 }
                 "ssti" => {
                     assert!(merged.contains(&"config_ssti".to_string()));
-                    assert_eq!(merged.len(), 1); // no feed patterns
+                    assert_eq!(merged.len(), 1);
                 }
                 "xxe" => {
-                    assert!(merged.is_empty()); // neither config nor feed
+                    assert!(merged.is_empty());
                 }
                 _ => {}
             }

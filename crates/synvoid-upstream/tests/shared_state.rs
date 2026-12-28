@@ -1,11 +1,3 @@
-//! Phase 42 mmap behavior tests for `synvoid-upstream::shared_state`.
-//!
-//! Pure layout arithmetic lives in `shared_state.rs::layout_tests`; these
-//! integration tests cover file-backed behavior: header round-trips,
-//! independent-handle visibility, truncated/corrupt rejection, symlink and
-//! permission hardening, fail-closed dimensions, and a true child-process
-//! sharing contract (parent creates, child opens via `open_existing`).
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -18,10 +10,6 @@ fn temp_path(dir: &tempfile::TempDir, name: &str) -> PathBuf {
     dir.path().join(name)
 }
 
-// ---------------------------------------------------------------------------
-// Header round-trip + independent-handle visibility
-// ---------------------------------------------------------------------------
-
 #[test]
 fn connection_header_round_trip_and_visibility() {
     let dir = tempfile::TempDir::new().expect("tempdir");
@@ -30,7 +18,6 @@ fn connection_header_round_trip_and_visibility() {
     assert_eq!(table.max_workers(), 4);
     assert_eq!(table.max_backends(), 8);
 
-    // Header bytes are magic/version/dims in little-endian.
     let raw = std::fs::read(&path).expect("read backing file");
     assert!(raw.len() >= synvoid_upstream::shared_state::CONNECTION_HEADER_LEN);
     assert_eq!(&raw[0..4], &0x5443_5653u32.to_le_bytes());
@@ -38,7 +25,6 @@ fn connection_header_round_trip_and_visibility() {
     assert_eq!(&raw[8..16], &4u64.to_le_bytes());
     assert_eq!(&raw[16..24], &8u64.to_le_bytes());
 
-    // Counters start at zero.
     assert_eq!(
         table
             .get_counter_atomic(0, 0)
@@ -47,7 +33,6 @@ fn connection_header_round_trip_and_visibility() {
         0
     );
 
-    // An independently opened handle (no shared Arc) sees the same file.
     let reopened = SharedConnectionTable::open_existing(&path).expect("open_existing");
     assert_eq!(reopened.max_workers(), 4);
     assert_eq!(reopened.max_backends(), 8);
@@ -98,21 +83,15 @@ fn ratelimit_header_round_trip_and_visibility() {
     assert_eq!(table.minute_counters()[9].load(Ordering::SeqCst), 11);
 }
 
-// ---------------------------------------------------------------------------
-// Rejection paths: corrupt, truncated, wrong version, bad dimensions
-// ---------------------------------------------------------------------------
-
 #[test]
 fn rejects_garbage_magic_and_truncation() {
     let dir = tempfile::TempDir::new().expect("tempdir");
 
-    // Garbage file: magic mismatch.
     let bad = temp_path(&dir, "bad.shm");
     std::fs::write(&bad, vec![0xAAu8; 64]).expect("write garbage");
     assert!(SharedConnectionTable::open_existing(&bad).is_err());
     assert!(SharedRateLimitTable::open_existing(&bad).is_err());
 
-    // Valid file, then truncated below the header.
     let conn = temp_path(&dir, "conn.shm");
     SharedConnectionTable::new(conn.clone(), 2, 2).expect("create");
     {
@@ -141,7 +120,6 @@ fn rejects_wrong_version_without_panic() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let path = temp_path(&dir, "conn.shm");
     SharedConnectionTable::new(path.clone(), 2, 2).expect("create");
-    // Rewrite the version field to an unsupported value.
     {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
@@ -190,7 +168,6 @@ impl WriteAt for std::fs::File {
 #[test]
 fn invalid_dimensions_fail_closed_without_panic() {
     let dir = tempfile::TempDir::new().expect("tempdir");
-    // Zero / unbounded / overflow dimensions return errors, never panic.
     assert!(SharedConnectionTable::new(temp_path(&dir, "a"), 0, 1).is_err());
     assert!(SharedConnectionTable::new(temp_path(&dir, "b"), 1, 0).is_err());
     assert!(SharedConnectionTable::new(temp_path(&dir, "c"), usize::MAX, 1).is_err());
@@ -198,24 +175,17 @@ fn invalid_dimensions_fail_closed_without_panic() {
     assert!(SharedRateLimitTable::new(temp_path(&dir, "e"), 0).is_err());
     assert!(SharedRateLimitTable::new(temp_path(&dir, "f"), usize::MAX).is_err());
 
-    // Out-of-range access returns None, never panics.
     let table = SharedConnectionTable::new(temp_path(&dir, "g"), 2, 2).expect("create");
     assert!(table.get_heartbeat_atomic(2).is_none());
     assert!(table.get_heartbeat_atomic(usize::MAX).is_none());
     assert!(table.get_counter_atomic(2, 0).is_none());
     assert!(table.get_counter_atomic(0, 2).is_none());
     assert!(table.get_counter_atomic(usize::MAX, usize::MAX).is_none());
-    // Recording a heartbeat for an invalid worker is a silent no-op.
     table.record_heartbeat(99, 1);
 
-    // Pure layout types agree: no panic on extreme inputs.
     assert!(ConnectionTableLayout::new(usize::MAX, usize::MAX).is_err());
     assert!(RateLimitTableLayout::new(usize::MAX).is_err());
 }
-
-// ---------------------------------------------------------------------------
-// File hardening: symlinks, regular-file check, permissions
-// ---------------------------------------------------------------------------
 
 #[cfg(unix)]
 #[test]
@@ -244,7 +214,6 @@ fn rejects_non_regular_targets() {
 fn created_files_and_dirs_are_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let outer = tempfile::TempDir::new().expect("tempdir");
-    // Nested parent must be created by the constructor.
     let path = outer
         .path()
         .join("nested")
@@ -268,17 +237,10 @@ fn created_files_and_dirs_are_owner_only() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Child-process sharing contract
-// ---------------------------------------------------------------------------
-
 fn is_child_mode() -> bool {
     std::env::var("SYNVOID_SHM_CHILD").as_deref() == Ok("1")
 }
 
-/// Child role: runs inside the spawned test binary (see
-/// `cross_process_counters_visible`). Verifies the parent's sentinel values
-/// through fresh `open_existing` mappings, then writes ack values.
 #[test]
 fn shared_state_child_worker() {
     if !is_child_mode() {
@@ -331,8 +293,6 @@ fn cross_process_counters_visible() {
         .store(41, Ordering::SeqCst);
     rl.second_counters()[3].store(9, Ordering::SeqCst);
 
-    // Spawn this same test binary filtered to the child worker test. The
-    // child is a separate OS process with an independent mapping.
     let exe = std::env::current_exe().expect("current exe");
     let output = std::process::Command::new(exe)
         .arg("--exact")
@@ -351,7 +311,6 @@ fn cross_process_counters_visible() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // Ack values written by the child must be visible to the parent mapping.
     assert_eq!(
         conn.get_heartbeat_atomic(1)
             .expect("heartbeat")

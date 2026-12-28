@@ -336,9 +336,8 @@ impl Default for TrustAnchorConfig {
 }
 
 impl TrustAnchorConfig {
-    /// Phase 45 fail-closed contract, narrowed by decision T5: RFC 5011
-    /// observation/promotion/revocation is not implemented, so this section
-    /// stays parseable but cannot be activated.
+    /// RFC 5011 observation, promotion, and revocation are not implemented,
+    /// so this section remains parseable but cannot be activated.
     ///
     /// The static file named by `dns.recursive.trust_anchor_path` is the only
     /// supported anchor source. The rest of this section documents a lifecycle

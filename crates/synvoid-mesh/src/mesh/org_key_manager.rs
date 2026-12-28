@@ -577,7 +577,6 @@ impl OrgKeyManager {
                     let authorized_global_keys = self.get_authorized_global_keys();
                     let total_signers = authorized_global_keys.len();
 
-                    // Create temporary OrgPublicKey to verify quorum
                     let temp_pub_key = {
                         let orgs = self.organizations.read();
                         if let Some(org) = orgs.get(org_id.as_str()) {
@@ -621,7 +620,6 @@ impl OrgKeyManager {
             }
 
             if let Some(pub_key) = pub_key_to_publish {
-                // Publish signed key to DHT
                 let _ = self.publish_signed_org_public_key(pub_key).await;
             }
         }
@@ -645,7 +643,7 @@ impl OrgKeyManager {
             value,
             timestamp: synvoid_utils::safe_unix_timestamp(),
             sequence_number: 1,
-            ttl_seconds: 86400 * 30, // 30 days
+            ttl_seconds: 86400 * 30,
             source_node_id: self.node_id.clone(),
             signature: Vec::new(),
             signer_public_key: None,

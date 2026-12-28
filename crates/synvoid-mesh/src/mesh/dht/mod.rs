@@ -1237,7 +1237,6 @@ mod typed_record_decoding_tests {
             decode_dht_record(br#"{"public_key":"pk","timestamp":7}"#);
         assert_eq!(via_timestamp.unwrap().timestamp, 7);
 
-        // `transport_global` writes `announced_at` with extra unknown fields.
         let via_announced: Option<GlobalNodeKeyRecord> = decode_dht_record(
             br#"{"node_id":"n","public_key":"pk","announced_at":9,"announced_by":"x"}"#,
         );
@@ -1344,7 +1343,6 @@ mod typed_record_decoding_tests {
 
     #[test]
     fn serverless_record_tolerates_both_publishers_and_malformed() {
-        // `transport::announce_serverless` omits `checksum`.
         let without_checksum: Option<ServerlessFunctionDhtRecord> = decode_dht_record(
             br#"{"function_name":"f","version":1,"node_id":"n","routes":[],"allowed_methods":[],"priority":100}"#,
         );
@@ -1361,7 +1359,6 @@ mod typed_record_decoding_tests {
         assert_eq!(decoded.checksum, "abc");
         assert_eq!(decoded.routes, vec!["/x".to_string()]);
 
-        // Postcard roundtrip.
         let record = ServerlessFunctionDhtRecord {
             function_name: "h".to_string(),
             node_id: Some("n".to_string()),
@@ -1382,7 +1379,6 @@ mod typed_record_decoding_tests {
 
     #[test]
     fn yara_legacy_records_decode_string_timestamps_and_malformed() {
-        // Rule content with numeric and string timestamps.
         let numeric: Option<YaraRuleContentLegacyRecord> =
             decode_dht_record(br#"{"version":"v1","rules":"rule x {}","timestamp":99}"#);
         let numeric = numeric.unwrap();
@@ -1398,7 +1394,6 @@ mod typed_record_decoding_tests {
         assert!(incomplete.version.is_none());
         assert!(incomplete.rules.is_none());
 
-        // Chunk with base64 payload and string timestamp.
         let chunk: Option<YaraChunkLegacyRecord> = decode_dht_record(
             br#"{"compressed_data":"aGVsbG8=","version":"v1","timestamp":"7","signature":"c2ln"}"#,
         );
@@ -1406,7 +1401,6 @@ mod typed_record_decoding_tests {
         assert_eq!(chunk.compressed_data.as_deref(), Some("aGVsbG8="));
         assert_eq!(chunk.timestamp, 7);
 
-        // Manifest with string timestamp and defaulted chunk_count.
         let manifest: Option<YaraManifestLegacyRecord> = decode_dht_record(
             br#"{"node_id":"n","content_hash":"h","version":"v2","timestamp":"55","is_chunked":true,"chunk_count":"3"}"#,
         );

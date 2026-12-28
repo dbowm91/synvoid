@@ -1,4 +1,4 @@
-//! ICMP filtering page (Phase 90: enforcement truth, not ping health).
+//! ICMP filtering page for firewall enforcement, not ping health.
 //!
 //! The server implements firewall enforcement (`GET /icmp/status` returns
 //! desired state, live enforcement `applied`/`absent`/`drifted`/`unknown`,

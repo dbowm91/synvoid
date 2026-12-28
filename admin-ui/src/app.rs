@@ -137,8 +137,7 @@ pub fn App() -> Html {
     // theme settings: the stored legacy `preset` would force the panel light
     // on every mount, and the toggle's PUT would clobber the block-page
     // Halloy pair via `apply_legacy_preset_selection` as a side effect.
-    // The server's panel *palette* (Settings → Theme) is a separate,
-    // additive layer applied on top via CSS variables; see below.
+    // The separate server panel palette (Settings → Theme) adds CSS variables on top.
     {
         use_effect_with((), move |_| {
             apply_theme_class(Theme::from_storage().unwrap_or_default());

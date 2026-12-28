@@ -1,13 +1,6 @@
 use super::*;
 use crate::parsed_query::build_response_flags as canonical_build_response_flags;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DnsSection {
-    Answer,
-    Authority,
-    Additional,
-}
-
 #[derive(Debug, Clone)]
 pub struct SkippedRecord {
     #[allow(dead_code)]
@@ -30,7 +23,7 @@ impl EncodeReport {
         self.total_records > 0 && self.encoded_ok == 0
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn has_skipped(&self) -> bool {
         !self.skipped.is_empty()
     }
@@ -49,8 +42,6 @@ impl EncodeReport {
 #[derive(Debug, Clone)]
 pub(super) struct EncodedRecord {
     #[allow(dead_code)]
-    pub section: DnsSection,
-    #[allow(dead_code)]
     pub record_type: RecordType,
     #[allow(dead_code)]
     pub ttl: u32,
@@ -58,7 +49,7 @@ pub(super) struct EncodedRecord {
 }
 
 impl EncodedRecord {
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn wire_len(&self) -> usize {
         self.bytes.len()
     }
@@ -72,7 +63,7 @@ pub(super) struct ResponseEnvelope {
 }
 
 impl ResponseEnvelope {
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn total_wire_len(&self) -> usize {
         self.answer_records
             .iter()
@@ -148,7 +139,6 @@ pub(super) fn encode_rr(
     bytes.extend_from_slice(&rdata);
 
     Ok(EncodedRecord {
-        section: DnsSection::Answer,
         record_type: record.record_type,
         ttl: record.ttl,
         bytes,
@@ -167,13 +157,9 @@ fn rdata_name(value: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("invalid domain name '{value}': {e}"))
 }
 
-/// The RDATA bytes for one record, exactly as they are written to the wire.
+/// Encode RDATA once for both wire responses and DNSSEC signing.
 ///
-/// This is the single RDATA encoder: [`encode_rr`] writes its output and the
-/// DNSSEC signer signs the same output, so a signature can never cover a
-/// different encoding than the one served (finding L1). It is also the only
-/// place a malformed RDATA value is rejected, which is what lets the signer
-/// fail closed instead of signing a truncated value.
+/// Malformed RDATA is rejected so signatures cannot cover truncated values.
 pub(crate) fn rdata_wire(record: &DnsZoneRecord) -> Result<Vec<u8>, String> {
     let rdata = match record.record_type {
         RecordType::A => {
@@ -386,7 +372,7 @@ pub(super) fn assemble_packet(
     packet
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn truncate_to_fit(envelope: &mut ResponseEnvelope, max_size: usize) {
     let authority_size: usize = envelope
         .authority_records
@@ -413,28 +399,8 @@ pub(super) fn truncate_to_fit(envelope: &mut ResponseEnvelope, max_size: usize) 
     envelope.answer_records.truncate(keep);
 }
 
-/// Encode one OPT pseudo-RR (RFC 6891 §6.1.2).
-///
-/// The record is written field by field, so every field lands where a client
-/// reads it:
-///
-/// ```text
-/// NAME      = 0x00                    (root)
-/// TYPE      = 41                      (OPT)
-/// CLASS     = udp_payload_size        (advertised, clamped)
-/// TTL       = ext_rcode_hi << 24 | 0 << 16 | flags   (DO = 0x8000)
-/// RDLENGTH  = 0                       (no options are emitted today)
-/// ```
-///
-/// * `udp_payload_size` — the UDP payload size we advertise. It is clamped to
-///   `[EDNS_MIN_UDP_PAYLOAD, EDNS_MAX_UDP_PAYLOAD]` so a response can never
-///   advertise a value this server will not honor.
-/// * `dnssec_ok` — the DO bit.
-/// * `extended_rcode` — the full 12-bit extended RCODE (RFC 6891 §6.1.3).
-///   Only its upper 8 bits belong in the OPT TTL; the caller puts the low 4
-///   bits in the message header. It is `0` for every response except BADVERS
-///   (`crate::edns::EXTENDED_RCODE_BADVERS`, 16), where the header RCODE is 0
-///   and this record carries the high byte `1`.
+/// Encode an OPT pseudo-RR (RFC 6891 §6.1.2) with a clamped payload size.
+/// The header carries the low RCODE nibble; OPT carries the upper bits and DO.
 pub(super) fn build_opt_encoded_record(
     udp_payload_size: u16,
     dnssec_ok: bool,
@@ -442,8 +408,8 @@ pub(super) fn build_opt_encoded_record(
 ) -> EncodedRecord {
     let mut bytes = Vec::with_capacity(11);
 
-    bytes.push(0x00); // NAME: root
-    bytes.extend_from_slice(&41u16.to_be_bytes()); // TYPE: OPT
+    bytes.push(0x00);
+    bytes.extend_from_slice(&41u16.to_be_bytes());
     bytes.extend_from_slice(
         &udp_payload_size
             .clamp(
@@ -451,16 +417,15 @@ pub(super) fn build_opt_encoded_record(
                 crate::edns::EDNS_MAX_UDP_PAYLOAD,
             )
             .to_be_bytes(),
-    ); // CLASS: advertised payload
+    );
     let mut ttl = u32::from((extended_rcode >> 4) as u8) << 24;
     if dnssec_ok {
-        ttl |= 0x8000; // DO
+        ttl |= 0x8000;
     }
-    bytes.extend_from_slice(&ttl.to_be_bytes()); // TTL: ext_rcode_hi | version 0 | flags
-    bytes.extend_from_slice(&0u16.to_be_bytes()); // RDLENGTH: no options
+    bytes.extend_from_slice(&ttl.to_be_bytes());
+    bytes.extend_from_slice(&0u16.to_be_bytes());
 
     EncodedRecord {
-        section: DnsSection::Additional,
         record_type: RecordType::OPT,
         ttl: 0,
         bytes,
@@ -929,7 +894,6 @@ mod tests {
     #[test]
     fn test_build_opt_encoded_record() {
         let opt = build_opt_encoded_record(4096, true, 0);
-        assert_eq!(opt.section, DnsSection::Additional);
         assert_eq!(opt.record_type, RecordType::OPT);
         assert_eq!(opt.bytes.len(), 11, "OPT with no options is 11 bytes");
 
@@ -948,7 +912,6 @@ mod tests {
 
     #[test]
     fn test_build_opt_encoded_record_encodes_badvers_extended_rcode() {
-        // BADVERS is 16: header RCODE 0 (low nibble), OPT TTL high byte 1.
         let opt = build_opt_encoded_record(4096, false, crate::edns::EXTENDED_RCODE_BADVERS);
         let ttl = u32::from_be_bytes([opt.bytes[5], opt.bytes[6], opt.bytes[7], opt.bytes[8]]);
         assert_eq!(
@@ -1041,16 +1004,12 @@ mod tests {
 
         let (_, _, _, rdlength, rdata_start) = parse_rr(&encoded.bytes);
         let rdata = &encoded.bytes[rdata_start..rdata_start + rdlength];
-        // SOA RDATA: mname_name + rname_name + 5 * u32 (20 bytes)
-        // "ns1.example.com": [3,ns1] + [7,example] + [3,com] + [0] = 17 bytes
-        // "admin.example.com": [5,admin] + [7,example] + [3,com] + [0] = 19 bytes
         assert_eq!(
             rdlength,
             17 + 19 + 20,
             "SOA RDLENGTH must cover mname + rname + 5 u32 fields"
         );
 
-        // Verify SERIAL at offset mname + rname
         let serial_offset = 17 + 19;
         let serial = u32::from_be_bytes([
             rdata[serial_offset],
@@ -1116,8 +1075,6 @@ mod tests {
         let encoded = encode_rr(&record, TEST_ORIGIN, None).unwrap();
         let (_, _, _, rdlength, rdata_start) = parse_rr(&encoded.bytes);
         let rdata = &encoded.bytes[rdata_start..rdata_start + rdlength];
-        // mname "ns1.example.com" is 17 bytes (indices 0..17), root at index 16
-        // rname "admin.example.com" is 19 bytes (indices 17..36), root at index 35
         assert_eq!(rdata[16], 0x00, "MNAME must end with root label");
         assert_eq!(rdata[35], 0x00, "RNAME must end with root label");
     }

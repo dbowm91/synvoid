@@ -1,31 +1,8 @@
-//! Phase 138 — `[geoip]` is a real configuration section.
+//! Persisted `[geoip]` configuration schema contract.
 //!
-//! ## The defect this pins
-//!
-//! `GeoIpConfig` was declared in this crate, exported, and consumed by
-//! `synvoid-geoip`'s API signatures — but **no configuration struct owned a
-//! `geoip` field**. `MainConfig` had none, and neither did `SiteSecurityConfig`.
-//! A `[geoip]` section in `main.toml` therefore did not deserialize into
-//! anything, and composition had no source from which to build a `GeoIpManager`.
-//!
-//! That is strictly worse than "declared but unowned": the type looks
-//! configurable, so an operator can reasonably write `[geoip]` and observe no
-//! effect and no diagnostic. Phase 138 gave `MainConfig` the field, which is
-//! what makes the DNS geo wiring reachable at all.
-//!
-//! These tests assert the *persisted* schema, which is what this crate owns; the
-//! runtime projection and the seam itself are asserted in
-//! `crates/synvoid-dns/tests/geoip_composition_wiring.rs`.
-//!
-//! ## Why the fixtures are derived rather than hand-written
-//!
-//! `MainConfig` has required fields with no `#[serde(default)]` — `server`
-//! (which in turn requires `host` and `port`), `fallback`, and others. A
-//! hand-written minimal document would therefore be brittle for reasons that
-//! have nothing to do with `[geoip]`, and would break whenever an unrelated
-//! required field is added. Each test here starts from `MainConfig::default()`,
-//! serialises it, and mutates only the `geoip` key — so the assertions stay
-//! about `[geoip]` and the round trip is the real one an operator performs.
+//! These tests start from `MainConfig::default()` to satisfy unrelated required
+//! fields, then mutate only `geoip`. Runtime projection and composition wiring
+//! are covered by `crates/synvoid-dns/tests/geoip_composition_wiring.rs`.
 
 use synvoid_config::geoip::GeoIpConfig;
 use synvoid_config::MainConfig;

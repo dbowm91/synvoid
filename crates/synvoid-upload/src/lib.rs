@@ -823,13 +823,11 @@ impl UploadValidator {
             .map(|validator| validator.with_rules_source_label(source_label))
     }
 
-    /// Composition entry point: the caller owns mode selection and backend
-    /// construction, so this constructor never builds a fallback engine.
+    /// Composition entry point; the caller selects the mode and constructs the
+    /// backend, so this constructor never builds a fallback engine.
     ///
-    /// `executor = None` with `scan_with_yara = true` is an error, not a
-    /// silent downgrade: a requested scan with no backend must fail startup
-    /// (Phase 02/03), the upload policy then cannot be fooled into reporting
-    /// "clean".
+    /// `executor = None` with `scan_with_yara = true` fails startup rather than
+    /// silently downgrading a requested scan and reporting "clean".
     pub fn new_with_executor(
         config: UploadConfig,
         executor: Option<Arc<dyn YaraExecutor>>,
@@ -1166,16 +1164,11 @@ impl UploadValidator {
 
     /// Push a mesh-delivered rule update into the selected executor.
     ///
-    /// Phase 03: this is mode-agnostic. Every backend (in-process, jail, CPU
-    /// offload) receives the new source text and version through
-    /// [`YaraExecutor::load`]; a failed load must leave the previous
-    /// generation active (last-known-good) and is returned to the caller.
-    ///
-    /// Phase 36: source text is the canonical executable input. Remote
-    /// compiled blobs are never deserialized (GHSA-2jx3-ff3v-j7jj); a new
-    /// mesh version always triggers local compilation via `load`. A version
-    /// bump with no acceptable source retains the previous generation
-    /// (fail-closed per upload policy).
+    /// Every backend receives source text and version through
+    /// [`YaraExecutor::load`]; failed loads preserve the previous generation.
+    /// Source text is the only executable input: remote compiled blobs are
+    /// never deserialized, and each update compiles locally. An unacceptable
+    /// source retains the prior generation.
     pub fn reload_yara_rules_if_needed(&self) -> Result<(), YaraError> {
         let Some(executor) = self
             .malware_scanner
@@ -1589,7 +1582,6 @@ impl UploadValidator {
             }
         }
 
-        // Archive inspection
         let mut archive_entries_scanned = 0u32;
         let mut archive_nested_archives = 0u32;
         let mut archive_truncated = false;
@@ -1777,7 +1769,6 @@ impl UploadValidator {
             }
         }
 
-        // Archive inspection
         let mut archive_entries_scanned = 0u32;
         let mut archive_nested_archives = 0u32;
         let mut archive_truncated = false;
@@ -2230,7 +2221,6 @@ impl UploadValidator {
 
         match &self.malware_scanner {
             Some(scanner) => {
-                // Build full data for the windowed heuristic scan.
                 let full_data = match sandbox_handle.read_bytes() {
                     Ok(d) => d,
                     Err(e) => {
@@ -2410,7 +2400,6 @@ impl UploadValidator {
         let mut windows = Vec::new();
         let ws = window_size as u64;
 
-        // Window 1: Header (offset 0)
         let header_len = ws.min(file_size);
         windows.push(ScanWindow {
             offset: 0,
@@ -2421,7 +2410,6 @@ impl UploadValidator {
             return windows;
         }
 
-        // Window 2: Footer (last window_size bytes)
         if file_size > ws {
             let footer_offset = file_size.saturating_sub(ws);
             windows.push(ScanWindow {
@@ -2587,11 +2575,9 @@ pub fn parse_content_disposition_filename(header_value: &str) -> Option<String> 
     if let Some(pos) = header_lower.find("filename*=") {
         let after = &header_value[pos + "filename*=".len()..];
         let after = after.trim();
-        // Format: charset'language'value
         let parts: Vec<&str> = after.splitn(3, '\'').collect();
         if parts.len() == 3 {
             let value = parts[2].trim().trim_matches('"');
-            // Simple percent-decoding for ASCII
             let decoded = percent_decode(value);
             if !decoded.is_empty() {
                 return Some(decoded);
@@ -2599,11 +2585,9 @@ pub fn parse_content_disposition_filename(header_value: &str) -> Option<String> 
         }
     }
 
-    // Try filename=
     if let Some(pos) = header_lower.find("filename=") {
         let after = &header_value[pos + "filename=".len()..];
         let after = after.trim().trim_matches('"');
-        // Stop at semicolon (next parameter)
         let filename = after.split(';').next().unwrap_or(after).trim();
         if !filename.is_empty() {
             return Some(filename.to_string());
@@ -3128,8 +3112,6 @@ mod tests {
         let err = UploadValidationError::ScannerUnavailable;
         assert!(err.to_string().contains("unavailable"));
     }
-
-    // --- Scan mode / coverage metadata tests ---
 
     #[test]
     fn test_validation_result_for_header_only() {
@@ -3691,7 +3673,6 @@ mod tests {
 
     #[test]
     fn test_validation_result_coverage_ratio_boundary() {
-        // HeaderOnly: coverage_ratio = scanned_bytes / total_bytes
         let header_only = ValidationResult::for_header_only(
             "application/pdf".into(),
             1_000_000,
@@ -3707,7 +3688,6 @@ mod tests {
             header_only.coverage_ratio
         );
 
-        // Full: coverage_ratio = 1.0
         let full = ValidationResult::for_full_file(
             "application/pdf".into(),
             1_000_000,
@@ -3718,7 +3698,6 @@ mod tests {
         );
         assert_eq!(full.coverage_ratio, 1.0);
 
-        // Windowed: coverage_ratio = scanned_bytes / total_bytes
         let windowed = ValidationResult::for_windowed(
             "video/mp4".into(),
             50_000_000,
@@ -3746,7 +3725,6 @@ mod tests {
         );
         assert_eq!(bytes.coverage_ratio, 1.0);
 
-        // Zero-size file with header_only: ratio = 1.0 (special case)
         let zero_header = ValidationResult::for_header_only(
             "text/plain".into(),
             0,
@@ -3804,8 +3782,6 @@ mod tests {
         );
         assert_eq!(for_full.scan_mode, YaraLargeFileScanMode::Full);
     }
-
-    // --- Real validator-path tests (exercise validate_bytes through real entry points) ---
 
     /// Helper: create a YaraScanner with inline rules for testing.
     fn make_test_yara_scanner(rules: &str) -> YaraScanner {
@@ -3908,8 +3884,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_real_validate_bytes_yara_error_propagates() {
-        // Milestone B Phase 1: YARA errors now propagate through MalwareError::YaraScanError
-        // instead of being silently consumed. A valid YARA rule that doesn't match returns Clean.
         let yara = make_test_yara_scanner("rule noop { condition: false }");
         let scanner = MalwareScanner::with_yara(Some(yara));
         let config = test_config(true, UploadScanFailurePolicy::FailClosed);
@@ -3933,11 +3907,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_real_validate_with_sandbox_quarantines_malware() {
-        // validate_with_sandbox quarantines the file on malware detection.
         let yara = make_test_yara_scanner("rule evil { condition: true }");
         let scanner = MalwareScanner::with_yara(Some(yara));
         let mut config = test_config(true, UploadScanFailurePolicy::FailClosed);
-        // Use temp dirs for sandbox/quarantine so quarantine actually works.
         let tmp = tempfile::tempdir().unwrap();
         config.sandbox_dir = tmp.path().join("sandbox").to_string_lossy().to_string();
         config.quarantine_dir = tmp.path().join("quarantine").to_string_lossy().to_string();
@@ -3981,10 +3953,6 @@ mod tests {
         assert_eq!(result.scan_status, UploadScanStatus::Clean);
         assert!(quarantine.is_none());
     }
-
-    // -----------------------------------------------------------------------
-    // Archive inspection error propagation tests
-    // -----------------------------------------------------------------------
 
     /// Create a minimal invalid ZIP: starts with PK magic but is otherwise garbage.
     /// This triggers `ArchiveInspectionError::InvalidZip` during inspection.
@@ -4096,10 +4064,6 @@ mod tests {
         ));
     }
 
-    // -----------------------------------------------------------------------
-    // Mesh rule reload E2E tests
-    // -----------------------------------------------------------------------
-
     #[cfg(feature = "mesh")]
     mod mesh_reload {
         use super::*;
@@ -4121,22 +4085,20 @@ mod tests {
                 YaraRulesManagerConfig::default(),
                 "test-node".to_string(),
                 MeshNodeRole::GLOBAL,
-                None, // signer
-                None, // feed_manager
-                None, // data_dir
+                None,
+                None,
+                None,
             ))
         }
 
         #[tokio::test]
         async fn test_mesh_reload_source_rules_local_compile_detected() {
-            // Phase 36: mesh source text is recompiled locally; no compiled
-            // blob ever reaches the scanner.
+            // Mesh source text is recompiled locally; compiled blobs never reach the scanner.
             let manager = make_manager();
             let config = test_config(true, UploadScanFailurePolicy::FailClosed);
             let validator =
                 UploadValidator::new_with_yara_rules(config, Some(manager.clone())).unwrap();
 
-            // Scanner starts with bundled rules (init version).
             let init_version = validator
                 .malware_scanner
                 .as_ref()
@@ -4210,7 +4172,6 @@ mod tests {
             let validator =
                 UploadValidator::new_with_yara_rules(config, Some(manager.clone())).unwrap();
 
-            // Apply rules with a new version...
             let rule_src = "rule noop { condition: false }";
             manager
                 .apply_rules(
@@ -4219,7 +4180,6 @@ mod tests {
                     YaraRuleSource::MeshGlobal,
                 )
                 .unwrap();
-            // ...reload...
             validator.reload_yara_rules_if_needed().unwrap();
             let after_first = validator
                 .malware_scanner
@@ -4240,10 +4200,8 @@ mod tests {
 
         #[tokio::test]
         async fn test_mesh_reload_source_canonical_no_compiled_preference() {
-            // Phase 36 regression: there is no compiled-blob preference path.
-            // Source text is the only executable input; a mesh update must
-            // recompile locally even if a legacy peer also carried bytes
-            // (bytes are never stored/deserialized — see mesh manager).
+            // Source text is the only executable input; every mesh update
+            // recompiles locally, even if a peer also carries compiled bytes.
             let manager = make_manager();
             let config = test_config(true, UploadScanFailurePolicy::FailClosed);
             let validator =
@@ -4277,9 +4235,8 @@ mod tests {
 
         #[tokio::test]
         async fn test_mesh_reload_invalid_source_retains_previous() {
-            // Phase 36 Part B #6-7: invalid source fails closed per existing
-            // policy — the previous generation is retained, never replaced
-            // by a blob.
+            // Invalid source fails closed: retain the previous generation,
+            // never replace it with a compiled blob.
             let manager = make_manager();
             let config = test_config(true, UploadScanFailurePolicy::FailClosed);
             let validator =
@@ -4330,7 +4287,6 @@ mod tests {
                 )
                 .unwrap();
 
-            // Reload the rules.
             validator.reload_yara_rules_if_needed().unwrap();
 
             // After reload: "AAAA" should now be detected as malicious.
@@ -4344,10 +4300,6 @@ mod tests {
             );
         }
     }
-
-    // -----------------------------------------------------------------
-    // Phase 03: executor seam (mode-agnostic load/reload, startup source)
-    // -----------------------------------------------------------------
 
     /// Executor that records every `load` and returns fixed scan results.
     /// Proves the validator reload path is mode-agnostic without needing a
@@ -4508,8 +4460,6 @@ mod tests {
             "startup load must bind a version"
         );
 
-        // The configured rule matches everything, proving its text was used
-        // rather than the bundled defaults.
         let result = validator.validate_bytes(b"probe", "/upload").await;
         assert!(
             matches!(result, Err(UploadValidationError::MalwareDetected { .. })),
@@ -4591,10 +4541,6 @@ mod tests {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Phase 05 residual corrective: lane input bounds
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod lane_bound_tests {
@@ -4784,7 +4730,6 @@ mod lane_bound_tests {
 
     #[tokio::test]
     async fn full_mode_over_the_lane_bound_auto_windows_with_truthful_coverage() {
-        // 10_000 bytes, 1_000-byte windows, header + footer + 6 middle chunks.
         let dir = tempfile::tempdir().expect("tempdir");
         let executor = LaneBoundedExecutor::new(YaraExecutionMode::Jail, 1_000, MARKER);
         let validator = lane_validator(
@@ -4854,8 +4799,6 @@ mod lane_bound_tests {
         assert!(clean.coverage_ratio > 0.0 && clean.coverage_ratio < 1.0);
         assert_eq!(executor.scan_count(), 8);
 
-        // The marker sits in the footer window (offset 9_000), proving a later
-        // window is scanned and its match is returned.
         let mut data = vec![0u8; 10_000];
         data[9_500..9_500 + MARKER.len()].copy_from_slice(MARKER);
         let err = sandboxed(&validator, &data, "/upload")
@@ -5058,10 +5001,6 @@ mod lane_bound_tests {
         assert_eq!(plan.scanned_bytes(), 8_000);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Residual Phase 03: explicit mesh generation apply
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod yara_delivery_tests {

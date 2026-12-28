@@ -1,18 +1,13 @@
 //! A minimal, self-contained MaxMind DB (MMDB) writer used only by the
 //! `synvoid-geoip` provider-evidence tests.
 //!
-//! Phase 133 Workstream B requires proving what a real GeoIP provider returns
-//! for a *covered* address, not just for the degenerate "no database loaded"
-//! case. The repository ships no `.mmdb` fixture and the published `maxminddb`
-//! crate is read-only, so the fixture is written here rather than depended on.
+//! This fixture exercises real provider results for covered addresses. No
+//! repository MMDB fixture is available, and `maxminddb` is read-only, so the
+//! minimal database image is assembled here for tests.
 //!
-//! Scope: the subset of the MMDB v2 spec that `synvoid-geoip` reads —
-//! `record_size = 32`, `ip_version = 4`, one data record per network, and the
-//! data paths `country.iso_code`, `country.names.en`, `subdivisions[0].names.en`,
-//! `city.names.en`, `autonomous_system_number`, and
-//! `autonomous_system_organization`. Encodings are taken from the reader
-//! implementation in `maxminddb` (`src/decoder.rs`, `src/reader.rs`) so
-//! the fixture and the consumer agree by construction.
+//! It writes the MMDB v2 subset used by `synvoid-geoip`: IPv4 networks and
+//! country, subdivision, city, and ASN fields, using the `maxminddb` reader's
+//! encoding conventions.
 
 use std::net::Ipv4Addr;
 
@@ -22,7 +17,6 @@ const RECORD_SIZE: u32 = 32;
 const DATA_SECTION_SEPARATOR_SIZE: usize = 16;
 const METADATA_MARKER: &[u8] = b"\xAB\xCD\xEFMaxMind.com";
 
-// Type numbers as defined by the reader's decoder.
 const TYPE_STRING: u8 = 2;
 const TYPE_UINT16: u8 = 5;
 const TYPE_UINT32: u8 = 6;
@@ -56,7 +50,7 @@ enum Slot {
 
 /// Serialize `records` into a valid IPv4-only MMDB image.
 pub fn build(records: &[Record]) -> Vec<u8> {
-    // ---- data section ----------------------------------------------------
+    // data section
     // Records are concatenated in declaration order, so each record's data
     // offset is known before the tree is built.
     let mut data_section = Vec::new();
@@ -66,7 +60,7 @@ pub fn build(records: &[Record]) -> Vec<u8> {
         data_section.extend_from_slice(&record.data);
     }
 
-    // ---- search tree -----------------------------------------------------
+    // search tree
     // Sparse trie: only nodes on a path to a record exist. `Unset` records are
     // written as the `node_count` sentinel, which the reader treats as
     // "no data" and terminates the walk on.
@@ -97,8 +91,6 @@ pub fn build(records: &[Record]) -> Vec<u8> {
                 // node_count is the "no data" sentinel.
                 Slot::Unset => node_count as u32,
                 Slot::Node(next) => *next as u32,
-                // Data pointers are node_count + 16 + offset, per
-                // `Reader::resolve_data_pointer`.
                 Slot::Data(offset) => (node_count + DATA_SECTION_SEPARATOR_SIZE + offset) as u32,
             };
             tree.extend_from_slice(&value.to_be_bytes());
@@ -106,7 +98,6 @@ pub fn build(records: &[Record]) -> Vec<u8> {
     }
     debug_assert_eq!(tree.len(), node_count * (RECORD_SIZE as usize / 4));
 
-    // ---- metadata --------------------------------------------------------
     let mut metadata = Vec::new();
     write_map(
         &mut metadata,
@@ -139,8 +130,6 @@ pub fn build(records: &[Record]) -> Vec<u8> {
 fn network_bits(ip: Ipv4Addr) -> [u8; 4] {
     ip.octets()
 }
-
-// ---- data-section encoders -------------------------------------------------
 
 /// Write a control byte plus size, following `Decoder::size_from_ctrl_byte`.
 ///

@@ -1,15 +1,7 @@
-// Submodule: UnifiedServerWorker bootstrap and lifecycle.
+// UnifiedServerWorker bootstrap and lifecycle.
 //
-// Architecture:
-//   - [`state`]    : Worker args, state struct, panic handler, IPC setup,
-//                    CPU affinity, config setup, bandwidth, port checks,
-//                    drain wait.
-//   - [`init_runtime`]: re-exports for the runtime helpers from `state`.
-//   - [`init_config`] : re-exports for the config helpers from `state`.
-//   - [`init_apps`]   : Granian supervisors, serverless manager, ACME wiring.
-//   - [`init_waf`]    : WAF background tasks, UploadValidator, port honeypot.
-//   - [`init_mesh`]   : Mesh + Threat Intel + YARA rules initialization.
-//   - [`lifecycle`]   : Heartbeat task, IPC message loop, server run task.
+// Submodules: `state`, `init_runtime`, `init_config`, `init_apps`, `init_waf`,
+// `init_mesh`, `lifecycle`, `startup_plan`, `supervision_loop`, `shutdown_executor`.
 
 pub mod init_apps;
 pub mod init_config;
@@ -47,12 +39,10 @@ pub struct YaraBroadcastReport {
     pub dropped: usize,
 }
 
-/// A bundle of worker-owned mesh support tasks tied to a specific mesh
-/// generation (Iteration 87, Phase 8).
+/// A bundle of worker-owned mesh support tasks tied to a mesh generation.
 ///
-/// When an optional mesh generation fails, the active bundle can be
-/// cancelled to stop DNS verification and YARA broadcast support
-/// without shutting down the entire worker.
+/// When an optional mesh generation fails, cancelling the bundle stops DNS
+/// verification and YARA broadcast without shutting down the worker.
 #[cfg(feature = "mesh")]
 pub struct MeshGenerationSupport {
     /// The mesh generation this bundle belongs to.
@@ -88,7 +78,7 @@ impl MeshGenerationSupport {
     }
 }
 
-/// Context for support teardown (Iteration 88, Part B).
+/// Context for support teardown.
 #[derive(Debug, Clone, Copy)]
 pub enum SupportStopContext {
     /// Optional mesh degraded — worker remains active.
@@ -106,7 +96,7 @@ impl SupportStopContext {
     }
 }
 
-/// Report from generation support teardown (Iteration 88, Part B).
+/// Report from generation support teardown.
 #[derive(Debug)]
 pub struct MeshSupportStopReport {
     /// The generation that was stopped.
@@ -152,7 +142,7 @@ fn classify_yara_child_result(
 }
 
 /// Abstraction for the YARA broadcast action, enabling testability without
-/// concrete `MeshTransport` coupling (Iteration 87, Phase 15).
+/// concrete `MeshTransport` coupling.
 #[cfg(all(feature = "mesh", feature = "dns"))]
 #[async_trait::async_trait]
 trait YaraBroadcastSink: Send + Sync {
@@ -195,9 +185,8 @@ async fn run_yara_broadcast_loop(
     };
     let mut children: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
 
-    // Check if either receiver is already true before entering the loop.
-    // A watch receiver initialized to `true` will never fire `changed()` again,
-    // so we must check the current value (Iteration 88, Part C — Phase 14).
+    // A watch receiver initialized to `true` never fires `changed()` again,
+    // so check the current value before entering the loop.
     if *worker_shutdown_rx.borrow() || *generation_shutdown_rx.borrow() {
         tracing::debug!("YARA broadcast loop: shutdown signal already set at entry");
         // Fall through to drain.
@@ -277,11 +266,11 @@ async fn run_yara_broadcast_loop(
 }
 
 /// Mesh support task descriptors extracted from `MeshInit` but registered
-/// only AFTER mesh startup succeeds (Iteration 86 Part A).
+/// only AFTER mesh startup succeeds.
 ///
 /// DNS verification loops and YARA broadcast loop are support infrastructure
 /// that should only run when the mesh transport is actually active. DHT routing
-/// initialization belongs to MeshTransport transactional startup (Iteration 87).
+/// initialization belongs to MeshTransport transactional startup.
 /// Registering them before startup would create orphaned tasks if mesh startup fails.
 pub struct MeshSupportTasks {
     #[cfg(all(feature = "mesh", feature = "dns"))]
@@ -309,16 +298,12 @@ impl MeshSupportTasks {
 /// Register mesh generation support tasks (DNS verification, YARA broadcast)
 /// in the worker task registry.
 ///
-/// DHT routing initialization belongs to MeshTransport transactional startup
-/// (Iteration 87, Phase 1).
+/// DHT routing initialization belongs to `MeshTransport` transactional startup.
+/// Called only after successful mesh startup so support infrastructure is active
+/// only while the transport runs.
 ///
-/// Called ONLY after successful mesh startup — required mesh: after
-/// `start_mesh_generation()` returns Ok; optional mesh: inside the
-/// one-shot's Ok branch. This ensures mesh support infrastructure is
-/// only active when the mesh transport is actually running (Iteration 86 Part A).
-///
-/// Returns a `MeshGenerationSupport` bundle that can be used to cancel
-/// this generation's support tasks independently (Iteration 87, Phase 10).
+/// Returns a `MeshGenerationSupport` bundle that can cancel this generation's
+/// support tasks independently.
 #[cfg(all(feature = "mesh", feature = "dns"))]
 async fn register_mesh_generation_support(
     state: &UnifiedServerWorkerState,
@@ -384,10 +369,8 @@ async fn register_mesh_generation_support(
         tracing::info!("YARA broadcast loop registered");
     }
 
-    // DHT routing initialization is now handled by the mesh transport's
-    // transactional startup phases (Iteration 87, Phase 1). The routing
-    // table is initialized or restored before bootstrap, eliminating the
-    // race condition where bootstrap could run against an absent table.
+    // Mesh transport transactional startup initializes DHT routing before
+    // bootstrap, so bootstrap never runs against an absent table.
 
     tracing::info!(
         "Mesh generation {} support registered: {} tasks",
@@ -417,8 +400,7 @@ async fn register_mesh_generation_support(
     })
 }
 
-/// Stop a mesh generation support bundle with cooperative-then-forced cleanup
-/// (Iteration 88, Part B — Phase 7).
+/// Stop a mesh generation support bundle with cooperative-then-forced cleanup.
 ///
 /// Sends a cooperative cancellation signal, waits up to half the timeout for
 /// natural completion, then force-aborts and joins remaining tasks.
@@ -478,11 +460,10 @@ pub async fn stop_mesh_generation_support(
 pub async fn run_unified_server_worker(
     args: UnifiedServerWorkerArgs,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // ---- Phase 0–14.5: startup plan (identity through mesh supervision pipeline) ----
+    // Startup plan: identity through mesh supervision pipeline.
     let startup = startup_plan::build_worker_startup(args).await?;
 
-    // ---- Phase 15: supervision loop (select over lifecycle, exits, mesh decisions) ----
-    // Extract owned fields from startup before passing to supervision loop.
+    // Supervision loop: select over lifecycle, exits, and mesh decisions.
     #[cfg(feature = "mesh")]
     let (mesh_decision_rx_opt, required_mesh_startup_failure, active_mesh_support) = {
         match startup.mesh_startup {
@@ -517,7 +498,7 @@ pub async fn run_unified_server_worker(
     )
     .await;
 
-    // ---- Phase 16: map supervision outcome + execute ordered shutdown ----
+    // Map supervision outcome and execute ordered shutdown.
     let shutdown_ctx = shutdown_executor::WorkerShutdownContext::from_supervision_result(
         worker_id,
         state,
@@ -597,7 +578,6 @@ mod yara_broadcast_tests {
     async fn yara_loop_drains_on_channel_close() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::mesh::protocol::MeshMessage>(10);
 
-        // Drop the sender to simulate channel close
         drop(tx);
         // The receiver should immediately return None (channel closed)
         let result = rx.recv().await;
@@ -624,7 +604,6 @@ mod yara_broadcast_tests {
         drop(p1);
         assert_eq!(semaphore.available_permits(), 1);
 
-        // Now the third can succeed
         let p3 = semaphore.clone().acquire_owned().await.unwrap();
         assert_eq!(semaphore.available_permits(), 0);
 
@@ -712,7 +691,6 @@ mod yara_broadcast_tests {
         let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let (_gen_shutdown_tx, gen_shutdown_rx) = tokio::sync::watch::channel(false);
         let sink = Arc::new(MockYaraBroadcastSink);
-        // Drop sender immediately - channel closes
         drop(tx);
         let report = super::run_yara_broadcast_loop(
             rx,
@@ -830,7 +808,6 @@ mod yara_broadcast_tests {
 
     #[test]
     fn yara_metrics_constants_exist() {
-        // Verify metric names are documented/used in the source
         let content = include_str!("mod.rs");
         assert!(content.contains("yara_mesh_broadcast_submitted_total"));
         assert!(content.contains("yara_mesh_broadcast_completed_total"));
@@ -841,7 +818,6 @@ mod yara_broadcast_tests {
 
     #[test]
     fn yara_broadcast_sink_trait_exists() {
-        // Phase 15: YaraBroadcastSink trait enables testability
         let content = include_str!("mod.rs");
         assert!(content.contains("trait YaraBroadcastSink"));
         assert!(content.contains("async fn broadcast(&self, msg:"));
@@ -1039,15 +1015,10 @@ mod yara_broadcast_tests {
     }
 }
 
-// ── Phase 6: Optional startup behavioral tests ──────────────────────────────
-// ── Phase 10: Required readiness behavioral tests ───────────────────────────
-
 #[cfg(test)]
 #[cfg(all(feature = "mesh", feature = "dns"))]
 mod composition_root_tests {
     use super::*;
-
-    // ── MeshGenerationSupport tests ─────────────────────────────────────────
 
     #[tokio::test]
     async fn optional_support_cancel_signals_receiver() {
@@ -1079,8 +1050,6 @@ mod composition_root_tests {
         // Receiver should still see true.
         assert!(*rx.borrow());
     }
-
-    // ── MeshSupportStopReport tests ─────────────────────────────────────────
 
     #[test]
     fn stop_report_clean_when_all_cooperative() {
@@ -1130,8 +1099,6 @@ mod composition_root_tests {
         assert!(report.clean());
     }
 
-    // ── Phase 6: Optional startup success returns bundle ────────────────────
-
     #[tokio::test]
     async fn optional_startup_success_returns_bundle() {
         let (tx, mut rx) =
@@ -1145,7 +1112,7 @@ mod composition_root_tests {
         assert!(bundle.task_ids.is_empty());
     }
 
-    // ── Phase 6: Optional startup failure produces no bundle ────────────────
+    // Optional startup failure produces no bundle
 
     #[tokio::test]
     async fn optional_startup_failure_produces_no_bundle() {
@@ -1155,8 +1122,6 @@ mod composition_root_tests {
         let result = rx.recv().await.unwrap();
         assert!(result.is_err());
     }
-
-    // ── Phase 6: Optional degradation invokes stop_mesh_generation_support ──
 
     #[tokio::test]
     async fn optional_degradation_stops_support_bundle() {
@@ -1177,8 +1142,6 @@ mod composition_root_tests {
         assert!(task_ids.is_empty());
     }
 
-    // ── Phase 6: Channel closure produces None ──────────────────────────────
-
     #[tokio::test]
     async fn optional_startup_channel_closure_returns_none() {
         let (tx, mut rx) =
@@ -1187,7 +1150,7 @@ mod composition_root_tests {
         assert!(rx.recv().await.is_none());
     }
 
-    // ── Phase 10: Empty support set permits ready ───────────────────────────
+    // Empty support set permits ready
 
     #[test]
     fn empty_support_bundle_allows_ready() {
@@ -1202,8 +1165,6 @@ mod composition_root_tests {
         assert!(report.clean());
         assert!(support.task_ids.is_empty());
     }
-
-    // ── Phase 10: Ready semantics via report ────────────────────────────────
 
     #[test]
     fn required_support_success_report_allows_ready() {
@@ -1229,7 +1190,7 @@ mod composition_root_tests {
         assert!(!report.clean(), "failed support stop must block ready");
     }
 
-    // ── Phase 16: Accounting correctness ────────────────────────────────────
+    // Accounting correctness
 
     #[tokio::test]
     async fn stop_report_classifies_cooperative_cancellation() {

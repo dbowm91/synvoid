@@ -1,4 +1,4 @@
-//! Phase 90 Finding D: backend inventory reports probe truth.
+//! Backend inventory reports probed runtime truth.
 //!
 //! The admin `/icmp/backends` endpoint projects this inventory: each entry
 //! exposes compiled/usable/reason, `available` is only a compatibility alias

@@ -1,4 +1,4 @@
-//! Phase 49: buffer-pool benchmarks.
+//! Buffer-pool benchmarks cover cache hits, reuse, and growth.
 //!
 //! Covers TLS-cache hits per tier, local spill, global acquire/release,
 //! same-thread and cross-thread reuse, growth within/across tiers, jumbo

@@ -85,16 +85,8 @@ impl HoneypotWriter {
         self.tx.try_send(record)
     }
 
-    /// Drain contract: signal the writer to stop accepting new work, close
-    /// intake so already-queued records still drain, flush the final partial
-    /// batch, and wait for the writer task to exit. Idempotent across clones:
-    /// concurrent callers all wait for the same completion. Writes racing
-    /// shutdown fail closed with a send error once intake is closed.
-    ///
-    /// Phase 56: completion waits on a stateful `watch` channel. A caller
-    /// arriving after the writer already published completion returns
-    /// immediately; a caller racing completion cannot miss the wakeup because
-    /// the completed state is durable, not an edge.
+    /// Close intake, drain queued records, flush the partial batch, and await
+    /// writer exit. Clones share completion; racing writes fail closed.
     pub async fn shutdown(&self) {
         self.lifecycle.shutdown_notify.notify_one();
         let mut done_rx = self.lifecycle.done_tx.subscribe();
@@ -108,9 +100,7 @@ impl HoneypotWriter {
     }
 
     fn apply_retention(record: &mut HoneypotRecord, config: &StorageWriterConfig) {
-        // Phase 53: hash the payload in place. The previous implementation
-        // cloned the complete payload before hashing; the SHA-256 digest and
-        // retention outputs are unchanged.
+        // Hash the original bytes before truncation without cloning the payload.
         let original_length = record.payload.len();
         record.payload_length = Some(original_length);
 

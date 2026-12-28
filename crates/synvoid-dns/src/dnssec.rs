@@ -1,22 +1,10 @@
-//! DNSSEC module: public protocol types + key-custody facade (Phase 30).
+//! DNSSEC protocol helpers and key-custody facade.
 //!
-//! # Limitations
-//!
-//! This module uses **manual DNS wire format construction** for performance.
-//!
-//! # Phase 30 custody boundary
-//!
-//! Private-key generation, sealed storage, rotation, signing dispatch, and
-//! HSM backing live in `synvoid-dnssec-keystore`. This module re-exports
-//! the custody types for compatibility (`Algorithm`, `KeyType`,
-//! `ZoneSigningKey` = opaque [`SealedSigningKey`], `DnsSecKeyManager`,
-//! rotation/status types, `calculate_key_tag`) and retains only public
-//! protocol vocabulary (`Nsec3Config`) plus re-exports of the
-//! validation/proof helpers that operate without private keys.
-//!
-//! Query/transport code must use [`SealedSigningKey::sign`] over
-//! caller-supplied canonical bytes and [`KeyMetadata`] for DNSKEY/DS
-//! construction. There is no API here that returns raw private bytes.
+//! Private-key generation, sealed storage, rotation, signing, and HSM backing
+//! live in `synvoid-dnssec-keystore`. This module exposes protocol helpers and
+//! opaque custody types; query code signs canonical bytes and uses
+//! [`KeyMetadata`] for DNSKEY/DS construction. Raw private keys are never
+//! exposed.
 
 pub use synvoid_dnssec_keystore::{
     calculate_key_tag, Algorithm, DnsSecKeyManager, DnsSecKeyStatus, DnssecKeystore, DsDigestType,
@@ -35,9 +23,7 @@ pub use super::dnssec_validation::{
     get_ds_record, verify_ds_digest,
 };
 
-/// Convert the DNS-owned runtime algorithm enum into the custody-crate
-/// algorithm. A free function (not `From`) because both types are foreign to
-/// this crate after the Phase 30 extraction (orphan rule).
+/// Convert the DNS runtime algorithm enum into the custody-crate algorithm.
 pub fn algorithm_from_runtime(config: crate::runtime_config::DnssecAlgorithmRuntime) -> Algorithm {
     match config {
         crate::runtime_config::DnssecAlgorithmRuntime::Ed25519 => Algorithm::Ed25519,

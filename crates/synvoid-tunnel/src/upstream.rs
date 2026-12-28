@@ -1,18 +1,6 @@
 #![allow(unused_variables, dead_code)]
 
-//! Tunnel upstream resolution and half-TCP proxy support.
-//!
-//! # Architecture
-//!
-//! This module provides tunnel-aware upstream resolution for the proxy layer.
-//! The primary routing path is via [`TunnelRouter::resolve_tunnel_backend()`]
-//! which returns [`TunnelBackend::Direct`] variants with dynamic host resolution.
-//!
-//! # TunnelBackend Status
-//!
-//! The `TunnelBackend` struct has been removed from this file. Active tunnel
-//! routing uses [`TunnelRouter::resolve_tunnel_backend()`] which returns
-//! [`TunnelBackend::Direct`] and [`TunnelBackend::Tunnel`] variants.
+//! Resolve proxy upstreams through the tunnel router and support half-TCP proxying.
 
 use std::collections::HashMap;
 use std::sync::Arc;

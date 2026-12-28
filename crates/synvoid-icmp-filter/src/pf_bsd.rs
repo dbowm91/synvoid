@@ -16,7 +16,6 @@ const LEGACY_ANCHOR_NAME: &str = "synvoid.icmp";
 /// NetBSD is explicitly unsupported for ICMP enforcement: its native packet
 /// filter is NPF (https://man.netbsd.org/npf.7), not PF. NetBSD compiles to
 /// `UnsupportedPlatform`; NPF is a separately scoped future backend, not a
-/// Phase 86 deliverable.
 #[derive(Debug)]
 pub struct PfBsdFilter {
     config: IcmpFilterConfig,

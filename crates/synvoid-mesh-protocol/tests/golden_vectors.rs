@@ -2,7 +2,7 @@
 //!
 //! These vectors pin the byte representation of moved contract types. Any
 //! change is a wire-compatibility event and must go through an explicit
-//! protocol-version migration (Phase 27 Part F).
+//! protocol-version migration.
 
 use synvoid_mesh_protocol::{
     decode_with_length_prefix, encode_with_length_prefix, HybridSignature, ProtocolSigner,
@@ -46,7 +46,6 @@ fn hybrid_envelope_golden_round_trip() {
     // the exact length-prefixed layout (4-byte LE lengths).
     let sig = HybridSignature::ed25519_only(vec![0xABu8; 64], "test_ed_key".to_string());
     let bytes = sig.to_bytes();
-    // 4 + 64 + 4 + 0 + 4 + 11 + 4 + 0 = 91
     assert_eq!(bytes.len(), 91);
     assert_eq!(bytes.len(), sig.serialized_size());
     let recovered = HybridSignature::from_bytes(&bytes).expect("golden envelope decodes");
@@ -61,7 +60,6 @@ fn hybrid_envelope_golden_round_trip() {
 fn hybrid_envelope_malformed_fail_closed() {
     assert!(HybridSignature::from_bytes(&[]).is_err());
     assert!(HybridSignature::from_bytes(&[0, 1, 2]).is_err());
-    // Declared ed25519 length far beyond available bytes.
     let mut hostile = Vec::new();
     hostile.extend_from_slice(&(9999u32).to_le_bytes());
     hostile.extend_from_slice(&[1, 2, 3]);
@@ -100,7 +98,6 @@ fn verify_auto_dispatch_shape() {
     let pk = signer.get_public_key_bytes();
     assert!(signer.verify_auto(content, &raw, &pk));
 
-    // Hybrid envelope carries the Ed25519 half; verify_auto checks that half.
     let hybrid = HybridSignature::ed25519_only(raw.clone(), signer.get_public_key());
     let envelope = hybrid.to_bytes();
     assert!(envelope.len() > 64);

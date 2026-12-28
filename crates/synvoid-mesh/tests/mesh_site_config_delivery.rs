@@ -1,13 +1,7 @@
-//! Control-plane delivery and startup truth (Phase 05).
-//!
-//! Site configuration is state-bearing: the sender must get an ack from every
-//! origin, a stale version must never overwrite a newer one, and an oversized
-//! config must fail with a typed cause instead of a silent datagram loss.
-//! Startup must report `connected_peers` from the registry, never from the
-//! configured seed list.
-//!
-//! The two-node assembly mirrors `mesh_two_node_contract.rs`: the fixture stops
-//! at configuration, this binary binds the endpoint and runs the handshake.
+//! Site configuration delivery requires origin acknowledgements, rejects stale
+//! versions and oversized payloads, and reports connected peers from the live
+//! registry. The fixture configures nodes; this test binds endpoints and runs
+//! the handshake.
 
 mod support;
 
@@ -207,10 +201,7 @@ async fn start_pair_with_signer() -> (StartedNode, StartedNode, Arc<MeshMessageS
 
 /// Builds a `SiteConfigSync` with the production signing shape.
 ///
-/// `source_node_id` is the site's owner as recorded in the receiving node's
-/// topology: in this two-node fixture the origin owns `SERVICE_ID` on itself,
-/// and the origin gate authorizes by site ownership. Binding the signer to the
-/// physical peer is Phase 04's concern.
+/// `source_node_id` is the site owner in the receiving node's topology.
 fn signed_site_config(
     signer: &MeshMessageSigner,
     site_id: &str,

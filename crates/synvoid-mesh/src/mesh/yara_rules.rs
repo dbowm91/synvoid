@@ -20,7 +20,7 @@ use crate::dht::DEFAULT_GET_BY_PREFIX_LIMIT;
 use crate::protocol::MeshMessage;
 use crate::stubs::upload_stub::yara_rule_feed::YaraRuleFeedManager;
 
-/// Narrow YARA syntax-validation capability (Phase 26 Part C).
+/// Narrow syntax-validation capability for YARA rules.
 ///
 /// `synvoid-mesh` must not link `yara-x`. Distribution code validates rule
 /// text structurally by default; composition roots that own the execution
@@ -319,11 +319,8 @@ pub struct YaraRulesManager {
     signer: Option<Arc<crate::protocol::MeshMessageSigner>>,
     current_version: Arc<RwLock<Option<String>>>,
     local_rules: Arc<RwLock<Option<String>>>,
-    // Phase 36: no compiled-blob cache. Wire `compiled_rules` fields remain
-    // for protocol compatibility but production paths treat those bytes as
-    // opaque/non-executable metadata (never stored, never deserialized).
-    // Canonical executable input is source text; compilation happens locally
-    // in the execution boundary (`synvoid-yara`).
+    // Rule source is the executable input; workers compile locally through
+    // the execution boundary (`synvoid-yara`).
     submissions: Arc<RwLock<HashMap<String, YaraRuleSubmission>>>,
     submission_hashes: Arc<RwLock<HashMap<String, String>>>,
     last_sync: RwLock<Instant>,
@@ -491,7 +488,7 @@ impl YaraRulesManager {
         listener.on_rules_applied(version, rules, &digest);
     }
 
-    /// Construct with a full mesh config (corrective pass testability seam).
+    /// Construct a manager from the full mesh configuration.
     ///
     /// The primary `new()` constructor takes the narrow
     /// `YaraRulesManagerConfig`; this variant accepts `YaraRulesMeshConfig`
@@ -605,11 +602,8 @@ impl YaraRulesManager {
         let content_hash = self.compute_rules_hash(&rules);
         let timestamp = synvoid_utils::safe_unix_timestamp();
 
-        // Phase 26: mesh distributes signed canonical rule text plus
-        // digest/version only. Compiled-blob distribution is disabled: the
-        // control-plane process must not compile untrusted rules, and compiled
-        // artifacts carry engine-version compatibility risk. Peers that still
-        // advertise `compiled_hash` are treated as text-only (see sync path).
+        // Distribute signed rule source and metadata only; compilation belongs
+        // to the execution boundary, not the control plane.
         let compiled_hash: Option<String> = None;
 
         let compressed = match self.compress_rules(&rules) {
@@ -768,9 +762,8 @@ impl YaraRulesManager {
             }
         }
 
-        // Phase 26: no compiled-blob publication. Legacy
-        // `YaraCompiledRuleContentRecord` type is retained for wire
-        // compatibility with older peers, but this node never writes it.
+        // Keep the legacy record type for wire compatibility; publish source
+        // text only.
         let _ = compiled_hash;
     }
 
@@ -924,7 +917,7 @@ impl YaraRulesManager {
             }
         };
 
-        // Corrective hardening: bound decompressed output before use
+        // Bound decompressed output before use
         // (decompression-bomb gate; no compiler invoked here).
         let max_size = (self.config.max_rules_size_kb as usize) * 1024;
         if rules_str.len() > max_size {
@@ -1070,7 +1063,6 @@ impl YaraRulesManager {
                         continue;
                     }
 
-                    // Multi-Signature Quorum Verification
                     if let Some(ref m_sigs) = manifest_opt.and_then(|m| m.multi_signatures) {
                         let mut valid_count = 0;
                         for sig_record in m_sigs {
@@ -1120,9 +1112,8 @@ impl YaraRulesManager {
                     }
                 }
 
-                // Phase 36: text-only distribution. `compiled_hash` from legacy
-                // peers is ignored (never fetched/stored/deserialized). The
-                // execution boundary compiles source text itself.
+                // Ignore legacy compiled hashes; the execution boundary
+                // compiles source text.
                 let _ = compiled_hash;
                 let rules_str_opt = if is_chunked {
                     self.fetch_chunks_from_dht(
@@ -1140,7 +1131,7 @@ impl YaraRulesManager {
                     continue;
                 };
 
-                // Corrective hardening: bound DHT-fetched single-record content
+                // Bound DHT-fetched single-record content
                 // before apply (no compiler invoked on this path).
                 let max_sync_size = (self.config.max_rules_size_kb as usize) * 1024;
                 if rules_string.len() > max_sync_size {
@@ -1189,8 +1180,8 @@ impl YaraRulesManager {
                         new_version
                     );
 
-                    // Phase 36: source text is canonical; no compiled blob
-                    // is ever applied from DHT.
+                    // Source text is canonical; compiled blobs are never
+                    // applied from DHT.
                     if let Some(source) = best_rules {
                         self.apply_rules(source, new_version.clone(), YaraRuleSource::MeshGlobal)?;
                     }
@@ -1459,9 +1450,8 @@ impl YaraRulesManager {
     }
 
     fn validate_rules_syntax(&self, rules: &str) -> Result<(), YaraRulesError> {
-        // Phase 26: mesh never compiles rules locally. Structural checks run
-        // inline; full syntax validation is delegated to the injected
-        // execution-boundary validator when composition provides one.
+        // Full syntax validation is delegated to the injected execution-
+        // boundary validator; mesh performs structural checks only.
         if let Some(validator) = self.syntax_validator.read().clone() {
             return validator
                 .validate(rules)
@@ -1572,7 +1562,7 @@ impl YaraRulesManager {
 
         let rules = submission.rules.clone();
         let submission_id_str = submission.submission_id.clone();
-        // Corrective hardening: peer-supplied submission IDs are untrusted and
+        // Peer-supplied submission IDs are untrusted and
         // may be shorter than 8 chars; truncate safely instead of panicking.
         let id_prefix_len = submission_id_str.len().min(8);
         let version = format!("edge-{}-{}", &submission_id_str[..id_prefix_len], now);
@@ -1721,9 +1711,8 @@ impl YaraRulesManager {
 
             let signer_public_key = self.signer.as_ref().map(|s| s.get_public_key());
 
-            // Phase 36: text-only broadcast. `compiled_rules` stays empty for
-            // wire compatibility; receivers must use `source_rules` and never
-            // deserialize in mesh.
+            // Broadcast source text only; compiled fields remain for wire
+            // compatibility.
             let compiled_rules = Vec::new();
             let checksum = String::new();
 
@@ -1991,7 +1980,6 @@ impl YaraRulesManager {
                     version
                 );
 
-                // Verify signature if the sender provided one and we have a signer
                 if !signature.is_empty()
                     && signer_public_key.as_ref().is_some_and(|s| !s.is_empty())
                 {
@@ -2105,9 +2093,8 @@ impl YaraRulesManager {
                     compiled_rules.len()
                 );
 
-                // Phase 36: compiled blobs are never deserialized/executed in
-                // mesh. If a legacy peer sends one, verify its checksum for
-                // integrity logging, then ignore the bytes and use source text.
+                // Ignore compiled blobs from legacy peers after checksum
+                // verification.
                 if !compiled_rules.is_empty() {
                     let mut hasher = Sha256::new();
                     hasher.update(compiled_rules);
@@ -2208,8 +2195,8 @@ impl YaraRulesManager {
                     });
                 }
 
-                // Phase 36: never deserialize in mesh. Source text is canonical;
-                // compiled bytes (if any) are ignored after checksum verification.
+                // Source text is canonical; compiled bytes are ignored after
+                // checksum verification.
                 if !compiled_rules.is_empty() {
                     tracing::debug!(
                         "Ignoring {} compiled bytes from {} (version {}); using source text",
@@ -2353,7 +2340,7 @@ impl YaraRulesManager {
                 );
 
                 if self.node_role.is_global() || self.node_role.contains(MeshNodeRole::GLOBAL) {
-                    // Corrective hardening: bound + structurally check peer-submitted
+                    // Bound + structurally check peer-submitted
                     // rule text BEFORE storage (cheap checks only; the full
                     // compiler/validator is never invoked on this remote path).
                     if let Err(e) = self.validate_rules_content(rules) {

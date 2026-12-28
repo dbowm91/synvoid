@@ -69,14 +69,9 @@ pub fn create_record_store(
 
     let access_control = DhtAccessControl::new(config);
 
-    // The DHT record signer is the node identity: records are signed with the
-    // key whose verifying half the handshake binds to this node id, so a
-    // record's publisher can be checked against the peer that sent it.
-    //
-    // `MeshConfig::global_node_key` is deliberately not a signer source. It is
-    // a hex attestation key used for global-node authority elsewhere; treating
-    // its ASCII bytes as a seed produced a signer unrelated to the published
-    // identity.
+    // DHT records use the node identity key bound to the handshake, so the
+    // publisher can be checked against the sending peer. `global_node_key` is
+    // a separate hex attestation key and must not be used as a signing seed.
     let mut signer = None;
     match config.signing_seed() {
         Ok(seed) => {
@@ -326,7 +321,6 @@ pub fn create_mesh_backend_from_config(
     Arc<MeshBackendPool>,
     Arc<MeshTransportManager>,
 ) {
-    // Validate system time on startup for mesh operations
     crate::transport::validate_system_time();
 
     let config = Arc::new(config.clone());

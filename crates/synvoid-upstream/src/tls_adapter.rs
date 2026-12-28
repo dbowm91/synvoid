@@ -1,15 +1,6 @@
-//! SynVoid site-config → egress-TLS adapter (Phase 34).
-//!
-//! Converts `synvoid_config::site::UpstreamTlsConfig` (deserialized site
-//! policy: enable flag, CA path, audited `skip_verify` + reason) into the
-//! generic [`UpstreamTlsConfig`] transport policy owned by
-//! `synvoid-http-client`.
-//!
-//! This conversion used to live in `synvoid-http-client/src/tls.rs`, which
-//! forced the generic HTTP transport layer to depend on `synvoid-config`.
-//! It now lives here — next to upstream selection/health checking — so the
-//! transport core only understands neutral TLS policy (verify flag, CA path,
-//! hostname-skip reason, plaintext allowance).
+//! Converts site TLS configuration into the neutral transport policy owned by
+//! `synvoid-http-client`. Keeping this adapter in the upstream layer prevents
+//! the generic transport crate from depending on `synvoid-config`.
 
 pub use synvoid_http_client::UpstreamTlsConfig;
 

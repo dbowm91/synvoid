@@ -17,10 +17,8 @@ use synvoid_dns::dnssec_validation::{
 };
 use synvoid_dns::server::{DnsZoneRecord, RecordType, Zone};
 
-// ── Helpers ─────────────────────────────────────────────────────────────
-// Phase 30: sealed handles come from the custody boundary. Signing tests use
-// in-memory ephemeral keys (private bytes never leave the handle);
-// public-shape tests use `from_public_parts`.
+// Signing uses in-memory ephemeral handles; private key bytes stay sealed.
+// Public-shape tests construct handles with `from_public_parts`.
 
 fn ed25519_ksk() -> ZoneSigningKey {
     ZoneSigningKey::generate_ephemeral(Algorithm::Ed25519, KeyType::KSK)
@@ -83,11 +81,6 @@ fn build_test_zone() -> Zone {
     z
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 1: Ed25519 live signing roundtrip
-// ══════════════════════════════════════════════════════════════════════
-
-/// Sign arbitrary data with Ed25519 and verify key tag is non-zero.
 #[test]
 fn ed25519_sign_data_produces_signature() {
     let key = ed25519_zsk();
@@ -106,8 +99,6 @@ fn ed25519_sign_data_produces_signature() {
     );
 }
 
-/// Different data produces different signatures (non-deterministic across
-/// different inputs).
 #[test]
 fn ed25519_different_data_different_signature() {
     let key = ed25519_zsk();
@@ -119,8 +110,6 @@ fn ed25519_different_data_different_signature() {
     );
 }
 
-/// Same data signed twice with same key may differ (Ed25519 uses random
-/// nonce), but both must be valid-length.
 #[test]
 fn ed25519_same_data_signature_length_stable() {
     let key = ed25519_zsk();
@@ -134,19 +123,6 @@ fn ed25519_same_data_signature_length_stable() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 2: RRSIG construction shape
-// ══════════════════════════════════════════════════════════════════════
-
-/// The RRSIG RDATA is a signature over the RFC 4034 §3.1.2 signed data, not a
-/// bag of fields: this builds an RRSIG, signs the canonical data the RRSIG
-/// actually covers, and verifies the embedded signature with hickory's
-/// verifier. A wrong type, label count, TTL, key tag, or signer name changes
-/// the signed bytes and fails here.
-///
-/// This replaces the old `rrsig_construction_shape` test, which asserted the
-/// same field offsets over a placeholder signature and therefore could not
-/// tell a valid signature from a signature over the relative storage name.
 #[test]
 fn rrsig_construction_verifies_over_the_signed_data() {
     let key = ed25519_zsk();
@@ -194,7 +170,6 @@ fn rrsig_construction_verifies_over_the_signed_data() {
     );
 }
 
-/// RRSIG construction shape with different key tag.
 #[test]
 fn rrsig_different_key_tag() {
     // Sealed key tags are immutable (private-field boundary); the shape path
@@ -217,7 +192,6 @@ fn rrsig_different_key_tag() {
     assert_eq!(kt, 9999, "key_tag must match");
 }
 
-/// RRSIG labels=1 for a single-label name like "test.".
 #[test]
 fn rrsig_labels_single_label() {
     let key = ed25519_zsk();
@@ -227,7 +201,6 @@ fn rrsig_labels_single_label() {
     assert_eq!(rrsig[3], 1, "labels must be 1 for single-label name");
 }
 
-/// RRSIG labels=0 for the root zone.
 #[test]
 fn rrsig_labels_root_zone() {
     let key = ed25519_zsk();
@@ -237,11 +210,6 @@ fn rrsig_labels_root_zone() {
     assert_eq!(rrsig[3], 0, "labels must be 0 for root zone");
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 3: NSEC chain construction
-// ══════════════════════════════════════════════════════════════════════
-
-/// NSEC record has correct wire format: next domain name + type bitmap.
 #[test]
 fn nsec_record_wire_format() {
     let type_bitmap = get_nsec_type_bitmap();
@@ -255,7 +223,6 @@ fn nsec_record_wire_format() {
     );
 }
 
-/// NSEC type bitmap covers standard record types.
 #[test]
 fn nsec_type_bitmap_contains_standard_types() {
     let bitmap = get_nsec_type_bitmap();
@@ -268,11 +235,9 @@ fn nsec_type_bitmap_contains_standard_types() {
     assert!(bitmap.contains(&50u16), "must contain NSEC3");
 }
 
-/// NSEC chain: find_next_name_in_zone returns the next lexicographic name.
 #[test]
 fn nsec_find_next_name_in_zone() {
     let zone = build_test_zone();
-    // Names in zone: @, ns1, www
     let next = find_next_name_in_zone(&zone, "@");
     // Should return the next lexicographic name
     assert!(
@@ -281,7 +246,6 @@ fn nsec_find_next_name_in_zone() {
     );
 }
 
-/// NSEC chain for a zone with only SOA: next from @ wraps to @ (single entry).
 #[test]
 fn nsec_single_record_zone_chain() {
     let mut zone = Zone::new("minimal.test".to_string());
@@ -296,20 +260,12 @@ fn nsec_single_record_zone_chain() {
             priority: None,
         }],
     );
-    // For a single-record zone, find_next_name_in_zone returns None or @
     let next = find_next_name_in_zone(&zone, "@");
-    // A zone with one record: either wraps to @ itself or returns None
-    // Both are valid for NSEC chaining
     if let Some(name) = next {
         assert!(!name.is_empty(), "next name must not be empty");
     }
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 4: DNSKEY RDATA computation
-// ══════════════════════════════════════════════════════════════════════
-
-/// compute_dnskey produces correct RDATA: flags(2) + protocol(3) + algorithm(1) + key.
 #[test]
 fn dnskey_rdata_computation() {
     let key = ed25519_ksk();
@@ -325,7 +281,6 @@ fn dnskey_rdata_computation() {
     assert_eq!(dnskey[3], 15, "algorithm must be Ed25519 (15)");
 }
 
-/// DS digest for SHA-256 is deterministic for same inputs.
 #[test]
 fn ds_digest_deterministic() {
     let d1 = compute_ds_digest(2, 257, 3, 15, &[0xAA; 32]).unwrap();
@@ -333,7 +288,6 @@ fn ds_digest_deterministic() {
     assert_eq!(d1, d2, "DS digest must be deterministic");
 }
 
-/// DS digest for different keys differs.
 #[test]
 fn ds_digest_different_keys_differ() {
     let d1 = compute_ds_digest(2, 257, 3, 15, &[0xAA; 32]).unwrap();
@@ -341,11 +295,6 @@ fn ds_digest_different_keys_differ() {
     assert_ne!(d1, d2, "different keys must produce different DS digests");
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 5: Key tag properties
-// ══════════════════════════════════════════════════════════════════════
-
-/// Key tag for Ed25519 KSK vs ZSK differ by 1 with same key material.
 #[test]
 fn key_tag_ksk_zsk_differ() {
     let pub_key: Vec<u8> = (1..=32).collect();
@@ -358,7 +307,6 @@ fn key_tag_ksk_zsk_differ() {
     );
 }
 
-/// Key tag is idempotent.
 #[test]
 fn key_tag_idempotent() {
     let pub_key: Vec<u8> = (1..=32).collect();
@@ -367,11 +315,6 @@ fn key_tag_idempotent() {
     assert_eq!(t1, t2, "key tag must be deterministic");
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 6: Canonical name/rdata for signing
-// ══════════════════════════════════════════════════════════════════════
-
-/// canonical_name produces lowercase wire format.
 #[test]
 fn canonical_name_lowercases() {
     let cn = canonical_name("WWW.Example.Test.").unwrap();
@@ -382,7 +325,6 @@ fn canonical_name_lowercases() {
     );
 }
 
-/// canonical_rdata for A record is exactly 4 bytes.
 #[test]
 fn canonical_rdata_a_record() {
     let cr = canonical_rdata(1, "192.0.2.10", None, None, None, 300);
@@ -390,7 +332,6 @@ fn canonical_rdata_a_record() {
     assert_eq!(cr, [192, 0, 2, 10]);
 }
 
-/// canonical_rdata for AAAA record is exactly 16 bytes.
 #[test]
 fn canonical_rdata_aaaa_record() {
     let cr = canonical_rdata(28, "2001:db8::1", None, None, None, 300);

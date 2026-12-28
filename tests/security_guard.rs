@@ -1,28 +1,16 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates security observability boundary across workspace
+//! Rationale: validates security observability boundary across workspace.
 //!
-//! Consolidated security observability and threat-intel boundary guards.
-//!
-//! This file merges three separate guard test files into one:
-//! - `tests/security_observability_guard.rs` — metric label safety, raw-lookup
-//!   separation from enforcement metrics, runtime registry observability, and
-//!   observability doc coverage.
-//! - `tests/threat_intel_boundary_guard.rs` — mechanical source scan preventing
-//!   raw threat-intel lookup APIs from leaking into enforcement-sensitive paths
-//!   (WAF, HTTP, proxy, HTTP/3, WAF crate, proxy crate), plus positive boundary
-//!   tests for allowlist/denylist structural soundness.
-//! - `tests/threat_intel_consumer_actionability_guard.rs` — enforcement-file
-//!   raw-lookup denylist, function-level guardrail for `threat_intel.rs`,
-//!   policy-gate ordering, ShadowOnly mutation prohibition, provenance
-//!   constraints, and simulated regression tests.
+//! Security observability and threat-intel boundary guards covering metric
+//! label safety, runtime registry observability, raw-lookup separation from
+//! enforcement paths, policy-gate ordering, ShadowOnly mutation prohibition,
+//! provenance constraints, and simulated regressions.
 #![allow(clippy::needless_range_loop, clippy::manual_contains)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-// ═══════════════════════════════════════════════════════════════════════════════
 // Shared Helpers
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Walk up from `CARGO_MANIFEST_DIR` to find the workspace root (contains
 /// `[workspace]` in `Cargo.toml`).
@@ -231,12 +219,8 @@ fn strip_comments_and_strings(content: &str) -> String {
     result
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
 // Section 1: Security Observability Guards
 // Origin: tests/security_observability_guard.rs
-// ═══════════════════════════════════════════════════════════════════════════════
-
-// ── Constants ────────────────────────────────────────────────────────────────
 
 /// Forbidden label keys in metric macros. These carry high-cardinality or
 /// sensitive data (IPs, tokens, file paths, user-agent strings) that must
@@ -274,8 +258,6 @@ const RUNTIME_REGISTRY_FILES: &[&str] = &[
 
 /// Architecture doc that must list all metric prefixes.
 const OBSERVABILITY_DOC: &str = "architecture/security_observability.md";
-
-// ── Observability Helper Functions ──────────────────────────────────────────
 
 /// Collect all `.rs` files from SRC_DIRS, skipping EXEMPT_DIRS.
 fn collect_source_files() -> Vec<PathBuf> {
@@ -323,10 +305,8 @@ fn extract_label_keys(macro_line: &str) -> Vec<String> {
         // Skip to the opening quote of the metric name
         if let Some(open_pos) = after_open.find('"') {
             let after_open_quote = &after_open[open_pos + 1..];
-            // Find the closing quote of the metric name
             if let Some(close_pos) = after_open_quote.find('"') {
                 let after_name = &after_open_quote[close_pos + 1..];
-                // Now parse "key" => value pairs
                 let mut chars = after_name.chars().peekable();
                 loop {
                     // Skip whitespace and commas
@@ -337,7 +317,6 @@ fn extract_label_keys(macro_line: &str) -> Vec<String> {
                             break;
                         }
                     }
-                    // Expect a quote for the key
                     if chars.peek() != Some(&'"') {
                         break;
                     }
@@ -357,7 +336,6 @@ fn extract_label_keys(macro_line: &str) -> Vec<String> {
                             break;
                         }
                     }
-                    // Expect `=>`
                     if chars.peek() == Some(&'=') {
                         chars.next();
                     }
@@ -436,8 +414,6 @@ fn extract_fn_name(line: &str) -> Option<String> {
     }
     None
 }
-
-// ── Guard Checks ─────────────────────────────────────────────────────────────
 
 /// Guard 1: Metric labels do not include high-cardinality/sensitive fields.
 ///
@@ -522,7 +498,6 @@ fn raw_lookups_not_in_counter_functions() {
             .to_string_lossy()
             .to_string();
 
-        // Allow the threat_intel.rs implementation itself and test files
         if is_exempt(&relative)
             || relative.contains("threat_intel.rs")
             || relative.contains("threat_intel/")
@@ -544,9 +519,7 @@ fn raw_lookups_not_in_counter_functions() {
         for (line_num, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
 
-            // Detect function boundaries
             if let Some(name) = extract_fn_name(trimmed) {
-                // Check previous function
                 if let Some(ref fn_name) = current_fn {
                     if fn_has_counter && fn_has_raw_lookup {
                         violations.push(format!(
@@ -569,7 +542,6 @@ fn raw_lookups_not_in_counter_functions() {
             }
         }
 
-        // Check last function
         if let Some(ref fn_name) = current_fn {
             if fn_has_counter && fn_has_raw_lookup {
                 violations.push(format!(
@@ -623,12 +595,10 @@ fn admin_mutations_tagged_with_authority() {
             Err(_) => continue,
         };
 
-        // Check if file uses AdminMutationResult
         if !content.contains("AdminMutationResult") {
             continue;
         }
 
-        // Verify the file also references authority or audit (observability)
         let has_authority = content.contains("authority")
             || content.contains("AdminMutationAuthority")
             || content.contains("audit")
@@ -638,7 +608,6 @@ fn admin_mutations_tagged_with_authority() {
         // Mutating endpoints should have either authority tagging or metrics
         // Read-only endpoints returning AdminMutationResult are fine without
         if !has_authority && !has_mutation_counter {
-            // Check if this file has any mutating handler
             let has_mutation = content.contains("pub async fn")
                 && (content.contains("ban_")
                     || content.contains("unban")
@@ -700,7 +669,7 @@ fn runtime_registries_emit_observability_signals() {
             ));
         }
 
-        // Files with counter! calls must include the Phase 9 runtime metrics
+        // Files with counter! calls must include the runtime metrics
         if has_counter {
             let has_shutdown_metric = content.contains("synvoid_runtime_shutdown_total")
                 || content.contains("synvoid_runtime_task_exit_total")
@@ -749,7 +718,6 @@ fn observability_doc_covers_all_metric_prefixes() {
         }
     };
 
-    // Collect all metric names from source code
     let files = collect_source_files();
     let mut metric_names: Vec<String> = Vec::new();
 
@@ -835,8 +803,6 @@ fn observability_doc_covers_all_metric_prefixes() {
         panic!("{}", msg);
     }
 }
-
-// ── Observability Unit Tests ────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -931,8 +897,6 @@ mod tests {
         assert_eq!(extract_fn_name("let x = 1;"), None);
     }
 
-    // ── Phase 9 gap closure: structural tests ─────────────────────────────────
-
     /// Test: plugin capability violation metric uses only capability label.
     ///
     /// Scans wasm_metrics.rs for `synvoid_plugin_capability_violation_total` and
@@ -1006,8 +970,6 @@ mod tests {
         }
         let content = fs::read_to_string(path).expect("read block-store lib.rs");
         let expected_statuses = ["applied", "duplicate", "stale", "invalid", "disabled"];
-        // Find the match block that maps BlocklistApplyResult to status labels
-        // The pattern is: BlocklistApplyResult::Variant => "label",
         for status in &expected_statuses {
             let pattern = format!("\"{}\"", status);
             assert!(
@@ -1096,13 +1058,6 @@ fn observability_doc_exists() {
     );
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section 2: Threat-Intel Boundary Guards
-// Origin: tests/threat_intel_boundary_guard.rs
-// ═══════════════════════════════════════════════════════════════════════════════
-
-// ── Boundary Helpers ────────────────────────────────────────────────────────
-
 /// Files where raw lookups are explicitly permitted (implementation, tests,
 /// feed bookkeeping, documentation).
 fn is_allowlisted(relative: &str) -> bool {
@@ -1131,10 +1086,7 @@ fn is_allowlisted(relative: &str) -> bool {
     false
 }
 
-// ── Phase 1: Raw Threat-Intel Lookup Boundary Check ─────────────────────────
-
-/// Phase 1 test: scan source files and reject raw lookup APIs outside the
-/// allowlist.
+/// Scan source files and reject raw lookup APIs outside the allowlist.
 #[test]
 fn raw_lookup_boundary_check() {
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1190,8 +1142,6 @@ fn raw_lookup_boundary_check() {
         panic!("{msg}");
     }
 }
-
-// ── Phase 2: Positive Boundary Tests ────────────────────────────────────────
 
 /// Verify that every file on the allowlist actually exists in the workspace.
 ///
@@ -1315,7 +1265,6 @@ fn simulated_violation_in_waf_path_is_detected() {
     let fake_path = workspace_root.join("src/waf/imaginary_enforcement.rs");
     let fake_content = "fn handle_request() {\n    let x = lookup_local_indicator(\"evil\");\n}\n";
 
-    // Simulate what raw_lookup_boundary_check does for this single file.
     let relative = fake_path
         .strip_prefix(&workspace_root)
         .unwrap_or(&fake_path)
@@ -1336,13 +1285,6 @@ fn simulated_violation_in_waf_path_is_detected() {
         "Simulated violation in a WAF path must be detected"
     );
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section 3: Threat-Intel Consumer Actionability Guards
-// Origin: tests/threat_intel_consumer_actionability_guard.rs
-// ═══════════════════════════════════════════════════════════════════════════════
-
-// ── Consumer Actionability Constants ─────────────────────────────────────────
 
 /// Enforcement-sensitive directories that must not contain raw lookup calls.
 const RAW_LOOKUP_DENYLIST_DIRS: &[&str] = &[
@@ -1412,13 +1354,10 @@ const FORBIDDEN_THREAT_INTEL_PROVENANCE: &[&str] = &[
     "BlockProvenanceKind::SupervisorSync",
 ];
 
-// ── Consumer Actionability Helpers ──────────────────────────────────────────
-
 /// Files where raw lookups are explicitly permitted (implementation, tests,
 /// feed bookkeeping, documentation, admin, shadow, diagnostics).
-/// Note: `threat_intel.rs` is intentionally NOT here (Iteration 55) — it is
-/// governed by a function-level allowlist instead (see
-/// `THREAT_INTEL_RS_RAW_LOOKUP_ALLOWLIST`).
+/// Note: `threat_intel.rs` is intentionally NOT here — it is governed by a
+/// function-level allowlist instead (see `THREAT_INTEL_RS_RAW_LOOKUP_ALLOWLIST`).
 fn is_lookup_allowlisted(relative: &str) -> bool {
     let allowlist: &[&str] = &[
         "crates/synvoid-mesh/src/mesh/threat_intel_policy.rs",
@@ -1453,7 +1392,6 @@ fn is_enforcement_function(name: &str) -> bool {
             return true;
         }
     }
-    // Also match any function ending with `_after_policy_permit`.
     if name.ends_with("_after_policy_permit") {
         return true;
     }
@@ -1467,17 +1405,11 @@ fn is_function_allowlisted(name: &str) -> bool {
         .any(|&entry| name == entry)
 }
 
-/// Scan preprocessed Rust source lines and build a map from every line number
-/// (0-indexed) to the function that contains it. Lines outside any function
-/// map to `None`.
+/// Map each 0-indexed source line to its containing function.
 ///
-/// The input `content` must already have `#[cfg(test)]` modules and comments
-/// stripped (use `strip_cfg_test_modules` + `strip_comments_and_strings`).
-///
-/// This is a best-effort heuristic: it looks for `fn <name>` patterns and
-/// tracks brace depth to identify body boundaries. It handles nested braces
-/// correctly but does not parse the full Rust grammar (e.g., it may confuse
-/// function-like macros). That is acceptable for a guardrail.
+/// `content` must already have `#[cfg(test)]` modules and comments stripped.
+/// Best-effort brace tracking looks for `fn <name>` and handles nested braces,
+/// but does not parse the full Rust grammar; acceptable for a guardrail.
 fn build_function_map(content: &str) -> Vec<Option<String>> {
     let lines: Vec<&str> = content.lines().collect();
     let total = lines.len();
@@ -1545,7 +1477,6 @@ fn build_function_map(content: &str) -> Vec<Option<String>> {
             end = total.saturating_sub(1);
         }
 
-        // Fill the map for this function's range.
         for idx in start..=end {
             if idx < total {
                 result[idx] = Some(decl.name.clone());
@@ -1588,10 +1519,7 @@ fn find_fn_keyword(line: &str) -> Option<usize> {
     None
 }
 
-// ── Phase 1: Raw Lookup Boundary ─────────────────────────────────────────────
-
-/// Phase 1 test: scan enforcement-sensitive directories and reject raw lookup
-/// APIs outside the allowlist.
+/// Scan enforcement-sensitive directories and reject raw lookup APIs outside the allowlist.
 #[test]
 fn enforcement_files_no_raw_lookup_calls() {
     let root = workspace_root();
@@ -1646,11 +1574,8 @@ fn enforcement_files_no_raw_lookup_calls() {
     }
 }
 
-// ── Phase 1b (Iteration 55): Function-Level Guardrail for threat_intel.rs ────
-
-/// Phase 1b test (Iteration 55): scan `threat_intel.rs` for raw lookup tokens
-/// and verify each occurrence is inside an allowlisted function and not inside
-/// an enforcement function.
+/// Scan `threat_intel.rs` for raw lookup tokens and verify each occurs inside
+/// an allowlisted function, never an enforcement function.
 #[test]
 fn threat_intel_rs_raw_lookup_only_in_allowlisted_functions() {
     let root = workspace_root();
@@ -1701,7 +1626,6 @@ fn threat_intel_rs_raw_lookup_only_in_allowlisted_functions() {
                     break;
                 }
 
-                // Then check the function-level allowlist.
                 if !is_function_allowlisted(containing_fn) {
                     violations.push(format!(
                         "  threat_intel.rs:{}: raw lookup `{}` inside non-allowlisted function `{}`. \
@@ -1730,7 +1654,7 @@ fn threat_intel_rs_raw_lookup_only_in_allowlisted_functions() {
     }
 }
 
-/// Belt-and-suspenders test (Iteration 55): specifically verify that
+/// Belt-and-suspenders test: specifically verify that
 /// `handle_incoming_threat` contains zero raw lookup tokens. This complements
 /// the enforcement denylist test — policy-gate ordering proves a gate exists
 /// before mutation; this test proves raw advisory lookups cannot be added
@@ -1786,15 +1710,14 @@ fn handle_incoming_threat_contains_no_raw_lookup_calls() {
     );
 }
 
-// ── Phase 2: Blocklist Mutation Must Be Policy-Gated ──────────────────────────
+// Blocklist Mutation Must Be Policy-Gated
 
 /// Scan `threat_intel.rs` and verify that `evaluate_incoming_threat_policy`
 /// is called before any block-store mutation in `handle_incoming_threat`.
 ///
-/// This test is complementary to the raw-lookup denylist (Phase 1b):
-/// this test proves a policy gate ordering exists before mutations, while
-/// the raw-lookup denylist proves raw advisory lookups cannot be added
-/// inside the enforcement body.
+/// Complements the raw-lookup denylist: this proves policy-gate ordering
+/// before mutations, while the denylist proves advisory lookups cannot be
+/// added inside the enforcement body.
 #[test]
 fn handle_incoming_threat_is_policy_gated() {
     let root = workspace_root();
@@ -1815,7 +1738,6 @@ fn handle_incoming_threat_is_policy_gated() {
 
     let lines: Vec<&str> = production.lines().collect();
 
-    // Find the `handle_incoming_threat` function body.
     let mut fn_start: Option<usize> = None;
     let mut fn_end: Option<usize> = None;
     let mut depth = 0i32;
@@ -1893,7 +1815,7 @@ fn handle_incoming_threat_is_policy_gated() {
     }
 }
 
-// ── Phase 3: ShadowOnly Cannot Call Block/Unblock APIs ────────────────────────
+// ShadowOnly Cannot Call Block/Unblock APIs
 
 /// Scan threat-intel enforcement files for `ShadowOnly` consumer kind usage
 /// near block/unblock API calls within the same function or match arm.
@@ -1932,7 +1854,6 @@ fn shadow_only_paths_no_block_unblock() {
         }
 
         if line.contains("ShadowOnly") {
-            // Search within a window around the ShadowOnly usage for block/unblock calls
             let start = idx.saturating_sub(shadow_window);
             let end = std::cmp::min(idx + shadow_window, lines.len());
             for other_idx in start..end {
@@ -1972,7 +1893,7 @@ fn shadow_only_paths_no_block_unblock() {
     }
 }
 
-// ── Phase 4: No LegacyUnknown for New Threat-Intel Blocklist Writes ──────────
+// No LegacyUnknown for New Threat-Intel Blocklist Writes
 
 /// Scan enforcement directories for `LegacyUnknown` provenance in block-store
 /// writes originating from threat-intel code.
@@ -2040,7 +1961,7 @@ fn no_legacy_unknown_in_threat_intel_blocklist_writes() {
     }
 }
 
-// ── Phase 5: No AdminManual/SupervisorSync in Threat-Intel Originated Writes ──
+// No AdminManual/SupervisorSync in Threat-Intel Originated Writes
 
 /// Scan `threat_intel.rs` for forbidden provenance kinds in block-store writes.
 #[test]
@@ -2093,8 +2014,6 @@ fn no_admin_manual_or_supervisor_sync_in_threat_intel_writes() {
         panic!("{msg}");
     }
 }
-
-// ── Phase 6: Positive Boundary Tests ─────────────────────────────────────────
 
 /// Verify that every file on the lookup allowlist actually exists in the workspace.
 #[test]
@@ -2253,8 +2172,6 @@ fn mesh_threat_intel_policy_gated_is_not_flagged() {
     );
 }
 
-// ── Phase 1b Simulated Regression Tests (Iteration 55) ──────────────────────
-
 /// Simulate raw lookup inside `handle_incoming_threat` — must be rejected.
 #[test]
 fn simulated_raw_lookup_inside_handle_incoming_threat_is_rejected() {
@@ -2373,8 +2290,6 @@ fn lookup_threat_indicator_policy_composed(indicator: &ThreatIndicator) {
 /// must be accepted (it is the lookup implementation).
 #[test]
 fn simulated_raw_lookup_definition_is_allowed() {
-    // The lookup functions themselves are on the allowlist; they call into the
-    // DHT record store. Simulating one of these being allowlisted.
     let fake_source = "\
 fn lookup_local_indicator(indicator: &str) -> Option<ThreatRecord> {
     let key = compute_key(indicator);

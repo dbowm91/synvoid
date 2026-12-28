@@ -133,9 +133,6 @@ pub struct DnsRateLimiter {
     rrl_buckets: PLRwLock<TimedBucketMap<String>>,
     rrl_source_buckets: PLRwLock<TimedBucketMap<IpAddr>>,
     rrl_threshold: u64,
-    // SAFETY_REASON: Debugging - stored for introspection
-    #[allow(dead_code)]
-    rrl_window: Duration,
     last_cleanup: PLRwLock<Instant>,
 }
 
@@ -147,7 +144,6 @@ impl DnsRateLimiter {
             rrl_buckets: PLRwLock::new(TimedBucketMap::new(MAX_RRL_BUCKETS, 1000)),
             rrl_source_buckets: PLRwLock::new(TimedBucketMap::new(MAX_RRL_BUCKETS, 1000)),
             rrl_threshold: 100,
-            rrl_window: Duration::from_secs(5),
             last_cleanup: PLRwLock::new(Instant::now()),
         }
     }
@@ -200,29 +196,7 @@ impl DnsRateLimiter {
         }
     }
 
-    pub fn check_rrl(&self, source_ip: IpAddr) -> Result<(), RateLimited> {
-        self.cleanup_if_needed();
-
-        let mut buckets = self.rrl_source_buckets.write();
-
-        if buckets.is_over_limit(MAX_RRL_BUCKETS) {
-            return Err(RateLimited);
-        }
-
-        let bucket = buckets.get_or_insert_with(&source_ip, || {
-            TimedTokenBucket::new(TokenBucket::new(
-                self.rrl_threshold * 10,
-                self.rrl_threshold,
-            ))
-        });
-        if bucket.try_consume() {
-            Ok(())
-        } else {
-            Err(RateLimited)
-        }
-    }
-
-    pub fn should_respond(&self, source_ip: IpAddr) -> bool {
+    fn try_consume_rrl(&self, source_ip: IpAddr) -> bool {
         self.cleanup_if_needed();
 
         let mut buckets = self.rrl_source_buckets.write();
@@ -237,8 +211,19 @@ impl DnsRateLimiter {
                 self.rrl_threshold,
             ))
         });
+        bucket.try_consume()
+    }
 
-        if bucket.try_consume() {
+    pub fn check_rrl(&self, source_ip: IpAddr) -> Result<(), RateLimited> {
+        if self.try_consume_rrl(source_ip) {
+            Ok(())
+        } else {
+            Err(RateLimited)
+        }
+    }
+
+    pub fn should_respond(&self, source_ip: IpAddr) -> bool {
+        if self.try_consume_rrl(source_ip) {
             true
         } else {
             tracing::debug!("RRL drop response to {}", source_ip);

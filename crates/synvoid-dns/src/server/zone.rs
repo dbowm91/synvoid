@@ -6,25 +6,10 @@ use crate::runtime_config::ZoneSpec;
 use crate::mesh_sync::MeshDnsRegistry;
 
 impl DnsServer {
-    /// Normalize a zone-record name to the **origin-relative** form the
-    /// authoritative query path looks records up by.
+    /// Normalize a record owner to the origin-relative form used by authoritative lookup.
     ///
-    /// The query path (`server/query.rs`) strips the zone origin off the qname
-    /// and looks the remainder up, mapping the apex to `"@"`. So a record must
-    /// be stored the same way or it is unreachable — the zone would answer an
-    /// authoritative NXDOMAIN for a name it contains, which is fail-wrong rather
-    /// than fail-closed.
-    ///
-    /// The operator-facing spelling is the natural FQDN, so it is accepted and
-    /// normalized here. The rule follows the zone-file convention:
-    ///
-    /// - `"@"` is the apex;
-    /// - a name containing a `.` is an FQDN: it must be inside the zone, and is
-    ///   reduced to its relative form;
-    /// - a name without a `.` is already origin-relative and is kept as-is.
-    ///
-    /// A name that is an FQDN outside the zone is rejected rather than stored
-    /// under a key nothing will ever query.
+    /// `@` denotes the apex; in-zone FQDNs become relative names. Out-of-zone FQDNs are
+    /// rejected rather than stored under unreachable keys.
     pub(crate) fn normalize_record_name(origin: &str, name: &str) -> Result<String, String> {
         // One rule, one implementation: the writer in `server/mod.rs` applies
         // the same normalizer to every installed record map.
@@ -265,18 +250,10 @@ impl DnsServer {
 
     /// Atomically replace a zone in the active store after validating the candidate.
     ///
-    /// This is the production-safe reload API: it guarantees that **the previously
-    /// active zone is preserved if the candidate fails validation**. Validation
-    /// currently enforces:
-    /// - exactly one apex SOA,
-    /// - non-empty, normalized, printable origin.
+    /// Preserve the active zone unless the candidate has one apex SOA and a valid origin.
     ///
-    /// On success, the candidate is marked active and the cache is invalidated for
-    /// that origin (`InvalidationReason::ZoneLoad`). On failure, the previous zone
-    /// in the store is left untouched and the error is returned.
-    ///
-    /// Use the lower-level `ShardedZoneStore::insert` only for already-validated
-    /// or test-only zones.
+    /// On success, replace the zone and invalidate its cache; on failure, return an error
+    /// without changing the stored zone.
     pub fn replace_zone_with_validation(&self, mut candidate: Zone) -> Result<(), String> {
         let origin = candidate.origin.clone();
         // Single writer: normalize, deduplicate, rebuild the owner index and
@@ -401,9 +378,7 @@ impl DnsServer {
 
     /// Attach a transfer handler built from the persisted transfer policy.
     ///
-    /// Fails when the policy asks for TSIG without a verifier: a handler that
-    /// cannot authenticate must not be constructed, so composition fails
-    /// startup instead of serving transfers with a presence check (R2).
+    /// Fails when TSIG is required but no verifier is configured.
     #[allow(clippy::too_many_arguments)]
     pub fn with_zone_transfer_config(
         mut self,
@@ -541,9 +516,7 @@ impl DnsServer {
         self.cache.clone()
     }
 
-    /// Clone the connection-limits handle so encrypted transports (DoT)
-    /// can hold a connection permit for the full connection lifetime and
-    /// apply the same idle/query timeouts as plain TCP (Phase 45).
+    /// Clone connection limits so encrypted transports can hold permits for each connection.
     pub fn connection_limits(&self) -> Arc<crate::limits::ConnectionLimits> {
         self.connection_limits.clone()
     }
@@ -664,7 +637,6 @@ mod record_name_tests {
 
     #[test]
     fn the_apex_is_at() {
-        // Both spellings of the apex, since a config author may write either.
         assert_eq!(normalized("example.com", "@").unwrap(), "@");
         assert_eq!(normalized("example.com", "example.com").unwrap(), "@");
         assert_eq!(normalized("example.com", "example.com.").unwrap(), "@");
@@ -672,7 +644,6 @@ mod record_name_tests {
 
     #[test]
     fn bare_labels_are_already_origin_relative() {
-        // Every pre-existing fixture in this repo uses this form.
         assert_eq!(normalized("example.com", "www").unwrap(), "www");
         assert_eq!(normalized("example.com", "ns1").unwrap(), "ns1");
     }

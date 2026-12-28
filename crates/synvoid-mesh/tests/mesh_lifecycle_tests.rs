@@ -14,8 +14,6 @@ use synvoid_mesh::task_group::MeshTaskGroup;
 use synvoid_mesh::topology::MeshTopology;
 use synvoid_mesh::transport::MeshTransport;
 
-// ── Lifecycle State Machine Tests ────────────────────────────────────────────
-
 #[test]
 fn lifecycle_can_start_from_stopped_not_failed() {
     assert!(MeshLifecycleState::Stopped.can_start());
@@ -55,11 +53,9 @@ fn lifecycle_valid_transition_sequence() {
 fn lifecycle_restart_after_failure_requires_recovery() {
     let mut state = MeshLifecycleState::Failed;
 
-    // Failed cannot directly transition to Starting
     assert!(state.transition_to_starting().is_err());
     assert_eq!(state, MeshLifecycleState::Failed);
 
-    // Must recover to Stopped first
     state.transition_to_stopped();
     assert_eq!(state, MeshLifecycleState::Stopped);
 
@@ -72,34 +68,26 @@ fn lifecycle_restart_after_failure_requires_recovery() {
 
 #[test]
 fn lifecycle_invalid_transition_errors() {
-    // Running -> Starting is not allowed
     let mut state = MeshLifecycleState::Running;
     assert!(state.transition_to_starting().is_err());
-    assert_eq!(state, MeshLifecycleState::Running); // unchanged
+    assert_eq!(state, MeshLifecycleState::Running);
 
-    // Starting -> Stopping is not allowed
     let mut state = MeshLifecycleState::Starting;
     assert!(state.transition_to_stopping().is_err());
     assert_eq!(state, MeshLifecycleState::Starting);
 
-    // Starting -> Running requires Starting (this is valid)
-    // but Running -> Running is not
     let mut state = MeshLifecycleState::Running;
     assert!(state.transition_to_running().is_err());
 
-    // Stopped -> Running is not allowed
     let mut state = MeshLifecycleState::Stopped;
     assert!(state.transition_to_running().is_err());
 
-    // Stopped -> Stopping is not allowed
     let mut state = MeshLifecycleState::Stopped;
     assert!(state.transition_to_stopping().is_err());
 
-    // Failed -> Stopping is not allowed
     let mut state = MeshLifecycleState::Failed;
     assert!(state.transition_to_stopping().is_err());
 
-    // Stopping -> Starting is not allowed
     let mut state = MeshLifecycleState::Stopping;
     assert!(state.transition_to_starting().is_err());
 }
@@ -133,8 +121,6 @@ fn lifecycle_transition_to_failed_from_any_state() {
         assert_eq!(state, MeshLifecycleState::Failed);
     }
 }
-
-// ── MeshTaskGroup Tests ──────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn task_group_spawn_critical_and_join() {
@@ -312,7 +298,6 @@ async fn task_group_clean_completion_before_shutdown() {
 
     let exits = group.join_all(Duration::from_secs(5)).await;
     assert_eq!(exits.len(), 1);
-    // Critical services completing before shutdown is UnexpectedCompletion
     assert_eq!(exits[0].reason, MeshTaskExitReason::UnexpectedCompletion);
 }
 
@@ -325,7 +310,6 @@ async fn task_group_subscribe_exits_receives_events() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     });
 
-    // Wait for the task to finish and emit its exit event.
     let exit = tokio::time::timeout(Duration::from_secs(5), exit_rx.recv())
         .await
         .expect("timeout waiting for exit event")
@@ -334,7 +318,6 @@ async fn task_group_subscribe_exits_receives_events() {
     assert_eq!(exit.name, "quick_task");
     assert_eq!(exit.class, MeshTaskClass::CriticalService);
 
-    // Drain remaining tasks so join_all doesn't hang.
     let _exits = group.join_all(Duration::from_secs(5)).await;
 }
 
@@ -356,10 +339,8 @@ async fn task_group_multiple_task_types_join_order() {
         let _ = rx_child.await;
     });
 
-    // All three should be tracked.
     assert_eq!(group.active_count(), (1, 1, 1));
 
-    // Complete them all.
     tx_crit.send(()).unwrap();
     tx_bg.send(()).unwrap();
     tx_child.send(()).unwrap();
@@ -367,7 +348,6 @@ async fn task_group_multiple_task_types_join_order() {
     let exits = group.join_all(Duration::from_secs(5)).await;
     assert_eq!(exits.len(), 3);
 
-    // Verify exit names are present (order: critical, background, children).
     let names: Vec<&str> = exits.iter().map(|e| e.name).collect();
     assert!(names.contains(&"crit"));
     assert!(names.contains(&"bg"));
@@ -376,11 +356,8 @@ async fn task_group_multiple_task_types_join_order() {
     assert!(group.is_empty());
 }
 
-// ── MeshTaskExit Tests ───────────────────────────────────────────────────────
-
 #[test]
 fn exit_fatal_for_critical_service() {
-    // UnexpectedCompletion is fatal for critical tasks
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "server",
@@ -389,7 +366,6 @@ fn exit_fatal_for_critical_service() {
     };
     assert!(exit.is_fatal());
 
-    // Error is fatal for critical tasks
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "server",
@@ -407,7 +383,6 @@ fn exit_fatal_for_critical_service() {
     };
     assert!(exit.is_fatal());
 
-    // CleanCompletion is NOT fatal for critical tasks
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "server",
@@ -416,7 +391,6 @@ fn exit_fatal_for_critical_service() {
     };
     assert!(!exit.is_fatal());
 
-    // Cancelled is NOT fatal for critical tasks
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "server",
@@ -425,7 +399,6 @@ fn exit_fatal_for_critical_service() {
     };
     assert!(!exit.is_fatal());
 
-    // Aborted is NOT fatal for critical tasks
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "server",
@@ -437,7 +410,6 @@ fn exit_fatal_for_critical_service() {
 
 #[test]
 fn exit_fatal_for_non_critical_never() {
-    // UnexpectedCompletion is not fatal for non-critical tasks
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "bg_sync",
@@ -446,7 +418,6 @@ fn exit_fatal_for_non_critical_never() {
     };
     assert!(!exit.is_fatal());
 
-    // Error is not fatal for non-critical tasks
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "child_task",
@@ -455,7 +426,6 @@ fn exit_fatal_for_non_critical_never() {
     };
     assert!(!exit.is_fatal());
 
-    // Panic is not fatal for non-critical tasks
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "startup",
@@ -467,7 +437,6 @@ fn exit_fatal_for_non_critical_never() {
 
 #[test]
 fn exit_pre_shutdown_before_shutdown() {
-    // Before shutdown (shutdown_started=false): non-cancelled exits are pre-shutdown
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "task",
@@ -500,7 +469,6 @@ fn exit_pre_shutdown_before_shutdown() {
     };
     assert!(exit.is_pre_shutdown(false));
 
-    // Cancelled is NOT pre-shutdown even before shutdown signal
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "task",
@@ -512,7 +480,6 @@ fn exit_pre_shutdown_before_shutdown() {
 
 #[test]
 fn exit_pre_shutdown_after_shutdown() {
-    // After shutdown (shutdown_started=true): only UnexpectedCompletion is pre-shutdown
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "task",
@@ -521,7 +488,6 @@ fn exit_pre_shutdown_after_shutdown() {
     };
     assert!(exit.is_pre_shutdown(true));
 
-    // CleanCompletion after shutdown is NOT pre-shutdown
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "task",
@@ -530,7 +496,6 @@ fn exit_pre_shutdown_after_shutdown() {
     };
     assert!(!exit.is_pre_shutdown(true));
 
-    // Error after shutdown is NOT pre-shutdown
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "task",
@@ -539,7 +504,6 @@ fn exit_pre_shutdown_after_shutdown() {
     };
     assert!(!exit.is_pre_shutdown(true));
 
-    // Panic after shutdown is NOT pre-shutdown
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "task",
@@ -548,7 +512,6 @@ fn exit_pre_shutdown_after_shutdown() {
     };
     assert!(!exit.is_pre_shutdown(true));
 
-    // Cancelled after shutdown is NOT pre-shutdown
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "task",
@@ -557,7 +520,6 @@ fn exit_pre_shutdown_after_shutdown() {
     };
     assert!(!exit.is_pre_shutdown(true));
 
-    // Aborted after shutdown is NOT pre-shutdown
     let exit = MeshTaskExit {
         id: MeshTaskId(0),
         name: "task",
@@ -566,8 +528,6 @@ fn exit_pre_shutdown_after_shutdown() {
     };
     assert!(!exit.is_pre_shutdown(true));
 }
-
-// ── MeshShutdownReport Tests ─────────────────────────────────────────────────
 
 #[test]
 fn shutdown_report_default_zeroed() {
@@ -582,8 +542,6 @@ fn shutdown_report_default_zeroed() {
     assert_eq!(report.aborted_peer_sessions, 0);
 }
 
-// ── New Iteration Tests ──────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn test_mesh_task_exit_dedup() {
     let mut group = MeshTaskGroup::new();
@@ -593,7 +551,6 @@ async fn test_mesh_task_exit_dedup() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     });
 
-    // Wait for the task to finish and emit its exit event.
     let exit = tokio::time::timeout(Duration::from_secs(5), exit_rx.recv())
         .await
         .expect("timeout waiting for exit event")
@@ -642,9 +599,6 @@ fn test_shutdown_report_extended_fields() {
     assert_eq!(report.aborted_peer_sessions, 1);
 }
 
-// ── Phase 23: Peer Session Ownership Tests ───────────────────────────────────
-
-/// Create a minimal `MeshTransport` for testing peer session ownership.
 fn make_test_transport() -> Arc<MeshTransport> {
     let config = Arc::new(MeshConfig::default());
     let topology = Arc::new(MeshTopology::new(config.clone()));
@@ -654,24 +608,18 @@ fn make_test_transport() -> Arc<MeshTransport> {
         config,
         topology,
         cert_manager,
-        None, // record_store
-        None, // routing_manager
-        None, // threat_intel
-        None, // mesh_signer
-        None, // stake_manager
-        None, // backend_pool
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     ))
 }
 
 #[test]
 fn test_peer_sessions_field_initialized() {
-    // Create a MeshTransport and verify the peer_sessions field is initialized.
-    // We can't access the private field directly, but we verify:
-    // 1. The transport constructs without error
-    // 2. The lifecycle state is Stopped (indicating proper initialization)
     let transport = make_test_transport();
-    // Transport was created successfully - peer_sessions is initialized
-    // by MeshTransport::new() as an empty JoinSet.
     assert!(!transport.has_startup_failure_hook());
 }
 
@@ -679,20 +627,13 @@ fn test_peer_sessions_field_initialized() {
 async fn test_peer_sessions_drained_on_shutdown() {
     let transport = make_test_transport();
 
-    // Shutdown with a short timeout. Since no runtime was started,
-    // the task group is empty and shutdown completes immediately.
     let report = transport
         .shutdown_with_timeout(Duration::from_millis(100))
         .await;
 
-    // Verify the report fields are populated (even with empty sessions)
-    // peers_at_shutdown_start should be 0 (no peers connected)
     assert_eq!(report.peers_at_shutdown_start, 0);
-    // drained_peer_sessions should be 0 (no sessions to drain)
     assert_eq!(report.drained_peer_sessions, 0);
-    // aborted_peer_sessions should be 0 (nothing to abort)
     assert_eq!(report.aborted_peer_sessions, 0);
-    // clean_tasks is u32, verify it was set
     let _ = report.clean_tasks;
 }
 
@@ -704,7 +645,6 @@ async fn test_shutdown_report_fields_after_empty_shutdown() {
         .shutdown_with_timeout(Duration::from_secs(1))
         .await;
 
-    // All extended fields should be zero for a fresh transport with no sessions
     assert_eq!(report.peers_at_shutdown_start, 0);
     assert_eq!(report.drained_peer_sessions, 0);
     assert_eq!(report.aborted_peer_sessions, 0);
@@ -717,13 +657,11 @@ async fn test_shutdown_report_fields_after_empty_shutdown() {
 async fn test_multiple_shutdowns_are_idempotent() {
     let transport = make_test_transport();
 
-    // First shutdown
     let report1 = transport
         .shutdown_with_timeout(Duration::from_millis(100))
         .await;
     assert_eq!(report1.peers_at_shutdown_start, 0);
 
-    // Second shutdown should also complete without error
     let report2 = transport
         .shutdown_with_timeout(Duration::from_millis(100))
         .await;
@@ -734,20 +672,15 @@ async fn test_multiple_shutdowns_are_idempotent() {
 async fn test_shutdown_respects_timeout() {
     let transport = make_test_transport();
 
-    // Shutdown with a very short timeout should still complete
-    // since there are no blocking tasks
     let start = std::time::Instant::now();
     let report = transport
         .shutdown_with_timeout(Duration::from_millis(50))
         .await;
     let elapsed = start.elapsed();
 
-    // Should complete well within the timeout
     assert!(elapsed < Duration::from_secs(5));
     assert_eq!(report.peers_at_shutdown_start, 0);
 }
-
-// ── Phase 16: PeerSessionExitReason Tests ────────────────────────────────────
 
 #[test]
 fn peer_session_exit_reason_variants() {
@@ -767,8 +700,6 @@ fn peer_session_exit_reason_variants() {
     );
     assert_eq!(PeerSessionExitReason::Aborted.to_string(), "aborted");
 }
-
-// ── Phase 30: Stream Ownership Tests (Iteration 75) ─────────────────────────
 
 #[test]
 fn peer_stream_drain_report_defaults() {
@@ -799,9 +730,7 @@ fn mesh_connection_config_has_stream_limits() {
     use synvoid_mesh::config::MeshConnectionConfig;
 
     let config = MeshConnectionConfig::default();
-    // Phase 25: Capacity limit defaults
     assert_eq!(config.max_concurrent_peer_streams, 64);
-    // Phase 26: Timeout defaults
     assert_eq!(config.peer_message_timeout_secs, 30);
 }
 
@@ -833,8 +762,6 @@ fn drain_report_is_clone() {
     assert_eq!(report.failed, cloned.failed);
 }
 
-// ── Iteration 76: Part B — Cooperative session cancellation contract ─────
-
 /// When a peer session task receives a cooperative shutdown signal via
 /// its `shutdown_tx`, the session's `peer_message_loop` must observe it
 /// and return `PeerSessionExitReason::Cancelled` (not `Aborted` and not a
@@ -858,46 +785,33 @@ async fn cooperative_shutdown_signal_yields_cancelled_exit() {
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
-    // Construct a session task that awaits the cooperative signal and
-    // then exits with `Cancelled`. This mirrors the `peer_message_loop`
-    // select-on-shutdown contract from `transport_peer.rs`.
     let task = PeerSessionTask {
         session_id: "iter76-coop".to_string(),
         node_id: "test-node".to_string(),
         handle: tokio::spawn(async move {
             let _hold = SessionGuard(exited_for_task);
-            // Block until the cooperative signal arrives.
             let _ = shutdown_rx.wait_for(|v| *v).await;
-            // Run any post-cancel cleanup here. For this test we just
-            // exit cooperatively.
             drop(_hold);
         }),
         generation: 1,
         shutdown_tx: shutdown_tx.clone(),
     };
 
-    // Simulate the rollback/recovery/shutdown path: send the cooperative
-    // signal and await the handle.
     let _ = task.shutdown_tx.send(true);
     let outcome = task.handle.await;
 
-    // The session exited cleanly (not panic, not abort).
     assert!(outcome.is_ok(), "cooperative shutdown must not panic");
     assert!(
         exited_flag.load(Ordering::SeqCst),
         "session future must have been dropped (cooperative exit)"
     );
 
-    // Classify via PeerSessionStopOutcome to demonstrate the API.
     let _classification: PeerSessionStopOutcome = match outcome {
         Ok(()) => PeerSessionStopOutcome::Drained(PeerSessionExitReason::Cancelled),
         Err(_) => PeerSessionStopOutcome::Failed("unexpected".to_string()),
     };
 }
 
-// ── Iteration 86 Phase 11: Topology/DHT Ownership Behavioral Tests ──────────
-
-/// Constructing a MeshTaskGroup starts with zero tasks.
 #[test]
 fn task_group_starts_empty() {
     let group = MeshTaskGroup::new();
@@ -908,7 +822,6 @@ fn task_group_starts_empty() {
     assert!(group.is_empty());
 }
 
-/// MeshBackgroundTaskSpec has the required fields for lifecycle ownership.
 #[test]
 fn background_task_spec_has_required_fields() {
     let spec = MeshBackgroundTaskSpec {
@@ -938,11 +851,9 @@ async fn register_background_specs_spawns_tasks() {
     ];
     group.register_background_specs(specs);
 
-    // Verify tasks are registered
     let (_, bg, _) = group.active_count();
     assert_eq!(bg, 2, "must have registered 2 background tasks");
 
-    // Shutdown and join
     group.begin_shutdown().await;
     let exits = group.join_all(Duration::from_secs(5)).await;
     assert_eq!(exits.len(), 2, "must have 2 exit events");
@@ -1013,7 +924,6 @@ async fn shutdown_drains_background_tasks() {
         name: "topo_loop",
         class: MeshTaskClass::RestartableBackground,
         future: Box::pin(async {
-            // Simulate a long-running task that respects shutdown
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(100)) => {}
                 _ = tokio::time::sleep(Duration::from_millis(1)) => {}
@@ -1023,7 +933,6 @@ async fn shutdown_drains_background_tasks() {
     }];
     group.register_background_specs(specs);
 
-    // Shutdown with a deadline
     let start = std::time::Instant::now();
     group.begin_shutdown().await;
     let exits = group.join_all(Duration::from_secs(2)).await;
@@ -1045,7 +954,6 @@ async fn zero_budget_shutdown_aborts_background_tasks() {
         name: "slow_loop",
         class: MeshTaskClass::RestartableBackground,
         future: Box::pin(async {
-            // Never-ending task
             loop {
                 tokio::time::sleep(Duration::from_secs(100)).await;
             }
@@ -1053,7 +961,6 @@ async fn zero_budget_shutdown_aborts_background_tasks() {
     }];
     group.register_background_specs(specs);
 
-    // Zero-budget shutdown must abort and await
     group.begin_shutdown().await;
     let exits = group.join_all(Duration::ZERO).await;
     assert_eq!(exits.len(), 1, "must have 1 exit event");
@@ -1103,8 +1010,6 @@ fn restartable_background_error_is_not_fatal() {
     };
     assert!(!exit.is_fatal());
 }
-
-// ── Iteration 87 Phases 18-20: Real builder tests ────────────────────────────
 
 #[test]
 fn topology_build_background_tasks_returns_specs() {

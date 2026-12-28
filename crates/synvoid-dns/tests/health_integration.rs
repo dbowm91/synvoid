@@ -31,9 +31,7 @@ fn server_with_recursive(
     DnsServer::new(runtime, None, None)
 }
 
-/// R9: a forwarder that is trusted to validate is `delegated`, never
-/// `enabled`. Reporting local validation for a resolver that performs none is
-/// the health-truth failure this field exists to prevent.
+/// A forwarder delegates validation; it must not report local validation as enabled.
 #[test]
 fn dnssec_validation_reports_delegated_for_a_forwarder() {
     use synvoid_dns::health::DnssecValidationHealth;

@@ -15,7 +15,6 @@ impl SystemHealthMonitor {
                 let start = Instant::now();
                 interval.tick().await;
 
-                // Measure tokio schedule delay
                 let delay = start.elapsed().saturating_sub(Duration::from_millis(500));
 
                 let state = if delay > Duration::from_millis(200) {

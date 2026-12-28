@@ -1,26 +1,11 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates CLI/admin dispatch boundary across workspace
-//!
-//! Consolidated guard tests for CLI command dispatch, enforcement provenance,
-//! and worker composition root boundaries.
-//!
-//! This file merges the following three guard test suites:
-//! - `cli_command_dispatch_guard.rs` — ensures `src/main.rs` remains a thin
-//!   process entrypoint and command dispatch follows plan/execute boundaries.
-//! - `manual_enforcement_provenance_guard.rs` — ensures production enforcement
-//!   paths use `block_ip_with_provenance` and avoid legacy `LegacyUnknown`
-//!   provenance in production code.
-//! - `unified_worker_composition_root_guard.rs` — ensures
-//!   `run_unified_server_worker()` stays a thin orchestration wrapper and
-//!   delegates to extracted modules (startup_plan, supervision_loop,
-//!   shutdown_executor, mesh_attachment, supervisor_notify).
+//! Rationale: checks CLI dispatch, enforcement provenance, and worker
+//! composition-root boundaries.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-// ═══════════════════════════════════════════════════════════════════════════════
 // Shared Helpers
-// ═══════════════════════════════════════════════════════════════════════════════
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -275,11 +260,6 @@ fn extract_function_body(source: &str, name: &str) -> String {
 
     body[..end].to_string()
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section: CLI Command Dispatch Guards
-// (from tests/cli_command_dispatch_guard.rs)
-// ═══════════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn main_rs_remains_thin_command_entrypoint() {
@@ -615,8 +595,6 @@ fn runtime_launch_mod_exports_types() {
     );
 }
 
-// --- One-shot command boundary guards (Iteration 107) ---
-
 #[test]
 fn one_shot_module_exists() {
     let root = workspace_root();
@@ -737,8 +715,6 @@ fn one_shot_error_has_exit_code() {
         "OneShotError must have exit_code() method"
     );
 }
-
-// --- Iteration 108: Documentation synchronization guards ---
 
 #[test]
 fn architecture_doc_lists_all_command_categories() {
@@ -867,8 +843,6 @@ fn architecture_doc_mentions_precedence_rules() {
     );
 }
 
-// --- Iteration 109: Output contract guards ---
-
 #[test]
 fn one_shot_json_outputs_are_not_prefixed_with_human_text() {
     let root = workspace_root();
@@ -954,19 +928,15 @@ fn output_contract_documents_script_facing_commands() {
     );
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
 // Section: Enforcement Provenance Guards
 // (from tests/manual_enforcement_provenance_guard.rs)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-// ── Denylist directories ─────────────────────────────────────────────────────
 
 const DENYLIST_DIRS: &[&str] = &["src/admin", "src/supervisor", "src/worker/unified_server"];
 
 const BLOCKLIST_INGESTION_DIRS: &[&str] =
     &["src/worker/unified_server", "src/supervisor", "src/process"];
 
-// ── Phase 1: Legacy .block_ip() Check ────────────────────────────────────────
+// Reject legacy block calls
 
 #[test]
 fn no_legacy_block_ip_in_production_paths() {
@@ -1021,7 +991,7 @@ fn no_legacy_block_ip_in_production_paths() {
     }
 }
 
-// ── Phase 2: LegacyUnknown Provenance Check ──────────────────────────────────
+// Reject legacy provenance
 
 #[test]
 fn no_explicit_legacy_unknown_provenance_in_production() {
@@ -1077,8 +1047,6 @@ fn no_explicit_legacy_unknown_provenance_in_production() {
         panic!("{msg}");
     }
 }
-
-// ── Phase 3: Positive Boundary Tests ─────────────────────────────────────────
 
 #[test]
 fn denylist_directories_are_valid() {
@@ -1184,7 +1152,7 @@ fn strip_test_modules_removes_cfg_test_content() {
     );
 }
 
-// ── Phase 4: Iteration 50 — SupervisorSync Provenance Guard ───────────────────
+// SupervisorSync provenance guard
 
 #[test]
 fn no_unconditional_supervisor_sync_in_blocklist_ingestion() {
@@ -1227,7 +1195,7 @@ fn no_unconditional_supervisor_sync_in_blocklist_ingestion() {
     if !violations.is_empty() {
         let mut msg = String::from(
             "Unconditional `BlockProvenanceKind::SupervisorSync` found in blocklist ingestion paths. \
-             After Iteration 50, these paths must use `ipc_data_to_provenance()` to preserve \
+             These paths must use `ipc_data_to_provenance()` to preserve \
              original provenance. `SupervisorSync` should only be used when the supervisor \
              itself originated the block, not as a blanket relay default.\n\n\
              Violations:\n",
@@ -1271,11 +1239,6 @@ fn supervisor_sync_in_helper_is_not_flagged() {
         "SupervisorSync in ipc_data_to_provenance helper should not be flagged"
     );
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section: Worker Composition Root Guards
-// (from tests/unified_worker_composition_root_guard.rs)
-// ═══════════════════════════════════════════════════════════════════════════════
 
 #[test]
 fn run_unified_server_worker_remains_a_thin_orchestration_wrapper() {
@@ -1477,8 +1440,6 @@ fn startup_plan_does_not_perform_shutdown() {
     );
 }
 
-// ── Iteration 95: mesh attachment extraction ────────────────────────────────
-
 #[test]
 fn startup_plan_delegates_mesh_attachment() {
     let repo = workspace_root();
@@ -1582,8 +1543,6 @@ fn mod_rs_declares_mesh_attachment() {
         "mod.rs must declare mesh_attachment module"
     );
 }
-
-// ── Iteration 96: attach_mesh polish guards ────────────────────────────────
 
 #[test]
 fn attach_mesh_remains_a_thin_orchestration_wrapper() {
@@ -1711,7 +1670,7 @@ fn mesh_attachment_has_extracted_helpers() {
     );
 }
 
-// ── Iteration 97: ordering and input-shape guards ──────────────────────────
+// Ordering and input shape guards
 
 #[test]
 fn optional_mesh_marks_starting_before_spawning_one_shots() {

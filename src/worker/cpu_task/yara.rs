@@ -1,14 +1,5 @@
-// Submodule: YARA rule-set registry for the static CPU offload worker.
-//
-// Phase 03: the CPU worker is a real YARA execution lane with a producer. It
-// keeps a bounded registry of parent-approved rule sets (the same bounds the
-// jail enforces), compiles on `YaraLoad`, swaps atomically, and returns the
-// full match metadata the in-process/jail lanes return.
-//
-// Rules never arrive as filesystem paths: the parent sends source text plus a
-// SHA-256 digest, and the worker verifies the digest before compiling. The
-// unmounted FileManager backend is the only other consumer of the engine and
-// stays on the in-process executor.
+// Bounded YARA rule registry for the CPU offload worker. Rules arrive as
+// source plus digest, are verified and compiled locally, and swap atomically.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;

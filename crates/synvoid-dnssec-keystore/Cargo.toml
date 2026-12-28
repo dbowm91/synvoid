@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
-description = "DNSSEC private-key custody boundary: generation/signing/HSM/software storage (Phase 30 extraction)"
+description = "DNSSEC private-key custody boundary: generation/signing/HSM/software storage "
 readme = "README.md"
 
 [package.metadata.synvoid]
@@ -14,16 +14,14 @@ standalone_msr = "1.85.0"
 
 [features]
 default = []
-# Optional PKCS#11/HSM backend. Off by default so normal software-key builds
-# carry no dynamic library/provider loading surface (Phase 30 Part C).
+# Optional PKCS#11/HSM backend; off by default so software-key builds carry no
+# dynamic library or provider loading surface.
 pkcs11 = ["dep:cryptoki"]
 # Operator-facing alias for the HSM backend.
 hsm = ["pkcs11"]
 
 [dependencies]
-# Phase 34: no synvoid-core edge. The only historical use was the `u64`
-# wall-clock helper, now owned locally in `src/time.rs`, so the custody
-# boundary compiles without the SynVoid application core.
+# No synvoid-core edge: the wall-clock helper is local in src/time.rs.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

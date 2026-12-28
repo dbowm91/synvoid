@@ -32,7 +32,7 @@ use synvoid_static_files::{
 
 use crate::location_matcher::LocationMatcher;
 
-/// Canonical domain keys one site claims (Phase 02 §B).
+/// Canonical domain keys claimed by one site.
 #[derive(Debug, Clone, Default)]
 struct SiteDomainKeys {
     /// Exact keys, `www.`-expanded so apex and `www` stay equivalent.
@@ -290,8 +290,8 @@ impl Router {
 
     /// Canonical keys for one site, `Arc`-backed for the lookup tables.
     ///
-    /// The rules live in `synvoid_config::listener` so build-time registration
-    /// and config validation cannot drift (Phase 02 §B).
+    /// Registration and config validation share rules from
+    /// `synvoid_config::listener`.
     fn canonical_site_domains(site: &SiteConfig) -> SiteDomainKeys {
         let keys = canonical_domain_keys(&site.site.domains);
         SiteDomainKeys {
@@ -308,7 +308,7 @@ impl Router {
         }
     }
 
-    /// Register one site's canonical keys and return them (Phase 02 §B).
+    /// Register one site's canonical keys and return them.
     ///
     /// A duplicate key is a config error caught by validation; here the first
     /// site keeps it so a router built from an unvalidated config still routes
@@ -446,7 +446,7 @@ impl Router {
         canonical_host_name(host).unwrap_or_else(|| host.trim().to_ascii_lowercase())
     }
 
-    /// Does a wildcard key claim `host`? (Phase 02 §D, finding S6c)
+    /// Does a wildcard key claim `host`?
     ///
     /// `*.example.com` claims exactly one leading label and never the apex;
     /// `.example.com` claims the apex and any depth beneath it.
@@ -1015,11 +1015,9 @@ impl Router {
                 }
                 #[cfg(feature = "mesh")]
                 BackendConfig::Mesh { upstream } => {
-                    // Phase 03 precedence: the location-level backend already
-                    // returned above; this is the site-level default. A
-                    // listener-scoped override replaces the service ID for the
-                    // listener that accepted the request. `ListenerId` stays
-                    // local: only the resolved service ID is forwarded.
+                    // The location backend was checked above. This site-level
+                    // default may be overridden per listener; only the resolved
+                    // service ID is forwarded.
                     let upstream_id = listener_id
                         .and_then(|id| site_config.proxy.listener_backends.get(id))
                         .cloned()
@@ -1171,7 +1169,7 @@ impl Router {
         self.route_canonical(&canonical, path, listener_id)
     }
 
-    /// Route a request whose host is already canonical (Phase 02 §D, O5/O6).
+    /// Route a request whose host is already canonical.
     ///
     /// The exact-match path borrows the host and the wildcard walk reslices it,
     /// so a canonical host costs no allocation here. Callers that did not
@@ -1211,7 +1209,7 @@ impl Router {
         }
     }
 
-    /// Resolve through a per-connection memo first (Phase 02 §E).
+    /// Resolve through a per-connection memo first.
     ///
     /// A memo hit skips the table walk; an epoch change, or a different
     /// `(host, path, listener)` key, falls through to
@@ -1301,11 +1299,8 @@ impl Router {
         )
     }
 
-    // Phase 02 deleted the `update_sites` entry point rather than fixing it: it
-    // rebuilt the global tables but could not rebuild the per-listener ones, so
-    // a caller with listener-scoped routing would have served the previous
-    // site's upstream. A reload builds a replacement `Router`, whose new epoch
-    // invalidates every memo and whose constructor rebuilds every table together.
+    // Reloads build a replacement `Router` so global and per-listener tables
+    // are rebuilt together and memo epochs change.
 
     #[cfg(feature = "mesh")]
     pub fn update_static_handler_mesh_config(
@@ -1325,7 +1320,7 @@ impl Router {
     }
 }
 
-/// Single-entry per-connection route memo (Phase 02 §E, finding O6).
+/// Single-entry per-connection route memo.
 ///
 /// `RouteTarget` is path-dependent (location backends, `site.upstream`
 /// selection), so the memo key is `(host, path, listener)` and a stored target

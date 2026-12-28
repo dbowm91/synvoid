@@ -143,7 +143,7 @@ pub fn answer_owner(resp: &[u8], index: usize) -> String {
 
     let mut pos = 12;
     for _ in 0..qdcount {
-        pos = skip_wire_name(resp, pos) + 4; // QNAME + QTYPE + QCLASS
+        pos = skip_wire_name(resp, pos) + 4;
     }
 
     for i in 0..=index {
@@ -154,7 +154,7 @@ pub fn answer_owner(resp: &[u8], index: usize) -> String {
                 .unwrap_or_else(|| panic!("answer {index} owner must decode"));
         }
         let rdlength = u16::from_be_bytes([resp[pos + 8], resp[pos + 9]]) as usize;
-        pos += 10 + rdlength; // TYPE + CLASS + TTL + RDLENGTH + RDATA
+        pos += 10 + rdlength;
     }
 
     unreachable!("index bounds checked above")
@@ -176,9 +176,8 @@ pub fn parse_answer_types(resp: &[u8]) -> Vec<u16> {
     // Skip question section
     for _ in 0..qd {
         pos = skip_wire_name(resp, pos);
-        pos += 4; // QTYPE + QCLASS
+        pos += 4;
     }
-    // Parse answer section
     for _ in 0..an {
         pos = skip_wire_name(resp, pos);
         if pos + 10 > resp.len() {
@@ -252,7 +251,7 @@ pub fn parse_opt(resp: &[u8]) -> Option<OptRecord> {
 
     let mut pos = 12;
     for _ in 0..qdcount {
-        pos = skip_wire_name(resp, pos) + 4; // QNAME + QTYPE + QCLASS
+        pos = skip_wire_name(resp, pos) + 4;
         if pos > resp.len() {
             return None;
         }
@@ -307,4 +306,59 @@ pub fn response_question(resp: &[u8]) -> Option<String> {
         return None;
     }
     read_wire_name(resp, 12)
+}
+
+/// Returns `true` if the TC (Truncated) bit is set.
+pub fn flag_tc(resp: &[u8]) -> bool {
+    response_flags(resp) & 0x0200 != 0
+}
+
+/// One parsed answer record, reduced to its type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedRecord {
+    pub record_type: u16,
+}
+
+/// Parse the answer records of each DNS message in a transfer.
+pub fn parse_axfr_messages(messages: &[Vec<u8>]) -> Vec<Vec<ParsedRecord>> {
+    let mut all = Vec::new();
+    for buf in messages {
+        let mut records = Vec::new();
+        if buf.len() < 12 {
+            continue;
+        }
+        let qd = u16::from_be_bytes([buf[4], buf[5]]);
+        let an = u16::from_be_bytes([buf[6], buf[7]]);
+        let mut pos = 12;
+        for _ in 0..qd {
+            skip_name(buf, &mut pos);
+            pos += 4;
+        }
+        for _ in 0..an {
+            skip_name(buf, &mut pos);
+            if pos + 10 > buf.len() {
+                break;
+            }
+            let record_type = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
+            pos += 8;
+            let rdlen = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
+            pos += 2;
+            if pos + rdlen > buf.len() {
+                break;
+            }
+            pos += rdlen;
+            records.push(ParsedRecord { record_type });
+        }
+        all.push(records);
+    }
+    all
+}
+
+/// Parse answer record types across multiple DNS messages.
+pub fn parse_message_answer_types(messages: &[Vec<u8>]) -> Vec<u16> {
+    parse_axfr_messages(messages)
+        .into_iter()
+        .flatten()
+        .map(|record| record.record_type)
+        .collect()
 }

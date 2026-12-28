@@ -69,7 +69,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires built binary, full supervisor, and ~20s runtime"]
     async fn test_worker_crash_recovery() {
-        // Use CARGO_BIN_EXE_synvoid for deterministic binary discovery.
         let binary_path = option_env!("CARGO_BIN_EXE_synvoid").unwrap_or("./target/debug/synvoid");
 
         if !std::path::Path::new(binary_path).exists() {
@@ -93,7 +92,6 @@ mod tests {
 
         let supervisor_pid = supervisor.id().expect("supervisor has no PID");
 
-        // Wait for workers to be ready
         sleep(Duration::from_secs(5)).await;
 
         // 2. Find a worker PID via /proc children (deterministic, no pgrep)

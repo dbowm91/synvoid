@@ -31,8 +31,8 @@ pub struct SessionConfig {
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
-            max_session_age: Duration::from_secs(3600),   // 1 hour
-            rotation_interval: Duration::from_secs(2700), // 45 minutes
+            max_session_age: Duration::from_secs(3600),
+            rotation_interval: Duration::from_secs(2700),
             max_sessions: 10000,
         }
     }

@@ -1,10 +1,8 @@
 //! Cross-site validation for per-site access-log paths.
 //!
-//! [`crate::site::SiteLoggingConfig::validate`] sees one site at a time, so it
-//! cannot notice that two sites name the same file: that is a property of the
-//! assembled site table. Two writers on one path interleave lines and fight
-//! over rotation, so the collision is rejected at load instead of being served
-//! (corrective phase 04, decision D-C4 = A; audit finding C5).
+//! Per-site validation cannot detect two sites naming the same file. Reject
+//! collisions after assembling the site table because shared writers can
+//! interleave lines and conflict over rotation.
 
 use std::collections::{BTreeMap, HashMap};
 

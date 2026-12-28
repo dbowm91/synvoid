@@ -4,32 +4,20 @@
 //! No global state is mutated.  Callers own the returned buffers.
 #![allow(dead_code)]
 
-/// Build a standard DNS query in wire format.
-///
-/// Returns a buffer containing a single-question query with RD=1,
-/// CLASS=IN.  The caller supplies the transaction ID, QNAME (dotted,
-/// may be empty or `"."` for the root), and numeric QTYPE.
+/// Build a standard DNS query in wire format: one question with RD=1 and CLASS=IN.
 ///
 /// ```text
-/// Wire layout:
-///   [0..2]   ID
-///   [2..4]   Flags (RD=1)
-///   [4..6]   QDCOUNT = 1
-///   [6..8]   ANCOUNT = 0
-///   [8..10]  NSCOUNT = 0
-///   [10..12] ARCOUNT = 0
-///   [12..]   QNAME (labels + 0x00)
-///   [..]     QTYPE (2 bytes)
-///   [..]     QCLASS = IN (2 bytes)
+/// [0..2] ID; [2..4] Flags (RD=1); [4..6] QDCOUNT=1; [6..12] AN/NS/ARCOUNT=0;
+/// [12..] QNAME (labels + 0x00); QTYPE (2 bytes); QCLASS IN (2 bytes).
 /// ```
 pub fn build_query(id: u16, qname: &str, qtype: u16) -> Vec<u8> {
     let mut q = Vec::with_capacity(12 + 256 + 4);
     q.extend_from_slice(&id.to_be_bytes());
     q.extend_from_slice(&0x0100u16.to_be_bytes()); // flags: RD=1
-    q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-    q.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-    q.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-    q.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+    q.extend_from_slice(&1u16.to_be_bytes());
+    q.extend_from_slice(&0u16.to_be_bytes());
+    q.extend_from_slice(&0u16.to_be_bytes());
+    q.extend_from_slice(&0u16.to_be_bytes());
 
     if qname.is_empty() || qname == "." {
         q.push(0);
@@ -66,8 +54,7 @@ pub fn build_ixfr_query(id: u16, qname: &str) -> Vec<u8> {
 /// The returned buffer sets the OPCODE field to 4 (NOTIFY) and clears
 /// the RD bit, matching RFC 1996 semantics.
 pub fn build_notify_query(id: u16, qname: &str) -> Vec<u8> {
-    let mut q = build_query(id, qname, 6); // SOA = 6
-                                           // Set opcode to 4 (NOTIFY): bits 15-11 of the flags word.
+    let mut q = build_query(id, qname, 6);
     let flags = u16::from_be_bytes([q[2], q[3]]);
     let new_flags = (flags & 0x87FF) | (4 << 11);
     q[2] = (new_flags >> 8) as u8;
@@ -100,7 +87,7 @@ pub fn build_query_with_edns_options(
         q.extend_from_slice(&udp_payload_size.to_be_bytes()); // class = UDP payload size
         let ttl = (u32::from(version) << 16) | u32::from(if dnssec_ok { 0x8000u16 } else { 0 });
         q.extend_from_slice(&ttl.to_be_bytes());
-        q.extend_from_slice(&0u16.to_be_bytes()); // RDLENGTH
+        q.extend_from_slice(&0u16.to_be_bytes());
     }
     q[10..12].copy_from_slice(&arcount.to_be_bytes());
     q
@@ -161,8 +148,8 @@ pub fn build_update_header(qdcount: u16, ancount: u16, nscount: u16, arcount: u1
 /// Build a zone question section (zone name + SOA + IN).
 pub fn build_zone_question(zone: &str) -> Vec<u8> {
     let mut buf = encode_qname(zone);
-    buf.extend_from_slice(&6u16.to_be_bytes()); // SOA
-    buf.extend_from_slice(&1u16.to_be_bytes()); // IN
+    buf.extend_from_slice(&6u16.to_be_bytes());
+    buf.extend_from_slice(&1u16.to_be_bytes());
     buf
 }
 
@@ -170,7 +157,7 @@ pub fn build_zone_question(zone: &str) -> Vec<u8> {
 pub fn build_rr(name: &str, rtype: u16, rdata: &[u8], ttl: u32) -> Vec<u8> {
     let mut buf = encode_qname(name);
     buf.extend_from_slice(&rtype.to_be_bytes());
-    buf.extend_from_slice(&1u16.to_be_bytes()); // IN
+    buf.extend_from_slice(&1u16.to_be_bytes());
     buf.extend_from_slice(&ttl.to_be_bytes());
     buf.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
     buf.extend_from_slice(rdata);

@@ -117,10 +117,9 @@ impl YaraRuleFeedManager {
 
         Arc::new(Self {
             config,
-            // Phase 60: eggfetch lane. Mirrors `create_simple_http_client`
-            // (5s connect, 100 idle/host, 30s idle, `https_or_http`); the
-            // default policy cannot fail construction (no CA path), hence
-            // the expect on the infallible path.
+            // Mirrors `create_simple_http_client` (5s connect, 100 idle/host,
+            // 30s idle, `https_or_http`). With no CA path, the default policy
+            // cannot fail construction, so this path is infallible.
             client: EggfetchUpstreamClient::build(
                 Duration::from_secs(5),
                 100,

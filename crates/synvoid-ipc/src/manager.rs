@@ -17,7 +17,7 @@ fn checked_pid(pid: u32) -> Option<nix::unistd::Pid> {
     i32::try_from(pid).ok().map(nix::unistd::Pid::from_raw)
 }
 
-/// Checked worker-port derivation (Phase 41).
+/// Derive a worker port without wrapping or exceeding the `u16` range.
 ///
 /// Legacy worker ports derive as `worker_port_base + worker_id`. Returns
 /// `None` on overflow or when the result exceeds the u16 port range, so
@@ -28,8 +28,7 @@ pub fn worker_port_for_id(worker_port_base: u16, worker_id: usize) -> Option<u16
     worker_port_base.checked_add(id_u16)
 }
 
-/// Checked restart backoff (Phase 41): `base * 2^restart_count` capped at
-/// `backoff_max`. Saturates instead of wrapping on overflow.
+/// Compute capped exponential restart backoff without overflow.
 #[inline]
 fn checked_restart_backoff(base_cooldown: u64, restart_count: u32, backoff_max: u64) -> u64 {
     let shift = restart_count.min(8);
@@ -318,8 +317,8 @@ pub struct ProcessManager {
     workers: Arc<PLRwLock<HashMap<usize, WorkerProcess>>>,
     cpu_worker: Arc<PLRwLock<Option<CpuWorkerProcess>>>,
     unified_server_workers: Arc<PLRwLock<HashMap<usize, UnifiedServerWorkerProcess>>>,
-    /// Supervisor-local Unified Server worker generation identities (M003
-    /// corrective v2). Keyed by `WorkerId.0`; first spawn observes
+    /// Supervisor-local Unified Server worker generation identities.
+    /// Keyed by `WorkerId.0`; first spawn observes
     /// generation 1 and every same-ID replacement advances monotonically.
     /// Retained across `remove_unified_server_worker` so a removed ID that
     /// is later re-added is a new generation, never a reset to zero.
@@ -372,10 +371,10 @@ pub enum ProcessEvent {
     ShutdownComplete,
 }
 
-/// Supervisor-local Unified Server worker telemetry snapshot (M003
-/// corrective v2). Carries the explicit process-generation identity the
-/// telemetry bridge uses to detect same-ID restarts without inferring
-/// generations from counter magnitude. No wire/protocol change:
+/// Supervisor-local Unified Server worker telemetry snapshot. Carries the
+/// explicit process-generation identity the telemetry bridge uses to detect
+/// same-ID restarts without inferring generations from counter magnitude.
+/// No wire/protocol change:
 /// generation is supervisor-local `ProcessManager` state.
 #[derive(Debug, Clone)]
 pub struct UnifiedServerWorkerTelemetrySnapshot {
@@ -506,8 +505,7 @@ impl ProcessManager {
         &self,
         new_config: synvoid_config::ProcessManagerConfig,
     ) -> Result<bool, String> {
-        // Phase 41: authoritative config validation first — the admin
-        // mutation path must not persist invalid process settings.
+        // Validate before the admin mutation path persists process settings.
         new_config
             .validate()
             .map_err(|e| format!("{}: {}", e.field, e.message))?;
@@ -625,9 +623,7 @@ impl ProcessManager {
     fn allocate_worker_id(&self) -> WorkerId {
         let mut id = self.next_worker_id.write();
         let worker_id = WorkerId(*id);
-        // Phase 41: checked worker-ID derivation. IDs are sequential process
-        // indices; on (practically unreachable) overflow, saturate instead of
-        // wrapping back to zero and colliding with live workers.
+        // Saturate on overflow to avoid reusing an ID held by a live worker.
         *id = id.checked_add(1).unwrap_or(usize::MAX);
         worker_id
     }
@@ -989,7 +985,6 @@ impl ProcessManager {
             .arg("--worker-threads")
             .arg(worker_threads.to_string());
 
-        // Assign CPU affinity based on worker ID
         let core = id.as_usize() % self.cpu_count;
         cmd.arg("--cpu-affinity").arg(core.to_string());
 
@@ -1007,10 +1002,9 @@ impl ProcessManager {
         })?;
 
         let pid = child.id();
-        // M003 corrective v2: allocate the supervisor-local generation
-        // before replacing the entry so same-ID respawns (resize or
-        // failure) advance monotonically and never reset to zero. The
-        // generation is not PID-derived and requires no wire change.
+        // Allocate the supervisor-local generation before replacing the entry so
+        // same-ID respawns (resize or failure) advance monotonically and never reset
+        // to zero. The generation is not PID-derived and requires no wire change.
         let generation = self.next_unified_server_worker_generation(id);
         let unified_worker_process =
             UnifiedServerWorkerProcess::new_with_generation(id, pid, child, generation);
@@ -1029,23 +1023,9 @@ impl ProcessManager {
         Ok(id)
     }
 
-    /// Register a childless Unified Server worker telemetry record and
-    /// return its supervisor-local generation.
-    ///
-    /// Production registration only happens through
-    /// `spawn_unified_server_workers`, which allocates the same generation
-    /// and owns the child handle. This entry point exists so supervisor-side
-    /// composition proofs can observe real
-    /// `Message::UnifiedServerWorkerHeartbeat` routing — dispatch ->
-    /// `handle_unified_server_worker_heartbeat` -> generation-aware snapshot
-    /// -> telemetry bridge — without launching a data plane, and so a
-    /// supervisor that adopts an already-running worker (socket handoff,
-    /// resize adoption) can make that worker visible to telemetry.
-    ///
-    /// It deliberately does **not** bypass ownership: heartbeats for worker
-    /// IDs that were never registered or spawned are still ignored by
-    /// `handle_unified_server_worker_heartbeat`, so telemetry can never
-    /// invent an unmanaged worker record.
+    /// Register a childless worker record for supervisor telemetry and return
+    /// its generation. Heartbeats for unregistered IDs remain ignored, so this
+    /// cannot create an unmanaged worker record.
     pub fn register_unified_server_worker_record(&self, id: WorkerId, pid: Option<u32>) -> u64 {
         let generation = self.next_unified_server_worker_generation(id);
         let record = UnifiedServerWorkerProcess::new_record(id, pid, generation);
@@ -1117,8 +1097,8 @@ impl ProcessManager {
             .collect()
     }
 
-    /// Supervisor-local generation allocator for Unified Server workers
-    /// (M003 corrective v2). First spawn for a worker ID observes
+    /// Supervisor-local generation allocator for Unified Server workers.
+    /// First spawn for a worker ID observes
     /// generation 1; every same-ID replacement advances monotonically
     /// (saturating at `u64::MAX`). Never zero, never PID-derived, retained
     /// across explicit removal so re-add is a new generation.
@@ -1142,7 +1122,7 @@ impl ProcessManager {
     }
 
     /// Narrow generation-aware telemetry snapshot for the root telemetry
-    /// bridge (M003 corrective v2). Sorted by worker ID for determinism.
+    /// bridge. Sorted by worker ID for determinism.
     /// The legacy `get_all_unified_server_worker_metrics()` remains for
     /// compatibility; the bridge must use this getter so same-ID restarts
     /// are detected even when new absolute counters exceed old values.
@@ -1677,7 +1657,6 @@ impl ProcessManager {
     ) {
         let msg = Message::RulePatternsUpdate { version, patterns };
 
-        // Send to all unified server workers
         for ipc in self.get_all_unified_server_worker_ipc() {
             let mut ipc = ipc.lock().await;
             if let Err(e) = ipc.send(&msg) {
@@ -1725,23 +1704,10 @@ impl ProcessManager {
         }
     }
 
-    /// Push a mesh-approved YARA rule generation to every running unified
-    /// server worker.
-    ///
-    /// Delivery is **source text only**: each worker recompiles locally in its
-    /// selected executor (`in_process` / `jail` / `cpu_offload`). A compiled
-    /// blob never crosses this boundary.
-    ///
-    /// The CPU worker is deliberately not addressed here: it receives rule
-    /// text through the executor's own `CpuTaskPayload::YaraLoad` path, so
-    /// sending it this message too would compile the same generation twice.
-    ///
-    /// Returns the number of workers the message was written to. A generation
-    /// larger than one signed IPC frame can carry is refused before any worker
-    /// sees a partial frame: the refusal names
-    /// [`crate::ipc::MAX_YARA_RULES_TEXT_BYTES`], bumps
-    /// [`yara_rules_delivery_refused_count`], and workers keep their previous
-    /// generation. The rule text is never logged.
+    /// Send approved source text to unified workers for local recompilation.
+    /// The CPU worker uses its executor-specific load path to avoid compiling
+    /// the same generation twice. Oversized updates are refused before any
+    /// partial frame is written; rule text is never logged.
     pub async fn broadcast_yara_rules(
         &self,
         version: String,
@@ -1919,7 +1885,6 @@ impl ProcessManager {
             }
         }
 
-        // Send to all unified server workers
         for ipc in self.get_all_unified_server_worker_ipc() {
             let mut ipc = ipc.lock().await;
             if let Err(e) = ipc.send(&msg) {
@@ -2310,16 +2275,8 @@ impl ProcessManager {
 
     /// Broadcast shutdown signal to all workers.
     ///
-    /// Signal handling notes:
-    /// - We use signals (SIGTERM/SIGKILL) as a **fallback mechanism** for worker shutdown
-    /// - The primary shutdown path is via IPC message (`MasterShutdown`) which workers receive
-    ///   through their socket connection
-    /// - Signals are needed because:
-    ///   1. They work even if the IPC socket is blocked or unresponsive
-    ///   2. They work for zombie processes that have lost their IPC connection
-    ///   3. They provide a guaranteed delivery mechanism for critical commands
-    /// - On Windows, signals are not available, so this relies entirely on IPC (which requires
-    ///   workers to maintain their socket connection)
+    /// Send IPC shutdown first, then use signals as a fallback for unresponsive
+    /// Unix workers. Windows relies on the IPC connection.
     pub fn broadcast_shutdown(&self, graceful: bool) {
         let mut pids: Vec<(u32, bool)> = {
             let workers = self.workers.read();
@@ -2368,7 +2325,6 @@ impl ProcessManager {
 
     pub async fn graceful_shutdown(&self) {
         tracing::info!("Initiating graceful shutdown");
-        // try_send: graceful_shutdown is async and runs on runtime threads.
         if let Err(e) = self.event_tx.try_send(ProcessEvent::ShutdownInitiated) {
             tracing::debug!("Failed to send ShutdownInitiated event: {:?}", e);
         }
@@ -3150,10 +3106,6 @@ mod tests {
             .is_empty());
         assert!(pm.get_unified_server_worker_metrics(id).is_none());
     }
-
-    // -----------------------------------------------------------------
-    // Residual Phase 03: YARA generation broadcast
-    // -----------------------------------------------------------------
 
     #[cfg(unix)]
     fn pm_with_worker_socket() -> (ProcessManager, crate::ipc::IpcStream) {

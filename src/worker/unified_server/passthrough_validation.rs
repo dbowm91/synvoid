@@ -263,8 +263,6 @@ mod tests {
             .collect()
     }
 
-    // --- site_has_rate_limit tests ---
-
     #[test]
     fn site_has_rate_limit_default() {
         let site = make_site(Some(true), Some(false));
@@ -372,8 +370,6 @@ mod tests {
         );
         assert!(!site_has_rate_limit(&site));
     }
-
-    // --- classify_passthrough_sites tests ---
 
     #[test]
     fn empty_site_map() {
@@ -495,8 +491,6 @@ mod tests {
         let result = classify_passthrough_sites(&sites);
         assert_eq!(result, PassthroughClassification::default());
     }
-
-    // --- evaluate_passthrough_policy tests ---
 
     #[test]
     fn policy_no_violations_when_no_passthrough() {

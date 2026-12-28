@@ -142,12 +142,10 @@ fn mesh_readiness_gate_exists() {
     assert!(content.contains("is_mesh_ready"));
 }
 
-// --- Iteration 83 guardrails ---
-
 #[test]
 fn supervision_uses_authoritative_status_clone() {
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
-    // Phase 1: Must use state.mesh_status.clone(), not a new allocation.
+    // Must use state.mesh_status.clone(), not a new allocation.
     assert!(content.contains("state.mesh_status.clone()"));
 }
 
@@ -166,7 +164,7 @@ fn status_transition_helpers_exist() {
 #[test]
 fn coordinator_uses_real_status_snapshot() {
     let content = read_file("src/worker/mesh_supervision.rs");
-    // Phase 4: Must NOT pass WorkerMeshStatus::default() to decide_mesh_action.
+    // Must not pass WorkerMeshStatus::default() to decide_mesh_action.
     assert!(
         !content.contains("decide_mesh_action(\n                &self.policy,\n                &WorkerMeshStatus::default(),"),
         "coordinator still uses default status for classification"
@@ -184,15 +182,14 @@ fn allow_degraded_readiness_field_exists() {
 #[test]
 fn is_mesh_ready_respects_degraded_policy() {
     let content = read_file("src/worker/unified_server/state.rs");
-    // Phase 9: Must check allow_degraded_readiness, not just phase.
+    // Must check allow_degraded_readiness, not just phase.
     assert!(content.contains("allow_degraded_readiness"));
 }
 
 #[test]
 fn no_outer_timeout_on_mesh_startup() {
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
-    // Phase 12: No tokio::time::timeout wrapping start_with_policy.
-    // The mesh startup block should call start_with_policy directly.
+    // No tokio::time::timeout wrapping start_with_policy; call it directly.
     assert!(content.contains(".start_with_policy("));
     // Must NOT wrap it in timeout
     assert!(
@@ -210,14 +207,14 @@ fn typed_cause_conversion_exists() {
 #[test]
 fn typed_cause_conversion_used_in_supervision_loop() {
     let content = read_file("src/worker/unified_server/supervision_loop.rs");
-    // Phase 16: Must use mesh_failure_to_worker_cause, not collapse to MeshStartupFailed.
+    // Must use mesh_failure_to_worker_cause, not collapse to MeshStartupFailed.
     assert!(content.contains("mesh_failure_to_worker_cause(cause)"));
 }
 
 #[test]
 fn shutdown_uses_deadline_not_uptime() {
     let content = read_file("src/worker/unified_server/shutdown_executor.rs");
-    // Phase 19: Must use remaining_budget() closure, not start_time.elapsed().
+    // Must use remaining_budget() closure, not start_time.elapsed().
     assert!(content.contains("remaining_budget"));
     assert!(content.contains("shutdown_deadline"));
 }
@@ -225,7 +222,7 @@ fn shutdown_uses_deadline_not_uptime() {
 #[test]
 fn incomplete_mesh_shutdown_updates_cause() {
     let content = read_file("src/worker/unified_server/shutdown_executor.rs");
-    // Phase 20: shutdown_cause must be mutable and accumulated.
+    // shutdown_cause must be mutable and accumulated.
     assert!(content.contains("mut shutdown_cause"));
     assert!(content.contains("merge_worker_shutdown_cause"));
 }
@@ -233,7 +230,7 @@ fn incomplete_mesh_shutdown_updates_cause() {
 #[test]
 fn mesh_restart_exhausted_cause_exists() {
     let content = read_file("src/worker/task_registry.rs");
-    // Phase 17: Dedicated typed cause for restart exhaustion.
+    // Dedicated typed cause for restart exhaustion.
     assert!(content.contains("MeshRestartExhausted"));
 }
 
@@ -255,7 +252,7 @@ fn cause_merge_priority_exists() {
 #[test]
 fn mesh_status_recorded_before_and_after_shutdown() {
     let content = read_file("src/worker/unified_server/shutdown_executor.rs");
-    // Phase 22: Must transition Stopping before shutdown, Stopped/Failed after.
+    // Must transition Stopping before shutdown, Stopped/Failed after.
     assert!(content.contains("transition_stopping"));
     assert!(content.contains("transition_stopped"));
 }
@@ -405,8 +402,6 @@ fn exit_stream_closed_optional_degrades() {
     );
 }
 
-// --- Iteration 85: Disabled mesh construction suppression ---
-
 #[test]
 fn init_mesh_checks_enabled_before_construction() {
     let content = read_file("src/worker/unified_server/init_mesh.rs");
@@ -458,8 +453,6 @@ fn no_required_fallback_policy() {
 
 #[test]
 fn invariant_check_transport_policy_alignment() {
-    // Iteration 86: Transport/policy alignment is validated via
-    // validate_mesh_runtime_inputs() in init_mesh.rs.
     let content = read_file("src/worker/unified_server/init_mesh.rs");
     assert!(
         content.contains("mesh transport present but no supervision policy"),
@@ -471,12 +464,10 @@ fn invariant_check_transport_policy_alignment() {
     );
 }
 
-// --- Iteration 85 Part C: Topology/DHT background task ownership ---
-
 #[test]
 fn construction_does_not_start_background_tasks() {
-    // Phase 15: init_mesh must NOT call start_background_tasks() on topology
-    // or routing_manager. Background tasks are started by the composition root.
+    // init_mesh must not call start_background_tasks() on topology or
+    // routing_manager; background tasks are started by the composition root.
     let content = read_file("src/worker/unified_server/init_mesh.rs");
     // topology must NOT have start_background_tasks called in init_mesh
     assert!(
@@ -492,8 +483,8 @@ fn construction_does_not_start_background_tasks() {
 
 #[test]
 fn disabled_mesh_starts_no_background_tasks() {
-    // Phase 15: Disabled mesh config must return MeshInit::disabled() without
-    // constructing any runtime objects that could spawn background tasks.
+    // Disabled mesh config must return MeshInit::disabled() without constructing
+    // runtime objects that could spawn background tasks.
     let content = read_file("src/worker/unified_server/init_mesh.rs");
     assert!(
         content.contains("return MeshInit::disabled()"),
@@ -508,7 +499,7 @@ fn disabled_mesh_starts_no_background_tasks() {
 
 #[test]
 fn topology_has_shutdown_signal() {
-    // Iteration 85: MeshTopology uses build_background_tasks() which creates
+    // MeshTopology uses build_background_tasks() which creates
     // internal shutdown signals. The topology itself is self-managed.
     let content = read_file("crates/synvoid-mesh/src/mesh/topology.rs");
     assert!(
@@ -519,7 +510,7 @@ fn topology_has_shutdown_signal() {
 
 #[test]
 fn topology_background_tasks_use_select_shutdown() {
-    // Iteration 85: Topology background tasks are created via build_background_tasks()
+    // Topology background tasks are created via build_background_tasks()
     // which returns BackgroundTaskSpec objects with internal shutdown signals.
     let content = read_file("crates/synvoid-mesh/src/mesh/topology.rs");
     assert!(
@@ -530,7 +521,7 @@ fn topology_background_tasks_use_select_shutdown() {
 
 #[test]
 fn topology_has_shutdown_method() {
-    // Iteration 85: MeshTopology background tasks are self-managed via
+    // MeshTopology background tasks are self-managed via
     // build_background_tasks(). Shutdown is handled internally by the
     // background task specs via watch-based cancellation.
     let content = read_file("crates/synvoid-mesh/src/mesh/topology.rs");
@@ -542,8 +533,8 @@ fn topology_has_shutdown_method() {
 
 #[test]
 fn mesh_init_carries_topology() {
-    // Phase 15: MeshInit must carry the topology so the composition root
-    // can start background tasks after mesh startup.
+    // MeshInit must carry topology so the composition root can start background
+    // tasks after mesh startup.
     let content = read_file("src/worker/unified_server/init_mesh.rs");
     assert!(
         content.contains("pub topology: Option<Arc<crate::mesh::topology::MeshTopology>>"),
@@ -553,7 +544,7 @@ fn mesh_init_carries_topology() {
 
 #[test]
 fn composition_root_starts_topology_background_tasks() {
-    // Iteration 85: Topology background tasks are self-managed by
+    // Topology background tasks are self-managed by
     // MeshTopology (started internally with watch-based shutdown).
     // The composition root does NOT explicitly start them — MeshInit
     // carries the topology for other wiring (e.g., MeshProxy, transport).
@@ -562,18 +553,13 @@ fn composition_root_starts_topology_background_tasks() {
         content.contains("pub topology:"),
         "MeshInit must carry topology field for self-managed background tasks"
     );
-    assert!(
-        content.contains("Iteration 85: Background tasks are NOT started here"),
-        "topology background tasks must be self-managed, not started in init_mesh"
-    );
 }
 
 #[test]
 fn composition_root_starts_dht_routing_background_tasks() {
-    // Iteration 87: DHT routing initialization is now handled by the mesh
-    // transport's transactional startup phases (Phase 5.5), eliminating the
-    // race condition where bootstrap could run against an absent table.
-    // The composition root must NOT register a dht_routing_init one-shot task.
+    // DHT routing initialization is handled by the mesh transport's transactional
+    // startup, eliminating the race where bootstrap could run against an absent
+    // table. The composition root must not register a dht_routing_init task.
     let content = read_file("src/worker/unified_server/mod.rs");
     assert!(
         !content.contains("dht_routing_init"),
@@ -581,11 +567,9 @@ fn composition_root_starts_dht_routing_background_tasks() {
     );
 }
 
-// --- Iteration 85 Part D: YARA broadcast child ownership ---
-
 #[test]
 fn yara_broadcast_uses_joinset() {
-    // Iteration 86: YARA broadcast is extracted to run_yara_broadcast_loop()
+    // YARA broadcast is extracted to run_yara_broadcast_loop()
     // which uses JoinSet for child task management with deadline-bounded drain.
     let content = read_file("src/worker/unified_server/mod.rs");
     assert!(
@@ -604,7 +588,7 @@ fn yara_broadcast_uses_joinset() {
 
 #[test]
 fn no_bare_tokio_spawn_in_yara_broadcast() {
-    // Iteration 86: The yara broadcast loop is extracted to run_yara_broadcast_loop()
+    // YARA broadcast loop is extracted to run_yara_broadcast_loop()
     // which uses JoinSet for child management. Individual sends use JoinSet::spawn().
     let content = read_file("src/worker/unified_server/mod.rs");
     let broadcast_fn_start = content
@@ -639,11 +623,11 @@ fn yara_broadcast_drains_on_channel_close() {
     );
 }
 
-// --- Iteration 85 Part E: Support tasks registered after mesh startup ---
+// Support tasks registered after mesh startup
 
 #[test]
 fn register_mesh_support_tasks_helper_exists() {
-    // Iteration 86 Part A: Support tasks are registered via
+    // Support tasks are registered via
     // register_mesh_generation_support() AFTER mesh startup succeeds.
     let content = read_file("src/worker/unified_server/mod.rs");
     assert!(
@@ -658,9 +642,9 @@ fn register_mesh_support_tasks_helper_exists() {
 
 #[test]
 fn support_tasks_registered_after_required_mesh_startup() {
-    // Iteration 86 Part A: Support tasks (DNS, YARA, DHT init) are registered
+    // Support tasks (DNS, YARA, DHT init) are registered
     // AFTER mesh startup succeeds via register_mesh_generation_support().
-    // Iteration 96: Ready send is deduplicated into send_ready_if_deferred helper.
+    // Ready send is deduplicated into send_ready_if_deferred helper.
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
     let helper = extract_function_body(&content, "start_required_mesh");
     let start_mesh_idx = helper
@@ -684,7 +668,7 @@ fn support_tasks_registered_after_required_mesh_startup() {
 
 #[test]
 fn support_tasks_registered_after_optional_mesh_startup() {
-    // Iteration 86 Part A: Support tasks are registered via
+    // Support tasks are registered via
     // register_mesh_generation_support() AFTER optional mesh startup succeeds.
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
     let optional_start_idx = content
@@ -705,8 +689,8 @@ fn support_tasks_registered_after_optional_mesh_startup() {
 
 #[test]
 fn support_tasks_extracted_before_builder() {
-    // Iteration 86 Part A: Support tasks are extracted from MeshInit into
-    // MeshSupportTasks in Phase 11.5, after the DataPlaneServicesBuilder.
+    // Support tasks are extracted from MeshInit into MeshSupportTasks after the
+    // DataPlaneServicesBuilder.
     let content = read_file("src/worker/unified_server/startup_plan.rs");
     let builder_idx = content
         .find("DataPlaneServicesBuilder::new(")
@@ -734,19 +718,6 @@ fn support_tasks_extracted_before_builder() {
 }
 
 #[test]
-fn no_old_phase_13_5_registry_support_tasks() {
-    // Iteration 86/93: Phase 13.5 was a comment-only section explaining
-    // that support tasks are registered AFTER mesh startup. The extraction
-    // to startup_plan.rs removed the section entirely — support registration
-    // happens via register_mesh_generation_support() in the startup paths.
-    let content = read_file("src/worker/unified_server/startup_plan.rs");
-    assert!(
-        !content.contains("Phase 13.5"),
-        "Phase 13.5 should not exist in startup_plan.rs"
-    );
-}
-
-#[test]
 fn disabled_mesh_starts_no_support_tasks() {
     let content = read_file("src/worker/unified_server/init_mesh.rs");
     assert!(
@@ -770,14 +741,13 @@ fn disabled_mesh_starts_no_support_tasks() {
     );
 }
 
-// --- Iteration 85 Part F: Required mesh startup direct failure ---
+// Required mesh startup direct failure
 
 #[test]
 fn required_startup_failure_produces_direct_cause() {
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
-    // After Iteration 96, failure is returned from start_required_mesh helper
-    // and stored via output.startup_failure. The mesh_failure_to_worker_cause
-    // call must still exist for structured cause conversion.
+    // Failure is returned from the start_required_mesh helper and stored via
+    // output.startup_failure; mesh_failure_to_worker_cause still maps the cause.
     assert!(
         content.contains("mesh_failure_to_worker_cause"),
         "required mesh startup failure must convert via mesh_failure_to_worker_cause"
@@ -790,10 +760,10 @@ fn required_startup_failure_produces_direct_cause() {
 
 #[test]
 fn required_startup_failure_skips_ready() {
-    // Iteration 85: Required mesh startup failure is captured and mapped to
+    // Required mesh startup failure is captured and mapped to
     // DirectCause. The ready message is only sent in the Ok branch, not in
     // the Err branch.
-    // Iteration 96: Ready is deduplicated via send_ready_if_deferred helper.
+    // Ready is deduplicated via send_ready_if_deferred helper.
     // The helper must be called only in success paths, not failure paths.
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
     let helper = extract_function_body(&content, "start_required_mesh");
@@ -854,7 +824,7 @@ fn start_mesh_generation_returns_facts_only() {
 
 #[test]
 fn required_startup_path_transitions_status_directly() {
-    // Iteration 86: Required mesh path transitions status directly via
+    // Required mesh path transitions status directly via
     // WorkerMeshStatus before calling start_mesh_generation.
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
     let start_call = content
@@ -881,12 +851,11 @@ fn required_startup_path_transitions_status_directly() {
     );
 }
 
-// --- Iteration 85 Phase 33: Configuration and runtime invariant guards ---
+// Configuration and runtime invariant guards
 
 #[test]
 fn restart_enabled_rejected_or_unreachable() {
-    // Phase 41: authoritative rejection lives in
-    // `crates/synvoid-config/src/mesh.rs` (`MeshSupervisionConfig::validate`);
+    // Authoritative rejection lives in `MeshSupervisionConfig::validate`;
     // the composition root surfaces it via `config.validate()`.
     let config_content = read_file("crates/synvoid-config/src/mesh.rs");
     assert!(
@@ -943,9 +912,8 @@ fn no_unwrap_or_else_mesh_supervision_policy_required() {
 #[test]
 fn required_startup_failure_maps_directly() {
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
-    // After Iteration 96, failure is returned from start_required_mesh helper.
-    // The mesh_failure_to_worker_cause conversion must still exist for
-    // structured cause mapping.
+    // Failure is returned from the start_required_mesh helper; the
+    // mesh_failure_to_worker_cause conversion still maps it structurally.
     assert!(
         content.contains("mesh_failure_to_worker_cause"),
         "required mesh startup failure must convert via mesh_failure_to_worker_cause"
@@ -954,7 +922,7 @@ fn required_startup_failure_maps_directly() {
 
 #[test]
 fn generation_support_tasks_after_mesh_startup() {
-    // Iteration 86 Part A: Support tasks (DNS verification, YARA broadcast, DHT
+    // Support tasks (DNS verification, YARA broadcast, DHT
     // routing init) are registered AFTER mesh startup succeeds via
     // register_mesh_generation_support().
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
@@ -1003,12 +971,10 @@ fn status_transitions_have_singular_owner() {
     );
 }
 
-// --- Iteration 86 guardrails ---
-
 #[test]
 fn build_policy_restart_enabled_returns_error() {
-    // Iteration 86 + Phase 41: authoritative rejection lives in
-    // `MeshSupervisionConfig::validate`; the policy builder surfaces it.
+    // Authoritative rejection lives in `MeshSupervisionConfig::validate`;
+    // the policy builder surfaces it.
     let config_content = read_file("crates/synvoid-config/src/mesh.rs");
     assert!(
         config_content.contains("if self.restart_enabled {"),
@@ -1031,7 +997,6 @@ fn build_policy_restart_enabled_returns_error() {
 
 #[test]
 fn validate_mesh_runtime_inputs_exists() {
-    // Iteration 86: validate_mesh_runtime_inputs validates MeshInit against supervision policy.
     let content = read_file("src/worker/unified_server/init_mesh.rs");
     assert!(
         content.contains("pub fn validate_mesh_runtime_inputs("),
@@ -1045,7 +1010,6 @@ fn validate_mesh_runtime_inputs_exists() {
 
 #[test]
 fn mesh_configuration_invariant_cause_exists() {
-    // Iteration 86: MeshConfigurationInvariant variant in WorkerShutdownCause.
     let content = read_file("src/worker/task_registry.rs");
     assert!(
         content.contains("MeshConfigurationInvariant(String)"),
@@ -1055,9 +1019,8 @@ fn mesh_configuration_invariant_cause_exists() {
 
 #[test]
 fn support_tasks_registered_after_mesh_startup() {
-    // Iteration 86/93: Support tasks (DNS/YARA/DHT) are registered AFTER
-    // mesh startup succeeds via register_mesh_generation_support().
-    // Phase 13.5 was removed during extraction to startup_plan.rs.
+    // Support tasks (DNS/YARA/DHT) are registered after mesh startup succeeds
+    // via register_mesh_generation_support().
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
     // The call site for register_mesh_generation_support must exist in startup paths.
     assert!(
@@ -1068,7 +1031,7 @@ fn support_tasks_registered_after_mesh_startup() {
 
 #[test]
 fn optional_startup_transitions_starting() {
-    // Iteration 86: Optional mesh startup transitions to Starting before spawning.
+    // Optional mesh startup transitions to Starting before spawning.
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
     // Find the optional mesh branch: look for transition_starting in the else path
     // after the required policy check. The else branch immediately calls transition_starting.
@@ -1080,7 +1043,7 @@ fn optional_startup_transitions_starting() {
 
 #[test]
 fn required_startup_no_started_event() {
-    // Iteration 86: Required mesh startup no longer emits MeshSupervisionEvent::Started.
+    // Required mesh startup no longer emits MeshSupervisionEvent::Started.
     // The required path transitions status directly, not via the coordinator event.
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
     let required_start = content
@@ -1096,7 +1059,6 @@ fn required_startup_no_started_event() {
 
 #[test]
 fn yara_broadcast_loop_is_extracted() {
-    // Iteration 86: run_yara_broadcast_loop is an extracted function.
     let content = read_file("src/worker/unified_server/mod.rs");
     assert!(
         content.contains("async fn run_yara_broadcast_loop("),
@@ -1110,7 +1072,6 @@ fn yara_broadcast_loop_is_extracted() {
 
 #[test]
 fn topology_build_background_tasks_exists() {
-    // Iteration 86: Topology has build_background_tasks replacing start_background_tasks.
     let content = read_file("crates/synvoid-mesh/src/mesh/topology.rs");
     assert!(
         content.contains("pub fn build_background_tasks("),
@@ -1120,7 +1081,6 @@ fn topology_build_background_tasks_exists() {
 
 #[test]
 fn dht_routing_build_background_tasks_exists() {
-    // Iteration 86: DHT routing manager has build_background_tasks.
     let content = read_file("crates/synvoid-mesh/src/mesh/dht/routing/manager.rs");
     assert!(
         content.contains("pub fn build_background_tasks("),
@@ -1130,7 +1090,6 @@ fn dht_routing_build_background_tasks_exists() {
 
 #[test]
 fn optional_policy_restart_limit_zero() {
-    // Iteration 86: optional() preset has restart_limit: 0.
     let content = read_file("src/worker/mesh_supervision.rs");
     let optional_idx = content
         .find("pub fn optional() -> Self")
@@ -1144,7 +1103,7 @@ fn optional_policy_restart_limit_zero() {
 
 #[test]
 fn restart_mesh_uses_mesh_configuration_invariant() {
-    // Iteration 86: RestartMesh defense-in-depth branch uses MeshConfigurationInvariant,
+    // RestartMesh defense-in-depth branch uses MeshConfigurationInvariant,
     // not MeshStartupFailed.
     let content = read_file("src/worker/unified_server/mesh_attachment.rs");
     let restart_mesh_idx = content
@@ -1161,7 +1120,7 @@ fn restart_mesh_uses_mesh_configuration_invariant() {
     );
 }
 
-// --- Iteration 87: Behavioral guardrails ---
+// Behavioral guardrails
 //
 // These tests exercise real code — not text-based source inspection.
 
@@ -1190,8 +1149,8 @@ mod iter87_behavioral_guardrails {
         Arc::new(config)
     }
 
-    /// DHT routing initialized before bootstrap (Phase 5.5 ordering):
-    /// After construction, `is_initialized()` is false. After `init()`, it is true.
+    /// DHT routing is initialized before bootstrap: after construction
+    /// `is_initialized()` is false; after `init()` it is true.
     #[tokio::test]
     async fn dht_init_before_bootstrap_ordering() {
         let config = test_config();
@@ -1210,8 +1169,8 @@ mod iter87_behavioral_guardrails {
         );
     }
 
-    /// Bootstrap rejects uninitialized routing table (Iteration 87, Phase 5):
-    /// `add_peer_checked()` returns an error when the table is not initialized.
+    /// Bootstrap rejects an uninitialized routing table: `add_peer_checked()`
+    /// returns an error before `init()`.
     #[tokio::test]
     async fn dht_bootstrap_precondition_enforced() {
         let config = test_config();
@@ -1247,14 +1206,11 @@ mod iter87_behavioral_guardrails {
     async fn generation_support_cancel_sends_watch_signal() {
         let (tx, mut rx) = tokio::sync::watch::channel(false);
 
-        // Clone the receiver to simulate a generation-support task holding a reference.
         let mut rx_clone = rx.clone();
 
-        // Initially both receivers see `false`.
         assert!(!*rx.borrow());
         assert!(!*rx_clone.borrow());
 
-        // Send cancellation signal.
         let _ = tx.send(true);
 
         // The receiver must observe the change.
@@ -1316,7 +1272,6 @@ mod iter87_behavioral_guardrails {
     /// records the snapshot correctly.
     #[test]
     fn dht_init_snapshot_records_attempt() {
-        // Verify the method exists and the struct carries the snapshot field.
         let content = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/lifecycle.rs")
             .expect("failed to read lifecycle.rs");
         assert!(
@@ -1332,7 +1287,6 @@ mod iter87_behavioral_guardrails {
             "DhtInitializationSnapshot must have was_initialized_this_attempt field"
         );
 
-        // Verify the field is initialized to None in the constructor.
         let content_mod = content.clone();
         let new_fn_start = content_mod
             .find("pub fn new(task_group: crate::task_group::MeshTaskGroup) -> Self")
@@ -1365,7 +1319,7 @@ mod iter87_behavioral_guardrails {
     }
 
     /// MeshStartupPolicy has the `require_dht_initialization` field for
-    /// controlling DHT routing initialization requirements (Iteration 87).
+    /// controlling DHT routing initialization requirements.
     #[test]
     fn mesh_startup_policy_has_dht_init_field() {
         let content = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/lifecycle.rs")
@@ -1376,8 +1330,7 @@ mod iter87_behavioral_guardrails {
         );
     }
 
-    /// MeshStartupReport has the `dht_routing_initialized` field
-    /// (Iteration 87).
+    /// MeshStartupReport has the `dht_routing_initialized` field.
     #[test]
     fn mesh_startup_report_has_dht_init_field() {
         let content = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/lifecycle.rs")
@@ -1388,22 +1341,23 @@ mod iter87_behavioral_guardrails {
         );
     }
 
-    /// MeshTransport initialization (Phase 5.5) calls DhtRoutingManager::init()
-    /// before bootstrap. Verify the transport source references Phase 5.5
-    /// and calls init() on the routing manager.
+    /// MeshTransport initializes DhtRoutingManager before seed bootstrap.
     #[test]
     fn transport_calls_dht_init_before_bootstrap() {
         let content = std::fs::read_to_string("crates/synvoid-mesh/src/mesh/transport.rs")
             .expect("failed to read transport.rs");
-        // Iteration 88: DHT init moved from Phase 5.5 to Phase 3.5 (before peers)
+        let init_pos = content
+            .find("rm.init().await")
+            .expect("transport must initialize the routing manager");
+        let bootstrap_pos = content
+            .find("bootstrap_from_seeds(stage)")
+            .expect("transport must bootstrap from seeds");
         assert!(
-            content.contains("Phase 3.5"),
-            "transport.rs must reference Phase 3.5 for DHT routing initialization ordering"
+            init_pos < bootstrap_pos,
+            "DHT routing must initialize before seed bootstrap"
         );
     }
 }
-
-// --- Iteration 88: Final Corrective Pass Guardrails ---
 
 mod iter88_behavioral_guardrails {
     use std::sync::Arc;
@@ -1487,7 +1441,6 @@ mod iter88_behavioral_guardrails {
 
     #[test]
     fn yara_broadcast_loop_accepts_two_receivers() {
-        // Source-text check that the YARA loop function signature accepts both
         let content = std::fs::read_to_string("src/worker/unified_server/mod.rs")
             .expect("failed to read mod.rs");
         assert!(
@@ -1539,8 +1492,6 @@ mod iter88_behavioral_guardrails {
     }
 }
 
-// --- Iteration 89: Composition-Root Behavioral Test Guardrails ---
-
 mod iter89_behavioral_guardrails {
     /// Verify `tests/composition_root_behavioral.rs` exists with expected test functions.
     /// This ensures the behavioral composition-root tests were not accidentally deleted.
@@ -1548,7 +1499,7 @@ mod iter89_behavioral_guardrails {
     fn composition_root_behavioral_test_file_exists() {
         let content = std::fs::read_to_string("tests/composition_root_behavioral.rs")
             .expect("composition_root_behavioral.rs must exist");
-        // Required behavioral tests per Part F, Phase 23:
+        // Verify the behavioral composition-root suite retains required coverage:
         assert!(
             content.contains("required_support_failure_blocks_ready"),
             "composition_root_behavioral.rs must have required_support_failure_blocks_ready test"

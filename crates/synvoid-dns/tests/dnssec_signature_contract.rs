@@ -1,24 +1,7 @@
-//! Signature contract: every RRSIG the server emits must verify against the
-//! DNSKEY it serves, over the name it actually serves.
-//!
-//! The previous suites asserted RRSIG *shape*: a 2-byte type, an algorithm
-//! byte, a label byte, a length. A signature over the relative storage name
-//! (`www`, `@`) has exactly the same shape and none of the meaning, so the
-//! zone was bogus end-to-end while every test passed. Every case here decodes
-//! the response, reconstructs the RFC 4034 §3.1.2 signed data from the FQDN,
-//! and verifies the signature with hickory's `dnssec-ring` verifier against
-//! the public DNSKEY — i.e. it asks the only question a resolver asks.
-//!
-//! Cases (phase 04 R7):
-//! 1. apex `A` and `www` `A` RRSIGs verify against the served DNSKEY;
-//! 2. `Labels` equals the FQDN label count, and 2 for `*.example.com`;
-//! 3. the DNSKEY RRSIG is made by the KSK (the key the DS points at);
-//! 4. DS, NSEC and NSEC3PARAM RRSIGs verify;
-//! 5. NXDOMAIN carries a verifying SOA RRSIG directly after the SOA, and a
-//!    verifying NSEC RRSIG;
-//! 6. a TXT value whose first byte is a printable digit verifies;
-//! 7. a zone with a missing ZSK answers SERVFAIL and counts the failure;
-//! 8. the old signing input (the relative storage name) does not verify.
+//! Every emitted RRSIG must verify against the served DNSKEY and the FQDN
+//! actually served. Tests reconstruct RFC 4034 signed data and verify it with
+//! hickory's DNSSEC verifier, covering ordinary and wildcard names, denial
+//! records, missing keys, and relative-name signing failures.
 
 mod support;
 
@@ -111,7 +94,7 @@ impl SignedZone {
         let mut zone = Zone::new(ORIGIN.to_string());
         zone.serial = 2026111701;
         // NSEC proofs exercise the authority section; NSEC3PARAM exercises the
-        // apex key material path without asking for a chain (phase 05).
+        // apex key material path without asking for a chain.
         zone.nsec_enabled = true;
         zone.nsec3_enabled = false;
         zone.nsec3param = Some(synvoid_dns::dnssec::Nsec3Config::new(0, vec![0xAB, 0xCD]));
@@ -226,8 +209,6 @@ fn authority_types(resp: &[u8]) -> Vec<u16> {
         .collect()
 }
 
-// ── Case 1: apex and www A RRSIGs verify against the served DNSKEY ──────────
-
 #[test]
 fn apex_a_rrsig_verifies_against_the_served_dnskey() {
     let fixture = SignedZone::new();
@@ -261,8 +242,6 @@ fn www_a_rrsig_verifies_against_the_served_dnskey() {
     verify_answer(&resp, &dnskey)
         .unwrap_or_else(|e| panic!("www.example.com A signature must verify: {e}"));
 }
-
-// ── Case 2: Labels is the FQDN label count, 2 for a wildcard ───────────────
 
 #[test]
 fn rrsig_labels_follow_the_fqdn_and_the_wildcard_rule() {
@@ -303,8 +282,6 @@ fn rrsig_labels_follow_the_fqdn_and_the_wildcard_rule() {
     )
     .unwrap_or_else(|e| panic!("wildcard signature must verify: {e}"));
 }
-
-// ── Case 3: the DNSKEY RRset is signed by the KSK ──────────────────────────
 
 #[test]
 fn dnskey_rrsig_is_made_by_the_ksk() {
@@ -349,8 +326,6 @@ fn dnskey_rrsig_is_made_by_the_ksk() {
     );
 }
 
-// ── Case 4: DS, NSEC and NSEC3PARAM RRSIGs verify ──────────────────────────
-
 #[test]
 fn ds_rrsig_verifies_with_the_zsk_and_covers_the_ksk() {
     let fixture = SignedZone::new();
@@ -387,9 +362,9 @@ fn ds_rrsig_verifies_with_the_zsk_and_covers_the_ksk() {
 fn nsec_rrsig_verifies_in_a_negative_answer() {
     let fixture = SignedZone::new();
     // The fixture has `*.example.com`, so a name error for `absent.example.com`
-    // would need a wildcard answer (phase 09) and cannot be proven. Query
-    // below `www`, where no wildcard exists: the proof is `www`'s NSEC, the
-    // canonical predecessor the zone actually contains (phase 05).
+    // would need a wildcard answer and cannot be proven. Query below `www`,
+    // where no wildcard exists: the proof is `www`'s NSEC, the canonical
+    // predecessor the zone actually contains.
     let resp = fixture.respond("absent.www.example.com", u16::from(RecordType::A));
 
     assert_eq!(response_rcode(&resp), RCODE_NXDOMAIN);
@@ -439,13 +414,9 @@ fn nsec3param_rrsig_verifies() {
     .unwrap_or_else(|e| panic!("NSEC3PARAM RRSIG must verify: {e}"));
 }
 
-// ── Case 5: NXDOMAIN carries a verifying SOA RRSIG and NSEC RRSIG ──────────
-
 #[test]
 fn nxdomain_signs_the_soa_and_keeps_the_nsec_signature() {
     let fixture = SignedZone::new();
-    // Below `www` there is no wildcard, so the name error is provable (see
-    // `nsec_rrsig_verifies_in_a_negative_answer`).
     let resp = fixture.respond("absent.www.example.com", u16::from(RecordType::A));
 
     assert_eq!(response_rcode(&resp), RCODE_NXDOMAIN);
@@ -453,7 +424,7 @@ fn nxdomain_signs_the_soa_and_keeps_the_nsec_signature() {
     assert_eq!(
         authority_types(&resp),
         vec![6, 46, 47, 46],
-        "SOA, its RRSIG directly after it, then NSEC and its RRSIG (finding D37)"
+        "SOA, its RRSIG directly after it, then NSEC and its RRSIG"
     );
     assert_eq!(response_nscount(&resp), 4);
 
@@ -463,8 +434,6 @@ fn nxdomain_signs_the_soa_and_keeps_the_nsec_signature() {
     verify_authority(&resp, &zsk)
         .unwrap_or_else(|e| panic!("every NXDOMAIN authority RRset must verify: {e}"));
 }
-
-// ── Case 6: a TXT value whose first byte is a printable digit ──────────────
 
 #[test]
 fn txt_value_starting_with_a_digit_verifies() {
@@ -506,8 +475,6 @@ fn txt_value_starting_with_a_digit_verifies() {
     verify_answer(&resp, &dnskey)
         .unwrap_or_else(|e| panic!("TXT signature must cover the served bytes: {e}"));
 }
-
-// ── Case 7: a missing ZSK fails closed and is counted ──────────────────────
 
 type CounterStore = Arc<parking_lot::Mutex<Vec<(String, Arc<AtomicU64>)>>>;
 
@@ -625,8 +592,6 @@ fn a_signing_error_returns_servfail_instead_of_an_unsigned_rrset() {
     );
 }
 
-// ── Case 8: the old signing input must not verify ───────────────────────────
-
 #[test]
 fn the_relative_name_signing_input_does_not_verify() {
     let fixture = SignedZone::new();
@@ -640,7 +605,6 @@ fn the_relative_name_signing_input_does_not_verify() {
         RecordType::A,
     );
 
-    // The served signature authenticates the FQDN.
     verify_answer(&resp, &dnskey).unwrap_or_else(|e| panic!("FQDN must verify: {e}"));
 
     // Reconstructing the pre-fix signed data — owner `www`, Labels = 1 — must

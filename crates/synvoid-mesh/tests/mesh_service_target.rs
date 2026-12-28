@@ -1,9 +1,8 @@
 //! Mesh multi-upstream service identity and origin authorization.
 //!
-//! Phase 01/02 contract: the edge sends an explicit, typed service ID ahead of
-//! the HTTP bytes; the origin resolves that ID against its operator-configured
-//! `local_upstreams` and enforces `peered_wafs` plus the single service policy
-//! on both route disclosure and the forwarded request.
+//! The edge sends a typed service ID before HTTP bytes; the origin resolves it
+//! against configured `local_upstreams` and enforces peer grants and service
+//! policy for both route disclosure and forwarded requests.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -167,7 +166,6 @@ async fn unauthorized_peer_is_denied_without_disclosing_url() {
         other => panic!("expected PeerNotAuthorized, got {other:?}"),
     }
 
-    // An explicitly `allowed = false` peer is excluded too.
     match topology
         .authorize_local_upstream("blog-public", "edge-b")
         .await

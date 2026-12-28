@@ -1,19 +1,4 @@
-//! Supervisor-level task lifecycle management.
-//!
-//! Provides [`SupervisorTaskRegistry`] for registering, classifying, and
-//! shutting down long-lived supervisor tasks with bounded timeouts.
-//!
-//! This is a simpler version of the worker-side `WorkerTaskRegistry`,
-//! since the supervisor has fewer long-lived tasks.
-//!
-//! # Task Classes
-//!
-//! | Class | Policy |
-//! |-------|--------|
-//! | [`SupervisorTaskClass::CriticalControlPlane`] | Fatal if exits unexpectedly during shutdown |
-//! | [`SupervisorTaskClass::RestartableControlPlane`] | Logged and optionally restarted |
-//! | [`SupervisorTaskClass::BestEffortMaintenance`] | Drained during shutdown, best-effort |
-//! | [`SupervisorTaskClass::ShutdownOnly`] | Only joined during shutdown |
+//! Register and shut down long-lived supervisor tasks with bounded timeouts.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -315,7 +300,6 @@ mod tests {
             tokio::spawn(async { SupervisorTaskOutcome::Completed }),
         );
 
-        // Give the task time to finish.
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         let report = registry.shutdown_and_join(Duration::from_secs(5)).await;

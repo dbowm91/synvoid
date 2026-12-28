@@ -1,18 +1,10 @@
-//! HSM-backed signing isolation (Phase 30 Part C).
+//! HSM signing boundary.
 //!
-//! # Boundary rules
-//!
-//! - `cryptoki` (PKCS#11) is an **optional** dependency behind the crate
-//!   `pkcs11`/`hsm` features. Software-key builds link no PKCS#11 provider
-//!   and perform no dynamic library loading.
-//! - HSM handles never leave this module as raw session/object values; the
-//!   query path sees only the narrow [`HsmSigner`] trait (`sign`,
-//!   `get_public_key`, `key_id`).
-//! - Fail-closed: a zone configured to require HSM keys never silently falls
-//!   back to software keys. [`HsmManager::initialize`] returns a typed
-//!   [`HsmError`] when the PKCS#11 backend cannot be established and the
-//!   configuration requires it.
-//! - PINs/secrets are held in [`Zeroizing`] wrappers and never logged.
+//! - `cryptoki` is optional behind `pkcs11`/`hsm`; software-key builds load no
+//!   PKCS#11 provider.
+//! - Raw HSM handles stay private; callers use the narrow [`HsmSigner`] trait.
+//! - HSM-required zones fail closed instead of falling back to software keys.
+//! - PINs and secrets use [`Zeroizing`] wrappers and are never logged.
 
 use std::sync::Arc;
 

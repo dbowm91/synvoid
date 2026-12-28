@@ -133,9 +133,8 @@ fn benchmark_pool_vs_fresh(c: &mut Criterion) {
     group.finish();
 }
 
-/// Jail IPC round-trip overhead, isolated from WASM execution cost
-/// (Phase 24 hot path). Pure in-process codec: envelope encode + framed
-/// payload decode for a representative invoke pair.
+/// Jail IPC codec overhead, isolated from WASM execution cost.
+/// Measures envelope encoding and framed payload decoding for an invoke pair.
 fn benchmark_jail_ipc_roundtrip(c: &mut Criterion) {
     use synvoid_ipc::jail_protocol::{
         decode_request, decode_response, encode_request, encode_response, JailOperation,

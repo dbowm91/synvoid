@@ -5,10 +5,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Trust Tiers
-// ═══════════════════════════════════════════════════════════════════════════════
-
 /// Plugin trust tier controls what capabilities a plugin can request and how
 /// strictly its sandbox is enforced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -41,10 +37,6 @@ impl std::fmt::Display for PluginTrustTier {
         }
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Pool State Model
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Controls whether pooled WASM instances maintain state across requests.
 ///
@@ -110,10 +102,6 @@ impl std::fmt::Display for PluginStateModel {
         }
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Capability Model
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Fine-grained capability tokens that a plugin must declare to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -314,8 +302,6 @@ impl PluginCapabilities {
         })
     }
 
-    // ─── Sub-capability checks ──────────────────────────────────────────────
-
     /// Check if the mesh sub-policy allows a DHT read for the given key.
     /// Requires `mesh = true` AND the key prefix in `dht_read_prefixes`.
     pub fn check_mesh_dht_read(&self, key: &str) -> Result<(), CapabilityViolation> {
@@ -407,14 +393,12 @@ impl PluginCapabilities {
                 plugin_name: String::new(),
             });
         }
-        // Check label count
         if mp.max_label_count > 0 && label_keys.len() > mp.max_label_count {
             return Err(CapabilityViolation {
                 capability: PluginCapability::Metrics,
                 plugin_name: String::new(),
             });
         }
-        // Check denied label keys
         for key in label_keys {
             if mp.denied_label_keys.iter().any(|d| d == key) {
                 return Err(CapabilityViolation {
@@ -426,10 +410,6 @@ impl PluginCapabilities {
         Ok(())
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Sub-Capability Policies
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Scoped mesh policy controlling which mesh operations a plugin may perform.
 ///
@@ -718,10 +698,6 @@ impl std::fmt::Display for HostApiFailureClass {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Resource Limits
-// ═══════════════════════════════════════════════════════════════════════════════
-
 /// Per-plugin resource limits enforced at invocation boundaries.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginLimits {
@@ -804,10 +780,6 @@ impl PluginLimits {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Signing Configuration
-// ═══════════════════════════════════════════════════════════════════════════════
-
 /// Optional signature metadata stored in the manifest.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginSignatureConfig {
@@ -824,10 +796,6 @@ pub struct PluginSignatureConfig {
     #[serde(default)]
     pub manifest_sha256: String,
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Plugin Manifest
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// A `synvoid-plugin.toml` manifest describing a plugin's identity, trust
 /// tier, declared capabilities, and resource limits.
@@ -909,7 +877,6 @@ impl PluginManifest {
             }
         }
 
-        // Phase 7: Validate mesh sub-policy for strict tiers
         if self.capabilities.mesh {
             let strict = matches!(
                 self.trust_tier,
@@ -924,10 +891,6 @@ impl PluginManifest {
         warnings
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Runtime State
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Plugin runtime state tracked by the manager.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -960,10 +923,6 @@ impl std::fmt::Display for PluginRuntimeState {
         }
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Error Types
-// ═══════════════════════════════════════════════════════════════════════════════
 
 #[derive(Debug, Clone)]
 pub struct CapabilityViolation {
@@ -1159,10 +1118,6 @@ impl std::fmt::Display for ManifestWarning {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Signing Policy
-// ═══════════════════════════════════════════════════════════════════════════════
-
 /// Production signing policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1264,10 +1219,6 @@ impl std::fmt::Display for SigningViolation {
 }
 
 impl std::error::Error for SigningViolation {}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Plugin Signature Verification
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Algorithm for plugin signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1395,7 +1346,7 @@ pub fn compute_manifest_signing_payload(manifest: &PluginManifest) -> String {
     payload.push_str(&format!("version={}\n", manifest.version));
     payload.push_str(&format!("entry={}\n", manifest.entry));
     payload.push_str(&format!("trust_tier={}\n", manifest.trust_tier));
-    // Capabilities in sorted order
+    // Sorted so the signing payload is deterministic.
     let mut caps: Vec<_> = manifest.capabilities.iter_flags();
     caps.sort_by_key(|(cap, _)| format!("{:?}", cap));
     for (cap, enabled) in &caps {
@@ -1507,7 +1458,6 @@ pub fn compute_manifest_signing_payload(manifest: &PluginManifest) -> String {
         denied_labels.join(",")
     ));
 
-    // Limits
     payload.push_str(&format!("timeout_ms={}\n", manifest.limits.timeout_ms));
     payload.push_str(&format!(
         "max_input_bytes={}\n",
@@ -1558,7 +1508,6 @@ pub fn verify_plugin_signature(
         None => return Err(PluginSignatureError::MissingSignature),
     };
 
-    // Step 2: Verify binary hash
     let actual_binary_hash = compute_binary_hash(binary_bytes);
     if sig_config.binary_sha256.is_empty() {
         return Err(PluginSignatureError::BinaryHashMismatch {
@@ -1573,7 +1522,6 @@ pub fn verify_plugin_signature(
         });
     }
 
-    // Step 3: Compute and verify manifest hash
     let actual_manifest_hash = compute_manifest_hash(manifest);
     if sig_config.manifest_sha256.is_empty() {
         return Err(PluginSignatureError::ManifestHashMismatch {
@@ -1588,13 +1536,11 @@ pub fn verify_plugin_signature(
         });
     }
 
-    // Step 4: Resolve trusted key
     let trusted_key = trusted_keys
         .iter()
         .find(|k| k.key_id == sig_config.key_id)
         .ok_or_else(|| PluginSignatureError::UnknownKeyId(sig_config.key_id.clone()))?;
 
-    // Step 5: Verify algorithm matches
     let algorithm = match sig_config.algorithm.as_str() {
         "ed25519" => PluginSignatureAlgorithm::Ed25519,
         other => {
@@ -1616,11 +1562,9 @@ pub fn verify_plugin_signature(
         .decode(&trusted_key.public_key)
         .map_err(|e| PluginSignatureError::MalformedKey(e.to_string()))?;
 
-    // Step 7: Decode signature
     let signature_bytes = hex::decode(&sig_config.signature)
         .map_err(|e| PluginSignatureError::MalformedSignature(e.to_string()))?;
 
-    // Step 8: Verify Ed25519 signature
     let signing_payload = compute_manifest_signing_payload(manifest);
 
     match algorithm {
@@ -1667,9 +1611,7 @@ pub fn verify_plugin_signature(
     })
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
 // Plugin Load Policy Enforcement
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Errors from plugin load policy enforcement.
 #[derive(Debug, Clone)]
@@ -1707,17 +1649,13 @@ impl From<PluginSignatureError> for PluginLoadError {
     }
 }
 
-/// Enforce plugin load policy based on trust tier, config, and optional binary.
+/// Enforce plugin load policy from trust tier, config, and optional binary.
 ///
-/// This function must be called from every plugin loading path before the plugin
-/// is instantiated. It enforces:
-/// - Disabled tier → always rejected
-/// - SignedSandboxed → requires verified signature or fails closed
-/// - DevelopmentHotReload → requires dev_mode = true
-/// - LocalTrusted → requires allow_local_trusted = true
-/// - Other tiers → permitted
+/// Must run on every loading path before instantiation: Disabled always fails;
+/// SignedSandboxed requires a verified signature; DevelopmentHotReload requires
+/// `dev_mode`; LocalTrusted requires `allow_local_trusted`; other tiers pass.
 ///
-/// Returns `Some(VerifiedPluginSignature)` for SignedSandboxed tiers on success.
+/// Returns `Some(VerifiedPluginSignature)` for SignedSandboxed success.
 pub fn enforce_plugin_load_policy(
     manifest: &PluginManifest,
     binary_bytes: Option<&[u8]>,
@@ -1750,10 +1688,6 @@ pub fn enforce_plugin_load_policy(
         PluginTrustTier::LocalSandboxed => Ok(None),
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Invocation Guard
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Tracks per-plugin invocation state and enforces limits.
 pub struct PluginInvocationGuard {
@@ -1973,10 +1907,6 @@ impl PluginFailureClass {
         matches!(self, Self::EpochInterrupted)
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════════════════════════════
 
 #[cfg(test)]
 mod tests {
@@ -2282,8 +2212,6 @@ mod tests {
             .any(|w| matches!(w, ManifestWarning::AdminInDevMode)));
     }
 
-    // ─── Filesystem path validation ────────────────────────────────────────
-
     #[test]
     fn filesystem_path_canonicalization_rejects_escape() {
         let caps = PluginCapabilities {
@@ -2334,8 +2262,6 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    // ─── Network validation ────────────────────────────────────────────────
-
     #[test]
     fn network_default_denied_explicit() {
         let caps = PluginCapabilities::default();
@@ -2376,8 +2302,6 @@ mod tests {
             NetworkViolation::DestinationDenied { .. }
         ));
     }
-
-    // ─── invoke_with_limits ────────────────────────────────────────────────
 
     #[tokio::test]
     async fn invoke_with_limits_timeout_disables_plugin() {
@@ -2520,8 +2444,6 @@ mod tests {
         assert_eq!(result.unwrap(), 42);
     }
 
-    // ─── Development hot-reload signing ────────────────────────────────────
-
     #[test]
     fn development_hot_reload_requires_explicit_dev_mode() {
         // DevelopmentHotReload trust tier in production with RequireSigned
@@ -2563,8 +2485,6 @@ mod tests {
             .any(|w| matches!(w, ManifestWarning::DisabledPluginLoaded)));
     }
 
-    // ─── PluginInvocationGuard state transitions ───────────────────────────
-
     #[test]
     fn invocation_guard_quarantined_not_invocable() {
         let guard =
@@ -2589,7 +2509,7 @@ mod tests {
         assert!(!guard.is_invocable());
     }
 
-    // ─── Signing policy edge cases ─────────────────────────────────────────
+    // Signing policy edge cases
 
     #[test]
     fn signing_production_local_sandboxed_with_signature_accepted() {
@@ -2624,7 +2544,7 @@ mod tests {
         }
     }
 
-    // ─── Phase E: enforce_plugin_load_policy tests ───────────────────────
+    // Phase E: enforce plugin load policy tests
 
     #[test]
     fn signed_sandboxed_requires_signature() {
@@ -2693,7 +2613,7 @@ mod tests {
             limits: PluginLimits::default(),
             signature: None,
         };
-        let config = PluginLoadConfig::default(); // dev_mode = false
+        let config = PluginLoadConfig::default();
         let result = enforce_plugin_load_policy(&manifest, None, &config);
         assert!(matches!(
             result,
@@ -2836,8 +2756,6 @@ mod tests {
         assert!(payload.contains("version=1.0"));
     }
 
-    // ─── Phase 2: enforce_plugin_load_policy signature verification tests ──
-
     #[test]
     fn signed_sandboxed_empty_binary_sha256_fails() {
         let manifest = PluginManifest {
@@ -2851,7 +2769,7 @@ mod tests {
                 signature: "abcd1234".to_string(),
                 key_id: "key1".to_string(),
                 algorithm: "ed25519".to_string(),
-                binary_sha256: String::new(), // empty
+                binary_sha256: String::new(),
                 manifest_sha256: "deadbeef".to_string(),
             }),
         };
@@ -2879,7 +2797,7 @@ mod tests {
                 key_id: "key1".to_string(),
                 algorithm: "ed25519".to_string(),
                 binary_sha256: compute_binary_hash(b"test"),
-                manifest_sha256: String::new(), // empty
+                manifest_sha256: String::new(),
             }),
         };
         let config = PluginLoadConfig::default();
@@ -3292,10 +3210,6 @@ mod tests {
         );
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Phase 7: Sub-Capability Policy Tests
-    // ═══════════════════════════════════════════════════════════════════════════
-
     #[test]
     fn test_mesh_policy_default_is_all_deny() {
         let policy = PluginMeshPolicy::default();
@@ -3416,11 +3330,9 @@ mod tests {
             },
             ..Default::default()
         };
-        // Allowed operations
         assert!(caps.check_mesh_dht_read("threat_indicator:1.2.3.4").is_ok());
         assert!(caps.check_mesh_threat_check().is_ok());
         assert!(caps.check_mesh_event_emit("plugin.audit.blocked").is_ok());
-        // Denied operations
         assert!(caps.check_mesh_dht_read("dns_zone:example.com").is_err());
         assert!(caps.check_mesh_dht_write("plugin.output:x").is_err());
         assert!(caps.check_mesh_event_emit("mesh.admin").is_err());
@@ -3521,19 +3433,15 @@ mod tests {
             },
             ..Default::default()
         };
-        // Valid metric
         assert!(caps.check_metrics_emit("plugin.test.requests", &[]).is_ok());
         // Wrong prefix
         assert!(caps.check_metrics_emit("system.cpu", &[]).is_err());
-        // Denied label
         assert!(caps
             .check_metrics_emit("plugin.test.requests", &["ip_address"])
             .is_err());
-        // Too many labels
         assert!(caps
             .check_metrics_emit("plugin.test.requests", &["a", "b", "c", "d"])
             .is_err());
-        // Valid labels
         assert!(caps
             .check_metrics_emit("plugin.test.requests", &["method", "status"])
             .is_ok());

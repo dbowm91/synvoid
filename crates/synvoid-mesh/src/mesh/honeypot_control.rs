@@ -1,21 +1,9 @@
-//! Residual Phase 02: signed peer control of a worker's port honeypot.
+//! Signed peer control for a worker's port honeypot. Only authenticated,
+//! registered peers with the [`MeshNodeRole::GLOBAL`] handshake role are accepted.
+//! The domain-separated, length-prefixed payload is replay-checked and delivered
+//! through a late-bound [`HoneypotControlSink`]. Wire claims are audit metadata;
+//! authorization resolves identity from [`MeshTransport`]'s peer registry.
 //!
-//! A `HoneypotControl` datagram is accepted only from an authenticated,
-//! **registered** peer whose handshake role contains
-//! [`MeshNodeRole::GLOBAL`]. The message is signed over a domain-separated,
-//! length-prefixed payload and replay-checked; the receiver applies it through
-//! a late-bound [`HoneypotControlSink`] so `synvoid-mesh` never depends on
-//! `synvoid-honeypot`.
-//!
-//! `source_role` and `signer_public_key` are attacker-controlled wire metadata.
-//! Authorization and verification resolve the identity from
-//! [`MeshTransport`]'s authenticated peer registry; the claimed fields are
-//! only used for audit and a mismatch log.
-//!
-//! Worker-local semantics: the command applies in the worker that handled the
-//! datagram, through that worker's controller and `PortManager`. There is no
-//! IPC fan-out; a node with several workers applies the (idempotent) command
-//! once per worker that has a mesh transport.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -240,20 +228,9 @@ pub struct HoneypotControlAuditRecord {
     pub timestamp: u64,
 }
 
-/// Canonical bytes covered by a `HoneypotControl` signature.
-///
-/// Layout (all integers big-endian, every variable-length field prefixed with
-/// a `u32` byte length so `"a:b"` cannot be reinterpreted):
-///
-/// ```text
-/// len("honeypot-control-v1") | "honeypot-control-v1"
-/// len(request_id)            | request_id
-/// command (u32)
-/// reason_present (u8 0|1)    | [len(reason) | reason]
-/// duration_present (u8 0|1)  | [duration_secs (u32)]
-/// timestamp (u64)
-/// len(source_node_id)        | source_node_id
-/// ```
+/// Canonical signature payload: integers are big-endian and variable-length
+/// fields use `u32` length prefixes. The fields are domain tag, request ID,
+/// command, optional reason, optional duration, timestamp, and source node ID.
 pub fn signing_payload(
     request_id: &str,
     command: HoneypotControlCommand,

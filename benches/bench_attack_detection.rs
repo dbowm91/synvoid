@@ -10,7 +10,7 @@ use synvoid_waf::enforcement::{
 };
 use synvoid_waf::flood::FloodDecision;
 
-/// WAF terminal-decision / reducer overhead (Phase 24 hot path).
+/// WAF terminal-decision and reducer overhead.
 ///
 /// Measures the canonical composition boundary only: adapter projection +
 /// deterministic reduction. Detector execution cost itself is covered by

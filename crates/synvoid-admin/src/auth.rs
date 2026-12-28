@@ -81,7 +81,7 @@ impl AdminTokenResult {
     }
 }
 
-/// Bounded admin-token verification (Phase 43 D). Never runs bcrypt on a
+/// Bounded admin-token verification. Never runs bcrypt on a
 /// Tokio core thread; overload fails closed (`Busy`, authenticates nobody).
 /// Exactly one bcrypt per call — callers must not add a second dummy verify
 /// after a failed real verify.
@@ -225,17 +225,6 @@ impl AuthRateLimiter {
                 .retain(|t| now.duration_since(*t) < AUTH_WINDOW_DURATION);
             !state.times.is_empty()
         });
-    }
-
-    #[allow(dead_code)]
-    fn cleanup_if_needed(&self, identifier: &str) {
-        let mut attempts = self.attempts.write();
-        if let Some(state) = attempts.get_mut(identifier) {
-            state.times.retain(|t| t.elapsed() < AUTH_WINDOW_DURATION);
-            if state.times.is_empty() && state.locked_at.is_none() {
-                attempts.remove(identifier);
-            }
-        }
     }
 }
 

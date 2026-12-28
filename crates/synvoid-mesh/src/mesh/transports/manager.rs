@@ -1,5 +1,3 @@
-#![allow(clippy::type_complexity, clippy::manual_let_else)]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +28,8 @@ pub const DHT_TTL_GLOBAL_NODE_KEY: u64 = 86400;
 pub const DHT_KEY_PREFIX_KEY_EXCHANGE_ENDPOINT: &str = "key_exchange_endpoint:";
 pub const DHT_KEY_PREFIX_EDGE_KEY: &str = "edge_key:";
 pub const DHT_KEY_PREFIX_GLOBAL_NODE_KEY: &str = "global_node_key:";
+
+type InflightFetches = Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>;
 
 #[derive(Debug, Clone)]
 pub struct PeerTransportState {
@@ -80,7 +80,6 @@ pub struct MeshTransportManager {
     record_store: Option<Arc<crate::dht::RecordStoreManager>>,
     routing_manager: Arc<RwLock<Option<Arc<crate::dht::routing::DhtRoutingManager>>>>,
     verification_manager: Arc<VerificationTaskManager>,
-    // Config caches with metrics
     image_protection_cache:
         Arc<RwLock<LruCache<String, (crate::config::MeshImageProtectionConfig, Instant)>>>,
     compression_cache:
@@ -92,12 +91,11 @@ pub struct MeshTransportManager {
     proxy_cache_preferences_cache:
         Arc<RwLock<LruCache<String, (crate::protocol::ProxyCachePreferences, Instant)>>>,
     // Inflight tracking for stampede prevention
-    image_protection_inflight: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    compression_inflight: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    minification_inflight: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    image_rights_inflight: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    proxy_cache_preferences_inflight: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    // Metrics counters
+    image_protection_inflight: InflightFetches,
+    compression_inflight: InflightFetches,
+    minification_inflight: InflightFetches,
+    image_rights_inflight: InflightFetches,
+    proxy_cache_preferences_inflight: InflightFetches,
     image_protection_cache_hits: AtomicU64,
     image_protection_cache_misses: AtomicU64,
     compression_cache_hits: AtomicU64,
@@ -684,7 +682,6 @@ impl MeshTransportManager {
             }
         };
 
-        // Broadcast update via preferred transport
         let msg = crate::protocol::MeshMessage::GlobalNodeAnnounce {
             node_id: node_id.into(),
             public_key: public_key.into(),
@@ -695,7 +692,6 @@ impl MeshTransportManager {
             cert_chain: None,
         };
 
-        // Use the manager's broadcast method
         use crate::transports::TransportHint;
         let _ = self.broadcast_datagram(&msg, TransportHint::Default).await;
 
@@ -866,7 +862,7 @@ impl MeshTransportManager {
         upstream_id: &str,
         dht_key_prefix: &str,
         cache: &Arc<RwLock<LruCache<String, (T, Instant)>>>,
-        inflight: &Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+        inflight: &InflightFetches,
         cache_hits: &AtomicU64,
         cache_misses: &AtomicU64,
         metric_prefix: &str,
@@ -874,7 +870,6 @@ impl MeshTransportManager {
     where
         T: Clone + for<'de> serde::Deserialize<'de>,
     {
-        // Quick cache check
         {
             let mut c = cache.write();
             if let Some((config, cached_at)) = c.get(upstream_id).cloned() {
@@ -892,7 +887,6 @@ impl MeshTransportManager {
             cache_misses.fetch_add(1, Ordering::Relaxed);
         }
 
-        // Get or create per-key mutex for stampede protection
         let key_lock = {
             let mut i = inflight.lock().await;
             i.entry(upstream_id.to_string())
@@ -902,7 +896,6 @@ impl MeshTransportManager {
 
         let _guard = key_lock.lock().await;
 
-        // Double-check cache
         {
             let mut c = cache.write();
             if let Some((config, cached_at)) = c.get(upstream_id).cloned() {
@@ -913,7 +906,6 @@ impl MeshTransportManager {
             }
         }
 
-        // Fetch from DHT
         let fetch_start = Instant::now();
         let Some(ref record_store) = self.record_store else {
             counter!(
@@ -954,7 +946,6 @@ impl MeshTransportManager {
             }
         };
 
-        // Cache the result
         {
             let mut c = cache.write();
             c.insert(upstream_id.to_string(), (config.clone(), Instant::now()));

@@ -1,23 +1,9 @@
 //! Root-test ownership: COMPOSITION
-//! Rationale: Phase 70 H1 parser-control parity. The behavioral cases apply
-//! the configured header-read timeout, header-count, and parser-buffer
-//! ceiling through `synvoid::http::h1_policy::configure_h1_builder` (the
-//! exact production mapping for the Hyper H1 lane) and prove the header
-//! timeout is genuinely active (explicit Tokio timer) rather than merely
-//! configured.
-//!
-//! The `shared_policy_repeat` cases re-run the same helper with identical
-//! values to prove the mapping is repeatable; they are plain-TCP loopback
-//! runs, NOT TLS handshakes. Real TLS-H1 transport evidence (actual Rustls
-//! handshake, ALPN `http/1.1`, H1 over the server `TlsStream`) lives in
-//! `tests/http_h1_tls_transport.rs` (Phase 72).
-//!
-//! Production H1 moved to the direct EggServe runtime at Phase 73–78
-//! (`2242e191`), so the source-level guard below pins the *current* wiring
-//! truth: both H1 lanes project one shared policy authority and share the
-//! connection-context/drive helpers, while the H2 `max_header_list_size`
-//! path stays on Hyper unchanged. It was updated at Phase 80 after the
-//! adoption left it asserting the retired Hyper-only wiring.
+//! Tests H1 header timeout, count, and parser-buffer settings through the
+//! production Hyper mapping. The repeated-policy cases use plain TCP; real TLS
+//! handshake and H1-over-TLS coverage is in `http_h1_tls_transport.rs`.
+//! Source checks pin the shared H1 policy and connection helpers; H2 remains
+//! on Hyper's `max_header_list_size` path.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -90,8 +76,6 @@ fn status_line(response: &str) -> &str {
     response.lines().next().unwrap_or("")
 }
 
-// ─── max headers: at/below succeeds, above rejected ──────────────────────────
-
 async fn max_headers_case(label: &str) {
     let addr = spawn_h1_server(test_config(8, 16384, 10)).await;
 
@@ -130,8 +114,6 @@ async fn max_headers_shared_policy_repeat() {
     max_headers_case("shared-policy-repeat").await;
 }
 
-// ─── parser buffer ceiling ───────────────────────────────────────────────────
-
 async fn parser_buffer_case(label: &str) {
     // 8192 is Hyper's minimum accepted max_buf_size.
     let addr = spawn_h1_server(test_config(128, 8192, 10)).await;
@@ -164,7 +146,7 @@ async fn parser_buffer_shared_policy_repeat() {
     parser_buffer_case("shared-policy-repeat").await;
 }
 
-// ─── slow header timeout is active on both paths ─────────────────────────────
+// Header-read timeout
 
 async fn slow_header_case(label: &str) {
     let addr = spawn_h1_server(test_config(128, 16384, 1)).await;
@@ -217,8 +199,6 @@ async fn slow_header_timeout_shared_policy_repeat() {
     slow_header_case("shared-policy-repeat").await;
 }
 
-// ─── WebSocket upgrade still reaches dispatch ────────────────────────────────
-
 async fn websocket_case(label: &str) {
     let addr = spawn_h1_server(test_config(128, 16384, 10)).await;
     let req = concat!(
@@ -246,8 +226,6 @@ async fn websocket_upgrade_plaintext_h1() {
 async fn websocket_upgrade_shared_policy_repeat() {
     websocket_case("shared-policy-repeat").await;
 }
-
-// ─── Source guards: wiring truth ────────────────────────────────────────────
 
 fn repo_file(rel: &str) -> String {
     std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel))

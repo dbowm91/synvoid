@@ -1,4 +1,4 @@
-//! DNSSEC signing algorithm vocabulary (Phase 30).
+//! DNSSEC signing algorithm vocabulary.
 //!
 //! Public-only value types. No private key material lives here. The set is
 //! intentionally limited to the algorithms SynVoid signs with (Ed25519 URI

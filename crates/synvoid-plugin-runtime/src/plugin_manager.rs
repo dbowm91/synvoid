@@ -19,11 +19,11 @@ use crate::wasm_runtime::{
 #[cfg(feature = "unsafe-native-extensions")]
 use synvoid_native_extension::{InProcessNativeBackend, NativeExtensionBackend};
 
-// ─── PluginManager (public API) ──────────────────────────────────────────────
+// PluginManager (public API)
 
 pub struct PluginManager {
     wasm_manager: Arc<WasmPluginManager>,
-    /// Narrow native-extension backend (Phase 28).
+    /// Narrow native-extension backend.
     ///
     /// The manager never owns concrete shared-library handles: with the
     /// `unsafe-native-extensions` feature it delegates to an in-process
@@ -85,16 +85,13 @@ impl PluginManager {
     }
 
     /// Load a WASM plugin from pre-fetched bytes.
-    /// The caller is responsible for mesh resolution (e.g. fetching from global_wasm_dist_manager).
     ///
-    /// Manifest authority: enforces `prepare_plugin_load` policy and uses
-    /// `PreparedPluginLoad::effective_limits`, never raw default limits.
-    /// Memory bytes without a companion TOML resolve to a default
-    /// `LocalSandboxed` all-deny manifest; use
-    /// `load_plugin_from_memory_with_manifest` when a signed manifest is
-    /// available. The inner memory load re-validates the same bytes
-    /// (defense in depth); both prepares derive from the same manifest so
-    /// the caller-supplied limits below are already manifest-derived.
+    /// The caller resolves mesh bytes. Enforces `prepare_plugin_load` policy and
+    /// uses `PreparedPluginLoad::effective_limits`, never raw defaults. Memory
+    /// without a companion TOML resolves to an all-deny `LocalSandboxed`
+    /// manifest; use `load_plugin_from_memory_with_manifest` for a signed one.
+    /// The inner memory load re-validates the same bytes; both derives share
+    /// the manifest so caller limits are already manifest-derived.
     pub fn load_wasm_plugin_from_bytes(
         &self,
         name: &str,
@@ -297,8 +294,6 @@ impl Default for PluginManager {
         Self::new()
     }
 }
-
-// ─── PluginManagerLifecycle ──────────────────────────────────────────────────
 
 /// Per-stem resolver returning mesh-distributed (or otherwise externally
 /// sourced) WASM bytes for a plugin file stem.

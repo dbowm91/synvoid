@@ -51,13 +51,6 @@ pub struct CreateSpinAppRequest {
     pub max_instances: Option<usize>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct SpinAppResponse {
-    pub success: bool,
-    pub name: String,
-    pub message: String,
-}
-
 #[utoipa::path(
     get,
     path = "/spin/apps",

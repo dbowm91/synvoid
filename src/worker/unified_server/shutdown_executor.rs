@@ -1,10 +1,7 @@
 // Ordered shutdown executor for the unified worker.
 //
-// Executes the composition-root shutdown procedure after the supervision
-// loop exits. Extracted from run_unified_server_worker() in Iteration 93.
-//
-// Iteration 94: Moved supervision-outcome-to-shutdown-cause mapping here
-// from mod.rs, restoring explicit active mesh support shutdown.
+// Executes the composition-root shutdown procedure after the supervision loop
+// exits and maps supervision outcomes to shutdown causes.
 
 use crate::worker::task_registry::{SupervisionOutcome, WorkerShutdownCause};
 use crate::worker::unified_server::lifecycle::WorkerLifecycleEvent;
@@ -189,21 +186,11 @@ pub(crate) async fn stop_honeypot_runtime(
 
 /// Execute the ordered shutdown procedure.
 ///
-/// Shutdown order (preserved exactly from the original inline implementation):
-/// 1. Record coordinated shutdown intent + lifecycle ack
-/// 2. Stop accepting new connections
-/// 3. Graceful drain (if requested and nonzero timeout)
-/// 4. Stop app servers (Granian supervisors)
-///    4.5. Shutdown mesh transport (if running)
-///    4.6. Stop active mesh support bundle explicitly (Iteration 94)
-/// 5. Clear running flag
-/// 6. Broadcast registry cancellation
-/// 7. Bandwidth persist (handled by background task)
-/// 8. Await registry tasks with bounded timeouts
-///    8.5. Stop the port honeypot through its controller and drain its writer
-/// 9. Abort and await remaining non-migrated task handles
-/// 10. Send supervisor acknowledgement
-/// 11. Derive exit code
+/// Order: record shutdown intent and lifecycle ack; stop accepting connections;
+/// drain gracefully; stop app servers, mesh transport, and mesh support; clear
+/// running flag; broadcast registry cancellation; await registry tasks; stop
+/// port honeypot and drain its writer; abort remaining handles; send supervisor
+/// ack; derive exit code.
 pub async fn execute_worker_shutdown(
     ctx: WorkerShutdownContext,
 ) -> Result<WorkerShutdownReport, BoxError> {
@@ -238,7 +225,6 @@ pub async fn execute_worker_shutdown(
         shutdown_deadline.saturating_duration_since(std::time::Instant::now())
     };
 
-    // Step 2: Stop accepting new connections.
     let tx_guard = state.stop_accepting_tx.lock().await;
     if let Some(tx) = tx_guard.as_ref() {
         if tx.send(()).is_err() {
@@ -270,7 +256,6 @@ pub async fn execute_worker_shutdown(
         .await;
     }
 
-    // Step 4: Stop app servers (Granian supervisors).
     tracing::info!(
         "Stopping app servers for unified server worker {}",
         worker_id
@@ -329,7 +314,7 @@ pub async fn execute_worker_shutdown(
         }
     }
 
-    // Step 4.6: Stop active mesh support bundle explicitly (Iteration 94).
+    // Step 4.6: Stop active mesh support bundle explicitly.
     // If optional mesh degradation already took the support bundle,
     // active_mesh_support is None and this is a no-op.
     // Gated on both mesh+dns because stop_mesh_generation_support is only
@@ -368,7 +353,6 @@ pub async fn execute_worker_shutdown(
             );
         }
     }
-    // Step 5: Clear running flag.
     state.running.stop();
 
     // Step 6: Broadcast registry cancellation to all tasks.
@@ -401,14 +385,9 @@ pub async fn execute_worker_shutdown(
         }
     }
 
-    // Step 8.5: Stop the port honeypot through its controller and await the
-    // writer drain.
-    //
-    // Every honeypot runner is a controller-owned task, including the startup
-    // runner, so it is deliberately absent from `state.task_handles`. Without
-    // this step the only teardown is process exit: a connection queued in the
-    // writer would be lost, and Step 9 could not (and must not) abort the
-    // task mid-drain.
+    // Step 8.5: Stop the port honeypot through its controller and await writer
+    // drain; runner tasks are controller-owned and absent from
+    // `state.task_handles`, so skipping this would drop queued writer output.
     match stop_honeypot_runtime(state.data_plane.honeypot_runtime.as_ref()).await {
         HoneypotShutdownOutcome::Drained => {
             tracing::info!("Port honeypot stopped; writer drained");
@@ -611,9 +590,7 @@ mod tests {
         assert_eq!(plan.drain_timeout, std::time::Duration::from_secs(30));
     }
 
-    // -----------------------------------------------------------------
     // Step 8.5: port honeypot stop + drain
-    // -----------------------------------------------------------------
 
     fn in_memory_runtime_config() -> synvoid_honeypot::PortHoneypotConfig {
         synvoid_honeypot::PortHoneypotConfig {

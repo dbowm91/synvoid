@@ -26,8 +26,7 @@ impl LdapInjectionDetector {
         input: &str,
         location: InputLocation,
     ) -> Option<crate::attack_detection::config::AttackDetectionResult> {
-        // Avoid allocation when already lowercase (see M-07). ASCII check
-        // suffices: attack patterns are ASCII.
+        // ASCII lowering avoids allocation when input is already lowercase.
         let input_lower: Cow<str> = if input.bytes().any(|b| b.is_ascii_uppercase()) {
             Cow::Owned(input.to_ascii_lowercase())
         } else {

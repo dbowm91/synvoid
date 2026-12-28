@@ -34,9 +34,8 @@ pub struct DnsSettingsConfig {
     #[serde(default = "default_allow_wildcard_transfer")]
     pub allow_wildcard_transfer: bool,
 
-    // Phase 45: serde default must match the documented default (true).
-    // A plain `#[serde(default)]` would parse absent values as false,
-    // contradicting the matrix and weakening the fail-closed posture.
+    // Preserve the true default; a plain `#[serde(default)]` would use false
+    // when the field is absent.
     #[serde(default = "default_wildcard_transfer_requires_tsig")]
     pub wildcard_transfer_requires_tsig: bool,
 
@@ -189,13 +188,9 @@ impl DnsSettingsConfig {
             ));
         }
 
-        // Phase 45 fail-closed contract: the settings below have config
-        // surface but no runtime consumer in `DnsServer::new()` (the
-        // transfer/update/notify handlers are hardcoded to `None` and the
-        // padding/qname helpers are never called from the query path).
-        // Activation is rejected so operators cannot enable a feature that
-        // does nothing. Future trigger: the zone-lifecycle design gate in
-        // `architecture/dns_config_runtime_matrix.md` (Workstream E).
+        // Transfer, update, and notify handlers are not wired, and the padding
+        // and qname helpers have no query-path consumer. Reject non-default
+        // values rather than accepting features that have no runtime effect.
         if !self.allow_transfer.is_empty() {
             return Err(unsupported(
                 "dns.settings.allow_transfer",

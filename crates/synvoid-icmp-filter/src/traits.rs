@@ -1,17 +1,12 @@
-//! Backend capability, compatibility, and filter traits (Phase 86).
+//! Backend capability, compatibility, and filter traits.
 //!
-//! `BackendCapabilities` describes static backend expressiveness only —
-//! what a backend can express in principle. Runtime facts (compiled into
-//! this build, mechanism present, privilege held, currently selected,
-//! currently enforcing) live in `crate::platform::BackendProbe` and,
-//! from Phase 87, verified enforcement state. Policy compatibility is
-//! evaluated against the Phase 85 `IcmpPolicy`, not a single boolean.
+//! `BackendCapabilities` describes static backend expressiveness. Runtime
+//! availability, privilege, selection, and enforcement are reported by
+//! `crate::platform::BackendProbe` and verified enforcement state. Policy
+//! compatibility is evaluated against the full `IcmpPolicy`.
 //!
-//! Capability tiers used in docs:
-//! - `supported`: native privileged proof recorded (Phase 88 matrix).
-//! - `experimental`: compiles; behavior best-effort, no native proof yet.
-//! - `compile-only`: cross-target `cargo check` evidence only.
-//! - `unsupported`: no backend (NetBSD: NPF is the future trigger).
+//! Capability tiers distinguish proven support, experimental behavior,
+//! compile-only evidence, and unsupported backends.
 
 use crate::{
     config::IcmpFilterConfig,
@@ -62,7 +57,7 @@ pub struct BackendCapabilities {
     pub supports_block: bool,
     /// Allow verdicts expressible (exemptions/per-rule allow).
     pub supports_allow: bool,
-    /// Global-scope rate limiting (the only scope Phase 85 defines).
+    /// Global-scope rate limiting.
     /// Per-source / per-type scopes are unsupported everywhere.
     pub supports_rate_limit_global: bool,
     /// Per-rule ICMP type matching.
@@ -76,8 +71,7 @@ pub struct BackendCapabilities {
     /// resolved before install (WFP).
     pub interface_requires_index: bool,
     /// Engine transactions available for atomic replacement (WFP, nftables
-    /// batch). Backends without transactions report staged replacement
-    /// with explicit rollback limits in Phase 87.
+    /// batch). Other backends report staged replacement and rollback limits.
     pub supports_transactions: bool,
 }
 
@@ -115,8 +109,8 @@ impl BackendCapabilities {
                 supports_code_matching: true,
                 supports_interface_filtering: true,
                 interface_requires_index: false,
-                // PF anchor reload is staged, not transactional; Phase 87
-                // reports the reduced guarantee explicitly.
+                // PF anchor reload is staged, not transactional; report its
+                // reduced replacement guarantee explicitly.
                 supports_transactions: false,
             },
             // Compatibility fallback: COM firewall rules are visible to

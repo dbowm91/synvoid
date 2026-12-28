@@ -1,19 +1,7 @@
-//! Consensus transport abstraction layer.
-//!
-//! This module defines traits that decouple Raft consensus logic from
-//! concrete mesh transport and DHT storage implementations. The goal
-//! is to make the internal boundary between consensus and transport
-//! real, so that a future `synvoid-consensus` crate extraction is possible
-//! without pulling in mesh-specific types.
-//!
-//! # Design Principles
-//!
-//! - **ConsensusTransport**: Abstracts the wire-level send path. Raft
-//!   sends RPCs through this trait rather than calling `MeshTransport` directly.
-//! - **RecordReader**: Abstracts stale-read fallback. The Raft client can
-//!   read from a local DHT cache without depending on `RecordStoreManager`.
-//! - Peer health is a transport-provided signal; consensus does not own
-//!   discovery logic.
+//! Traits that decouple Raft consensus from concrete mesh transport and DHT
+//! storage. `ConsensusTransport` carries RPCs, `RecordReader` provides stale
+//! cache reads, and transport supplies peer-health signals; consensus does not
+//! own discovery.
 
 use std::fmt;
 use std::sync::Arc;

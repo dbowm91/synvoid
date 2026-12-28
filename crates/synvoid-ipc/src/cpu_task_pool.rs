@@ -1,24 +1,12 @@
-//! Async CPU task connection pool (shared by every consumer of the CPU worker).
+//! Async CPU task connection pool shared by worker consumers.
 //!
-//! Extracted verbatim from `synvoid-static-files::client` in Phase 03 so the
-//! upload YARA lane and the static/transform lane share one accounting path
-//! instead of duplicating it. `synvoid-static-files` is now a thin wrapper over
-//! this module.
+//! Each connection permits one in-flight YARA scan and multiplexes framed
+//! requests through a driver task. A timeout cancels the remote task when
+//! healthy; otherwise the connection is quarantined.
 //!
-//! Semantics retained from the original implementation:
-//!
-//! - at most one in-flight request per connection for `CpuTaskKind::YaraScan`
-//!   (expensive scans must not head-of-line block other task kinds);
-//! - a connection is a spawned driver task multiplexing a single framed IPC
-//!   stream with a per-request `oneshot`;
-//! - timeouts cancel the remote task when the connection is still healthy and
-//!   quarantine the connection otherwise;
-//! - pool limits come from `SYNVOID_CPU_TASK_POOL_MAX_CONNECTIONS` /
-//!   `SYNVOID_CPU_TASK_MAX_IN_FLIGHT_PER_CONNECTION`.
-//!
-//! Metric names keep the historical `synvoid.static.cpu_offload.*` prefix:
-//! renaming them is an operator-visible change outside this phase, and the
-//! counters describe the same worker pool regardless of consumer.
+//! Pool limits come from `SYNVOID_CPU_TASK_POOL_MAX_CONNECTIONS` and
+//! `SYNVOID_CPU_TASK_MAX_IN_FLIGHT_PER_CONNECTION`. Metric names retain the
+//! operator-visible `synvoid.static.cpu_offload.*` prefix.
 
 use std::io;
 use std::path::PathBuf;

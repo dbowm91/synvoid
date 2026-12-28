@@ -1,16 +1,12 @@
-//! ICMP privileged native qualification front-end (Phase 91).
+//! ICMP privileged native qualification front-end.
 //!
-//! Operator-facing harness orchestration for the Linux nftables native
-//! matrix (`crates/synvoid-icmp-filter/tests/nft_native_qualification.rs`).
-//! This module never touches firewall state itself: `--check` and
-//! `--dry-run` are read-only/print-only; `--native` shells the ignored
-//! crate test with explicit gates; `--cleanup` removes only
-//! harness-prefixed namespaces.
+//! Orchestrates the Linux nftables matrix without directly changing firewall
+//! state: `--check` and `--dry-run` are read-only, `--native` invokes the gated
+//! crate test, and `--cleanup` removes only harness-prefixed namespaces.
 //!
-//! Safety mirrors the crate harness: explicit opt-in flag PLUS environment
-//! (`SYNVOID_ICMP_QUALIFY_NATIVE=1`), privilege detection, prerequisite
-//! tools, collision-resistant run ids, bounded evidence, idempotent
-//! cleanup. Anything unmet is "not qualified", never success.
+//! Qualification requires explicit flag and environment opt-ins, privilege,
+//! prerequisite tools, unique run ids, bounded evidence, and idempotent cleanup.
+//! Any unmet condition means not qualified, never success.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -343,7 +339,6 @@ fn run_native(opts: &Options, run_id: &str) -> Result<(), String> {
     let _ = status;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    // Evidence is authoritative for the disposition.
     let evidence_text = std::fs::read_to_string(&out_path)
         .map_err(|e| format!("evidence {out_path}: {e}\n{stderr}"))?;
     let evidence: serde_json::Value =

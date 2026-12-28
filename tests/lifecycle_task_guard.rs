@@ -1,31 +1,10 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates lifecycle task ownership across worker and supervisor
-//!
-//! Guardrail test: Lifecycle and task ownership guards (consolidated).
-//!
-//! Consolidates the following three guard test files into one:
-//!   1. `tests/background_task_ownership_guard.rs` — Worker structured concurrency
-//!      and lifecycle audit (Iterations 61–67).
-//!   2. `tests/supervisor_task_ownership_guard.rs` — Supervisor spawn allowlists.
-//!   3. `tests/unified_server_lifecycle_ownership_guard.rs` — UnifiedServer
-//!      lifecycle handles, reason comments, and registration enforcement.
-//!
-//! Verifies that long-lived background tasks in the highest-priority
-//! audited paths are either:
-//! - Registered with a task owner (state.task_handles, WorkerTaskRegistry, etc.)
-//! - Use cooperative cancellation (select! with shutdown signal)
-//! - Explicitly allowlisted with documented rationale
-//!
-//! The mesh crate is excluded from the spawn audit because it contains
-//! many legitimate per-event/per-connection spawns (BoundedChild class)
-//! that are not long-lived background tasks.
+//! Long-lived worker and supervisor tasks must be registered, cooperatively
+//! cancellable, or explicitly allowlisted with a rationale. Mesh per-event and
+//! per-connection spawns are outside this long-lived task audit.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-
-// ---------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------
 
 fn workspace_root() -> PathBuf {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -236,13 +215,10 @@ fn strip_cfg_test_modules(content: &str) -> String {
     result
 }
 
-/// Find the enclosing function name for a given line number.
 fn enclosing_function(content: &str, line_num: usize) -> Option<String> {
     let lines: Vec<&str> = content.lines().collect();
-    // Walk backwards from line_num to find fn/pub fn/async fn
     for i in (0..line_num).rev() {
         let line = lines[i].trim();
-        // Match function definitions
         for prefix in &["pub async fn ", "async fn ", "pub fn ", "fn "] {
             if let Some(rest) = line.strip_prefix(prefix) {
                 let name = rest
@@ -295,7 +271,6 @@ fn is_in_test_or_dead_code(content: &str, line_num: usize) -> bool {
     cfg_test_depth >= 0 || cfg_any_depth >= 0
 }
 
-/// Check whether a block of code contains a cancellation `select!`.
 fn has_cancel_select(content: &str) -> bool {
     content.contains("select!")
         && (content.contains("shutdown")
@@ -350,37 +325,24 @@ fn cleaned_lines(cleaned: &str) -> Vec<(usize, &str)> {
         .collect()
 }
 
-// ===========================================================================
-// SECTION 1: background_task_ownership_guard
-// ===========================================================================
-
-// ---------------------------------------------------------------------------
 // Allowlist: (file_suffix, function_name) where tokio::spawn is acceptable
-// ---------------------------------------------------------------------------
 
 const SPAWN_FUNCTION_ALLOWLIST: &[(&str, &str)] = &[
     // One-shot initialization spawns
     ("init_mesh.rs", "init_mesh_and_threat_intel"),
     ("init_apps.rs", "spawn_granian_supervisors"),
-    // ThreatFeedClient migrated to use select! (Iteration 61)
     ("feed_client.rs", "start_background_fetching"),
     // Port honeypot has internal shutdown_tx
     ("init_waf.rs", "spawn_port_honeypot"),
     // Shared connection heartbeat (fire-and-forget, documented as known issue)
     ("state.rs", "start_shared_connection_heartbeat"),
-    // Combined shutdown signal propagation (short-lived, documented Iteration 87)
+    // Combined shutdown signal propagation (short-lived)
     ("mod.rs", "register_mesh_generation_support"),
 ];
 
 /// Files where interval loops must have cancellation select.
 const INTERVAL_AUDIT_PATHS: &[&str] = &["src/waf/threat_intel/"];
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-/// Verify that tokio::spawn in the highest-priority worker paths is either
-/// registered with an owner or is explicitly allowlisted.
 #[test]
 fn tokio_spawn_in_worker_paths_has_owner_or_is_allowlisted() {
     let root = workspace_root();
@@ -408,10 +370,8 @@ fn tokio_spawn_in_worker_paths_has_owner_or_is_allowlisted() {
                     continue;
                 }
 
-                // Find enclosing function
                 let func_name = enclosing_function(&cleaned, line_num + 1).unwrap_or_default();
 
-                // Check allowlist by file suffix + function name
                 let allowed = SPAWN_FUNCTION_ALLOWLIST
                     .iter()
                     .any(|(suffix, func)| path_str.ends_with(suffix) && func_name == *func)
@@ -437,7 +397,6 @@ fn tokio_spawn_in_worker_paths_has_owner_or_is_allowlisted() {
     }
 }
 
-/// Verify that interval loops in audited paths have cancellation select.
 #[test]
 fn interval_loops_have_cancellation_select() {
     let root = workspace_root();
@@ -481,7 +440,6 @@ fn interval_loops_have_cancellation_select() {
     }
 }
 
-/// Verify ThreatFeedClient has proper lifecycle management.
 #[test]
 fn threat_feed_client_has_cancellation() {
     let root = workspace_root();
@@ -509,7 +467,6 @@ fn threat_feed_client_has_cancellation() {
     );
 }
 
-/// Verify WorkerTaskRegistry infrastructure exists.
 #[test]
 fn worker_task_registry_exists() {
     let root = workspace_root();
@@ -562,7 +519,6 @@ fn worker_task_registry_exists() {
     );
 }
 
-/// Verify ManagedService trait is defined.
 #[test]
 fn managed_service_trait_exists() {
     let root = workspace_root();
@@ -587,11 +543,6 @@ fn managed_service_trait_exists() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Iteration 63 — Supervision guardrails
-// ---------------------------------------------------------------------------
-
-/// Server run task must be registered under WorkerTaskRegistry via spawn_critical_result.
 #[test]
 fn server_run_task_is_registry_owned() {
     let content = read_file("src/worker/unified_server/startup_plan.rs");
@@ -601,7 +552,6 @@ fn server_run_task_is_registry_owned() {
     );
 }
 
-/// Exit receiver must be subscribed before supervised tasks are spawned.
 #[test]
 fn exit_receiver_subscribed_before_task_spawning() {
     let content = read_file("src/worker/unified_server/startup_plan.rs");
@@ -617,7 +567,6 @@ fn exit_receiver_subscribed_before_task_spawning() {
     );
 }
 
-/// Supervision loop must distinguish critical from noncritical exits.
 #[test]
 fn supervision_loop_handles_noncritical_exits() {
     let content = read_file("src/worker/unified_server/supervision_loop.rs");
@@ -633,7 +582,6 @@ fn supervision_loop_handles_noncritical_exits() {
     );
 }
 
-/// Bandwidth persist task must flush after the main loop ends.
 #[test]
 fn bandwidth_persist_task_has_final_flush() {
     let content = read_file("src/worker/unified_server/lifecycle.rs");
@@ -648,7 +596,6 @@ fn bandwidth_persist_task_has_final_flush() {
     );
 }
 
-/// Server run task must not be spawned via raw tokio::spawn.
 #[test]
 fn no_unmanaged_server_join_handle() {
     let content = read_file("src/worker/unified_server/startup_plan.rs");
@@ -667,7 +614,6 @@ fn no_unmanaged_server_join_handle() {
     );
 }
 
-/// spawn_server_run_task must be removed since its responsibilities moved to the registry.
 #[test]
 fn spawn_server_run_task_removed() {
     let content = read_file("src/worker/unified_server/lifecycle.rs");
@@ -681,11 +627,8 @@ fn spawn_server_run_task_removed() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Iteration 64 — Coordinated shutdown guardrails
-// ---------------------------------------------------------------------------
+// Coordinated shutdown guardrails
 
-/// MasterShutdown path must call begin_coordinated_shutdown before running.stop().
 #[test]
 fn master_shutdown_begins_intent_before_running_stop() {
     let content = read_file("src/worker/unified_server/shutdown_executor.rs");
@@ -706,8 +649,6 @@ fn master_shutdown_begins_intent_before_running_stop() {
     );
 }
 
-/// UnifiedServerWorkerShutdownComplete must be sent from the composition root,
-/// not directly from the IPC receive branch.
 #[test]
 fn shutdown_complete_sent_from_composition_root() {
     let content = read_file("src/worker/unified_server/shutdown_executor.rs");
@@ -722,7 +663,6 @@ fn shutdown_complete_sent_from_composition_root() {
     );
 }
 
-/// IPC loop must not perform inline shutdown — it should emit a lifecycle event.
 #[test]
 fn ipc_loop_emits_lifecycle_event_not_inline_shutdown() {
     let content = read_file("src/worker/unified_server/lifecycle.rs");
@@ -743,7 +683,6 @@ fn ipc_loop_emits_lifecycle_event_not_inline_shutdown() {
     );
 }
 
-/// WorkerShutdownCause must have an exit_code() method.
 #[test]
 fn worker_shutdown_cause_has_exit_code() {
     let content = read_file("src/worker/task_registry.rs");
@@ -753,7 +692,6 @@ fn worker_shutdown_cause_has_exit_code() {
     );
 }
 
-/// WorkerShutdownCause must distinguish server expected vs unexpected.
 #[test]
 fn server_exit_distinguishes_expected_unexpected() {
     let content = read_file("src/worker/task_registry.rs");
@@ -767,7 +705,6 @@ fn server_exit_distinguishes_expected_unexpected() {
     );
 }
 
-/// begin_shutdown and broadcast_shutdown must be separate methods.
 #[test]
 fn begin_shutdown_and_broadcast_are_separate() {
     let content = read_file("src/worker/task_registry.rs");
@@ -781,7 +718,6 @@ fn begin_shutdown_and_broadcast_are_separate() {
     );
 }
 
-/// Final exit code must derive from WorkerShutdownCause, not worker_exit_code.
 #[test]
 fn exit_code_derived_from_shutdown_cause() {
     let content = read_file("src/worker/unified_server/shutdown_executor.rs");
@@ -796,7 +732,6 @@ fn exit_code_derived_from_shutdown_cause() {
     );
 }
 
-/// Graceful shutdown fields must be consumed by the drain path.
 #[test]
 fn graceful_fields_consumed_by_drain() {
     let content = read_file("src/worker/unified_server/shutdown_executor.rs");
@@ -806,12 +741,8 @@ fn graceful_fields_consumed_by_drain() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Iteration 65 — Lifecycle event channel and acknowledgement guardrails
-// ---------------------------------------------------------------------------
+// Lifecycle event channel and acknowledgement guardrails
 
-/// IPC terminal lifecycle branches must use a channel (mpsc/oneshot),
-/// not return Ok(()) immediately after writing shared state.
 #[test]
 fn ipc_lifecycle_uses_channel_not_shared_state() {
     let content = read_file("src/worker/unified_server/lifecycle.rs");
@@ -827,7 +758,6 @@ fn ipc_lifecycle_uses_channel_not_shared_state() {
     );
 }
 
-/// IpcLoopExitCause must not remain as an unused side channel.
 #[test]
 fn ipc_loop_exit_cause_removed() {
     let content = read_file("src/worker/unified_server/lifecycle.rs");
@@ -841,7 +771,6 @@ fn ipc_loop_exit_cause_removed() {
     );
 }
 
-/// Resize cause must route to resize acknowledgement.
 #[test]
 fn resize_cause_routes_to_resize_ack() {
     let content = read_file("src/worker/unified_server/supervisor_notify.rs");
@@ -856,7 +785,6 @@ fn resize_cause_routes_to_resize_ack() {
     );
 }
 
-/// Legacy handles must be awaited after abort.
 #[test]
 fn legacy_handles_awaited_after_abort() {
     let content = read_file("src/worker/unified_server/shutdown_executor.rs");
@@ -872,11 +800,9 @@ fn legacy_handles_awaited_after_abort() {
     );
 }
 
-/// Fatal causes must send WorkerError when IPC is available.
 #[test]
 fn fatal_causes_send_worker_error() {
     let content = read_file("src/worker/unified_server/supervisor_notify.rs");
-    // Must have explicit WorkerError sends for fatal causes.
     assert!(
         content.contains("WorkerError"),
         "Fatal causes must send WorkerError to supervisor"
@@ -888,7 +814,6 @@ fn fatal_causes_send_worker_error() {
     );
 }
 
-/// Lifecycle acknowledgement must happen inside begin_coordinated_shutdown.
 #[test]
 fn lifecycle_ack_after_begin_shutdown() {
     // The begin_coordinated_shutdown helper encapsulates both begin_shutdown()
@@ -902,7 +827,6 @@ fn lifecycle_ack_after_begin_shutdown() {
     );
 }
 
-/// Supervision loop must select over lifecycle events from IPC.
 #[test]
 fn supervision_selects_lifecycle_events() {
     let content = read_file("src/worker/unified_server/supervision_loop.rs");
@@ -912,11 +836,6 @@ fn supervision_selects_lifecycle_events() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Iteration 66 — Cause preservation guardrail tests
-// ---------------------------------------------------------------------------
-
-/// Fatal task exits must NOT be converted to SupervisorDisconnected.
 #[test]
 fn fatal_task_exits_not_converted_to_supervisor_disconnected() {
     let content = read_file("src/worker/unified_server/supervision_loop.rs");
@@ -934,7 +853,6 @@ fn fatal_task_exits_not_converted_to_supervisor_disconnected() {
     );
 }
 
-/// RegistryExitChannelClosed is reachable from lag/closure paths.
 #[test]
 fn registry_exit_channel_closed_reachable_from_lag_and_closure() {
     let content = read_file("src/worker/task_registry.rs");
@@ -948,7 +866,6 @@ fn registry_exit_channel_closed_reachable_from_lag_and_closure() {
     );
 }
 
-/// Lifecycle channel closure must NOT synthesize MasterShutdown.
 #[test]
 fn lifecycle_channel_closure_no_fake_master_shutdown() {
     let content = read_file("src/worker/unified_server/supervision_loop.rs");
@@ -960,7 +877,6 @@ fn lifecycle_channel_closure_no_fake_master_shutdown() {
     );
 }
 
-/// IPC lifecycle sends must use request_lifecycle_transition, not ignored sends.
 #[test]
 fn ipc_lifecycle_sends_not_ignored() {
     let content = read_file("src/worker/unified_server/lifecycle.rs");
@@ -976,7 +892,6 @@ fn ipc_lifecycle_sends_not_ignored() {
     );
 }
 
-/// SupervisorDisconnected is produced ONLY by the IPC disconnect lifecycle path.
 #[test]
 fn supervisor_disconnected_only_from_ipc_disconnect() {
     let content = read_file("src/worker/unified_server/lifecycle.rs");
@@ -989,7 +904,6 @@ fn supervisor_disconnected_only_from_ipc_disconnect() {
     );
 }
 
-/// Cause-specific WorkerError branches must be reachable through supervision mapping.
 #[test]
 fn cause_specific_worker_error_branches_reachable() {
     let content = read_file("src/worker/unified_server/supervisor_notify.rs");
@@ -1008,7 +922,6 @@ fn cause_specific_worker_error_branches_reachable() {
     );
 }
 
-/// SupervisionOutcome enum must exist for typed supervision results.
 #[test]
 fn supervision_outcome_enum_exists() {
     let content = read_file("src/worker/task_registry.rs");
@@ -1026,12 +939,9 @@ fn supervision_outcome_enum_exists() {
     );
 }
 
-/// should_notify_supervisor must NOT include SupervisorDisconnected.
 #[test]
 fn should_notify_supervisor_excludes_supervisor_disconnected() {
     let content = read_file("src/worker/task_registry.rs");
-    // Find the should_notify_supervisor method and verify it doesn't include
-    // SupervisorDisconnected.
     let method_start = content
         .find("fn should_notify_supervisor")
         .expect("method not found");
@@ -1047,12 +957,8 @@ fn should_notify_supervisor_excludes_supervisor_disconnected() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Iteration 67 — Shutdown intent and lifecycle error cleanup guardrails
-// ---------------------------------------------------------------------------
+// Shutdown intent and lifecycle error cleanup guardrails
 
-/// Supervision loop must NOT call state.running.stop() before returning the cause.
-/// The composition root is responsible for teardown ordering.
 #[test]
 fn supervision_loop_does_not_call_running_stop() {
     let content = read_file("src/worker/unified_server/supervision_loop.rs");
@@ -1062,7 +968,6 @@ fn supervision_loop_does_not_call_running_stop() {
     );
 }
 
-/// begin_shutdown() must appear in the helper, not directly in the composition root.
 #[test]
 fn begin_shutdown_encapsulated_in_helper() {
     let content = read_file("src/worker/unified_server/lifecycle.rs");
@@ -1085,17 +990,14 @@ fn begin_shutdown_encapsulated_in_helper() {
     );
 }
 
-/// Terminal lifecycle transition calls must use `?` not `let _ =`.
 #[test]
 fn lifecycle_transition_calls_use_question_mark() {
     let content = read_file("src/worker/unified_server/lifecycle.rs");
-    // Find the spawn_ipc_loop function.
     let spawn_start = content
         .find("pub fn spawn_ipc_loop")
         .expect("spawn_ipc_loop not found");
     let spawn_section = &content[spawn_start..];
 
-    // Count occurrences of request_lifecycle_transition in the IPC loop.
     let transition_count = spawn_section
         .matches("request_lifecycle_transition")
         .count();
@@ -1112,7 +1014,6 @@ fn lifecycle_transition_calls_use_question_mark() {
     );
 }
 
-/// ServerExitedUnexpectedly must carry NamedTaskExit detail.
 #[test]
 fn server_exited_unexpectedly_carries_detail() {
     let content = read_file("src/worker/task_registry.rs");
@@ -1122,13 +1023,7 @@ fn server_exited_unexpectedly_carries_detail() {
     );
 }
 
-// ===========================================================================
-// SECTION 2: supervisor_task_ownership_guard
-// ===========================================================================
-
-// ---------------------------------------------------------------------------
 // Supervisor spawn allowlist
-// ---------------------------------------------------------------------------
 
 /// Approved (file, function) pairs where `tokio::spawn` is permitted.
 const SUPERVISOR_SPAWN_FUNCTION_ALLOWLIST: &[(&str, &str)] = &[
@@ -1138,9 +1033,7 @@ const SUPERVISOR_SPAWN_FUNCTION_ALLOWLIST: &[(&str, &str)] = &[
     // --- src/supervisor/process.rs ---
     // Registry registration spawns (spawn task + register with SupervisorTaskRegistry).
     ("process.rs", "run"),
-    // Per-connection IPC accept loop handlers.
     ("process.rs", "run_supervisor_ipc_accept_loop"),
-    // Control API server task.
     ("process.rs", "run_supervisor_control_api_task"),
     // --- src/supervisor/api.rs ---
     // Delayed shutdown trigger — short-lived utility spawn.
@@ -1160,12 +1053,6 @@ const SUPERVISOR_FULLY_ALLOWLISTED_FILES: &[&str] = &[
     "src/supervisor/mesh.rs",          // documented mesh exception
 ];
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-/// Scan all `.rs` files under `src/supervisor/` and verify every `tokio::spawn`
-/// call is either in an approved file+function pair or in dead/test code.
 #[test]
 fn supervisor_tokio_spawns_are_allowlisted() {
     let root = workspace_root();
@@ -1198,7 +1085,6 @@ fn supervisor_tokio_spawns_are_allowlisted() {
 
             let func_name = enclosing_function(&cleaned, line_num + 1).unwrap_or_default();
 
-            // Check: fully allowlisted file (any function)?
             let fully_allowed = SUPERVISOR_FULLY_ALLOWLISTED_FILES
                 .iter()
                 .any(|suffix| path_str.ends_with(suffix));
@@ -1207,7 +1093,6 @@ fn supervisor_tokio_spawns_are_allowlisted() {
                 continue;
             }
 
-            // Check: file + function pair in allowlist?
             let allowed = SUPERVISOR_SPAWN_FUNCTION_ALLOWLIST
                 .iter()
                 .any(|(suffix, func)| {
@@ -1233,15 +1118,12 @@ fn supervisor_tokio_spawns_are_allowlisted() {
     }
 }
 
-/// Verify that every file+function pair in `SUPERVISOR_SPAWN_FUNCTION_ALLOWLIST` actually
-/// exists in the codebase. Stale entries silently permit regressions.
 #[test]
 fn spawn_allowlist_entries_are_live() {
     let root = workspace_root();
     let supervisor_dir = root.join("src/supervisor");
 
     for (file_suffix, func_name) in SUPERVISOR_SPAWN_FUNCTION_ALLOWLIST {
-        // Find the file
         let matching_files: Vec<PathBuf> = collect_rs_files(&supervisor_dir)
             .iter()
             .filter(|p| p.to_string_lossy().ends_with(file_suffix))
@@ -1255,7 +1137,6 @@ fn spawn_allowlist_entries_are_live() {
             file_suffix
         );
 
-        // If a function name is specified, verify it exists in the file
         if !func_name.is_empty() {
             let content = fs::read_to_string(&matching_files[0]).unwrap_or_default();
             let cleaned = strip_comments(&content);
@@ -1271,7 +1152,6 @@ fn spawn_allowlist_entries_are_live() {
     }
 }
 
-/// Verify that every file in `SUPERVISOR_FULLY_ALLOWLISTED_FILES` actually exists.
 #[test]
 fn fully_allowlisted_files_are_live() {
     let root = workspace_root();
@@ -1291,8 +1171,6 @@ fn fully_allowlisted_files_are_live() {
     }
 }
 
-/// Verify that `process.rs` does NOT bare-spawn tasks inside the main `run()` body.
-/// Tasks should be registered, not spawned ad-hoc.
 #[test]
 fn process_run_method_has_no_bare_spawns() {
     let root = workspace_root();
@@ -1305,7 +1183,6 @@ fn process_run_method_has_no_bare_spawns() {
     let content = fs::read_to_string(&path).unwrap();
     let cleaned = strip_comments(&content);
 
-    // Find the main `pub fn run()` or `pub async fn run()` function.
     let run_start = cleaned
         .find("pub fn run(")
         .or_else(|| cleaned.find("pub async fn run("));
@@ -1314,7 +1191,6 @@ fn process_run_method_has_no_bare_spawns() {
         return;
     };
 
-    // Extract the function body by matching braces.
     let mut brace_depth = 0;
     let mut found_open = false;
     let mut run_body = String::new();
@@ -1338,17 +1214,9 @@ fn process_run_method_has_no_bare_spawns() {
         }
     }
 
-    // Allowed function names that may be called via tokio::spawn inside run().
-    // These are the registered task entry points — the spawn is followed by
-    // supervisor_tasks.register() on the next line.
-    //
-    // Anonymous async blocks for the telemetry exporter and bridge loop are
-    // also allowed: each spawn is immediately followed by a
-    // `supervisor_tasks.register(...)` call on the next non-blank line that
-    // owns the JoinHandle. The guard relies on the *register follows spawn*
-    // structural invariant; we additionally recognize the registered task
-    // names that come right after each spawn so anonymous closures are
-    // legitimate.
+    // Each spawn must be followed by registration of its JoinHandle. Named
+    // registered entry points are also recognized so legitimate anonymous
+    // telemetry and bridge closures remain allowed.
     let allowed_spawn_targets = [
         "run_supervisor_ipc_accept_loop",
         "run_supervisor_control_api_task",
@@ -1376,11 +1244,6 @@ fn process_run_method_has_no_bare_spawns() {
     );
 }
 
-// ===========================================================================
-// SECTION 3: unified_server_lifecycle_ownership_guard
-// ===========================================================================
-
-/// Server/runtime lifecycle handles must be owned, not leaked via `mem::forget`.
 #[test]
 fn server_runtime_does_not_leak_lifecycle_handles() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1407,10 +1270,6 @@ fn server_runtime_does_not_leak_lifecycle_handles() {
     );
 }
 
-/// Every `tokio::spawn` in server/plugin production code must have a `// reason:` comment
-/// on the same line or within the 5 preceding lines. This ensures each spawn
-/// has a documented owner or rationale, preventing untracked fire-and-forget tasks.
-/// Test modules (`#[cfg(test)]`) are excluded.
 #[test]
 fn tokio_spawns_require_reason_comments() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1421,21 +1280,18 @@ fn tokio_spawns_require_reason_comments() {
         let text = std::fs::read_to_string(&file).unwrap();
         let lines: Vec<&str> = text.lines().collect();
 
-        // Track whether we're inside a #[cfg(test)] module
         let mut in_test_module = false;
         let mut test_module_depth = 0u32;
 
         for (idx, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
 
-            // Detect entry into test modules
             if trimmed.contains("#[cfg(test)]") {
                 in_test_module = true;
                 test_module_depth = 0;
                 continue;
             }
 
-            // Track brace depth inside test modules
             if in_test_module {
                 for ch in trimmed.bytes() {
                     match ch {
@@ -1481,9 +1337,6 @@ fn tokio_spawns_require_reason_comments() {
     );
 }
 
-/// UnifiedServerRuntimeHandles must be instantiated in run(), not left as dead code.
-/// This test verifies integration by checking that `UnifiedServerRuntimeHandles::new()`
-/// appears in src/server/mod.rs.
 #[test]
 fn unified_server_runtime_handles_are_integrated() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1497,14 +1350,6 @@ fn unified_server_runtime_handles_are_integrated() {
     );
 }
 
-/// Long-lived server spawns in src/server/mod.rs must go through spawn_registered
-/// or register with UnifiedServerRuntimeHandles. Direct tokio::spawn calls
-/// are only allowed in:
-/// - runtime_handles.rs (the registration infrastructure itself)
-/// - plugin_runtime.rs (short-lived callback spawns)
-/// - waf_handler.rs (short-lived request processing)
-/// - Test modules
-///   All other direct tokio::spawn calls in src/server/ are rejected.
 #[test]
 fn server_long_lived_spawns_go_through_registration() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1535,7 +1380,6 @@ fn server_long_lived_spawns_go_through_registration() {
             .map(|(i, s)| (i + 1, s.as_str()))
             .collect();
 
-        // Track test modules
         let mut in_test_module = false;
         let mut test_module_depth = 0u32;
 
@@ -1574,8 +1418,6 @@ fn server_long_lived_spawns_go_through_registration() {
                 continue;
             }
 
-            // Check if this spawn goes through registration helpers
-            // Look for spawn_registered or spawn_registered_unit in the surrounding context
             let has_registration = (idx.saturating_sub(10)..=idx.min(cleaned_lines_vec.len() - 1))
                 .any(|i| {
                     let l = cleaned_lines_vec[i].1;
@@ -1600,8 +1442,6 @@ fn server_long_lived_spawns_go_through_registration() {
     );
 }
 
-/// PluginRuntimeOwner must be integrated into run() — it should appear as a
-/// variable that is kept alive (not immediately dropped).
 #[test]
 fn plugin_runtime_owner_is_stored_for_runtime_lifetime() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1609,7 +1449,6 @@ fn plugin_runtime_owner_is_stored_for_runtime_lifetime() {
     let text = std::fs::read_to_string(&mod_rs).unwrap();
     let cleaned = strip_comments_and_strings(&text);
 
-    // Check that plugin_owner is created and not immediately dropped
     // The pattern: `let plugin_owner = ...` must appear (mut not required —
     // the inner block uses its own `let mut owner` for mutable operations)
     assert!(

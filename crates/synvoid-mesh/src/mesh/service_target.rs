@@ -1,39 +1,10 @@
-//! Mesh HTTP service-identity contract (mesh multi-upstream forwarding).
-//!
-//! A mesh HTTP request carries an explicit, typed service ID ahead of the
-//! HTTP/1.x request bytes. The service ID is the origin's
-//! `[tunnel.mesh.local_upstreams.<service_id>]` key. It is never inferred from
-//! the request `Host`, and local listener identity never appears here.
-//!
-//! Wire format (version 2, the current encoder output):
-//!
-//! ```text
-//! +--------+---------+--------+--------+--------------+------------+--------+
-//! | magic  | version | flags  | len    | service_id   | meta_len   | meta   |
-//! | 4 B    | 1 B     | 1 B    | 2 B BE | len bytes    | 2 B BE     | TLV    |
-//! +--------+---------+--------+--------+--------------+------------+--------+
-//! ```
-//!
-//! Version 1 carries only `magic + version + flags + len + service_id` and is
-//! still accepted from legacy peers. Version 2 always carries the 2-byte
-//! `meta_len`; `flags` bit 0 advertises that the metadata block is present.
-//!
-//! The metadata block is a sequence of `{type: u8, len: u8, value}` entries:
-//!
-//! - `0x01` client address: a family byte (`4` or `6`) followed by 4 or 16
-//!   address bytes;
-//! - `0x02` client protocol: `0` for `http`, `1` for `https`.
-//!
-//! Both entries are mandatory when bit 0 is set. The metadata is authored by
-//! the authenticated edge from its socket peer; it is the only source of client
-//! identity at the origin, and the origin never merges it with a client header.
-//!
-//! The magic starts with `0x1f`, which cannot begin a length-prefixed mesh
-//! control message: the length prefix is a `u32` big-endian bounded by
-//! `MAX_MESSAGE_SIZE` (10 MiB), so its first byte is always `0x00`. It also
-//! cannot begin an HTTP request line, because no HTTP method starts with
-//! `0x1f`. Peers that do not send a preface keep the legacy `Host`-derived
-//! service key.
+//! Mesh HTTP requests carry a typed service ID before the HTTP/1.x bytes. It
+//! selects the origin's `[tunnel.mesh.local_upstreams.<service_id>]` entry; it
+//! is not inferred from `Host`. Version 1 carries only the service ID, while
+//! version 2 can carry authenticated client metadata (address and protocol).
+//! Metadata comes from the edge's socket peer and is the origin's only source
+//! of client identity. The `0x1f` magic cannot start HTTP or a bounded mesh
+//! control message. Peers without a preface retain the legacy Host-derived key.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -193,14 +164,9 @@ impl std::fmt::Display for ServiceTargetError {
 
 impl std::error::Error for ServiceTargetError {}
 
-/// Validate an explicit mesh service ID.
-///
-/// Rules (Phase 01):
-/// - non-empty;
-/// - at most [`MAX_SERVICE_ID_BYTES`] bytes;
-/// - no ASCII control characters;
-/// - `http://host:port` stays valid, because it is the compatibility form of
-///   the original domain-based model.
+/// Validate an explicit mesh service ID: it must be non-empty, within
+/// [`MAX_SERVICE_ID_BYTES`], and contain no ASCII control characters. The
+/// `http://host:port` compatibility form remains valid.
 pub fn validate_service_id(service_id: &str) -> Result<(), ServiceTargetError> {
     if service_id.is_empty() {
         return Err(ServiceTargetError::EmptyServiceId);
@@ -704,7 +670,6 @@ mod tests {
 
     #[test]
     fn metadata_rejects_bad_family_and_length() {
-        // Unknown family.
         let mut metadata = vec![SERVICE_METADATA_TYPE_CLIENT_IP, 5, 5, 10, 0, 0, 1];
         metadata.extend_from_slice(&protocol_entry(PROTOCOL_HTTP));
         assert!(matches!(
@@ -712,7 +677,6 @@ mod tests {
             Err(ServiceTargetError::InvalidMetadataValue(_))
         ));
 
-        // Family 4 with a 16-byte address.
         let mut metadata = vec![SERVICE_METADATA_TYPE_CLIENT_IP, 17, ADDRESS_FAMILY_IPV4];
         metadata.extend_from_slice(&[0u8; 16]);
         metadata.extend_from_slice(&protocol_entry(PROTOCOL_HTTP));

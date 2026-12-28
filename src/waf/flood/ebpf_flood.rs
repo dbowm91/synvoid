@@ -155,7 +155,6 @@ impl EbpfSynFloodProtector {
             EbpfFloodError::LoadError(format!("Failed to load eBPF program: {}", e))
         })?;
 
-        // Push config to the eBPF CONFIG_MAP
         {
             let map_data = ebpf
                 .map_mut("CONFIG_MAP")

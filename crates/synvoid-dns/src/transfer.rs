@@ -28,17 +28,9 @@ fn serial_is_newer(a: u32, b: u32) -> bool {
     delta != 0 && delta < 0x8000_0000
 }
 
-/// Per-zone transfer authorization.
+/// Per-zone transfer authorization requires matching network, zone, and configured TSIG key.
 ///
-/// A client is authorized when a CIDR matches its address **and** a zone
-/// entry matches the requested origin **and** the configured key (if any)
-/// matches the verified TSIG key. The three are joint conditions: an IP entry
-/// alone no longer authorizes every zone, and a zone entry alone no longer
-/// authorizes every client (D20).
-///
-/// An empty `zones` list means "all zones"; an empty `cidrs` list means
-/// "no client" (fail closed), because a transfer without a network match has
-/// no one to authorize.
+/// An empty zone list means all zones; an empty CIDR list denies every client.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransferAcl {
     pub cidrs: Vec<ipnetwork::IpNetwork>,
@@ -212,9 +204,7 @@ impl ZoneTransfer {
     /// Build a transfer handler, refusing a configuration that cannot
     /// authenticate what it claims to.
     ///
-    /// `require_tsig` without a verifier would accept any client that could
-    /// forge a TSIG header (D19), so it is rejected here rather than at
-    /// request time: the composition layer must fail startup.
+    /// Refuses TSIG-required configuration without a verifier so composition fails at startup.
     #[allow(clippy::too_many_arguments)]
     pub fn with_security_config(
         zones: Arc<ShardedZoneStore>,
@@ -307,8 +297,7 @@ impl ZoneTransfer {
 
     /// The cheap half of authorization: network and zone only.
     ///
-    /// This runs before any TSIG parsing so a client that is not entitled to
-    /// the zone never costs a HMAC (phase 03 R3, phase 07 R2).
+    /// Runs before TSIG parsing so unauthorized clients do not incur HMAC work.
     pub fn network_and_zone_allowed(&self, client_ip: IpAddr, origin: &str) -> bool {
         if self.acl.wildcard {
             return self.is_wildcard_allowed();
@@ -514,7 +503,7 @@ impl ZoneTransfer {
 
         let origin = qname.trim_end_matches('.');
 
-        // Cheap ACL rejection before any TSIG work (phase 03 R3).
+        // Reject unauthorized clients before TSIG work.
         if !self.network_and_zone_allowed(client_ip, origin) {
             tracing::warn!(
                 zone = %origin,
@@ -735,7 +724,7 @@ impl ZoneTransfer {
 
         let origin = qname.trim_end_matches('.');
 
-        // IXFR obeys the same authorization as AXFR (D21).
+        // IXFR uses the same authorization as AXFR.
         if !self.network_and_zone_allowed(client_ip, origin) {
             tracing::warn!(
                 zone = %origin,
@@ -843,9 +832,7 @@ impl ZoneTransfer {
         }
     }
 
-    /// An IXFR fallback is an AXFR. It must be enabled explicitly, or the
-    /// handler would serve a full zone dump through a path the operator never
-    /// turned on (D21).
+    /// IXFR fallback serves a full AXFR and therefore requires explicit permission.
     fn require_axfr_for_fallback(&self) -> Result<(), TransferError> {
         if self.axfr_enabled {
             Ok(())
@@ -1469,8 +1456,8 @@ mod tests {
             true,
             true,
             false,
-            true, // axfr_enabled
-            true, // tcp_only
+            true,
+            true,
         )
         .expect("a handler without require_tsig may be constructed without a verifier");
         let result = transfer.handle_axfr_request(

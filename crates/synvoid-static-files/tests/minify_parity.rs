@@ -1,14 +1,6 @@
-//! Phase 39 minification parity corpus.
-//!
-//! Baseline captured against released `minify-html 0.18.1` (Oxc 0.95) on
-//! 2026-09-18. These tests freeze SynVoid's user-visible HTML/inline-JS/
-//! inline-CSS minification semantics so the Oxc 0.95 -> 0.111 compatibility
-//! fork can be validated without silent behavior change.
-//!
-//! Two assertion classes:
-//! 1. exact/golden output for stable representative inputs;
-//! 2. semantic invariants where the embedded JS/CSS minifier may legitimately
-//!    choose different but equivalent formatting.
+//! Parity tests pin user-visible HTML, inline-JavaScript, and inline-CSS
+//! minification. Stable inputs use exact output; equivalent formatting is
+//! checked through semantic invariants.
 
 use synvoid_static_files::minifier::MinifierGenerator;
 
@@ -18,9 +10,7 @@ fn minify(input: &str) -> String {
         .expect("html minification must succeed")
 }
 
-// ---------------------------------------------------------------------------
 // Upstream public API shape used by SynVoid (must be preserved by any fork).
-// ---------------------------------------------------------------------------
 
 #[test]
 fn upstream_minify_api_shape_is_preserved() {
@@ -33,9 +23,7 @@ fn upstream_minify_api_shape_is_preserved() {
     assert_eq!(out, b"<p>Hi".to_vec());
 }
 
-// ---------------------------------------------------------------------------
 // Golden outputs (released 0.18.1 baseline).
-// ---------------------------------------------------------------------------
 
 #[test]
 fn whitespace_and_comment_reduction_golden() {
@@ -64,7 +52,6 @@ fn attribute_quoting_golden() {
         r#"<div title="a & b" class=foo data-x=1 id=bar>t</div>"#
     );
     assert_eq!(minify(r#"<img src="a.png" />"#), "<img src=a.png>");
-    // `&` in a URL value forces quoting to stay parseable.
     assert_eq!(
         minify(r#"<a href="?a=1&amp;b=2">x</a>"#),
         r#"<a href="?a=1&b=2">x</a>"#
@@ -103,7 +90,6 @@ fn inline_css_golden() {
         minify(r#"<div style="color : red ; margin : 0;">t</div>"#),
         "<div style=color:red;margin:0>t</div>"
     );
-    // Already-minimal CSS is stable.
     assert_eq!(
         minify("<style>a{color:red}</style>"),
         "<style>a{color:red}</style>"
@@ -160,9 +146,7 @@ fn tag_case_normalization_golden() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Semantic invariants (equivalent formatting allowed across Oxc lines).
-// ---------------------------------------------------------------------------
 
 #[test]
 fn modern_js_features_preserve_semantics() {

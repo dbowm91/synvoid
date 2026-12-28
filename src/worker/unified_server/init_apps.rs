@@ -123,19 +123,11 @@ pub fn setup_acme(unified_server: &Arc<UnifiedServer>, worker_id: WorkerId) {
         if let Some(acme_manager) = unified_server.setup_acme() {
             tracing::info!("ACME manager started for worker {}", worker_id);
 
-            // Wire AcmeDnsChallenge to DNS server for DNS-01 support
             if let Some(dns_server) = unified_server.get_dns_server() {
                 if let Some(dns_challenges) = acme_manager.get_dns_challenges() {
-                    // Phase 134: adapted to the DNS-owned capability here, so
-                    // the DNS crate never names the concrete challenge type.
-                    //
-                    // Phase 139: bind through the live server. This previously
-                    // did `let _server = (*dns_server).clone().with_…(…)` and
-                    // dropped the clone, so the ACME DNS-01 capability was
-                    // never actually attached — the request path could not
-                    // answer a `_acme-challenge` TXT query for the lifetime of
-                    // the process. `set_acme_dns_challenges` writes through the
-                    // `Arc` the composition root holds.
+                    // Adapt the DNS-owned capability without naming the concrete
+                    // challenge type here. `set_acme_dns_challenges` writes through
+                    // the live `Arc` so the server actually answers `_acme-challenge`.
                     if dns_server.set_acme_dns_challenges(
                         crate::tls::dns_providers::as_acme_challenges(dns_challenges),
                     ) {

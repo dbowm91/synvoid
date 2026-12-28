@@ -1,15 +1,11 @@
-//! Truthful ICMP observability (Phase 87, Workstream G).
+//! ICMP lifecycle observability.
 //!
-//! The pre-Phase-87 packet allow/block/rate-limit counter helpers were not
-//! evidence of kernel packet outcomes — no backend called them, and only
-//! the eBPF lane has real per-packet counters (exposed via
-//! `EbpfFilter::get_stats`, a backend-specific API, not a core metric).
-//! They are removed. What remains is lifecycle truth the manager can prove:
-//! apply outcomes, drift detections, and verification observations.
+//! The manager reports apply outcomes, drift detections, and verification
+//! observations. Per-packet counters are backend-specific and are not exposed
+//! as core metrics.
 //!
-//! This module stays optional/caller-owned: the core enforcement contract
-//! (`enforce::{ApplyReceipt, EnforcementReport}`) returns structured data
-//! and never requires the `metrics` crate.
+//! This optional caller-owned module does not add a `metrics` dependency to
+//! the structured enforcement contract.
 
 use metrics::{counter, gauge};
 

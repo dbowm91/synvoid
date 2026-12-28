@@ -7,8 +7,6 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use http::{HeaderMap, Request, Response, StatusCode};
 use parking_lot::RwLock;
-#[allow(unused_imports)]
-use wasmtime::component::{Component, Linker as ComponentLinker};
 use wasmtime::{
     Config, Engine, Instance, Linker, Memory, Module, OptLevel, ResourceLimiter, Store, TypedFunc,
 };
@@ -248,8 +246,6 @@ pub const ABI_ERR_TIMEOUT: i32 = -3;
 pub const ABI_ERR_INPUT_TOO_LARGE: i32 = -4;
 pub const ABI_ERR_UNAVAILABLE: i32 = -5;
 pub const ABI_ERR_INTERNAL: i32 = -6;
-
-// ─── Guest ABI function signatures ───────────────────────────────────────────
 
 /// filter_request(method_ptr, method_len, uri_ptr, uri_len,
 ///                headers_ptr, headers_len, body_ptr, body_len) -> i32
@@ -515,7 +511,6 @@ pub struct PluginInfo {
     pub pool_stats_hits: u64,
     pub pool_stats_misses: u64,
     pub pool_stats_dropped: u64,
-    // Phase 9: Generation and lifecycle tracking
     pub generation: Option<PluginGenerationId>,
     pub previous_generation: Option<PluginGenerationId>,
     pub binary_hash: Option<String>,
@@ -737,7 +732,6 @@ impl WasmPluginManager {
             }
         };
 
-        // Read bytes once for file-based loads to close TOCTOU
         let wasm_bytes = match (wasm_path, binary_bytes) {
             (_, Some(bytes)) => Bytes::copy_from_slice(bytes),
             (Some(path), None) => {
@@ -797,7 +791,7 @@ impl WasmPluginManager {
                 }
 
                 let bytes = {
-                    // M-03: Avoid blocking a Tokio worker when this is called
+                    // Avoid blocking a Tokio worker when this is called
                     // from an async composition root that holds locks (e.g.
                     // config reload). If we are inside a runtime, run the
                     // blocking read on the blocking pool via block_in_place;
@@ -1066,170 +1060,6 @@ impl WasmPluginManager {
             .insert(runtime_name, PluginLifecycleState::Active);
 
         Ok(arc)
-    }
-
-    #[allow(dead_code)]
-    fn create_component_store(
-        engine: &Engine,
-        limits: &WasmResourceLimits,
-    ) -> Store<RequestContext> {
-        let timeout = limits.timeout;
-        let max_memory = limits.max_memory_mb * 1024 * 1024;
-        let max_table_elements = limits.max_table_elements.unwrap_or(0);
-        let mut store = Store::new(
-            engine,
-            RequestContext {
-                start: Instant::now(),
-                timeout,
-                env: HashMap::new(),
-                allowed_dht_prefixes: limits.allowed_dht_prefixes.clone(),
-                max_memory,
-                max_table_elements,
-                body_receiver: None,
-                capabilities: limits.capabilities.clone(),
-                capability_violation: None,
-                host_call_budget: limits.host_call_budget.clone(),
-            },
-        );
-        store.limiter(|state| state);
-        if limits.max_cpu_fuel > 0 {
-            store.set_fuel(limits.max_cpu_fuel).ok();
-        }
-        store
-    }
-
-    #[allow(dead_code)]
-    fn link_host_functions(
-        linker: &mut ComponentLinker<RequestContext>,
-    ) -> Result<(), WasmPluginError> {
-        let mut inst = linker
-            .instance("host")
-            .map_err(|e| WasmPluginError::LoadFailed(e.to_string()))?;
-
-        inst.func_wrap(
-            "log",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>,
-             (level, message): (String, String)| {
-                match level.as_str() {
-                    "error" => tracing::error!("[plugin] {}", message),
-                    "warn" => tracing::warn!("[plugin] {}", message),
-                    "info" => tracing::info!("[plugin] {}", message),
-                    "debug" => tracing::debug!("[plugin] {}", message),
-                    _ => tracing::trace!("[plugin] {}", message),
-                }
-                Ok(())
-            },
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::log: {}", e)))?;
-
-        inst.func_wrap(
-            "get-header",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>, (_name,): (String,)| {
-                Ok((None::<String>,))
-            },
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::get-header: {}", e)))?;
-
-        inst.func_wrap(
-            "set-header",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>,
-             (_name, _value): (String, String)| { Ok(()) },
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::set-header: {}", e)))?;
-
-        inst.func_wrap(
-            "get-method",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>, _: ()| Ok(("GET".to_string(),)),
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::get-method: {}", e)))?;
-
-        inst.func_wrap(
-            "get-uri",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>, _: ()| Ok(("/".to_string(),)),
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::get-uri: {}", e)))?;
-
-        inst.func_wrap(
-            "get-body",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>, _: ()| Ok((Vec::<u8>::new(),)),
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::get-body: {}", e)))?;
-
-        inst.func_wrap(
-            "set-body",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>, (_data,): (Vec<u8>,)| Ok(()),
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::set-body: {}", e)))?;
-
-        inst.func_wrap(
-            "set-status",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>, (_code,): (u16,)| Ok(()),
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::set-status: {}", e)))?;
-
-        inst.func_wrap(
-            "get-env",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>, (_key,): (String,)| {
-                Ok((None::<String>,))
-            },
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::get-env: {}", e)))?;
-
-        inst.func_wrap(
-            "check-timeout",
-            |store: wasmtime::StoreContextMut<'_, RequestContext>,
-             _: ()|
-             -> Result<(bool,), wasmtime::Error> {
-                Ok((store.data().start.elapsed() > store.data().timeout,))
-            },
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::check-timeout: {}", e)))?;
-
-        inst.func_wrap(
-            "mesh-query-dht",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>,
-             (_key,): (String,)|
-             -> Result<(Result<Vec<u8>, i8>,), wasmtime::Error> {
-                Ok((Result::<Vec<u8>, i8>::Ok(Vec::new()),))
-            },
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::mesh-query-dht: {}", e)))?;
-
-        inst.func_wrap(
-            "mesh-check-threat",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>,
-             (_ip,): (String,)|
-             -> Result<(i8,), wasmtime::Error> { Ok((0i8,)) },
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::mesh-check-threat: {}", e)))?;
-
-        inst.func_wrap(
-            "mesh-emit-event",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>,
-             (_topic, _data): (String, Vec<u8>)|
-             -> Result<(Result<(), i8>,), wasmtime::Error> {
-                Ok((Result::<(), i8>::Ok(()),))
-            },
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::mesh-emit-event: {}", e)))?;
-
-        inst.func_wrap(
-            "guest-alloc",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>,
-             (_size,): (u32,)|
-             -> Result<(u32,), wasmtime::Error> { Ok((0u32,)) },
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::guest-alloc: {}", e)))?;
-
-        inst.func_wrap(
-            "guest-free",
-            |_store: wasmtime::StoreContextMut<'_, RequestContext>, (_ptr, _size): (u32, u32)| {
-                Ok(())
-            },
-        )
-        .map_err(|e| WasmPluginError::LoadFailed(format!("host::guest-free: {}", e)))?;
-
-        Ok(())
     }
 
     pub fn load_plugin_with_limits(
@@ -1893,7 +1723,6 @@ impl WasmPluginManager {
             });
         }
 
-        // Set lifecycle state to Reloading
         let _ = self.set_plugin_lifecycle_state(
             &name,
             PluginLifecycleState::Reloading,
@@ -2017,7 +1846,6 @@ pub fn wait_for_stable_file(
 ) -> Result<(), WasmPluginError> {
     use std::thread;
 
-    // Initial debounce
     thread::sleep(policy.debounce);
 
     let start = std::time::Instant::now();
@@ -2211,7 +2039,6 @@ impl WasmRuntime {
             .unwrap_or("unknown")
             .to_string();
 
-        // Validate ABI against production or development policy
         let abi_info = Self::validate_guest_abi(&module);
         let abi_policy = prepared
             .as_ref()
@@ -2276,7 +2103,6 @@ impl WasmRuntime {
             }
         }
 
-        // Build effective policy if a prepared load was provided
         let effective_policy = prepared.map(|p| EffectivePluginPolicy {
             name: p.manifest.name.clone(),
             version: p.manifest.version.clone(),
@@ -2666,7 +2492,6 @@ impl WasmRuntime {
                             0
                         }
                         Ok(Some(Ok(chunk))) => {
-                            // Put receiver back for future calls
                             caller.data_mut().body_receiver = Some(rx);
                             let max_bytes = caller.data().host_call_budget.max_body_chunk_bytes;
                             let len = chunk.len().min(out_max as usize).min(max_bytes);
@@ -2732,8 +2557,8 @@ impl WasmRuntime {
                  out_ptr: i32,
                  out_max: i32|
                  -> i32 {
-                    // Phase 7: Sub-capability check — mesh must be enabled AND key prefix
-                    // must be in mesh_policy.dht_read_prefixes.
+                    // Mesh sub-capability: mesh must be enabled and the key prefix
+                    // allowed by mesh_policy.dht_read_prefixes.
                     if !caller.data().capabilities.mesh {
                         tracing::error!(
                             "WASM plugin attempted mesh_query_dht without PluginCapability::Mesh"
@@ -2787,8 +2612,7 @@ impl WasmRuntime {
                         return ABI_ERR_INPUT_TOO_LARGE;
                     }
 
-                    // Phase 7: Check DHT read prefix against mesh sub-policy.
-                    // The mesh_policy.dht_read_prefixes must explicitly allow this key prefix.
+                    // Check the key prefix against `mesh_policy.dht_read_prefixes`.
                     if !caller.data().capabilities.mesh_policy.allows_dht_read(&key) {
                         tracing::error!(
                             "WASM plugin attempted unauthorized DHT read: key='{}' not in dht_read_prefixes",
@@ -2884,8 +2708,7 @@ impl WasmRuntime {
                  ip_ptr: i32,
                  ip_len: i32|
                  -> i32 {
-                    // Phase 7: Sub-capability check — mesh must be enabled AND
-                    // mesh_policy.allow_threat_check must be true.
+                    // Mesh sub-capability: mesh enabled and allow_threat_check true.
                     if !caller.data().capabilities.mesh
                         || !caller.data().capabilities.mesh_policy.allow_threat_check
                     {
@@ -2975,8 +2798,7 @@ impl WasmRuntime {
                  data_ptr: i32,
                  data_len: i32|
                  -> i32 {
-                    // Phase 7: Sub-capability check — mesh must be enabled AND
-                    // mesh_policy.event_emit_topics must allow this topic.
+                    // Mesh sub-capability: mesh enabled and event_emit_topics allows the topic.
                     if !caller.data().capabilities.mesh {
                         tracing::error!(
                             "WASM plugin attempted mesh_emit_event without PluginCapability::Mesh"
@@ -3025,7 +2847,7 @@ impl WasmRuntime {
                     let topic = String::from_utf8_lossy(&mem_data[topic_range]).to_string();
                     let data = mem_data[data_range].to_vec();
 
-                    // Phase 7: Check event topic against mesh sub-policy.
+                    // Check the event topic against mesh sub-policy.
                     if !caller.data().capabilities.mesh_policy.allows_event_emit(&topic) {
                         tracing::error!(
                             "WASM plugin attempted unauthorized event emission: topic='{}' not in event_emit_topics",
@@ -3269,14 +3091,12 @@ impl WasmRuntime {
             )));
         }
 
-        // Check memory bounds with checked arithmetic
         let mem_size = memory.data_size(&*store);
         let end = (ptr as usize).checked_add(data_len).ok_or_else(|| {
             WasmPluginError::ExecutionFailed("guest pointer range overflow".into())
         })?;
 
         if end > mem_size {
-            // Try to grow memory
             let pages_needed = (end - mem_size).div_ceil(65536);
             let max_pages = (self.limits.max_memory_mb * 1024 * 1024) / 65536;
             let current_pages = mem_size / 65536;
@@ -3628,7 +3448,6 @@ impl WasmRuntime {
     ) -> Result<WasmFilterResult, WasmPluginError> {
         let plugin_name = &self.name;
 
-        // Check runtime state via guard
         if !self.guard.is_invocable() {
             let state = self.guard.state();
             tracing::warn!(
@@ -3651,7 +3470,6 @@ impl WasmRuntime {
             }
         }
 
-        // Check capability via guard
         if self
             .guard
             .capabilities
@@ -3677,7 +3495,6 @@ impl WasmRuntime {
             ));
         }
 
-        // Check input size
         let input_len = request.headers().len() + request.body().len();
         if let Err(e) = self.guard.limits.check_input(input_len) {
             return Err(WasmPluginError::ExecutionFailed(format!(
@@ -3904,7 +3721,6 @@ impl WasmRuntime {
     ) -> Result<Response<Bytes>, WasmPluginError> {
         let plugin_name = &self.name;
 
-        // Check runtime state via guard
         if !self.guard.is_invocable() {
             let state = self.guard.state();
             tracing::warn!(
@@ -3927,7 +3743,6 @@ impl WasmRuntime {
             }
         }
 
-        // Check capability via guard
         if self
             .guard
             .capabilities
@@ -3953,7 +3768,6 @@ impl WasmRuntime {
             ));
         }
 
-        // Check input size
         let input_len = response.headers().len() + response.body().len();
         if let Err(e) = self.guard.limits.check_input(input_len) {
             return Err(WasmPluginError::ExecutionFailed(format!(
@@ -4138,7 +3952,6 @@ impl WasmRuntime {
         let start = Instant::now();
         let plugin_name = &self.name;
 
-        // Check runtime state via guard
         if !self.guard.is_invocable() {
             let state = self.guard.state();
             tracing::warn!(
@@ -4152,7 +3965,6 @@ impl WasmRuntime {
             )));
         }
 
-        // Check capability via guard
         if self
             .guard
             .capabilities
@@ -4190,7 +4002,6 @@ impl WasmRuntime {
 
         let (tx, rx) = tokio::sync::mpsc::channel(16);
 
-        // Feed the body chunks into the receiver
         tokio::spawn(async move {
             let mut body = body;
             loop {
@@ -4407,7 +4218,6 @@ impl WasmRuntime {
         let start = Instant::now();
         let plugin_name = &self.name;
 
-        // Check runtime state via guard
         if !self.guard.is_invocable() {
             let state = self.guard.state();
             tracing::warn!(
@@ -4421,7 +4231,6 @@ impl WasmRuntime {
             )));
         }
 
-        // Check capability via guard
         if self
             .guard
             .capabilities
@@ -4447,7 +4256,6 @@ impl WasmRuntime {
             ));
         }
 
-        // Check input size
         if let Err(e) = self.guard.limits.check_input(body.len()) {
             return Err(WasmPluginError::ExecutionFailed(format!(
                 "input too large: {}",
@@ -4734,7 +4542,6 @@ mod tests {
         // Should be non-empty
         assert!(data.len() > 4);
 
-        // Verify header count is encoded
         let header_count = u16::from_le_bytes([data[0], data[1]]);
         assert_eq!(header_count, 2);
 
@@ -4777,8 +4584,6 @@ mod tests {
         // The key verification is that load_plugin failed as expected
         // (whether due to duplicate name or file not found depends on implementation)
     }
-
-    // ─── Phase 2: TOCTOU and load policy tests ────────────────────────────
 
     #[test]
     fn test_load_plugin_reads_bytes_once_for_toctou() {
@@ -4855,7 +4660,6 @@ mod tests {
         let wasm_path = tmpdir.path().join("plugin.wasm");
         // Write a minimal (invalid) WASM file
         std::fs::write(&wasm_path, b"\x00asm\x01\x00\x00\x00").unwrap();
-        // Write a manifest with traversal entry
         let manifest_path = tmpdir.path().join("plugin.toml");
         std::fs::write(
             &manifest_path,
@@ -4966,7 +4770,6 @@ entry = "nonexistent.wasm"
         let symlink_path = plugin_dir.join("escaped.wasm");
         symlink(&escaped_target, &symlink_path).unwrap();
 
-        // Write a manifest whose entry points to the symlink
         let manifest_path = plugin_dir.join("plugin.toml");
         std::fs::write(
             &manifest_path,
@@ -4999,7 +4802,6 @@ entry = "escaped.wasm"
         let wasm_path = tmpdir.path().join("plugin.wasm");
         let manifest_path = tmpdir.path().join("plugin.toml");
 
-        // Write a minimal valid WASM module (empty module: just header)
         std::fs::write(&wasm_path, b"\x00asm\x01\x00\x00\x00").unwrap();
         std::fs::write(
             &manifest_path,
@@ -5049,7 +4851,6 @@ entry = "plugin.wasm"
 
         let mgr = WasmPluginManager::new();
 
-        // Initial load via load_plugin
         let initial = mgr.load_plugin(&wasm_path);
         assert!(
             initial.is_ok(),
@@ -5084,7 +4885,6 @@ entry = "plugin.wasm"
             "plugin name should be unchanged (derived from file stem)"
         );
 
-        // Verify the plugin info is present
         let info = mgr.get_plugin_info();
         assert_eq!(info.len(), 1);
         assert_eq!(info[0].name, "plugin");
@@ -5180,7 +4980,6 @@ entry = "plugin.wasm"
         assert_eq!(guard.failure_count(), 1);
         assert!(guard.is_invocable());
 
-        // Disable at threshold
         for _ in 0..4 {
             guard.record_failure(5);
         }
@@ -5409,7 +5208,6 @@ entry = "plugin.wasm"
             PluginLimits::default(),
             4,
         );
-        // Disable by threshold
         for _ in 0..5 {
             guard.record_failure(5);
         }
@@ -5442,10 +5240,6 @@ entry = "plugin.wasm"
         assert!(guard.is_invocable());
         assert_eq!(guard.state(), PluginRuntimeState::Loaded);
     }
-
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Integration Tests with WASM Fixtures
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     use crate::test_fixtures;
 
@@ -5581,7 +5375,7 @@ entry = "plugin.wasm"
 
         assert!(result.is_ok());
         match result.unwrap() {
-            WasmFilterResult::Pass => {} // Expected
+            WasmFilterResult::Pass => {}
             other => panic!("expected Pass for missing filter_request, got {:?}", other),
         }
 
@@ -5606,7 +5400,6 @@ entry = "plugin.wasm"
             4,
         );
 
-        // Simulate a large input check
         let result = guard.limits.check_input(200);
         assert!(result.is_err());
 
@@ -5743,7 +5536,6 @@ entry = "plugin.wasm"
 
     #[test]
     fn test_manager_disabled_plugin_filter_request_via_runtime() {
-        // Verify that calling filter_request on a disabled runtime returns Block
         let wasm = test_fixtures::minimal_filter_pass();
         let limits = make_limits_with_filter_cap();
 
@@ -5755,7 +5547,6 @@ entry = "plugin.wasm"
         )
         .expect("load should succeed");
 
-        // Verify initial state
         assert!(runtime.guard.is_invocable());
 
         // Disable the plugin via capability violation
@@ -5845,7 +5636,6 @@ entry = "plugin.wasm"
             WasmRuntime::load_from_bytes_with_priority("metrics-plugin", &wasm, limits.clone(), 0)
                 .expect("load should succeed");
 
-        // Successful invocation
         let req = Request::builder()
             .method("GET")
             .uri("http://example.com/")
@@ -5855,10 +5645,6 @@ entry = "plugin.wasm"
         let result = runtime.filter_request(req, env);
         assert!(result.is_ok());
     }
-
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Phase 4: ABI Memory Boundary Hardening Tests
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     #[test]
     fn test_checked_guest_range_rejects_negative_pointer() {
@@ -5983,10 +5769,7 @@ entry = "plugin.wasm"
 
     #[test]
     fn test_serialize_headers_rejects_oversized_name() {
-        // The http crate itself limits header name length, so test the
-        // defensive u16::MAX check by reading our own source.
         let source = include_str!("wasm_runtime.rs");
-        // Verify the u16::MAX check for name length exists in serialize_headers
         assert!(
             source.contains("header name length") && source.contains("u16::MAX"),
             "serialize_headers must check name length against u16::MAX"
@@ -6074,8 +5857,6 @@ entry = "plugin.wasm"
         }
     }
 
-    // ─── Missing plan item: ABI validation for guest_free ────────────────────
-
     #[test]
     fn test_validate_guest_abi_missing_free() {
         let wasm = test_fixtures::filter_alloc_only_no_free();
@@ -6111,7 +5892,7 @@ entry = "plugin.wasm"
         );
     }
 
-    // ─── Missing plan item: negative pointer → instance poisoned ─────────────
+    // Missing plan item: negative pointer → instance poisoned
 
     #[test]
     fn test_negative_alloc_pointer_fails() {
@@ -6158,8 +5939,6 @@ entry = "plugin.wasm"
         );
     }
 
-    // ─── Missing plan item: guest traps during guest_alloc ───────────────────
-
     #[test]
     fn test_guest_alloc_trap_classified_as_runtime_failure() {
         let wasm = test_fixtures::filter_alloc_traps();
@@ -6198,8 +5977,6 @@ entry = "plugin.wasm"
         assert!(result.is_err());
     }
 
-    // ─── Missing plan item: guest traps during guest_free ────────────────────
-
     #[test]
     fn test_guest_free_trap_returns_false() {
         let wasm = test_fixtures::filter_free_traps();
@@ -6223,8 +6000,6 @@ entry = "plugin.wasm"
             "free_guest_memory should return false when guest_free traps"
         );
     }
-
-    // ─── Pairwise disjoint range assertion helper + test ─────────────────────
 
     /// Assert that all given ranges are pairwise disjoint (no overlaps).
     /// Returns Ok(()) if all ranges are disjoint, or Err with details of the overlap.
@@ -6291,10 +6066,6 @@ entry = "plugin.wasm"
         let result = assert_ranges_pairwise_disjoint(&ranges, &labels);
         assert!(result.is_ok());
     }
-
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Workstream 1: GuestAbiPolicy Tests
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     #[test]
     fn test_guest_abi_policy_production_rejects_missing_free() {
@@ -6401,10 +6172,6 @@ entry = "plugin.wasm"
         assert!(info.has_any_hook());
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Load-Path ABI Validation Tests
-    // ═══════════════════════════════════════════════════════════════════════════════
-
     #[test]
     fn test_load_path_rejects_missing_guest_free() {
         let wasm = test_fixtures::filter_alloc_only_no_free();
@@ -6459,9 +6226,7 @@ entry = "plugin.wasm"
         );
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Workstream 2: Single-Frame Allocation Tests
-    // ═══════════════════════════════════════════════════════════════════════════════
+    // Single-frame allocation tests
 
     #[test]
     fn test_single_frame_allocation_for_filter_request() {
@@ -6702,9 +6467,7 @@ entry = "plugin.wasm"
         assert_eq!(ABI_ERR_INTERNAL, -6);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
     // Gap 4: Guardrail test — no hard-coded warmup constants
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     /// Scan instance_pool.rs for hard-coded warmup timeout/memory/fuel constants.
     ///
@@ -6725,14 +6488,12 @@ entry = "plugin.wasm"
             if trimmed.starts_with("//") || trimmed.starts_with("*") || trimmed.starts_with("///") {
                 continue;
             }
-            // Check for hard-coded Duration::from_secs or Duration::from_millis in warmup
             if trimmed.contains("Duration::from_secs(30)")
                 || trimmed.contains("Duration::from_millis(1000)")
                 || trimmed.contains("Duration::from_millis(500)")
             {
                 violations.push(format!("line {}: hard-coded timeout: {}", i + 1, trimmed));
             }
-            // Check for hard-coded fuel values (1_000_000 or 1000000)
             if (trimmed.contains("1_000_000") || trimmed.contains("1000000"))
                 && !trimmed.contains("limits")
                 && !trimmed.contains("max_cpu_fuel")
@@ -6748,16 +6509,11 @@ entry = "plugin.wasm"
         );
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Gap 5: Integration tests for execution containment
-    // ═══════════════════════════════════════════════════════════════════════════════
-
     /// Verify that the epoch incrementer can be started and stopped cleanly.
     #[tokio::test]
     async fn test_epoch_incrementer_start_stop() {
         let mgr = WasmPluginManager::new();
         mgr.start_epoch_incrementer(Duration::from_millis(100));
-        // Stop it immediately
         mgr.stop_epoch_incrementer();
         // Stopping again should be a no-op
         mgr.stop_epoch_incrementer();
@@ -6948,7 +6704,6 @@ entry = "plugin.wasm"
             lifecycle_state: None,
         };
 
-        // Verify all execution-containment fields are present
         assert!(info.fuel_budget > 0);
         assert_eq!(info.pool_stats_hits, 0);
         assert_eq!(info.pool_stats_misses, 0);
@@ -6958,10 +6713,6 @@ entry = "plugin.wasm"
             crate::sandbox::types::PluginStateModel::HostContextIsolated
         );
     }
-
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Workstream 2: Host Call Budget — Behavioral Tests
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     /// `get_env` rejects an out-of-range output pointer without panicking.
     /// The host must return ABI_ERR_INVALID_POINTER (-2).
@@ -7187,8 +6938,6 @@ entry = "plugin.wasm"
                 frame.body.as_ref().map(|b| b.len).unwrap_or(0),
             ),
         );
-        // Guest calls mesh_query_dht → host returns ABI_ERR_CAPABILITY_DENIED.
-        // Guest ignores return and returns 0 (Pass).
         assert!(result.is_ok(), "filter_request should not panic");
         assert_eq!(result.unwrap(), 0);
 
@@ -7200,10 +6949,6 @@ entry = "plugin.wasm"
 
         runtime.free_guest_input_frame(&mut store, &exports, &frame);
     }
-
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Workstream 3: Pool State Semantics — Behavioral Tests
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     /// `PooledInstance::prepare_for_request` resets host-side context fields
     /// (env, body_receiver, allowed_dht_prefixes, capabilities, capability_violation,
@@ -7253,7 +6998,6 @@ entry = "plugin.wasm"
         });
         pool_inst.store.data_mut().capabilities = stale_caps.clone();
 
-        // Reset with fresh values.
         let mut fresh_env = std::collections::HashMap::new();
         fresh_env.insert("FRESH".to_string(), "yes".to_string());
         let fresh_caps = Arc::new(PluginCapabilities {
@@ -7293,7 +7037,7 @@ entry = "plugin.wasm"
             &fresh_caps
         ));
 
-        // capability_violation flag MUST be reset (Workstream 3 requirement)
+        // capability_violation flag MUST be reset
         assert!(
             pool_inst.store.data().capability_violation.is_none(),
             "capability_violation must be cleared on prepare_for_request"
@@ -7396,7 +7140,6 @@ entry = "plugin.wasm"
         let r1 = runtime.filter_request(make_req(), Arc::new(env.clone()));
         assert!(r1.is_ok(), "first invocation should succeed");
 
-        // Second invocation — fresh instance, counter resets to 0 → 1 again
         let r2 = runtime.filter_request(make_req(), Arc::new(env));
         assert!(r2.is_ok(), "second invocation should succeed");
 
@@ -7506,7 +7249,6 @@ entry = "plugin.wasm"
             metrics_before,
             metrics_after
         );
-        // Two pool misses for two invocations also expected
         let misses = WasmPluginMetrics::get("failed-instance-test").pool_misses;
         assert!(
             misses >= 2,
@@ -7514,10 +7256,6 @@ entry = "plugin.wasm"
             misses
         );
     }
-
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Workstream 4: Warmup/Cold Parity — Behavioral Tests
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     /// Warmed instances have the same fuel budget as cold instances.
     /// Calling get_fuel() on both store types must return the same value.
@@ -7554,7 +7292,6 @@ entry = "plugin.wasm"
             "warmed instance must have fuel=500_000 from limits"
         );
 
-        // Re-prepare for a request and confirm fuel is reset.
         warm_inst.prepare_for_request(
             std::collections::HashMap::new(),
             limits.timeout,
@@ -7877,10 +7614,6 @@ entry = "plugin.wasm"
         );
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Workstream 5: Operator Visibility — Behavioral Tests
-    // ═══════════════════════════════════════════════════════════════════════════════
-
     /// Pool hit/miss/drop counters update on each invocation path.
     #[test]
     fn test_pool_hit_miss_drop_metrics_increment() {
@@ -7993,7 +7726,6 @@ entry = "plugin.wasm"
         let _ = runtime.filter_request(req(), env.clone());
         let _ = runtime.filter_request(req(), env.clone());
 
-        // Construct PluginInfo from the runtime
         let info = PluginInfo {
             name: runtime.name().to_string(),
             path: None,
@@ -8064,10 +7796,6 @@ entry = "plugin.wasm"
         assert!(!PluginFailureClass::GuestTrap.is_timeout());
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Workstream 1: Epoch-driven wall-clock interruption
-    // ═══════════════════════════════════════════════════════════════════════════════
-
     /// An infinite loop with high fuel but a short epoch deadline and a
     /// running epoch incrementer is interrupted. The runtime classifies
     /// the interruption via `PluginFailureClass::EpochInterrupted`.
@@ -8091,7 +7819,6 @@ entry = "plugin.wasm"
             .expect("tokio runtime");
         let _guard = rt.enter();
 
-        // Start the incrementer in the background
         runtime.engine.increment_epoch();
         let engine_clone = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let engine_ref = engine_clone.clone();
@@ -8124,25 +7851,17 @@ entry = "plugin.wasm"
             Ok(WasmFilterResult::Pass) => {
                 // Possible: loop completed before epoch tick (tight race)
             }
-            Ok(WasmFilterResult::Challenge(_)) => {
-                // Possible: challenge response
-            }
-            Err(_) => {
-                // Possible: trap from fuel or epoch interruption
-            }
+            Ok(WasmFilterResult::Challenge(_)) => {}
+            Err(_) => {}
         }
 
-        // Stop the background thread
         engine_clone.store(false, std::sync::atomic::Ordering::Relaxed);
         handle.join().expect("epoch thread should join");
 
-        // Cleanup
         drop(_guard);
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
     // Gap closure: Warmup capability/DHT prefix parity tests
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     /// Warmed instances have the same capability set as the manifest.
     #[tokio::test(flavor = "current_thread")]
@@ -8240,9 +7959,7 @@ entry = "plugin.wasm"
         // mesh_query_dht host function code path which checks allowed_dht_prefixes).
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
     // Gap closure: Mesh timeout configuration test
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     /// Verify mesh_query_timeout from HostCallBudget flows into RequestContext.
     #[test]
@@ -8279,16 +7996,13 @@ entry = "plugin.wasm"
             "RequestContext must carry mesh_emit_timeout from limits"
         );
 
-        // Verify the runtime itself carries the budget
         assert_eq!(
             runtime.limits.host_call_budget.mesh_query_timeout,
             std::time::Duration::from_millis(77)
         );
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
     // Gap closure: last_failure_class for trap, timeout, capability violation
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     /// Verify `classify_failure` maps trap errors to `GuestTrap`.
     #[test]
@@ -8323,9 +8037,7 @@ entry = "plugin.wasm"
         );
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
     // Gap closure: Body chunk timeout test (un-ignored)
-    // ═══════════════════════════════════════════════════════════════════════════════
     /// `synvoid_read_body_chunk` returns ABI_ERR_TIMEOUT (-3) when the
     /// body_receiver channel has no data within `body_chunk_timeout`.
     ///
@@ -8543,10 +8255,6 @@ entry = "plugin.wasm"
         handle.join().expect("test thread should not panic");
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Gap closure: HostContextIsolated behavioral tests
-    // ═══════════════════════════════════════════════════════════════════════════════
-
     /// `HostContextIsolated` resets host-side context fields (env, body_receiver,
     /// allowed_dht_prefixes, capabilities, capability_violation, timeout, fuel)
     /// between requests. This is the behavioral proof that the rename from
@@ -8597,7 +8305,6 @@ entry = "plugin.wasm"
             ..Default::default()
         });
 
-        // Prepare for a new request (HostContextIsolated behavior).
         let mut fresh_env = std::collections::HashMap::new();
         fresh_env.insert("NEW_KEY".to_string(), "new_val".to_string());
         let fresh_caps = Arc::new(PluginCapabilities {
@@ -8687,10 +8394,6 @@ entry = "plugin.wasm"
         );
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Gap closure: Epoch incrementer dev/test mode waiver
-    // ═══════════════════════════════════════════════════════════════════════════════
-
     /// Dev/test mode may skip the epoch incrementer when no sandboxed plugins
     /// with epoch deadlines are loaded. `validate_execution_containment_runtime`
     /// passes with no incrementer if no plugins require epoch interruption.
@@ -8707,10 +8410,6 @@ entry = "plugin.wasm"
             "incrementer should not be running"
         );
     }
-
-    // ═══════════════════════════════════════════════════════════════════════════════
-    // Test helpers
-    // ═══════════════════════════════════════════════════════════════════════════════
 
     /// Read an i32 value (little-endian) at the given offset in the module's
     /// linear memory. Used by tests to read host-call return codes that the

@@ -1,24 +1,8 @@
 //! Admission contract: every transport applies the same packet checks.
-//!
-//! Phase 03 removed the remote-panic class in the EDNS and TSIG parsers and
-//! moved validation, the DNS firewall, and request rate limiting into one
-//! function (`admit`) that UDP, TCP, DoT, DoH, and DoQ all call. This suite
-//! pins the observable consequences:
-//!
-//! | Case | What it proves |
-//! |---|---|
-//! | 30-byte EDNS packet (audit D3) | a lying RDLENGTH gets FORMERR, no panic |
-//! | 40-byte off-by-one packet (D15) | an incomplete OPT fixed header is an error |
-//! | ECS prefix 255 (D16) | the option body is validated, not sliced |
-//! | `QR=1` | no response on UDP/TCP (D14) |
-//! | firewall block | identical REFUSED on all five transports (D12b) |
-//! | rate limit | identical REFUSED on all five transports |
-//! | encrypted cap | DoT refuses the N+1th connection and recovers (D33) |
-//! | TSIG name at EOF (D12) | bounded parser rejects, does not panic |
-//!
-//! The encrypted half uses real TLS/QUIC handshakes with an in-process
-//! certificate; the same harness pattern as
-//! `encrypted_transport_alpn_negotiation.rs`.
+//! `admit` validates packets and applies firewall and rate-limit policy for
+//! UDP, TCP, DoT, DoH, and DoQ. The cases cover malformed EDNS and TSIG input,
+//! response packets, policy denials, and encrypted connection limits.
+//! Encrypted tests use real TLS/QUIC handshakes with an in-process certificate.
 
 mod support;
 
@@ -57,10 +41,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const BIND_ATTEMPTS: usize = 8;
 const ORIGIN: &str = "example.com";
 
-// ---------------------------------------------------------------------------
-// Query builders
-// ---------------------------------------------------------------------------
-
 fn a_query(id: u16, name: &str) -> Vec<u8> {
     build_query(id, name, 1)
 }
@@ -69,16 +49,14 @@ fn set_qr(query: &mut [u8]) {
     query[2] |= 0x80;
 }
 
-/// The exact 30-byte packet from the capability audit (D3): one-label
-/// question plus an OPT fixed header whose RDLENGTH claims 65535 bytes.
 fn audit_thirty_byte_packet() -> Vec<u8> {
     let mut q = Vec::new();
     q.extend_from_slice(&0x3030u16.to_be_bytes());
     q.extend_from_slice(&0x0100u16.to_be_bytes());
-    q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+    q.extend_from_slice(&1u16.to_be_bytes());
     q.extend_from_slice(&0u16.to_be_bytes());
     q.extend_from_slice(&0u16.to_be_bytes());
-    q.extend_from_slice(&1u16.to_be_bytes()); // ARCOUNT
+    q.extend_from_slice(&1u16.to_be_bytes());
     q.extend_from_slice(&[1, b'a', 0]); // question name "a."
     q.extend_from_slice(&1u16.to_be_bytes()); // QTYPE A
     q.extend_from_slice(&1u16.to_be_bytes()); // QCLASS IN
@@ -91,16 +69,14 @@ fn audit_thirty_byte_packet() -> Vec<u8> {
     q
 }
 
-/// The 40-byte off-by-one packet (D15): the OPT fixed header starts 10 bytes
-/// before the end, one byte short of its 11 bytes.
 fn off_by_one_forty_byte_packet() -> Vec<u8> {
     let mut q = Vec::new();
     q.extend_from_slice(&0x4040u16.to_be_bytes());
     q.extend_from_slice(&0x0100u16.to_be_bytes());
-    q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+    q.extend_from_slice(&1u16.to_be_bytes());
     q.extend_from_slice(&0u16.to_be_bytes());
     q.extend_from_slice(&0u16.to_be_bytes());
-    q.extend_from_slice(&1u16.to_be_bytes()); // ARCOUNT
+    q.extend_from_slice(&1u16.to_be_bytes());
     q.push(12);
     q.extend_from_slice(b"aaaaaaaaaaaa");
     q.push(0);
@@ -115,8 +91,6 @@ fn off_by_one_forty_byte_packet() -> Vec<u8> {
     q
 }
 
-/// A well-formed OPT record whose CLIENT-SUBNET option declares family 1 and
-/// a prefix of 255 (D16).
 fn ecs_prefix_255_query() -> Vec<u8> {
     let mut rdata = Vec::new();
     rdata.extend_from_slice(&8u16.to_be_bytes()); // option code
@@ -133,10 +107,6 @@ fn ecs_prefix_255_query() -> Vec<u8> {
     query
 }
 
-// ---------------------------------------------------------------------------
-// Plain listeners
-// ---------------------------------------------------------------------------
-
 struct UdpClient {
     socket: tokio::net::UdpSocket,
 }
@@ -150,7 +120,6 @@ impl UdpClient {
         }
     }
 
-    /// Send one datagram and wait up to `wait` for a response.
     async fn send(&self, port: u16, query: &[u8], wait: Duration) -> Option<Vec<u8>> {
         self.socket
             .send_to(query, ("127.0.0.1", port))
@@ -188,7 +157,6 @@ async fn write_frame(
         .map_err(|e| format!("write body: {e}"))
 }
 
-/// Write a framed query and return the next frame, or `None` on EOF.
 async fn tcp_exchange(
     stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     query: &[u8],
@@ -217,10 +185,6 @@ async fn tcp_exchange(
         .map_err(|e| format!("read body: {e}"))?;
     Ok(Some(body))
 }
-
-// ---------------------------------------------------------------------------
-// TLS / QUIC client material
-// ---------------------------------------------------------------------------
 
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
@@ -339,10 +303,6 @@ async fn tls_connect(addr: SocketAddr, offer: &[&[u8]]) -> Result<TlsStream, Str
         .map_err(|e| format!("TLS handshake: {e}"))
 }
 
-// ---------------------------------------------------------------------------
-// Listener startup
-// ---------------------------------------------------------------------------
-
 fn candidate_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .expect("bind an ephemeral loopback port")
@@ -451,9 +411,6 @@ impl QuicClient {
     }
 }
 
-/// Start DoQ (whose `start` runs the accept loop inline) and wait until it
-/// completes one handshake, so the port is genuinely serving before a test
-/// uses it.
 async fn start_doq(
     provider: Arc<dyn SecureTransportConfig>,
     runtime: synvoid_dns::DnsRuntimeConfig,
@@ -486,10 +443,6 @@ async fn start_doq(
     panic!("DoQ could not serve a handshake after {BIND_ATTEMPTS} attempts");
 }
 
-// ---------------------------------------------------------------------------
-// DnsServer fixtures
-// ---------------------------------------------------------------------------
-
 fn runtime_with(
     mutate: impl FnOnce(&mut synvoid_dns::DnsRuntimeConfig),
 ) -> synvoid_dns::DnsRuntimeConfig {
@@ -515,14 +468,11 @@ fn encrypted_dns_server(runtime: &synvoid_dns::DnsRuntimeConfig) -> DnsServer {
 fn dedicated_rate_limit(runtime: &mut synvoid_dns::DnsRuntimeConfig) {
     runtime.authoritative.rate_limit = DnsRateLimitRuntimeConfig {
         mode: DnsRateLimitModeRuntime::Dedicated,
-        // Burst is 2 * per_second: the third immediate query is refused.
         per_second: 1,
     };
 }
 
-// ---------------------------------------------------------------------------
 // 1-3: hostile packets become error responses, never panics
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn the_audit_thirty_byte_packet_is_a_formerr_and_the_listener_survives() {
@@ -605,10 +555,6 @@ async fn an_ecs_prefix_above_the_family_width_is_a_formerr() {
     bound.server.shutdown_runtime();
 }
 
-// ---------------------------------------------------------------------------
-// 4: QR=1 is dropped
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn qr_set_produces_no_response_on_udp_and_tcp() {
     let mut bound = support::start_bound_dns_server(|_| {}).await;
@@ -650,10 +596,6 @@ async fn qr_set_produces_no_response_on_udp_and_tcp() {
 
     bound.server.shutdown_runtime();
 }
-
-// ---------------------------------------------------------------------------
-// 5: the firewall refuses identically on every transport
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_firewall_block_is_the_same_refused_on_every_transport() {
@@ -867,13 +809,8 @@ fn a_blocked_qname_is_refused_before_the_cache_is_consulted() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 6: the rate limiter applies on every transport
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn a_rate_limited_client_is_refused_on_every_transport() {
-    // UDP
     {
         let mut bound = support::start_bound_dns_server(dedicated_rate_limit).await;
         bound
@@ -903,7 +840,6 @@ async fn a_rate_limited_client_is_refused_on_every_transport() {
         bound.server.shutdown_runtime();
     }
 
-    // TCP
     {
         let mut bound = support::start_bound_dns_server(dedicated_rate_limit).await;
         bound
@@ -925,7 +861,6 @@ async fn a_rate_limited_client_is_refused_on_every_transport() {
         bound.server.shutdown_runtime();
     }
 
-    // DoT
     {
         let certificate = test_certificate();
         let provider = StubProvider::from_certificate(&certificate);
@@ -945,7 +880,6 @@ async fn a_rate_limited_client_is_refused_on_every_transport() {
         }
     }
 
-    // DoH
     {
         let certificate = test_certificate();
         let provider = StubProvider::from_certificate(&certificate);
@@ -970,7 +904,6 @@ async fn a_rate_limited_client_is_refused_on_every_transport() {
         driver.abort();
     }
 
-    // DoQ
     {
         let certificate = test_certificate();
         let provider = StubProvider::from_certificate(&certificate);
@@ -996,10 +929,6 @@ async fn a_rate_limited_client_is_refused_on_every_transport() {
         handle.abort();
     }
 }
-
-// ---------------------------------------------------------------------------
-// 7: encrypted connection cap
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn the_encrypted_connection_cap_refuses_the_n_plus_first_and_recovers() {
@@ -1052,16 +981,13 @@ async fn the_encrypted_connection_cap_refuses_the_n_plus_first_and_recovers() {
     assert_eq!(u16::from_be_bytes([response[0], response[1]]), 0x9001);
 }
 
-// ---------------------------------------------------------------------------
 // 8: the TSIG parser rejects a name that ends on the final byte
-// ---------------------------------------------------------------------------
 
 #[test]
 fn a_tsig_name_ending_on_the_final_byte_is_rejected_by_the_public_parser() {
-    // Header + one question, then an additional RR whose owner name's
     // terminating zero is the last byte of the packet.
     let mut query = a_query(0xA000, "example.com");
-    query[10..12].copy_from_slice(&1u16.to_be_bytes()); // ARCOUNT = 1
+    query[10..12].copy_from_slice(&1u16.to_be_bytes());
     let qd_end = query.len();
     query.extend_from_slice(&[5, b'm', b'y', b'k', b'e', b'y', 0]);
     assert_eq!(*query.last().expect("non-empty"), 0);
@@ -1071,10 +997,6 @@ fn a_tsig_name_ending_on_the_final_byte_is_rejected_by_the_public_parser() {
         "an incomplete TSIG RR must be rejected, not indexed past the packet"
     );
 }
-
-// ---------------------------------------------------------------------------
-// DoH client
-// ---------------------------------------------------------------------------
 
 type DohSender = hyper::client::conn::http2::SendRequest<Full<Bytes>>;
 

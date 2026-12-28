@@ -1,10 +1,8 @@
 //! Persisted encrypted-transport schema round-trip fixtures.
 //!
-//! **Phase 128:** these assert the *persisted* `DnsDotConfig`/`DnsDohConfig`/
-//! `DnsDoqConfig` schema, which `synvoid-config` owns, so they live here rather
-//! than in `synvoid-dns`. The runtime projection of the same settings is
-//! asserted by `synvoid-dns/tests/encrypted_transport.rs` and by the root
-//! composition test `tests/dns_runtime_config_parity.rs`.
+//! These assert the persisted `DnsDotConfig`/`DnsDohConfig`/`DnsDoqConfig`
+//! schema owned by `synvoid-config`. Runtime projection is covered by
+//! `synvoid-dns/tests/encrypted_transport.rs` and the root parity test.
 
 use synvoid_config::dns::{DnsDohConfig, DnsDoqConfig, DnsDotConfig};
 
@@ -107,7 +105,6 @@ fn test_encrypted_transport_disabled_by_default() {
 
 #[test]
 fn test_tls_cert_config_validation() {
-    // Valid config with cert paths
     let config = DnsDotConfig {
         enabled: true,
         port: 853,

@@ -1,27 +1,6 @@
-//! Bind determinism evidence (Phase 131).
-//!
-//! Phase 130 finding F-3 recorded that the DNS conformance lane was
-//! intermittently red because of a TOCTOU race in `free_port()`: it released
-//! the port before `DnsServer::start` bound it, so a concurrently starting test
-//! could claim the same port.
-//!
-//! `DnsServer::start` binds the authoritative UDP *and* TCP sockets itself, so
-//! a held reservation cannot protect the port. The remediation removes the
-//! assumption instead: `support::start_bound_dns_server` proposes a port, lets
-//! the server perform the real bind, and takes a new port only when the bind
-//! actually lost a race.
-//!
-//! These tests pin the three properties that design depends on. If any of them
-//! regresses, the remediation silently degrades back into a flake:
-//!
-//! 1. the returned port is the port the server really listens on;
-//! 2. a bind conflict is distinguished from every other startup failure, so a
-//!    real error is never retried away;
-//! 3. the error prefixes the discrimination keys on still exist in the source.
-//!
-//! A fourth test exercises ten consecutive binds in one process, and the
-//! repeated-run matrix for the suites themselves is recorded in the Phase 131
-//! closeout.
+//! Bind helpers return the port actually opened by the DNS server and retry
+//! only address-in-use failures. These tests pin port reporting, error
+//! classification, and repeated binds.
 
 mod support;
 
@@ -83,7 +62,6 @@ fn bind_conflict_discrimination_matches_only_addr_in_use_binds() {
         "EADDRNOTAVAIL must not retry"
     );
 
-    // A non-bind error that merely mentions the address-in-use text.
     let unrelated =
         "recursive upstream 127.0.0.1:5353 reported a stale cache entry in use".to_string();
     assert!(

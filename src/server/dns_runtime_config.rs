@@ -1,30 +1,7 @@
-//! Canonical persisted-DNS-config → DNS-runtime-config adapter (Phases 125–130).
+//! Convert persisted DNS configuration into DNS-owned runtime values.
 //!
-//! This module is the **single application-owned conversion path** from the
-//! persisted `synvoid-config` DNS schema to the DNS-owned runtime vocabulary
-//! in [`synvoid_dns::runtime_config`]. It lives in the composition root
-//! (`src/server/`) because persisted schema is application policy, not
-//! protocol logic.
-//!
-//! Invariants enforced here:
-//!
-//! 1. Conversion always runs [`synvoid_config::dns::DnsConfig::validate`]
-//!    first, so typed config validation stays the operator-facing failure
-//!    boundary.
-//! 2. Invalid values are **rejected**, never clamped or defaulted. There is
-//!    no silent fallback.
-//! 3. Only implemented runtime behavior is mapped. Unsupported/deferred
-//!    persisted fields are absent from the runtime DTO by design; the
-//!    authoritative disposition lives in
-//!    `architecture/dns_config_runtime_matrix.md`.
-//! 4. HSM settings are built as keystore-owned
-//!    [`synvoid_dnssec_keystore::HsmConfig`] values rather than projecting the
-//!    persisted HSM schema into DNS.
-//! 5. TSIG secrets are base64-decoded and length-checked here; conversion
-//!    errors never carry secret material.
-//!
-//! `src/dns/` stays a pure re-export facade: no conversion logic belongs
-//! there (`tests/dns_runtime_config_guard.rs` enforces this).
+//! This composition-root adapter validates input, rejects unsupported active
+//! settings, and never includes secret material in conversion errors.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -96,9 +73,8 @@ type Result<T> = std::result::Result<T, DnsRuntimeConversionError>;
 /// Runs [`DnsConfig::validate()`] first, then projects only implemented
 /// behavior. Never clamps, defaults, or silently drops an invalid value.
 pub fn dns_runtime_config_from_persisted(config: &DnsConfig) -> Result<DnsRuntimeConfig> {
-    // Typed config validation stays the operator-facing failure boundary.
-    // Phase 45's fail-closed `Unsupported` rejections keep their typed config
-    // path so the message names the exact setting to change.
+    // Preserve typed unsupported-setting errors so operators can identify
+    // the exact configuration field to change.
     if let Err(e) = config.validate() {
         return Err(match e {
             synvoid_config::dns::DnsConfigError::Unsupported { path, reason } => {
@@ -169,21 +145,8 @@ pub fn dns_runtime_config_from_persisted(config: &DnsConfig) -> Result<DnsRuntim
     })
 }
 
-/// Canonical `DnsServer` construction input.
-///
-/// This is the whole-DNS runtime projection produced by
-/// [`dns_runtime_config_from_persisted`]. Phase 128 removed the intermediate
-/// two-stage shape (`AuthoritativeRuntimeConfig` + `RecursiveRuntimeConfig` +
-/// a deferred persisted passthrough): `DnsServer::new` now takes exactly this
-/// value plus the composition-owned `CertResolver`.
-///
-/// Kept as a named alias so call sites read clearly and so the single
-/// conversion entry point stays greppable.
+/// DNS runtime configuration produced by [`dns_runtime_config_from_persisted`].
 pub type DnsServerRuntimeConfig = DnsRuntimeConfig;
-
-// ---------------------------------------------------------------------------
-// Bind parsing
-// ---------------------------------------------------------------------------
 
 /// Parse a persisted `bind_address`/port pair into a socket address.
 ///
@@ -198,10 +161,6 @@ fn parse_bind(path: &str, address: &str, port: u16) -> Result<SocketAddr> {
         .map_err(|e| invalid(path, format!("'{address}' is not a valid IP address: {e}")))?;
     Ok(SocketAddr::from((ip, port)))
 }
-
-// ---------------------------------------------------------------------------
-// Authoritative groups
-// ---------------------------------------------------------------------------
 
 fn cache_runtime(settings: &synvoid_config::dns::DnsSettingsConfig) -> CacheRuntimeConfig {
     let serve_stale = &settings.serve_stale;
@@ -302,10 +261,6 @@ fn zone_transfer_runtime(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Encrypted transports
-// ---------------------------------------------------------------------------
-
 /// A transport's bind address is a runtime input only when the transport is
 /// enabled. A disabled transport carries `None` instead of a fabricated
 /// socket, so `enabled == true` always implies a parsed, validated address.
@@ -358,10 +313,6 @@ fn doq_runtime(doq: &synvoid_config::dns::DnsDoqConfig) -> Result<DoqRuntimeConf
         idle_timeout: Duration::from_secs(doq.idle_timeout_secs),
     })
 }
-
-// ---------------------------------------------------------------------------
-// DNSSEC / HSM
-// ---------------------------------------------------------------------------
 
 fn dnssec_runtime(dnssec: &synvoid_config::dns::DnsSecConfig) -> Result<DnssecRuntimeConfig> {
     Ok(DnssecRuntimeConfig {
@@ -432,10 +383,6 @@ fn hsm_runtime(hsm: &synvoid_config::dns::HsmConfig) -> Result<HsmRuntimeConfig>
     })
 }
 
-// ---------------------------------------------------------------------------
-// Zones
-// ---------------------------------------------------------------------------
-
 fn zone_specs(zones: &[DnsZoneEntry]) -> Result<Vec<ZoneSpec>> {
     zones.iter().map(zone_spec).collect()
 }
@@ -496,10 +443,6 @@ fn record_type(persisted: DnsRecordType) -> Result<RecordType> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// TSIG
-// ---------------------------------------------------------------------------
-
 /// Convert persisted TSIG keys into runtime keys.
 ///
 /// Secrets are base64-decoded and length-checked here. Conversion errors
@@ -546,10 +489,6 @@ fn tsig_key(key: &TsigKeyConfig) -> Result<TsigRuntimeKey> {
         algorithm,
     })
 }
-
-// ---------------------------------------------------------------------------
-// Recursive
-// ---------------------------------------------------------------------------
 
 fn recursive_runtime(config: &RecursiveDnsConfig) -> Result<RecursiveRuntimeConfig> {
     let upstream = recursive_upstream(config)?;
@@ -676,10 +615,6 @@ fn recursive_acl(acl: &RecursiveClientAcl) -> Result<RecursiveClientAclRuntime> 
         action,
     })
 }
-
-// ---------------------------------------------------------------------------
-// Shared parsing helpers
-// ---------------------------------------------------------------------------
 
 /// Parse a list of CIDR or bare-IP strings into runtime networks.
 ///

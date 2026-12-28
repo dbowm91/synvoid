@@ -4,17 +4,11 @@ use serde::{Deserialize, Serialize};
 use crate::tls::{ClientAuthConfig, TlsMinVersion};
 use crate::validation::ConfigValidationError;
 
-/// `[tls]` — per-site TLS policy for the handshakes that reach this site
-/// (audit finding M3, designs B and C).
+/// Per-site TLS policy for handshakes reaching this site.
 ///
-/// The table sits at the root of the site file, beside `[logging]` and
-/// `[blocked]`: `[site]` holds only `domains` / `listeners` / `upstream`, and
-/// unknown keys there are ignored, so a `[site.tls]` spelling (as the design
-/// note writes it) would silently leave the site on the global policy.
-///
-/// This selects the `rustls::ServerConfig`, not the certificate: the client
-/// verifier is a field of `ServerConfig`, so per-site client auth cannot be
-/// expressed in `ResolvesServerCert`.
+/// The `[tls]` table is at the site-file root. It selects the
+/// `rustls::ServerConfig`, not the certificate: client authentication is part
+/// of that config and cannot be expressed by `ResolvesServerCert`.
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
 pub struct SiteTlsConfig {
     /// Client-certificate policy for this site. Disabled by default, which

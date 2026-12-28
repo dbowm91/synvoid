@@ -1,26 +1,8 @@
-//! Phase 133 Workstream B / Phase 135 F-2 — GeoIP **consumer** evidence and
-//! absent-provider semantics inside `synvoid-dns`.
+//! Geo firewall behavior with available and unavailable country providers.
 //!
-//! The provider suite (`crates/synvoid-geoip/tests/geoip_provider_evidence.rs`)
-//! proves what a real database answers. This suite proves what `synvoid-dns`
-//! *does* with the answer — and, after Phase 135, it can do so with a
-//! DNS-owned double, because `synvoid-dns` no longer depends on `synvoid-geoip`
-//! and therefore no longer needs a MaxMind database to be tested.
-//!
-//! ## The behavior change this pins
-//!
-//! Phase 133 F-2: a `GeoLocation` **block** rule with no provider did not match,
-//! so evaluation fell through to the default `Allow`, and the decision did not
-//! name the skipped rule. An operator who configured a country block without a
-//! GeoIP database got no error, no log line, and no traffic blocked.
-//!
-//! Phase 135 makes the rule's condition tri-state (`GeoMatch::Yes` / `No` /
-//! `Unavailable`) and applies a **restrictive** action when the condition is
-//! indeterminate, while a permissive action is skipped. The decision `reason`
-//! names the rule and the reason, and a warning is emitted once per firewall.
-//!
-//! These tests therefore assert the *fixed* behavior. The fail-open state is
-//! preserved in the Phase 133 closeout as a finding, not re-tested here.
+//! DNS-owned lookup doubles exercise rule matching without a GeoIP database.
+//! Unevaluable restrictive rules fail closed; permissive rules are skipped.
+//! Provider answers that simply do not match remain ordinary non-matches.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -70,9 +52,7 @@ fn client_ip() -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9))
 }
 
-/// A DNS-owned double. Phase 135 is the first phase in which the consumer side
-/// is testable without a real MaxMind database, because the capability is
-/// DNS-owned.
+/// Minimal DNS-owned country lookup double for firewall behavior tests.
 struct StubLookup {
     country: Option<&'static str>,
     subdivision: Option<&'static str>,
@@ -117,12 +97,7 @@ impl CountryLookup for StubLookup {
     }
 }
 
-// ---- F-2: the absent-provider case is now fail-closed ----------------------
-
-/// F-2 fixed: a `GeoLocation` **block** rule with no provider is applied rather
-/// than skipped. The decision names the rule and says why, so the operator can
-/// see that the control fired because it could not be evaluated rather than
-/// because the client matched.
+/// An unevaluable restrictive geo rule is applied with an explanatory reason.
 #[test]
 fn a_geo_block_rule_without_a_provider_fails_closed() {
     let mut firewall = DnsFirewall::new();
@@ -164,9 +139,7 @@ fn a_geo_block_rule_without_a_provider_fails_closed() {
     );
 }
 
-/// F-2 fixed: a **permissive** geo rule with no provider is skipped, not
-/// applied. Granting "allow" to a rule nobody scoped would hand out access
-/// nobody granted, so the asymmetry is deliberate and it is pinned.
+/// An unevaluable permissive geo rule is skipped rather than granting access.
 #[test]
 fn a_geo_allow_rule_without_a_provider_is_skipped_not_applied() {
     let mut firewall = DnsFirewall::new();
@@ -227,10 +200,7 @@ fn the_indeterminate_posture_is_pinned_for_every_action() {
     }
 }
 
-/// A provider that exists but cannot answer is *not* a misconfiguration: the
-/// address is simply not in the location. Reporting `Unavailable` here would
-/// turn one uncovered address into a fail-closed block, which is a much larger
-/// behavioral change than F-2 asks for.
+/// A provider with no answer reports a non-match, not an unavailable lookup.
 #[test]
 fn an_answerless_provider_is_an_evaluated_no_not_an_indeterminate() {
     let lookup = StubLookup::answerless();
@@ -264,9 +234,7 @@ fn an_answerless_provider_is_an_evaluated_no_not_an_indeterminate() {
     assert_eq!(decision.rule_id, "default");
 }
 
-/// A geo rule the provider *can* evaluate behaves normally: a match applies the
-/// action, and a non-match falls through. This is the positive matrix Phase 133
-/// could not test in this crate (F-4) and is now directly testable.
+/// Available provider results match normally; non-matches fall through.
 #[test]
 fn an_answering_provider_matches_on_country_code_case_insensitively() {
     let lookup = StubLookup::answering("ru");
@@ -298,9 +266,7 @@ fn a_region_scoped_rule_needs_the_provider_to_carry_the_region() {
     );
 }
 
-/// An ASN-scoped rule needs an ASN from the provider, and the seam is
-/// `Option<u32>` — the provider's organization string never crosses
-/// (Phase 133 F-10).
+/// ASN rules use the numeric `Option<u32>` capability value.
 #[test]
 fn an_asn_scoped_rule_uses_the_numeric_seam() {
     let no_asn = StubLookup::answering("RU");
@@ -318,8 +284,6 @@ fn an_asn_scoped_rule_uses_the_numeric_seam() {
         GeoMatch::Yes
     );
 }
-
-// ---- rule ordering ---------------------------------------------------------
 
 /// Evaluation is first-match-in-insertion-order, and an **unevaluable** geo
 /// rule still participates in that order: being fail-closed, it wins over a
@@ -418,8 +382,6 @@ fn a_disabled_geo_rule_is_skipped_entirely() {
     assert_eq!(decision.action, DnsFirewallAction::Block);
 }
 
-// ---- `GeoLocation` shape ---------------------------------------------------
-
 /// `GeoLocation` is DNS-owned and holds only primitives — `String`,
 /// `Option<String>`, `Option<u32>`. No provider type appears in it.
 #[test]
@@ -439,23 +401,7 @@ fn geo_location_is_dns_owned_and_holds_only_primitives() {
     assert!(bare.asn.is_none());
 }
 
-/// F-3 closed (`plans/dns_geo_firewall_residual_closure.md`, Workstream A).
-///
-/// This test **used to assert the opposite**. It was
-/// `geo_location_parsing_cannot_fail_and_typos_still_never_match`, and it pinned
-/// two defects as intended behavior:
-///
-/// 1. `assert!("".parse::<GeoLocation>().is_ok(), "empty target parses")` — the
-///    parser could not fail, so a spec with no country became a rule matching
-///    nothing.
-/// 2. `"RU, , , notanumber"` → `asn: None`, "an unparseable ASN is silently
-///    dropped rather than rejected". This is the more dangerous half: an
-///    ASN-scoped rule silently **widened** to country-only, so for an `Allow`
-///    action a typo widened the grant.
-///
-/// Both are now rejected. The surviving truth in the old test is kept below: a
-/// *valid* spec whose country is merely misspelled still parses, and still never
-/// matches — a typo that is well-formed is a no-match, not a parse failure.
+/// A well-formed but unknown country code parses and remains a non-match.
 #[test]
 fn a_well_formed_typo_still_parses_and_still_never_matches() {
     let lookup = StubLookup::answering("RU");
@@ -467,8 +413,7 @@ fn a_well_formed_typo_still_parses_and_still_never_matches() {
     );
 }
 
-/// A spec with no country cannot describe a location, so it is rejected instead
-/// of becoming a rule that matches nothing with no diagnostic.
+/// A location spec requires a country code.
 #[test]
 fn a_missing_country_is_rejected_rather_than_matching_nothing() {
     for target in ["", "   ", ",", ",,,", " , , , "] {
@@ -482,9 +427,7 @@ fn a_missing_country_is_rejected_rather_than_matching_nothing() {
     }
 }
 
-/// The unparseable-ASN half of the old defect. A non-empty ASN field that is
-/// not a number is a typo, and it is now an error instead of a silently dropped
-/// constraint that widened the rule.
+/// Reject malformed ASN values instead of silently broadening the rule.
 #[test]
 fn a_malformed_asn_is_rejected_rather_than_silently_broadening_the_rule() {
     for target in [
@@ -503,10 +446,7 @@ fn a_malformed_asn_is_rejected_rather_than_silently_broadening_the_rule() {
     }
 }
 
-/// Phase 135 F-16 must survive the tightening: an **empty** ASN field is a
-/// placeholder, not a typo. Treating empty as an error would have been a
-/// regression of the opposite kind, breaking a spec shape that F-16 deliberately
-/// supports.
+/// An empty ASN field is a placeholder, not a malformed value.
 #[test]
 fn an_empty_asn_field_stays_a_placeholder() {
     for target in ["RU, , , ", "RU, , ,", "RU, ,"] {
@@ -519,11 +459,7 @@ fn an_empty_asn_field_stays_a_placeholder() {
     }
 }
 
-/// The arm at `firewall.rs` that handles a parse failure was described from
-/// Phase 133 onward as defensive-only, kept "because a future validator would
-/// land here". That validator is the parser, so the arm is now live — and a
-/// restrictive rule with a malformed target must take the same fail-closed
-/// posture as any other unevaluable geo rule rather than passing traffic.
+/// A malformed restrictive geo target must fail closed rather than pass traffic.
 #[test]
 fn a_restrictive_rule_with_a_malformed_target_fails_closed() {
     let mut firewall = DnsFirewall::new().with_country_lookup(StubLookup::answering("RU"));
@@ -587,11 +523,7 @@ fn a_permissive_rule_with_a_malformed_target_is_skipped() {
     );
 }
 
-/// Phase 135 F-16: the ASN lives at index 3, so a country+ASN rule must spell
-/// out indices 1 and 2. Those placeholders used to become `Some("")` and then
-/// fail the region and city comparisons, which made an ASN-scoped rule
-/// unmatchable however it was written. An empty field is now a placeholder, not
-/// a value.
+/// Empty region and city fields preserve a country-plus-ASN rule shape.
 #[test]
 fn an_empty_field_is_a_placeholder_rather_than_an_empty_value() {
     let asn_only: GeoLocation = "RU, , , 64500".parse().expect("parses");
@@ -604,8 +536,7 @@ fn an_empty_field_is_a_placeholder_rather_than_an_empty_value() {
     assert_eq!(asn_only.asn, Some(64500));
 }
 
-/// `contains` is the convenience wrapper and must not resurrect the F-2 defect
-/// by collapsing `Unavailable` into a match.
+/// The convenience wrapper must not collapse `Unavailable` into a match.
 #[test]
 fn contains_is_false_when_unavailable_but_matches_ip_reports_why() {
     let geo: GeoLocation = "RU".parse().expect("parses");

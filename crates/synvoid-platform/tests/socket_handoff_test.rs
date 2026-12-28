@@ -1,8 +1,7 @@
-//! Socket/IPC coverage for the canonical `synvoid-platform` surface (Phase 32).
+//! Socket and IPC coverage for the canonical `synvoid-platform` surface.
 //!
-//! These tests exercise the crate directly. They intentionally do not depend
-//! on `synvoid-ipc`: the platform crate must stay below the IPC layer, so
-//! even a dev-dependency edge would reintroduce the cycle Phase 32 removes.
+//! These tests exercise the crate directly without `synvoid-ipc`; the platform
+//! crate stays below the IPC layer, including for dev dependencies.
 
 #[cfg(unix)]
 mod socket_handoff_tests {

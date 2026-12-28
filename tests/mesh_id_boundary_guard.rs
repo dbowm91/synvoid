@@ -1,25 +1,13 @@
 //! Root-test ownership: STATIC_POLICY
 //! Rationale: validates mesh-id boundary between block-store, mesh, and admin
 //!
-//! Mesh-ID enforcement boundary guard tests (Iteration 51).
-//!
-//! Outcome A: Mesh-ID blocks are control-plane/admin scoped only. This guard
-//! prevents `is_mesh_id_blocked()` from being called in WAF, HTTP request
-//! handling, proxy, or HTTP/3 code paths where no trusted mesh identity
-//! exists in the request context.
-//!
-//! The `RequestContext`, `WafContext`, and all WAF trait signatures lack a
-//! mesh identity field. External HTTP clients do not present mesh credentials.
-//! Therefore mesh-ID blocks cannot be enforced at the request path without
-//! first implementing a trusted identity composition root (Outcome B).
-//!
-//! Phase 1 — Source scan preventing `is_mesh_id_blocked` calls in request/WAF paths.
-//! Phase 2 — Positive boundary tests confirming structural coverage.
+//! Mesh-ID blocks are control-plane/admin scoped. Request and WAF contexts do
+//! not carry trusted mesh identity, so HTTP, proxy, and HTTP/3 paths must not
+//! call `is_mesh_id_blocked()`. Source scans and positive boundary tests pin
+//! this restriction.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-
-// ── Phase 1: Mesh-ID Block Request-Path Boundary Check ───────────────────────
 
 /// Tokens that indicate a mesh-ID block lookup on the request path.
 /// These are control-plane/admin APIs; WAF/request code must not call them
@@ -34,13 +22,9 @@ const MESH_ID_LOOKUP_TOKENS: &[&str] = &["is_mesh_id_blocked("];
 /// - IPC lifecycle (Supervisor-to-worker sync)
 fn is_allowlisted(relative: &str) -> bool {
     let allowlist: &[&str] = &[
-        // Block-store implementation (method definition)
         "crates/synvoid-block-store/src/lib.rs",
-        // Mesh stubs (trait definition + delegation)
         "crates/synvoid-mesh/src/stubs.rs",
-        // Admin handlers (control-plane scope)
         "src/admin/handlers/mesh_admin.rs",
-        // This guard test
         "tests/mesh_id_boundary_guard.rs",
     ];
 
@@ -137,8 +121,7 @@ fn strip_comments_and_strings(content: &str) -> String {
     result
 }
 
-/// Phase 1: Scan request/WAF/proxy/HTTP/3 source files and reject
-/// `is_mesh_id_blocked` calls outside the allowlist.
+/// Reject `is_mesh_id_blocked` calls in request/WAF/proxy/HTTP/3 sources.
 #[test]
 fn mesh_id_lookup_boundary_check() {
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -198,7 +181,7 @@ fn mesh_id_lookup_boundary_check() {
         let mut msg = String::from(
             "Mesh-ID block lookup (`is_mesh_id_blocked`) used in a WAF/request-path \
              module where no trusted mesh identity exists in the request context.\n\n\
-             Mesh-ID blocks are control-plane/admin scoped only (Iteration 51, Outcome A). \
+             Mesh-ID blocks are control-plane/admin scoped only. \
              If request-path mesh-ID enforcement is desired, first add a trusted \
              `mesh_identity: Option<AuthenticatedMeshIdentity>` field to the request \
              context and populate it at a composition root, then update this guard.\n\n\
@@ -211,8 +194,6 @@ fn mesh_id_lookup_boundary_check() {
         panic!("{msg}");
     }
 }
-
-// ── Phase 2: Positive Boundary Tests ────────────────────────────────────────
 
 /// Verify that every file on the allowlist actually exists in the workspace.
 #[test]

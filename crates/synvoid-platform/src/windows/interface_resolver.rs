@@ -1,17 +1,7 @@
 /*
- * Windows Interface Resolver via PowerShell
- *
- * INJECTION WARNING: This module shells out to `powershell` via std::process::Command.
- * The `resolve()` method interpolates an interface name into a PowerShell command string
- * using single-quote wrapping (Name='...'). Single quotes in the interface name could
- * break out of the string literal. The `sanitize_powershell_string()` function below
- * escapes single quotes by doubling them, which is the standard PowerShell escaping
- * technique for single-quoted strings.
- *
- * Required privilege: Standard user (Get-NetAdapter is readable by non-admin).
- *
- * NOTE: The `get_all_interfaces()` and `get_interface_by_index()` methods use
- * static PowerShell commands or numeric indices and are not subject to injection.
+ * `resolve()` quotes interface names for PowerShell; `sanitize_powershell_string()`
+ * doubles embedded quotes. All-interface and index lookups use static commands or
+ * numeric indices. Standard-user access suffices for `Get-NetAdapter`.
  */
 
 use std::collections::HashMap;

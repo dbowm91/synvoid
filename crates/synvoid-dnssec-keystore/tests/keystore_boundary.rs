@@ -1,4 +1,4 @@
-//! Phase 30 required tests for the DNSSEC key-custody boundary.
+//! Tests for the DNSSEC key-custody boundary.
 //!
 //! Covers: KAT sign/verify (RSA + Ed25519), DNSKEY derivation/key-tag
 //! compat, KSK/ZSK lifecycle/rotation, HSM mocked + backend-failure +
@@ -88,7 +88,6 @@ fn dnskey_derivation_and_key_tag_compat() {
     let tag_b = calculate_key_tag(257, 3, 15, &[0x01; 32]);
     assert_eq!(tag_a, tag_b);
     assert!(tag_a > 0);
-    // Flags flip changes the tag (KSK 257 vs ZSK 256).
     let tag_zsk = calculate_key_tag(256, 3, 15, &[0x01; 32]);
     assert_ne!(tag_a, tag_zsk);
 
@@ -99,7 +98,6 @@ fn dnskey_derivation_and_key_tag_compat() {
         .generate_key(Algorithm::Ed25519, KeyType::KSK, 0, 365)
         .unwrap();
     let rdata = meta.dnskey_rdata();
-    // flags(2) + protocol(1) + algorithm(1) + 32-byte Ed25519 key.
     assert_eq!(rdata.len(), 4 + 32);
     assert_eq!(u16::from_be_bytes([rdata[0], rdata[1]]), 257);
     assert_eq!(rdata[2], 3);
@@ -121,7 +119,6 @@ fn ksk_zsk_lifecycle_rotation_characterization() {
 
     let before = ks.active_ksk().unwrap().key_tag();
     ks.start_key_rollover(KeyType::KSK).unwrap();
-    // Standby KSK is published alongside the active set during rollover.
     assert_eq!(ks.public_dnskeys().len(), 3);
     assert!(ks.start_key_rollover(KeyType::KSK).is_err());
     ks.complete_key_rollover(KeyType::KSK).unwrap();

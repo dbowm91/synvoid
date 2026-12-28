@@ -1,34 +1,12 @@
-//! Phase 139 — composition adapters for the DNS-owned mesh DHT capabilities.
+//! Composition adapters for the DNS-owned mesh DHT capabilities.
 //!
-//! `synvoid-dns` declares the traits (`synvoid_dns::mesh_sync::dht_capability`)
-//! and this is where they are implemented, over the concrete `synvoid-mesh`
-//! types. The inversion is only complete when the concrete types appear *here*
-//! and nowhere in the request path.
+//! `synvoid-dns` declares the traits; this module implements them over concrete
+//! `synvoid-mesh` types. DNS hands over advertised fields and receives a `bool`,
+//! so no mesh record type appears in its call body.
 //!
-//! ## The interesting one
-//!
-//! [`DhtRecordStoreAdapter::is_anycast_advertisement_authentic`] is where the
-//! seam would have leaked. Before Phase 139, DNS built a
-//! `SignedDhtRecord` itself and called a verifier obtained from the store, so a
-//! mesh record type appeared in DNS's own call body. Now DNS hands over the
-//! advertised fields and gets a `bool`; building and verifying the signed record
-//! is the provider's business.
-//!
-//! ## Trust boundary
-//!
-//! `architecture/distributed_state_contract.md` holds that the DHT answers
-//! "what has been advertised" and must never become policy authority. This
-//! adapter is a **read of advertisements** and preserves the distinction: an
-//! advertisement is surfaced unverified via
-//! [`DhtRecordStore::all_anycast_advertisements`], and authenticity is a
-//! separate call the DNS caller must make. An unsigned advertisement, or a
-//! provider with no verifier, is reported as **not authentic** — absence of a
-//! check is never treated as success.
-//!
-//! The domain-registration half is stricter on purpose:
-//! [`DhtRecordStore::is_domain_registration_authentic`] returns `false` for
-//! every registration until mesh Phase 04b binds a record's signer to its
-//! publisher. See that method's documentation.
+//! The DHT is advisory, never policy authority: advertisements are surfaced
+//! unverified, and authenticity is a separate check. An unsigned advertisement
+//! or missing verifier reports not authentic; absence of a check is never success.
 
 use std::sync::Arc;
 
@@ -169,17 +147,13 @@ impl DhtRecordStore for DhtRecordStoreAdapter {
             .store_dns_domain_registration(domain, origin_node_id, ip_addresses, ttl_seconds)
     }
 
-    /// Fail closed until mesh Phase 04b lands.
+    /// Fail closed until the provider binds a record's signer to its publisher.
     ///
-    /// The store verifies a DHT record against the record's own
-    /// `signer_public_key`, without binding that key to `source_node_id`.
-    /// "The signature verifies" therefore means "whoever published this signed
-    /// it", not "the node claiming the domain signed it" — the gap campaign
-    /// finding B4 fixed in mesh 04b. Reporting `true` here would hand DNS a
-    /// trust claim the mesh layer has not earned, so composition reports
-    /// `false` for every registration. The publisher-binding check in
-    /// `sync_from_dht` is independent and still runs; a future provider
-    /// override must not be a second signature scheme.
+    /// The store verifies against the record's own `signer_public_key`, not
+    /// `source_node_id`, so "the signature verifies" does not prove the node
+    /// claiming the domain signed it. Reporting `true` would hand DNS a trust
+    /// claim the mesh layer has not earned; composition reports `false` for every
+    /// registration. The publisher-binding check in `sync_from_dht` still runs.
     fn is_domain_registration_authentic(
         &self,
         registration: &AdvertisedDomainRegistration,

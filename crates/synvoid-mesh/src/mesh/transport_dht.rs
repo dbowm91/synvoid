@@ -668,7 +668,7 @@ impl MeshTransport {
                 return;
             }
 
-            // Phase 3: Verify signer_public_key matches the claimed node_id
+            // Verify that the envelope signer matches the claimed node ID
             // against authorized global node keys (binds L2 envelope signer to L4 node identity)
             if !self.verify_signer_node_binding(
                 node_id,
@@ -955,7 +955,6 @@ impl MeshTransport {
                 return;
             }
 
-            // Get connected global nodes
             let global_nodes: Vec<String> = self
                 .peers
                 .snapshot()
@@ -1479,7 +1478,6 @@ mod tests {
             request_id, node_id, &records, hop_count, nonce, timestamp,
         );
         let mut signature = signer.sign(&content);
-        // Tamper with the signature
         signature[0] ^= 0xFF;
         let valid = verify_dht_record_push_envelope_signature_bytes(
             request_id,

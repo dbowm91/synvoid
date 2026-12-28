@@ -1,30 +1,17 @@
-//! DNS Server module for SynVoid
-//!
-//! This crate provides an authoritative DNS server with support for:
-//! - Standalone operation (manual zone configuration)
-//! - Mesh mode (dynamic registration from edge nodes)
-//! - DNSSEC signing
-//! - Geo-steering based on client location and node health
-//! - DNS-over-TLS (DoT)
-//! - DNS-over-HTTPS (DoH)
-//! - DNS-over-Quic (DoQ)
-//! - Dynamic Updates (RFC 2136)
+//! Authoritative and recursive DNS server with DNSSEC, encrypted transports, and RFC 2136 updates.
 
 #[path = "mod.rs"]
 mod dns;
 
 pub use dns::*;
 
-/// DNS-owned restricted-IP policy (Phase 129 Workstream B).
-///
-/// Replaces `synvoid_core::net::is_restricted_ip()`. This is a security
-/// boundary: see the module docs before changing any range.
+/// DNS-owned restricted-IP policy. This is a security boundary; see the module docs before changing ranges.
 pub mod net_policy;
 
-/// DNS-owned Unix time helpers (Phase 129 Workstream A).
+/// DNS-owned Unix time helpers.
 pub mod time;
 
-/// DNS-owned connection lifecycle state (Phase 129 Workstream D).
+/// DNS-owned connection lifecycle state.
 pub mod lifecycle;
 
 pub mod health;

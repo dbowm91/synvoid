@@ -1,41 +1,6 @@
-//! One admission gate for every DNS transport.
-//!
-//! Before phase 03 the packet checks were copied into the UDP and TCP loops and
-//! the encrypted listeners (DoT/DoH/DoQ) called `DnsServer::handle_query*`
-//! directly, so switching port bypassed the query validator, the DNS firewall,
-//! and the per-IP rate limiter (audit D12b). This module makes the ordered
-//! decision once and gives the listeners a value they can only obtain by
-//! asking for it.
-//!
-//! # Order
-//!
-//! Cheapest first, and identical on every transport:
-//!
-//! 1. size bound (the configured limits runtime)
-//! 2. 12-byte header (a shorter packet cannot be answered)
-//! 3. `QR=1` → **drop**, never answer (D14)
-//! 4. opcode: QUERY/NOTIFY/UPDATE; anything else NOTIMP
-//! 5. QDCOUNT: 0 FORMERR, more than 1 NOTIMP
-//! 6. question structure and declared-record framing → FORMERR
-//! 7. QCLASS (IN only) → NOTIMP
-//! 8. EDNS envelope: duplicate OPT/malformed options FORMERR, version BADVERS
-//! 9. firewall → REFUSED
-//! 10. per-IP rate limit → REFUSED
-//! 11. [`Admission::Allow`]
-//!
-//! The firewall deliberately runs before the cache lookup (the listener never
-//! reaches one on a refusal) and after EDNS: a packet the server cannot
-//! interpret is a protocol error regardless of policy.
-//!
-//! # Why a token type
-//!
-//! [`Admission::Allow`] carries an [`Admitted`] value whose `_permit` field is
-//! a private zero-sized type with no constructor outside this module. The
-//! dispatch entry ([`DnsServer::serve_admitted`]) accepts only `&Admitted`, so
-//! a listener cannot reach the cache or the handler without first calling
-//! [`admit`]: there is no public way to build the argument. This is stronger
-//! than a `debug_assert` (which a release build drops) and needs no `cfg(test)`
-//! counter to notice a bypass.
+//! A shared admission gate validates DNS framing and policy for every transport.
+//! Firewall checks run after EDNS parsing and before cache lookup. Dispatch
+//! requires the private [`Admitted`] token returned by [`admit`].
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -141,9 +106,7 @@ pub fn admit<'a>(
 
     let raw_flags = u16::from_be_bytes([query[2], query[3]]);
 
-    // 3. A response must never be answered (D14). Two servers fed each
-    //    other's responses would otherwise loop, and a spoofed source turns
-    //    the server into a small reflector.
+    // Never answer a response; this prevents loops and reflection.
     if raw_flags & 0x8000 != 0 {
         return drop_with("qr_set");
     }
@@ -214,8 +177,8 @@ pub fn admit<'a>(
         }
     }
 
-    // 9. Firewall. Until phase 03 this ran only on UDP/TCP; a client that
-    //    switched to an encrypted port bypassed every rule.
+    // 9. Firewall: enforced on encrypted transports too; otherwise a client
+    //    bypasses every rule by switching to an encrypted port.
     if let Some(firewall) = ctx.firewall {
         let firewall = firewall.read();
         match firewall.evaluate_query(&parsed, client_ip, &parsed.qname) {
@@ -259,7 +222,6 @@ pub fn admit<'a>(
         }
     }
 
-    // 11. Admitted.
     Admission::Allow(Admitted {
         transport: transport.response_class(&parsed),
         parsed,

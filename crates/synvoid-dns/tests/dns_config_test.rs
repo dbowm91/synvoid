@@ -7,9 +7,6 @@ mod dns_config_tests {
 
     #[test]
     fn test_recursive_cache_runtime_defaults() {
-        // The persisted defaults are asserted in
-        // `synvoid-config/tests/dns_schema_contract.rs`; Phase 128 keeps this
-        // half on the DNS-owned runtime projection.
         let runtime = crate::support::recursive_runtime().cache;
         assert_eq!(runtime.capacity, 1_000_000);
         assert_eq!(runtime.negative_ttl, std::time::Duration::from_secs(300));

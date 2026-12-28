@@ -1,30 +1,12 @@
 //! Root-test ownership: COMPOSITION
-//! Rationale: validates sandbox jail IPC across synvoid-ipc (protocol +
-//! supervision + binary resolution), synvoid-jail-runtime (child services +
-//! sandbox entry, Phase 29), src/sandbox (parent policy/composition facades),
-//! synvoid-plugin-runtime (in-jail WASM execution), and synvoid-yara
-//! (canonical YARA engine, Phase 26).
+//! Jail tests cover typed IPC, secret-free argv and environment, executable
+//! resolution, composition boundaries, and fail-closed policy.
 //!
-//! Phase 22 (sandbox jail IPC and runtime closure) coverage plus Phase 29
-//! (jail runtime package/process split):
-//!
-//! - static policy: no generic exec RPC, no secrets/payloads in argv or env,
-//!   no test-hatch wiring in production spawn paths, no detached children,
-//!   composition-boundary imports respected, deterministic exe-dir binary
-//!   resolution (no CWD/PATH/writable-dir search)
-//! - behavioral: WASM/YARA round trips (in-process services, framed loop, and
-//!   live child processes via compat shims and dedicated binaries),
-//!   adversarial framing, deadlines, crash isolation with bounded restart,
-//!   required-mode fail-closed, graceful reaping
-//!
-//! Live-child tests spawn `CARGO_BIN_EXE_synvoid --wasm-jail/--yara-jail`
-//! (compat shims forwarding to `synvoid-jail-runtime`) with
-//! `SYNVOID_JAIL_PERMIT_NO_SANDBOX=1` (test-only hatch: hermetic on any
-//! platform; every other jail property — framing, digests, limits,
-//! supervision — is exercised for real). Dedicated-binary round trips live in
-//! `crates/synvoid-jail-runtime/tests/jail_binary_integration.rs`. Tests that
-//! need POSIX-only helpers are `cfg(unix)`-gated and recorded in
-//! `architecture/sandbox_jail_protocol.md`.
+//! Behavioral checks exercise WASM/YARA round trips, adversarial framing,
+//! deadlines, crash isolation, and graceful reaping. Live-child tests use the
+//! test-only `SYNVOID_JAIL_PERMIT_NO_SANDBOX=1` hatch; framing, digests, limits,
+//! and supervision still run in child processes. POSIX-only checks are gated
+//! on Unix; protocol details are in `architecture/sandbox_jail_protocol.md`.
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -42,7 +24,7 @@ use synvoid_ipc::{
     JAIL_MAX_RULESETS, JAIL_MAX_SCAN_INPUT_BYTES, JAIL_PROTOCOL_VERSION,
 };
 
-// ─── Shared helpers ─────────────────────────────────────────────────────────
+// Shared helpers
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -182,8 +164,6 @@ fn yara_load_op(rules_id: &str) -> JailOperation {
     }
 }
 
-// ─── A. Static policy ───────────────────────────────────────────────────────
-
 #[test]
 fn jail_protocol_has_no_generic_exec_surface() {
     let text = strip_comments_and_strings(&read_source("crates/synvoid-jail-protocol/src/lib.rs"));
@@ -201,7 +181,6 @@ fn jail_protocol_has_no_generic_exec_surface() {
             "jail protocol must not expose generic execution: found {forbidden:?}"
         );
     }
-    // The operation set is closed: every variant is an explicit narrow op.
     for required in [
         "WasmLoad",
         "WasmInvoke",
@@ -240,11 +219,9 @@ fn jail_spawn_argv_carries_no_payload_or_secrets() {
             "jail spawn path must not handle {forbidden:?}"
         );
     }
-    // Deterministic exe-dir resolution (Phase 29): no CWD/PATH/plugin-dir
-    // search in the resolver. Absence checks use stripped code (no comments
-    // or strings); presence checks use raw source because the local
-    // strip helper treats `'static` lifetimes as char literals and string
-    // literals (binary names) are stripped by design.
+    // Resolve jail binaries from the executable directory, never CWD, PATH, or
+    // plugin directories. Strip code for absence checks; raw source is needed
+    // to verify binary-name literals.
     let resolver_stripped =
         strip_comments_and_strings(&read_source("crates/synvoid-ipc/src/jail_binary.rs"));
     for forbidden in [
@@ -460,8 +437,6 @@ fn jail_bounds_are_explicit_consts() {
     assert_eq!(JAIL_PROTOCOL_VERSION, 1);
 }
 
-// ─── B. Policy routing ──────────────────────────────────────────────────────
-
 #[test]
 fn required_policy_without_handle_fails_closed() {
     let client = JailClient::from_handles(
@@ -514,8 +489,6 @@ fn headers_encode_identically_for_comparison_paths() {
     let too_many = vec![("h".to_string(), "v".to_string()); 65];
     assert!(headers_to_guest_json(&too_many).is_err());
 }
-
-// ─── C. WASM service ────────────────────────────────────────────────────────
 
 #[test]
 fn wasm_service_round_trip_matches_in_process() {
@@ -645,7 +618,6 @@ fn wasm_service_enforces_module_cap() {
         ),
         "got {result:?}"
     );
-    // Unload frees a slot.
     assert_eq!(
         service.handle(&JailOperation::WasmUnload {
             module_id: "mod-0".to_string()
@@ -654,8 +626,6 @@ fn wasm_service_enforces_module_cap() {
     );
     assert_eq!(service.loaded_count(), JAIL_MAX_MODULES - 1);
 }
-
-// ─── D. YARA service ────────────────────────────────────────────────────────
 
 #[test]
 fn yara_service_round_trip_match_and_clean() {
@@ -786,8 +756,6 @@ fn yara_service_rejects_wrong_kind_and_enforces_cap() {
         "got {result:?}"
     );
 }
-
-// ─── E. Framed loop over real services ──────────────────────────────────────
 
 /// In-memory duplex over loopback TCP (framing is transport-agnostic; std has
 /// no portable duplex pipe).
@@ -995,8 +963,6 @@ fn yara_service_scan_input_bound_checked_in_depth() {
     );
 }
 
-// ─── F. Live child processes ────────────────────────────────────────────────
-
 fn synvoid_binary() -> Option<PathBuf> {
     // Prefer the compile-time binary path (profile-correct under cargo and
     // nextest), then fall back to profile output directories. A stale binary
@@ -1188,7 +1154,7 @@ fn live_jail_restart_budget_exhaustion_fails_closed() {
     assert_eq!(handle.restart_count(), 0);
 }
 
-// ─── G. Timeout and crash isolation (POSIX helpers; see protocol doc) ───────
+// G. Timeout and crash isolation (POSIX helpers; see protocol doc)
 
 #[test]
 #[cfg(unix)]

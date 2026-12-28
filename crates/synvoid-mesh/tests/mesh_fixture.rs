@@ -157,7 +157,6 @@ fn fixture_configs_are_strict_and_peer_each_other() {
         );
     }
 
-    // The edge dials the origin; the origin has nothing to dial yet.
     assert!(pair.origin.config.seeds.is_empty());
     assert_eq!(pair.edge.config.seeds.len(), 1);
     let seed = &pair.edge.config.seeds[0];

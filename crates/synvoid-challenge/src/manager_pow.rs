@@ -108,7 +108,6 @@ impl PowManager {
         let now = current_timestamp();
         let difficulty = self.get_computed_difficulty();
 
-        // Increment active challenges counter
         self.active_challenges
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 

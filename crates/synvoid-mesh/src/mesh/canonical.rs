@@ -1,15 +1,8 @@
-//! Canonical trust reader seam (Iteration 8).
+//! Read-only interface for Raft-derived trust state.
 //!
-//! Provides a narrow, read-only interface over Raft-derived canonical authority
-//! state (global nodes, org keys, revocations, threat intel) without exposing
-//! Raft, snapshot, or DHT internals to callers.
-//!
-//! Domain distinction: canonical answers "what is trusted per Raft consensus?";
-//! advisory DHT answers "what has been advertised?"; policy decides action.
-//!
-//! This seam is the first concrete boundary chosen in mesh trust domains.
-//! Consumers should depend on `CanonicalTrustReader` (or a `dyn` reference)
-//! when they need canonical answers, rather than importing `raft::` types.
+//! Canonical state answers what consensus trusts; advisory DHT state only
+//! records advertisements, and policy determines the action. Consumers should
+//! use `CanonicalTrustReader` rather than importing Raft internals.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -157,15 +150,9 @@ pub enum CanonicalSnapshotFreshnessState {
 ///
 /// This is a pure, deterministic helper. It does not perform I/O.
 ///
-/// Rules:
-/// - `None` snapshot → `Missing`
-/// - `generated_at_unix == 0` → `Invalid`
-/// - Future timestamp (beyond 60s skew) → `Invalid`
-/// - Age ≤ fresh_max_age_ms → `Fresh`
-/// - Age ≤ stale_grace_max_age_ms → `StaleWithinGrace`
-/// - Age > stale_grace_max_age_ms → `Expired`
-///
-/// Uses saturating math throughout.
+/// A missing snapshot is `Missing`; zero or excessively future timestamps are
+/// `Invalid`. Otherwise, age maps to `Fresh`, `StaleWithinGrace`, or `Expired`
+/// at the configured thresholds. Age calculations use saturating arithmetic.
 pub fn classify_canonical_snapshot(
     snapshot: Option<&CanonicalTrustSnapshot>,
     policy: &CanonicalSnapshotFreshnessPolicy,
@@ -196,26 +183,10 @@ pub fn classify_canonical_snapshot(
     }
 }
 
-/// A `CanonicalTrustReader` wrapper that enforces freshness policy.
-///
-/// Delegates all trust decisions to the underlying snapshot, but adjusts
-/// the reported `CanonicalFreshness` and trust decisions based on the
-/// snapshot's classified freshness state and the configured stale mode.
-///
-/// # Behavior
-///
-/// - **Fresh**: delegates normally with `CanonicalFreshness::Snapshot { age_ms }`.
-/// - **StaleWithinGrace + AllowStaleWithWarning**: delegates with `CanonicalFreshness::Stale { age_ms }`.
-/// - **StaleWithinGrace + FailOpenDefer**: returns `Unknown { CanonicalUnavailable }`.
-/// - **StaleWithinGrace + FailClosedNotActionable**: returns `NotTrusted { ExpiredSnapshot }`.
-/// - **Expired/Missing/Invalid**: returns `Unknown` or `NotTrusted` per policy.
-///
-/// # Live Application in Worker Lifecycle
-///
-/// The worker IPC handler installs this reader for `Fresh`, `AllowStaleWithWarning`,
-/// and `FailClosedNotActionable` stale modes. For `FailOpenDefer`, the worker clears
-/// the policy context (passing `None`) so threat-intel evaluation defers to raw lookups.
-/// For `Expired`/`Invalid`/`Missing` snapshots, the worker clears the policy context.
+/// Wraps a canonical snapshot and applies freshness policy to trust decisions.
+/// Fresh data delegates normally; stale data is allowed with a warning,
+/// deferred, or rejected according to the configured stale mode. Expired,
+/// missing, or invalid snapshots return `Unknown` or `NotTrusted` per policy.
 pub struct FreshnessBoundCanonicalReader {
     snapshot: CanonicalTrustSnapshot,
     policy: CanonicalSnapshotFreshnessPolicy,
@@ -422,28 +393,11 @@ impl CanonicalTrustReader for FreshnessBoundCanonicalReader {
     }
 }
 
-/// Read-only seam for canonical (Raft) trust state.
-///
-/// Consumers (policy, peer auth, key policy, etc.) should depend on this
-/// trait rather than importing Raft state machine or EdgeReplicaManager
-/// directly when a trust/freshness answer is required.
-///
-/// - All answers include freshness.
-/// - `Unknown` is used for unsupported query types or when canonical state
-///   cannot answer (do not confuse with `NotTrusted`).
-/// - This trait does not perform signature verification or policy enforcement.
-/// - Implementations are snapshot-oriented and synchronous (no I/O or network
-///   in the trait methods).
-/// - `Unknown` for any decision type not yet supported by the underlying
-///   canonical surface.
-///
-/// # Revocation vs. Authorization
-///
-/// `node_revocation_status` (and legacy `is_node_revoked`) returning `Trusted`
-/// means only that the node has **no revocation record** in canonical (Raft)
-/// state. It is **not** equivalent to "the node is fully trusted or authorized".
-/// Callers must combine with `is_global_node_authorized`, org key checks,
-/// and higher-level policy to determine overall trust.
+/// Read-only interface for canonical (Raft) trust state. Answers include
+/// freshness; unavailable decisions return `Unknown`, not `NotTrusted`.
+/// Implementations are synchronous snapshots and do not enforce policy. A
+/// `Trusted` revocation result means no revocation record exists; callers must
+/// also check global-node authorization, organization keys, and higher policy.
 pub trait CanonicalTrustReader: Send + Sync {
     fn freshness(&self) -> CanonicalFreshness;
 
@@ -473,12 +427,11 @@ pub trait CanonicalTrustReader: Send + Sync {
     fn is_threat_intel_canonical(&self, intel_id: &str) -> CanonicalTrustDecision;
 }
 
-/// Static, pure-data implementation for tests and offline scenarios.
-/// No Raft, no DB, fully deterministic.
+/// Deterministic in-memory implementation for tests and offline scenarios.
 #[derive(Debug, Default, Clone)]
 pub struct StaticCanonicalTrustReader {
     pub authorized_global_nodes: HashSet<String>,
-    pub trusted_org_keys: HashSet<String>, // "org_id:key_id_or_fingerprint"
+    pub trusted_org_keys: HashSet<String>, // Org ID and key ID or fingerprint.
     pub revoked_nodes: HashSet<String>,
     pub threat_intel_ids: HashSet<String>,
     pub freshness: CanonicalFreshness,
@@ -747,7 +700,7 @@ impl CanonicalTrustReader for CanonicalTrustSnapshot {
     }
 }
 
-/// Authority taxonomy for distributed state (Phase 23).
+/// Authority taxonomy for distributed state.
 ///
 /// Code equivalent of `architecture/distributed_state_contract.md` §1.
 /// Every security-relevant replicated namespace is exactly one variant.
@@ -786,7 +739,7 @@ pub fn distributed_authority_label(authority: DistributedNamespaceAuthority) -> 
     authority.label()
 }
 
-/// Typed outcome of a canonical (Raft) write attempt (Phase 23).
+/// Typed outcome of a canonical (Raft) write attempt.
 ///
 /// Writes without quorum must yield `QuorumUnavailable` (fail-closed) and
 /// must never be reported as success or queued canonical commit. Committed
@@ -1007,7 +960,6 @@ mod tests {
 
     #[test]
     fn test_static_unknown_and_freshness_propagation() {
-        // Cover Unknown variant + Unsupported + freshness propagation.
         let d: CanonicalTrustDecision = CanonicalTrustDecision::Unknown {
             freshness: CanonicalFreshness::Unavailable,
             reason: CanonicalTrustReason::UnsupportedDecisionType,
@@ -1038,10 +990,8 @@ mod tests {
         // Legacy alias
         let d = r.is_node_revoked("clean");
         assert!(matches!(d, CanonicalTrustDecision::Trusted { .. }));
-        // New explicit method: not revoked == Trusted (but NOT full authorization)
         let d2 = r.node_revocation_status("clean");
         assert!(matches!(d2, CanonicalTrustDecision::Trusted { .. }));
-        // Revoked node yields NotTrusted{Revoked}
         let mut r2 = StaticCanonicalTrustReader::new(CanonicalFreshness::Live);
         r2.revoked_nodes.insert("bad".into());
         let d3 = r2.node_revocation_status("bad");
@@ -1065,7 +1015,6 @@ mod tests {
             .unwrap();
         let r = SnapshotCanonicalTrustReader::new(replica.clone());
         let d = r.is_global_node_authorized("pk:global1");
-        // Freshness is now a real Snapshot variant (age small but non-zero in practice).
         assert!(matches!(
             d,
             CanonicalTrustDecision::Trusted {
@@ -1174,12 +1123,10 @@ mod tests {
         let f = r.freshness();
         match f {
             CanonicalFreshness::Snapshot { age_ms } => {
-                // Age >=0; in practice small since test is fast. Upper bound generous.
                 assert!(age_ms < 5000, "age_ms too large for fresh test: {}", age_ms);
             }
             other => panic!("expected Snapshot freshness, got {:?}", other),
         }
-        // Also verify a decision carries the same real freshness.
         let d = r.is_global_node_authorized("pk:global1");
         assert!(matches!(
             d,
@@ -1189,9 +1136,6 @@ mod tests {
         ));
     }
 
-    // Phase 7 low-risk consumer compile check (plan requirement).
-    // Demonstrates that code can depend on `dyn CanonicalTrustReader`
-    // without importing any Raft, EdgeReplicaManager, or state machine types.
     fn _consumer_accepts_trait(r: &dyn CanonicalTrustReader) {
         let _ = r.freshness();
         let _ = r.is_global_node_authorized("demo");
@@ -1292,10 +1236,6 @@ mod tests {
         assert!(matches!(d2, CanonicalTrustDecision::NotTrusted { .. }));
     }
 
-    // =========================================================================
-    // Phase 8: CanonicalSnapshotFreshnessPolicy tests
-    // =========================================================================
-
     fn default_policy() -> CanonicalSnapshotFreshnessPolicy {
         CanonicalSnapshotFreshnessPolicy::default()
     }
@@ -1322,7 +1262,6 @@ mod tests {
         }
     }
 
-    // 1. Missing snapshot classifies as Missing
     #[test]
     fn classify_missing_snapshot() {
         let policy = default_policy();
@@ -1340,12 +1279,11 @@ mod tests {
         assert_eq!(state, CanonicalSnapshotFreshnessState::Invalid);
     }
 
-    // 3. Fresh timestamp classifies as Fresh
     #[test]
     fn classify_fresh_snapshot() {
         let now = 1000;
-        let snapshot = make_snapshot(now - 30); // 30 seconds old = 30_000 ms
-        let policy = default_policy(); // fresh_max_age_ms = 60_000
+        let snapshot = make_snapshot(now - 30);
+        let policy = default_policy();
         let state = classify_canonical_snapshot(Some(&snapshot), &policy, now);
         assert!(matches!(
             state,
@@ -1357,7 +1295,7 @@ mod tests {
     #[test]
     fn classify_stale_within_grace() {
         let now = 1000;
-        let snapshot = make_snapshot(now - 120); // 120 seconds old = 120_000 ms
+        let snapshot = make_snapshot(now - 120);
         let policy = default_policy(); // fresh=60_000, stale_grace=300_000
         let state = classify_canonical_snapshot(Some(&snapshot), &policy, now);
         assert!(matches!(
@@ -1366,12 +1304,11 @@ mod tests {
         ));
     }
 
-    // 5. Expired timestamp classifies as Expired
     #[test]
     fn classify_expired_snapshot() {
         let now = 1000;
-        let snapshot = make_snapshot(now - 400); // 400 seconds old = 400_000 ms
-        let policy = default_policy(); // stale_grace=300_000
+        let snapshot = make_snapshot(now - 400);
+        let policy = default_policy();
         let state = classify_canonical_snapshot(Some(&snapshot), &policy, now);
         assert!(matches!(
             state,
@@ -1389,7 +1326,6 @@ mod tests {
         assert_eq!(state, CanonicalSnapshotFreshnessState::Invalid);
     }
 
-    // 6b. Slight future timestamp (within 60s skew) is treated as fresh
     #[test]
     fn classify_slight_future_is_fresh() {
         let now = 1000;
@@ -1402,11 +1338,10 @@ mod tests {
         ));
     }
 
-    // 7. Policy-bound reader returns normal trust decisions for fresh snapshot
     #[test]
     fn freshness_bound_reader_fresh_delegates_normally() {
         let now = 1000;
-        let snapshot = make_snapshot(now - 10); // 10 seconds old
+        let snapshot = make_snapshot(now - 10);
         let policy = default_policy();
         let reader = FreshnessBoundCanonicalReader::new(snapshot, policy, now);
 
@@ -1436,11 +1371,9 @@ mod tests {
         let policy = policy_with(60_000, 300_000, CanonicalSnapshotStaleMode::FailOpenDefer);
         let reader = FreshnessBoundCanonicalReader::new(snapshot, policy, now);
 
-        // reader.freshness() returns Unavailable for FailOpenDefer
         assert_eq!(reader.freshness(), CanonicalFreshness::Unavailable);
         match reader.is_global_node_authorized("pk:global1") {
             CanonicalTrustDecision::Unknown { freshness, reason } => {
-                // The decision embeds the stale age, not Unavailable
                 assert!(matches!(
                     freshness,
                     CanonicalFreshness::Stale { age_ms: 120_000 }
@@ -1463,11 +1396,9 @@ mod tests {
         );
         let reader = FreshnessBoundCanonicalReader::new(snapshot, policy, now);
 
-        // reader.freshness() returns Unavailable for FailClosedNotActionable
         assert_eq!(reader.freshness(), CanonicalFreshness::Unavailable);
         match reader.is_global_node_authorized("pk:global1") {
             CanonicalTrustDecision::NotTrusted { freshness, reason } => {
-                // The decision embeds the stale age, not Unavailable
                 assert!(matches!(
                     freshness,
                     CanonicalFreshness::Stale { age_ms: 120_000 }
@@ -1502,7 +1433,6 @@ mod tests {
         ));
     }
 
-    // 9. Expired snapshot returns NotTrusted/ExpiredSnapshot
     #[test]
     fn freshness_bound_reader_expired_returns_not_trusted() {
         let now = 1000;
@@ -1522,7 +1452,7 @@ mod tests {
     // 10. Invalid snapshot (zero timestamp) returns NotTrusted/ExpiredSnapshot
     #[test]
     fn freshness_bound_reader_invalid_returns_not_trusted() {
-        let snapshot = CanonicalTrustSnapshot::default(); // generated_at_unix = 0
+        let snapshot = CanonicalTrustSnapshot::default();
         let policy = default_policy();
         let reader = FreshnessBoundCanonicalReader::new(snapshot, policy, 1000);
 
@@ -1547,7 +1477,6 @@ mod tests {
         ));
     }
 
-    // Additional: freshness_state accessor
     #[test]
     fn freshness_bound_reader_state_accessor() {
         let now = 1000;
@@ -1560,7 +1489,6 @@ mod tests {
         ));
     }
 
-    // Additional: snapshot accessor
     #[test]
     fn freshness_bound_reader_snapshot_accessor() {
         let now = 1000;
@@ -1573,13 +1501,11 @@ mod tests {
         );
     }
 
-    // Additional: custom policy thresholds
     #[test]
     fn classify_custom_policy_thresholds() {
         let now = 1000;
-        let snapshot = make_snapshot(now - 5); // 5 seconds old
+        let snapshot = make_snapshot(now - 5);
         let policy = policy_with(3_000, 10_000, CanonicalSnapshotStaleMode::FailOpenDefer);
-        // 5_000 ms > 3_000 ms fresh threshold → stale
         let state = classify_canonical_snapshot(Some(&snapshot), &policy, now);
         assert!(matches!(
             state,
@@ -1596,7 +1522,6 @@ mod tests {
         let policy = policy_with(60_000, 300_000, CanonicalSnapshotStaleMode::FailOpenDefer);
         let reader = FreshnessBoundCanonicalReader::new(snapshot, policy, now);
 
-        // Under FailOpenDefer, stale returns Unknown with Stale freshness, not per-record decisions.
         match reader.node_revocation_status("badnode") {
             CanonicalTrustDecision::Unknown { reason, freshness } => {
                 assert_eq!(reason, CanonicalTrustReason::CanonicalUnavailable);
@@ -1609,7 +1534,6 @@ mod tests {
         }
     }
 
-    // Additional: AllowStaleWithWarning propagates revocation decisions
     #[test]
     fn freshness_bound_reader_revoked_under_allow_stale() {
         let now = 1000;
@@ -1622,7 +1546,6 @@ mod tests {
         );
         let reader = FreshnessBoundCanonicalReader::new(snapshot, policy, now);
 
-        // Under AllowStaleWithWarning, stale delegates to underlying snapshot.
         match reader.node_revocation_status("badnode") {
             CanonicalTrustDecision::NotTrusted { reason, freshness } => {
                 assert_eq!(reason, CanonicalTrustReason::Revoked);
@@ -1631,10 +1554,6 @@ mod tests {
             other => panic!("expected NotTrusted Revoked, got {:?}", other),
         }
     }
-
-    // =========================================================================
-    // Iteration 32: Config conversion and normalization tests
-    // =========================================================================
 
     // Config defaults produce conservative CanonicalSnapshotFreshnessPolicy
     #[test]
@@ -1673,7 +1592,6 @@ mod tests {
             ..Default::default()
         }; // stale < fresh
         let policy = crate::canonical::CanonicalSnapshotFreshnessPolicy::from(&cfg);
-        // stale_grace should be clamped to fresh_max_age
         assert_eq!(policy.fresh_max_age_ms, 120_000);
         assert_eq!(policy.stale_grace_max_age_ms, 120_000);
     }
@@ -1683,12 +1601,11 @@ mod tests {
     fn canonical_snapshot_freshness_policy_normalize_idempotent() {
         let mut policy = CanonicalSnapshotFreshnessPolicy {
             fresh_max_age_ms: 120_000,
-            stale_grace_max_age_ms: 60_000, // invalid
+            stale_grace_max_age_ms: 60_000,
             stale_mode: CanonicalSnapshotStaleMode::FailOpenDefer,
         };
         policy.normalize();
         assert_eq!(policy.stale_grace_max_age_ms, 120_000);
-        // Normalize again - should be a no-op
         policy.normalize();
         assert_eq!(policy.stale_grace_max_age_ms, 120_000);
     }
@@ -1697,7 +1614,7 @@ mod tests {
     #[test]
     fn fail_closed_not_actionable_stale_reader_returns_not_trusted() {
         let now = 1000;
-        let snapshot = make_snapshot(now - 120); // stale
+        let snapshot = make_snapshot(now - 120);
         let policy = policy_with(
             60_000,
             300_000,
@@ -1705,7 +1622,6 @@ mod tests {
         );
         let reader = FreshnessBoundCanonicalReader::new(snapshot, policy, now);
 
-        // All trust queries should return NotTrusted with ExpiredSnapshot
         assert!(matches!(
             reader.is_global_node_authorized("pk:global1"),
             CanonicalTrustDecision::NotTrusted {
@@ -1727,7 +1643,6 @@ mod tests {
                 ..
             }
         ));
-        // Revocation status also returns NotTrusted (snapshot delegation, then freshness overlay)
         assert!(matches!(
             reader.node_revocation_status("unknown"),
             CanonicalTrustDecision::NotTrusted {
@@ -1741,11 +1656,10 @@ mod tests {
     #[test]
     fn expired_snapshot_does_not_return_trusted_decisions() {
         let now = 1000;
-        let snapshot = make_snapshot(now - 400); // expired
+        let snapshot = make_snapshot(now - 400);
         let policy = default_policy();
         let reader = FreshnessBoundCanonicalReader::new(snapshot, policy, now);
 
-        // Even though the snapshot has valid data, expired classification prevents trust
         assert!(matches!(
             reader.is_global_node_authorized("pk:global1"),
             CanonicalTrustDecision::NotTrusted {
@@ -1789,13 +1703,10 @@ mod tests {
     fn missing_snapshot_reader_returns_unknown() {
         let now = 1000;
         let policy = default_policy();
-        // We can't create a FreshnessBoundCanonicalReader with None snapshot,
-        // but classify_canonical_snapshot handles it correctly.
         let state = classify_canonical_snapshot(None, &policy, now);
         assert_eq!(state, CanonicalSnapshotFreshnessState::Missing);
     }
 
-    // Verify the full lifecycle path: config → policy → classification → reader
     #[test]
     fn config_to_reader_lifecycle_path() {
         let cfg = crate::config::AuthorityFreshnessConfig {
@@ -1812,14 +1723,12 @@ mod tests {
         let now = 1000;
         let snapshot = make_snapshot(now - 10); // 10s = 10_000ms old
 
-        // With fresh=5_000ms, stale_grace=15_000ms, 10_000ms is stale
         let state = classify_canonical_snapshot(Some(&snapshot), &policy, now);
         assert!(matches!(
             state,
             CanonicalSnapshotFreshnessState::StaleWithinGrace { age_ms: 10_000 }
         ));
 
-        // FailClosedNotActionable reader returns NotTrusted for stale
         let reader = FreshnessBoundCanonicalReader::new(snapshot, policy, now);
         assert!(matches!(
             reader.is_global_node_authorized("pk:global1"),
@@ -1829,10 +1738,6 @@ mod tests {
             }
         ));
     }
-
-    // =========================================================================
-    // Phase 23: distributed-state authority / write-outcome / label tests
-    // =========================================================================
 
     #[test]
     fn distributed_authority_labels_are_bounded() {
@@ -1878,7 +1783,7 @@ mod tests {
             "quorum_unavailable"
         );
 
-        // Detail strings (terms, hints, peer IDs) never leak into labels.
+        // Labels are allowlisted and never expose peer details or secrets.
         let with_secret_detail = O::QuorumUnavailable {
             detail: "peer-abc term=9 index=1 secret=xyz".into(),
         };

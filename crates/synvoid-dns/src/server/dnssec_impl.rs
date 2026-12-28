@@ -114,9 +114,7 @@ impl DnsServer {
             tracing::info!("Initialized DNSSEC keys for zone: {}", zone.origin);
         });
 
-        // Fail fast: every zone is either signed with both keys or not signed.
-        // A half-configured zone would otherwise serve unsigned data in a zone
-        // whose RRSIGs a validator expects (R3).
+        // Reject half-signed zones to prevent unsigned data where validators expect RRSIGs.
         let mut problem = None;
         self.zones
             .for_each(|origin, zone| match ZoneSigningKeys::from_zone(zone) {
@@ -296,21 +294,10 @@ impl DnsServer {
         })
     }
 
-    /// The RRSIG for one RRset, signed over the canonical FQDN.
+    /// Sign a non-empty homogeneous RRset in canonical order (RFC 4034 §3.1.2).
     ///
-    /// `origin` is the zone the records belong to. The owner that is signed
-    /// and the `Labels` field both come from [`OwnerName`], so a storage key
-    /// (`www`, `@`) can never become the signing input; the RRSIG signer name
-    /// is derived from the same origin, which is the zone apex by definition,
-    /// so it cannot drift from the owner.
-    ///
-    /// The signature covers the **whole RRset** (RFC 4034 §3.1.2), in
-    /// canonical order — not one record — because a validator hashes every
-    /// record of the RRset. `rrset` must be non-empty and homogeneous (same
-    /// owner and type); the caller encodes exactly these records.
-    ///
-    /// Errors are returned, never swallowed: the caller must answer SERVFAIL
-    /// rather than emit an RRset without its signature.
+    /// The owner and signer names derive from the zone origin; errors must produce SERVFAIL,
+    /// never an unsigned RRset.
     pub(super) fn create_signed_rrsig(
         rrset: &[&DnsZoneRecord],
         origin: &str,
@@ -445,9 +432,7 @@ impl DnsServer {
 
     /// Fail closed for a zone that cannot be signed at all.
     ///
-    /// A zone carrying one half of a key pair must not answer with a mix of
-    /// signed and unsigned RRsets, so the whole response is SERVFAIL and the
-    /// event is counted (R3/R6).
+    /// A half-signed zone returns SERVFAIL rather than mixing signed and unsigned RRsets.
     pub(super) fn dnssec_servfail(
         response_id: u16,
         qname: &str,

@@ -4,15 +4,10 @@
 #![allow(dead_code)]
 use synvoid_dns::server::{DnsZoneRecord, RecordType, Zone};
 
-/// Build a minimal test zone with SOA, NS, ns1 A, www A, alias CNAME, and _txt TXT records.
+/// Build a minimal test zone with SOA, NS, ns1 A, www A, alias CNAME, `_txt` TXT.
 ///
-/// Defaults:
-/// - Origin: `"test.local"`
-/// - Serial: `2026070601`
-/// - NSEC/NSEC3: disabled
-/// - TTL: 300 for all records (SOA minimum, NS, A, CNAME, TXT)
-///
-/// Override the serial or origin after construction if needed:
+/// Origin `test.local`, serial `2026070601`, TTL 300, NSEC/NSEC3 disabled.
+/// Override fields after construction:
 /// ```ignore
 /// let mut zone = build_test_zone();
 /// zone.serial = 2026070701;

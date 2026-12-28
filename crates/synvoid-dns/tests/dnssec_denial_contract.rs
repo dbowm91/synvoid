@@ -1,23 +1,9 @@
-//! Denial-of-existence contract (phase 05).
-//!
-//! Every denial record a signed zone serves is derived from the zone, not
-//! synthesized per query (D6): the NSEC chain is the canonical owner index in
-//! RFC 4034 §6.1 order, and the NSEC3 chain is the hash-sorted owner set with
-//! the raw next-hash bytes (D5, D38, L5).
-//!
-//! The oracles are external to the code under test:
-//!
-//! - hickory parses the response and its NSEC/NSEC3 RDATA (owner, next name,
-//!   next hash, type bitmap, salt, iterations, Opt-Out);
-//! - the RFC 5155 Appendix A/B values are literal constants copied from the
-//!   RFC — expected hashes are never produced by `hash_name_nsec3`;
-//! - the canonical order and the "owner < qname < next" coverage relation are
-//!   re-implemented here from RFC 4034 §6.1;
-//! - the without-salt hashes are recomputed here from RFC 5155 §5 with SHA-1.
-//!
-//! Cases: RFC 5155 hashes, owner-name/hash-length shape, canonical coverage,
-//! NXDOMAIN, NODATA, wildcard answer, NSEC3 proofs with Opt-Out, reload,
-//! key-rotation honesty, and a proptest invariant.
+//! Denial-of-existence contracts for signed zones. NSEC records follow the
+//! canonical owner order; NSEC3 records follow the hash-sorted owner set.
+//! Independent oracles parse wire responses, use RFC 5155 vectors, and verify
+//! canonical coverage and raw hash bytes. Cases include NXDOMAIN, NODATA,
+//! wildcard answers, Opt-Out proofs, reload, key-rotation behavior, and a
+//! property invariant.
 
 mod support;
 
@@ -48,9 +34,7 @@ const ORIGIN: &str = "example.com";
 const RCODE_NOERROR: u8 = 0;
 const RCODE_NXDOMAIN: u8 = 3;
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Oranges: RFC 5155 Appendix A, salt aabbccdd, 12 iterations.
-// ─────────────────────────────────────────────────────────────────────────────
 
 const RFC_SALT_HEX: &str = "aabbccdd";
 /// `H(example) = 0p9mhaveqvm6t7vbl5lop2u3t2rp3tom` (Appendix A).
@@ -95,10 +79,6 @@ fn rfc_params(opt_out: bool) -> Nsec3Config {
         salt: hex::decode(RFC_SALT_HEX).expect("valid salt hex"),
     }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Zone fixtures
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn record(name: &str, record_type: RecordType, value: &str) -> DnsZoneRecord {
     DnsZoneRecord {
@@ -197,8 +177,8 @@ impl Fixture {
         insert(&mut zone, "@", RecordType::NS, "ns1.example.");
         insert(&mut zone, "@", RecordType::MX, "1 xx.example.");
         insert(&mut zone, "a", RecordType::NS, "ns1.a.example.");
-        // The DS RDATA is opaque to the chain; this delegation is secure, so
-        // it stays in an Opt-Out chain (unlike c.example).
+        // DS RDATA is opaque to the chain; this delegation is secure, so it
+        // stays in an Opt-Out chain (unlike c.example).
         insert(&mut zone, "a", RecordType::DS, "e3c6");
         insert(&mut zone, "ai", RecordType::A, "192.0.2.9");
         insert(&mut zone, "c", RecordType::NS, "ns1.c.example.");
@@ -230,9 +210,7 @@ impl Fixture {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Independent decoding helpers (hickory + RFC 4034 §6.1, never the crate)
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn authority(message: &Message) -> &[Record] {
     &message.authorities
@@ -399,10 +377,6 @@ fn nsec3_owner_label(owner: &str) -> String {
         .to_ascii_lowercase()
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 1. RFC 5155 §B hashes, with and without salt
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn nsec3_hashes_match_rfc5155_appendix_b() {
     let salted = rfc_params(false);
@@ -446,10 +420,6 @@ fn nsec3_hashes_match_rfc5155_appendix_b() {
     assert_ne!(hash, b"example.com.".to_vec());
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 2. NSEC3 owner name and RDATA shape
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn nsec3_owner_name_and_hash_length_are_the_wire_values() {
     let params = rfc_params(false);
@@ -488,10 +458,6 @@ fn nsec3_owner_name_and_hash_length_are_the_wire_values() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 3. The NSEC chain covers every qname exactly once
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn nsec_chain_covers_every_qname_exactly_once() {
     let fixture = Fixture::new(true, None, |zone| {
@@ -511,7 +477,6 @@ fn nsec_chain_covers_every_qname_exactly_once() {
         })
         .collect();
 
-    // Deterministic xorshift sample: names under the zone, a mix of depths.
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
     let mut next = || {
         state ^= state << 13;
@@ -572,10 +537,6 @@ fn decode_nsec_rdata(value_hex: &str) -> DecodedNsec {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 4. NXDOMAIN selects the predecessor NSEC and signs it
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn nxdomain_carries_the_canonical_predecessor_and_a_verifying_rrsig() {
     let fixture = Fixture::plain_nsec();
@@ -606,18 +567,12 @@ fn nxdomain_carries_the_canonical_predecessor_and_a_verifying_rrsig() {
         "the predecessor does not hold a CNAME; the old bitmap asserted one"
     );
 
-    // A validator's checks: the SOA and the NSEC RRsets carry signatures that
-    // verify against the served DNSKEY, over the owner actually served.
     let zsk = fixture.zsk_parts();
     verify_authority(&resp, &zsk)
         .unwrap_or_else(|e| panic!("every authority RRset must verify: {e}"));
     verify_rrset(&resp, Section::Authority, &owner, RecordType::NSEC, &zsk)
         .unwrap_or_else(|e| panic!("the selected NSEC RRSIG must verify: {e}"));
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 5. NODATA carries the owner's exact bitmap
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn expected_bitmap(
     records: &HashMap<(String, RecordType), Vec<DnsZoneRecord>>,
@@ -682,10 +637,6 @@ fn nodata_carries_exactly_the_types_present_at_the_owner() {
         .unwrap_or_else(|e| panic!("the NODATA proof must verify: {e}"));
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 6. Wildcard answer: the next-closer non-existence proof
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn wildcard_answer_selects_the_next_closer_proof() {
     let fixture = Fixture::new(true, None, |zone| {
@@ -693,10 +644,7 @@ fn wildcard_answer_selects_the_next_closer_proof() {
     });
     let denial = fixture.denial();
 
-    // RFC 4035 §3.1.3.3: a wildcard answer for `foo.example.com` must carry an
-    // NSEC proving that no closer match exists — the NSEC that covers the next
-    // closer name, never one at the queried name. Phase 09 wires the RFC 4592
-    // lookup that consumes this proof; phase 05 supplies it from the zone.
+    // queried name (RFC 4035 §3.1.3.3).
     let proof = denial
         .proof(
             DenialMode::Nsec,
@@ -723,9 +671,7 @@ fn wildcard_answer_selects_the_next_closer_proof() {
     );
 }
 
-/// Phase 09 R1: a name under an existing wildcard is answered by the
-/// wildcard, not by a fabricated NXDOMAIN (and not by the phase-05
-/// fail-closed SERVFAIL that preceded the lookup).
+/// An existing wildcard answers a descendant name rather than returning NXDOMAIN.
 #[test]
 fn wildcard_answer_is_served_with_a_verifying_next_closer_proof() {
     let fixture = Fixture::new(true, None, |zone| {
@@ -797,16 +743,12 @@ fn wildcard_nodata_is_served_with_a_verifying_proof() {
     verify_authority(&resp, &fixture.zsk_parts()).expect("the wildcard NODATA proof must verify");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 6b. Signed referral: DS when secure, the no-DS proof when insecure
-// ─────────────────────────────────────────────────────────────────────────────
-
 /// RFC 4035 §3.1.4.1: a referral from a signed parent carries the delegation
 /// NS RRset and either the child's DS RRset (secure) or the NSEC/NSEC3 proof
 /// that no DS exists (insecure), every RRset signed.
 #[test]
 fn signed_referral_carries_ds_or_the_no_ds_proof() {
-    // A valid DS RDATA in the zone's internal (hex) form: key tag, algorithm,
+    // DS RDATA in the zone's internal hex form: key tag, algorithm,
     // digest type, 32-byte SHA-256 digest.
     let ds_hex = format!("12340802{}", "ab".repeat(32));
     let fixture = Fixture::new(true, None, |zone| {
@@ -857,10 +799,6 @@ fn signed_referral_carries_ds_or_the_no_ds_proof() {
     );
     verify_authority(&insecure, &fixture.zsk_parts()).expect("the no-DS proof must verify");
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 7. NSEC3 mode: RFC 5155 §B responses and Opt-Out
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn nsec3_nodata_selects_the_matching_rfc_record() {
@@ -960,8 +898,6 @@ fn nsec3_wildcard_answer_and_no_data_select_the_rfc_proofs() {
     let fixture = Fixture::rfc_nsec3(true);
     let denial = fixture.denial();
 
-    // B.4: a.z.w.example is answered from *.w.example; the proof is the NSEC3
-    // covering the next closer z.w.example, which is ns2.example's record.
     let answer_proof = denial
         .proof(
             DenialMode::Nsec3,
@@ -981,8 +917,6 @@ fn nsec3_wildcard_answer_and_no_data_select_the_rfc_proofs() {
     );
     assert_eq!(nsec3.types, BTreeSet::from([u16::from(RecordType::A), 46]));
 
-    // B.5: a.z.w.example/AAAA is wildcard NODATA: closest encloser (w),
-    // covering next closer (z.w), and the wildcard itself (*.w).
     let nodata_proof = denial
         .proof(
             DenialMode::Nsec3,
@@ -1103,10 +1037,6 @@ fn decode_bitmap(rdata: &[u8], start: usize) -> BTreeSet<u16> {
     types
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 8. Reload rebuilds the chain and invalidates the response cache
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn zone_reload_rebuilds_the_chain_and_invalidates_the_cache() {
     use synvoid_dns::cache::CacheKey;
@@ -1165,7 +1095,6 @@ fn zone_reload_rebuilds_the_chain_and_invalidates_the_cache() {
     cache.insert(key.clone(), vec![0u8; 20], 300);
     assert!(cache.get(&key).is_some(), "the entry is cached");
 
-    // Reload with an owner that sorts between the apex and `mmm`.
     server
         .load_zones(vec![spec_with("aaa")])
         .expect("reload the zone");
@@ -1185,10 +1114,6 @@ fn zone_reload_rebuilds_the_chain_and_invalidates_the_cache() {
         "the reloaded zone's chain is derived from the new owner set"
     );
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 9. Key rotation is manual; no task may rotate unserved keys
-// ─────────────────────────────────────────────────────────────────────────────
 
 /// Age every active key's metadata so an automatic rotation check would fire.
 fn age_active_keys(keys: &std::path::Path, days: u64) {
@@ -1237,9 +1162,8 @@ async fn key_rotation_is_not_automated() {
     .await;
     let mut server = bound.server;
 
-    // Phase 05 R4: rotation is a manual runbook operation. If a task still
-    // called `check_and_rotate` on an interval, the aged keys would start a
-    // rollover as soon as the task ticked — the observable this asserts.
+    // Advancing beyond the key age verifies that rotation does not start
+    // automatically; manual rollover avoids serving stale zone keys.
     tokio::time::advance(std::time::Duration::from_secs(2 * 86_400)).await;
     for _ in 0..8 {
         tokio::task::yield_now().await;
@@ -1263,17 +1187,10 @@ async fn key_rotation_is_not_automated() {
     server.shutdown();
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 10. Property: NSEC next is the canonical successor; bitmap is the RRsets
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn the_pre_fix_fabricated_proof_fails_the_new_contract() {
-    // Captured from the pre-fix server (phase 04 wiring, before this change):
-    // NXDOMAIN for absent.example.com in a signed example.com zone whose
-    // owners are {example.com, www.example.com, *.example.com}. The old
-    // builder put the NSEC at the queried name and listed A/NS/CNAME/SOA/
-    // MX/TXT/AAAA/SRV there (D6).
+    // This captured NXDOMAIN exposes an NSEC at the queried name with an
+    // invalid bitmap, rather than the zone's canonical successor proof.
     let captured = "beef8503000100000004000106616273656e74076578616d706c6503636f6d0000010001076578616d706c6503636f6d00000600010000012c003d036e7331076578616d706c6503636f6d000a686f73746d6173746572076578616d706c6503636f6d0078c402d500000e100000025800093a800000012c076578616d706c6503636f6d00002e00010000012c005f00060f020000012c6b04f8a36afa6ca300d8076578616d706c6503636f6d0007ffc478ebee11eb477b5589660aaef3e7d0d62011cf703b0e8ae3dcbb539bfa8c97f5496b44876c1226fe781a6ec23656eb8ccbe78bc91c05287580450b1d0806616273656e74076578616d706c6503636f6d00002f000100000e100016012a076578616d706c6503636f6d000005660180084006616273656e74076578616d706c6503636f6d00002e000100000e10005f002f0f0300000e106b04f8a36afa6ca300d8076578616d706c6503636f6d00c5cdc718eb2e0c1663029c94b7989fae9e1f713edf722031f1dd5bf2d42090fc8a9a823929c86b84aff279936a62c22b44d4f3d681c87f562ca58640c2a29c030000291000000080000000";
     let message = Message::from_vec(&hex::decode(captured).expect("captured hex"))
         .expect("the pre-fix response is a DNS message");

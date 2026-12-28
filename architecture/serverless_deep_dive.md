@@ -138,8 +138,8 @@ pub trait MeshRoutingProvider: Send + Sync + 'static {
 ```
 
 `ServerlessManager::initialize` calls these providers when the `mesh` feature
-is on: DHT publication via `register_function_dht` (`dht.store_function(..., 3600)`),
-route registration (`routing.register_function`), and
+is on: DHT publication via `dht.store_function(..., 3600)`, route registration
+(`routing.register_function`), and
 `transport.announce_serverless()`. Inbound mesh invocation is
 `ServerlessManager::invoke_for_mesh(...)`, which delegates authorization to
 `verify_caller_permission` (organization, role, tier, revocation) unless the

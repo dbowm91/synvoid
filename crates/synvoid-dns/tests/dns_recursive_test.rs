@@ -14,12 +14,12 @@ use synvoid_dns::wire::{
 /// Build a complete DNS query (header + question section) for ParsedDnsQuery::parse.
 fn build_full_query(name: &str, qtype: u16) -> Vec<u8> {
     let mut q = Vec::with_capacity(12 + 256 + 4);
-    q.extend_from_slice(&0x1234u16.to_be_bytes()); // ID
+    q.extend_from_slice(&0x1234u16.to_be_bytes());
     q.extend_from_slice(&0x0100u16.to_be_bytes()); // flags: RD=1
-    q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-    q.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-    q.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-    q.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+    q.extend_from_slice(&1u16.to_be_bytes());
+    q.extend_from_slice(&0u16.to_be_bytes());
+    q.extend_from_slice(&0u16.to_be_bytes());
+    q.extend_from_slice(&0u16.to_be_bytes());
     for label in name
         .trim_end_matches('.')
         .split('.')
@@ -33,8 +33,6 @@ fn build_full_query(name: &str, qtype: u16) -> Vec<u8> {
     q.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
     q
 }
-
-// ── Cache Tests ──────────────────────────────────────────────────
 
 fn create_cache(capacity: usize) -> RecursiveDnsCache {
     let config = support::recursive_cache_runtime(1_000_000, 300, 86_400, 86_400, 0);
@@ -301,8 +299,6 @@ fn test_cache_lru_eviction() {
     );
 }
 
-// ── Record Type Tests ────────────────────────────────────────────
-
 #[test]
 fn test_recursive_record_type_u16_roundtrip() {
     let types = vec![
@@ -345,8 +341,6 @@ fn test_hickory_record_type_u16() {
     assert_eq!(u16::from(RecordType::DS), 43);
 }
 
-// ── Cache Key Tests ──────────────────────────────────────────────
-
 #[test]
 fn test_cache_key_equality_same_name_different_type() {
     let k1 = RecursiveCacheKey::new(b"example.com.", 1, None);
@@ -370,8 +364,6 @@ fn test_cache_key_different_names() {
     let k2 = RecursiveCacheKey::new(b"b.com.", 1, None);
     assert_ne!(k1, k2);
 }
-
-// ── Wire Format Tests ────────────────────────────────────────────
 
 #[test]
 fn test_build_question_a_record() {
@@ -435,12 +427,8 @@ fn test_error_response_is_response_flag() {
     assert!(flags.is_response);
 }
 
-// ── Config Tests ─────────────────────────────────────────────────
-
 #[test]
 fn test_recursive_cache_runtime_defaults() {
-    // The persisted defaults stay owned by `synvoid-config`; this asserts the
-    // DNS-owned runtime projection of them.
     let config = support::recursive_runtime().cache;
     assert_eq!(config.capacity, 1_000_000);
     assert_eq!(config.negative_ttl, std::time::Duration::from_secs(300));
@@ -476,8 +464,6 @@ fn test_firewall_creation() {
     let _fw = DnsFirewall::new();
 }
 
-// ── Rate Limiter Tests ───────────────────────────────────────────
-
 #[test]
 fn test_rate_limiter_allows_within_limit() {
     let limiter = DnsRateLimiter::new(10, 5);
@@ -506,8 +492,6 @@ fn test_rate_limiter_separate_ips() {
     assert!(limiter.check_ip(ip1).is_ok());
     assert!(limiter.check_ip(ip2).is_ok());
 }
-
-// ── Firewall Tests ───────────────────────────────────────────────
 
 #[test]
 fn test_firewall_block_domain() {
@@ -554,8 +538,6 @@ fn test_firewall_allow_non_matching() {
     let decision = fw.evaluate_query(&query, ip, "safe.example.com.").unwrap();
     assert_ne!(decision.action, DnsFirewallAction::Block);
 }
-
-// ── Cached Record Tests ──────────────────────────────────────────
 
 #[test]
 fn test_cached_record_a_data() {

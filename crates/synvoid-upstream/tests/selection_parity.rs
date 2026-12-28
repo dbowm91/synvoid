@@ -1,11 +1,3 @@
-//! Phase 51: upstream selection parity tests.
-//!
-//! Written BEFORE the allocation-elimination refactor; they pin deterministic
-//! selection/failover behavior and must pass identically after it. Random is
-//! covered by statistical validity (every result is a member of the pool),
-//! IP-hash by stable-mapping checks. The hashing algorithm itself is
-//! unchanged by this phase.
-
 use synvoid_upstream::{BackendProtocol, LoadBalanceAlgorithm, UpstreamPool};
 
 fn urls(n: usize, base_port: u16) -> Vec<String> {
@@ -118,12 +110,10 @@ fn primary_before_backup_with_fallback() {
         vec!["http://127.0.0.1:9999/".to_string()],
         LoadBalanceAlgorithm::RoundRobin,
     );
-    // Primaries healthy: backup never selected.
     for _ in 0..8 {
         let url = pool.select_backend().unwrap().url.as_ref().clone();
         assert_ne!(url, "http://127.0.0.1:9999/");
     }
-    // All primaries down: backup fallback serves.
     pool.mark_unhealthy("http://127.0.0.1:9800/");
     pool.mark_unhealthy("http://127.0.0.1:9801/");
     let fallback = pool.select_backend().expect("backup fallback");
@@ -163,7 +153,6 @@ fn least_connections_prefers_idle_backend() {
     let pool = UpstreamPool::new(urls(4, 10100), LoadBalanceAlgorithm::LeastConnections);
     {
         let backends = pool.get_backends();
-        // Load every backend except the last.
         for backend in backends.iter().take(3) {
             for _ in 0..5 {
                 backend.increment_connections();

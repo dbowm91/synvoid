@@ -1,16 +1,11 @@
 #![no_main]
 
-//! Fuzz target for operator config parse + validation.
-//!
-//! Feeds arbitrary bytes through the production in-memory seams
-//! ([`MainConfig::from_toml_str`] and [`SiteConfig::from_toml_str`]) shared
-//! with the file loaders. Verifies arbitrary input yields typed
-//! parse/validation errors — never a panic, abort, filesystem access, socket
-//! creation, or unbounded allocation. Strict bounds: inputs under 2 bytes or
-//! over 16 KiB are skipped (operator configs are small; the cap bounds TOML
-//! parse allocation). The leading byte selects the parser path so one target
-//! covers both main and site configs. Non-UTF8 input is skipped (it maps to
-//! a typed parse error by construction).
+//! Fuzzes operator config parsing and validation through the production
+//! in-memory entry points shared with file loaders. Inputs over 16 KiB or
+//! shorter than two bytes are skipped to bound TOML allocation; the leading
+//! byte selects main or site config parsing. Invalid UTF-8 is skipped, and
+//! accepted inputs must not panic, access the filesystem, create sockets, or
+//! allocate without bound.
 
 use libfuzzer_sys::fuzz_target;
 use synvoid_config::{MainConfig, SiteConfig};

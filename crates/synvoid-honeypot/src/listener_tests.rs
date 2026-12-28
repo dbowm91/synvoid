@@ -220,11 +220,9 @@ mod tests {
             1,
             "shutdown sees the in-flight handler"
         );
-        // The wait itself is the F5 fix. Without the bounded drain,
-        // `shutdown()` returns while the handler is still held at the barrier,
-        // the writer closes, and the row is lost — so a shutdown that has
-        // already completed here means the drain was removed. Polling a short
-        // bound is deterministic: the handler cannot finish before `release`.
+        // Shutdown must remain pending while the tracked handler is blocked;
+        // returning early would close the writer before the queued row drains.
+        // The bounded wait proves the barrier still holds.
         assert!(
             tokio::time::timeout(Duration::from_millis(50), &mut shutdown)
                 .await

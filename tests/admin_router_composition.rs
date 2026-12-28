@@ -1,9 +1,8 @@
 //! Root-test ownership: COMPOSITION
 //! Rationale: validates admin router composition, public/protected delivery, and feature boundaries
 //!
-//! Guard tests for Phase 1: router construction must succeed for all feature profiles,
-//! SPA delivery must be unauthenticated, protected API must require auth, and
-//! feature-gated routes must be absent when their feature is disabled.
+//! Router construction, SPA delivery, API authentication, and feature-gated route
+//! availability must hold across feature profiles.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -13,8 +12,6 @@ use tower::ServiceExt;
 use synvoid::admin::create_admin_router;
 use synvoid::config::admin::{AdminCorsConfig, AdminRateLimitConfig};
 use synvoid::config::ConfigManager;
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 fn default_cors() -> AdminCorsConfig {
     AdminCorsConfig::default()
@@ -43,29 +40,23 @@ async fn build_test_router() -> Router {
             default_cors(),
             disabled_rate_limit(),
             vec![],
-            None, // probe_tracker
-            None, // suspicious_word_tracker
-            None, // upstream_error_tracker
-            None, // threat_level_manager
-            None, // rule_feed_manager
+            None,
+            None,
+            None,
+            None,
+            None,
             #[cfg(feature = "mesh")]
-            None, // mesh_transport
+            None,
             #[cfg(feature = "icmp-filter")]
-            None, // icmp_filter
+            None,
         )
     })
     .await
     .expect("spawn_blocking should not panic")
 }
 
-// ── Probe-IP helper (Phase 05) ────────────────────────────────────────────
-// `oneshot` requests carry no TCP peer, so the client-IP middleware keys them
-// all as `"unknown"` in the global auth limiter — bursts of unauthenticated
-// probes would trip the 5-failure lockout (429) and flake exact-status
-// assertions under `cargo test`'s shared-process threads. Stamping a unique
-// direct-peer IP per probe gives each its own limiter bucket (≤2 failures),
-// keeping 401-registered / 404-absent signals exact under both `cargo test`
-// and nextest process isolation. Session/bearer validity never depends on IP.
+// Each unauthenticated oneshot probe uses a unique peer IP, preventing the
+// shared auth limiter from turning route-registration checks into 429 responses.
 static PROBE_IP_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 fn with_probe_ip(mut req: Request<Body>) -> Request<Body> {
@@ -77,8 +68,6 @@ fn with_probe_ip(mut req: Request<Body>) -> Request<Body> {
         .insert(axum::extract::ConnectInfo(addr));
     req
 }
-
-// ── Router construction tests ────────────────────────────────────────────────
 
 /// Default feature profile must construct without panic.
 #[tokio::test]
@@ -95,8 +84,6 @@ async fn router_construction_default_features() {
         .expect("router should handle request");
     assert_eq!(response.status(), StatusCode::OK);
 }
-
-// ── Public/protected delivery tests ──────────────────────────────────────────
 
 /// SPA fallback must serve index.html for browser navigation requests.
 #[tokio::test]
@@ -197,8 +184,6 @@ async fn deep_spa_route_not_auth_gated() {
         status
     );
 }
-
-// ── Feature boundary tests ───────────────────────────────────────────────────
 
 /// ICMP routes must not be accessible without icmp-filter feature.
 #[cfg(not(feature = "icmp-filter"))]
@@ -364,7 +349,7 @@ async fn mesh_routes_present_with_feature() {
     );
 }
 
-// ── Phase 05: capability ↔ route-family cross-check ─────────────────────────
+// Capability and route-family consistency
 // For each capability surfaced by `/system/capabilities`, exactly one holds:
 // - capability true  + canonical route family registered, or
 // - capability false + feature route family absent.
@@ -512,7 +497,7 @@ async fn capabilities_match_compiled_route_families() {
     }
 }
 
-// ── Phase 05: API discovery / OpenAPI consistency ───────────────────────────
+// API discovery and OpenAPI consistency
 // Operator-facing REST inventory must not drift from real registration.
 // WebSockets are documented separately (not modeled as ordinary HTTP).
 
@@ -539,7 +524,6 @@ async fn api_discovery_lists_registered_operator_endpoints() {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let discovery: serde_json::Value = serde_json::from_slice(&body).expect("discovery JSON");
 
-    // Spot-check operator-facing categories exist.
     let categories = discovery
         .get("categories")
         .and_then(|v| v.as_array())
@@ -564,13 +548,8 @@ async fn api_discovery_lists_registered_operator_endpoints() {
         );
     }
 
-    // Every sampled discovery endpoint must be registered with its method.
-    // (Full per-endpoint sweep lives in admin_route_contract; here we prove
-    // discovery itself tracks registration.) Unauthenticated probes observe
-    // middleware status only: 401 proves registration without reaching
-    // handler-level domain 404s (e.g. unwired managers in the test router).
-    // POST without bearer is refused by CSRF (403) before auth — registered,
-    // never missing.
+    // A 401 or CSRF 403 proves registration without reaching handlers whose
+    // test dependencies may otherwise return domain-level 404s.
     for (method, path) in [
         ("GET", "/api/stats/summary"),
         ("GET", "/api/sites"),
@@ -657,7 +636,7 @@ async fn openapi_spec_covers_operator_rest_surface() {
     );
 }
 
-// ── Phase 05: auth / middleware classification ─────────────────────────────
+// Authentication and middleware classification
 // Public, session-bootstrap, protected, CSRF, and WebSocket classes must not
 // drift silently; middleware exclusions must be exact, never broad prefixes.
 
@@ -753,7 +732,6 @@ async fn protected_rest_routes_require_auth() {
 
 #[tokio::test]
 async fn bearer_bypasses_csrf_but_session_requires_it() {
-    // Login to get a session cookie + CSRF token.
     let router = build_test_router().await;
     let login = router
         .clone()

@@ -1,11 +1,10 @@
-//! Shared neutral request core (Phase 75).
+//! Shared neutral request core.
 //!
 //! Both H1 lanes — the Hyper transport adapter and the EggServe direct
-//! service — convert their ingress into
-//! [`synvoid_http::inbound::InboundRequest`] and invoke
-//! [`handle_neutral_request`]. There is exactly one request
-//! policy/backend implementation; the lanes differ only in transport
-//! capture, admission bridging, and connection shutdown.
+//! service — convert ingress into [`synvoid_http::inbound::InboundRequest`] and
+//! invoke [`handle_neutral_request`]. There is one request policy/backend
+//! implementation; lanes differ only in transport capture, admission bridging,
+//! and connection shutdown.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};

@@ -19,6 +19,8 @@ pub mod http3_terminal;
 pub mod http3_waf_dispatch;
 pub mod server;
 
+pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
 use synvoid_waf::access::WafAccess;
 
 /// Composite trait combining the WAF capabilities needed by HTTP/3:
@@ -206,9 +208,6 @@ mod tests {
         .expect("ordinary loopback HTTP/3 scenario completed within deadline");
     }
 
-    /// Verify that a mock WAF can be used as `Arc<dyn Http3WafBackend>`
-    /// without any reference to concrete `WafCore`. This prevents the
-    /// architectural boundary from silently regressing.
     #[test]
     fn mock_waf_satisfies_http3_waf_backend() {
         let waf: Arc<dyn Http3WafBackend> = Arc::new(MockWaf);
@@ -217,8 +216,6 @@ mod tests {
         assert!(waf.streaming().is_none());
     }
 
-    /// Verify that `Http3WafBackend` is object-safe by constructing a
-    /// trait object and calling methods on it.
     #[test]
     fn http3_waf_backend_is_object_safe() {
         let waf: Arc<dyn Http3WafBackend> = Arc::new(MockWaf);
@@ -228,24 +225,15 @@ mod tests {
         let _ = waf.generate_tarpit_response("/");
     }
 
-    /// Boundary regression: verify that the concrete `WafCore` type from the
-    /// root crate is never used as the WAF backend in HTTP/3. The server must
-    /// accept only the `Http3WafBackend` trait object. This test asserts that
-    /// the mock (and therefore any real implementation) is a different type
-    /// from `WafCore`, preventing accidental coupling.
     #[test]
     fn http3_waf_backend_does_not_use_concrete_waf_core() {
         use std::any::type_name;
         let _waf: Arc<dyn Http3WafBackend> = Arc::new(MockWaf);
-        // The concrete type behind the trait object must NOT be WafCore.
-        // If someone accidentally wires WafCore directly, this assertion
-        // will catch it because type_name returns the concrete type.
         let concrete = type_name::<MockWaf>();
         assert!(
             !concrete.contains("WafCore"),
             "Http3WafBackend should not use concrete WafCore; got {concrete}"
         );
-        // Also verify the trait object type name does not mention WafCore.
         let trait_obj = type_name::<Arc<dyn Http3WafBackend>>();
         assert!(
             !trait_obj.contains("WafCore"),

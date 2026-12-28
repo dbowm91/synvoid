@@ -1,10 +1,8 @@
-//! Phase 04: internal assembly stages for `WafCore::new()`.
+//! Internal assembly stages for `WafCore::new()`.
 //!
-//! `WafCore` remains root application composition over the canonical
-//! `synvoid-waf` engine. Each `assemble_*` helper builds one coherent service
-//! group and returns a narrow bundle. The top-level constructor in `mod.rs`
-//! only orchestrates these stages in dependency order. No domain logic moves
-//! into `synvoid-waf`; no application services move out.
+//! Each `assemble_*` helper builds one coherent service group and returns a
+//! narrow bundle; the constructor in `mod.rs` orchestrates stages in dependency
+//! order. Domain logic stays in `synvoid-waf`.
 
 use std::collections::HashSet;
 use std::net::IpAddr;
@@ -232,21 +230,15 @@ pub(crate) fn assemble_traffic_controls(
     }
 }
 
-/// Project the operator's `[defaults.bot]`, `[defaults.pow_challenge]` and
-/// `[defaults.css_challenge]` into the process-global challenge engine.
+/// Project the operator's challenge defaults into the process-global engine.
 ///
-/// The mapping is field-for-field: every value the operator can set is a value
-/// the engine reads. Per-site configuration selects which assembled mechanism
-/// a request is shown; it never builds a second manager.
+/// The mapping is field-for-field: every operator-settable value is read by
+/// the engine. Per-site configuration selects which assembled mechanism a
+/// request sees; it never builds a second manager.
 ///
-/// A reload does not re-enter this function: `WafCore::rebuild` keeps the
-/// previous manager, so the four `[defaults.bot]` keys read here
-/// (`challenge_cookie_name`, `enable_css_honeypot`,
-/// `challenge_max_attempts`, `challenge_rate_limit_window_secs`) cannot take
-/// effect without a restart. `synvoid_config::bot_challenge_restart_changes`
-/// names changes to exactly those keys; a new bot key read here must be added
-/// to its projection, and a bot key *not* read here must not be, or a
-/// reloadable field would be reported as restart-required.
+/// A reload keeps the previous manager, so the bot keys read here cannot take
+/// effect without restart. `synvoid_config::bot_challenge_restart_changes`
+/// names changes to exactly those keys; keep the projection in sync.
 fn challenge_priority_from_defaults(
     pow: &PowChallengeDefaults,
     css: &CssChallengeDefaults,
@@ -572,9 +564,9 @@ pub(crate) fn assemble_auth_manager(
     data_dir: &Option<PathBuf>,
 ) -> Arc<AuthManager> {
     auth_manager.unwrap_or_else(|| {
-        // Fail-closed (Phase 43 F): a corrupt existing store is a startup
-        // error, never a silent empty DB. `try_new` surfaces the cause;
-        // expect aborts startup with that context.
+        // Fail-closed: a corrupt existing store is a startup error, never a
+        // silent empty DB; `try_new` surfaces the cause and `expect` aborts
+        // startup with that context.
         let manager = AuthManager::try_new(
             data_dir.clone().unwrap_or_else(|| PathBuf::from("data")),
             3600,
@@ -586,8 +578,8 @@ pub(crate) fn assemble_auth_manager(
     })
 }
 
-/// Generate the 32-byte trust-token HMAC key with an explicit OsRng contract
-/// (M-04). Falls back to the thread RNG only if `getrandom` fails.
+/// Generate the 32-byte trust-token HMAC key with an explicit OsRng contract.
+/// Falls back to the thread RNG only if `getrandom` fails.
 pub(crate) fn generate_trust_token_key() -> [u8; 32] {
     let mut key = [0u8; 32];
     {
@@ -670,7 +662,6 @@ mod tests {
         assert_eq!(config.cookie_name, "sv_challenge");
         assert_eq!(config.challenge_max_attempts, 3);
         assert_eq!(config.challenge_rate_limit_window_secs, 77);
-        // The trap flag is the bot knob, not the CSS mechanism.
         assert!(!config.honeypot_enabled);
         assert!(!config.pow_enabled);
         assert_eq!(config.pow_difficulty, 9);
@@ -685,7 +676,6 @@ mod tests {
         assert_eq!(config.css_asset_path, "/assets");
         assert_eq!(config.css_window_secs, 42);
         assert_eq!(config.css_verification_window_secs, 13);
-        // Both mechanisms disabled: no priority can invent one.
         assert_eq!(config.challenge_priority, ChallengePriority::PowThenCss);
     }
 
@@ -764,8 +754,6 @@ mod tests {
         let cfg = crate::config::ThreatLevelConfig::default();
         let bundle = assemble_threat_services(&Some(cfg), &None);
         assert!(bundle.threat_level.is_some());
-        // Violation tracker presence follows escalation.enabled; assert the
-        // coupling rather than a fixed expectation.
         let cfg2 = crate::config::ThreatLevelConfig::default();
         let expected_violation = cfg2.escalation.enabled;
         assert_eq!(bundle.violation_tracker.is_some(), expected_violation);
@@ -807,7 +795,6 @@ mod tests {
     #[tokio::test]
     async fn auth_manager_default_builds_without_panic() {
         let mgr = assemble_auth_manager(None, &None);
-        // Manager exists; no further assertion on internals.
         let _ = mgr;
     }
 

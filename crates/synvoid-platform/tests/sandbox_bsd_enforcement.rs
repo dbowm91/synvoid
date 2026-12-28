@@ -1,23 +1,10 @@
-//! Native BSD enforcement tests (Phase 83 Workstreams C/E).
-//!
-//! FreeBSD Capsicum and OpenBSD pledge/unveil cases run in child processes
-//! (the test binary re-executed with `SYNVOID_SANDBOX_PROBE` set): 0 =
-//! enforced-as-expected, 2 = NOT enforced, 1 = harness error.
-//!
-//! Each section is cfg-gated to its OS; other hosts compile this file to an
-//! empty target. Cross-compilation alone is never enforcement evidence: if
-//! no maintained FreeBSD/OpenBSD qualification host exists, the backend
-//! stays experimental and no support claim is promoted from these builds.
-//!
-//! FreeBSD verifies: capability mode entered (cap_getmode), unprovided
-//! global path open fails, preopened readable descriptor still reads,
-//! rights-limited descriptor refuses a removed operation, forked descendant
-//! remains in capability mode, and the report says descendant-confined
-//! (NOT child-creation-denied).
-//!
-//! OpenBSD verifies: allowed/denied path behavior, unveil lock (post-lock
-//! unveil fails), minimal stdio pledge denies inet/proc/exec, and non-lossy
-//! path handling (interior NUL rejected, non-UTF-8 exact bytes accepted).
+//! Native BSD enforcement tests run in re-executed child processes and report
+//! enforced, not enforced, or harness error. Each section is OS-gated; other
+//! hosts compile an empty target. Cross-compilation is not enforcement evidence.
+//! FreeBSD checks Capsicum mode, path and descriptor rights, descendant scope,
+//! and truthful reporting. OpenBSD checks path policy, unveil locking, pledge
+//! restrictions, and lossless path handling. Backends remain experimental until
+//! native qualification evidence is available.
 
 #![cfg(any(target_os = "freebsd", target_os = "openbsd"))]
 

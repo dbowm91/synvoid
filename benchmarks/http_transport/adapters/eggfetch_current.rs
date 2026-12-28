@@ -1,17 +1,12 @@
-//! Eggfetch-lane adapter for the current (post-migration) tree.
+//! Eggfetch adapter for the current tree, using the production client lane.
 //!
-//! Uses the qualified production lane exactly as production does:
+//! - Small requests use `cached` + `send_buffered`; H2 uses the same call over
+//!   the TLS/ALPN loopback server.
+//! - Streaming uses `cached` + `execute` with the multi-frame `FixtureBody`,
+//!   without bytes conversion or forced buffering.
 //!
-//! - small requests: `EggfetchUpstreamClient::cached` + `send_buffered`
-//!   (buffered GET, mirroring the legacy small-request contract);
-//! - streaming: `EggfetchUpstreamClient::cached` + `execute` with the common
-//!   multi-frame [`crate::common::FixtureBody`] (native generic-body path,
-//!   no bytes-stream conversion, no forced buffering);
-//! - H2: same buffered call against the TLS/ALPN loopback server.
-//!
-//! The response-drain boundary (full body consumed) matches the legacy
-//! adapter. This file is compiled only with the harness `eggfetch` feature;
-//! legacy-revision overlay builds pass `--no-default-features`.
+//! Responses are fully drained. The harness feature excludes this adapter from
+//! legacy-revision overlays.
 
 use std::time::{Duration, Instant};
 

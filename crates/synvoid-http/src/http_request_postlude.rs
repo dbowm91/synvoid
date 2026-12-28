@@ -110,13 +110,9 @@ pub struct HttpRequestPostludeContext<W> {
     pub request_drop: Arc<dyn Fn() + Send + Sync>,
     pub request_log: RequestLogFn,
     pub request_log_sink: RequestLogSinkHandle,
-    /// Phase 01 (TLS convergence): JA4 fingerprint from the TLS handshake.
-    /// `None` on plaintext HTTP; `Some` on HTTPS so the buffered WAF check
-    /// keeps the same signal `HttpsServer` previously passed directly.
+    /// JA4 fingerprint from the TLS handshake; absent for plaintext HTTP.
     pub ja4_hash: Option<String>,
-    /// Phase 01: downstream scheme reported to upstreams via
-    /// `X-Forwarded-Proto`. `Http` preserves existing plaintext behavior;
-    /// HTTPS passes `Https`.
+    /// Downstream scheme reported to upstreams in `X-Forwarded-Proto`.
     pub forwarded_protocol: synvoid_proxy::ForwardedProtocol,
     #[cfg(feature = "mesh")]
     pub serverless_manager: Option<Arc<synvoid_serverless::ServerlessManager>>,
@@ -216,10 +212,7 @@ where
     let target_for_waf = target.clone();
     let parts_for_waf = parts.clone();
     let query_string = parts_for_waf.uri.query();
-    // Phase 51: only the header snapshot consumed by the WAF check closure is
-    // built. The compatibility-only snapshots (second HeaderMap clone, body
-    // Bytes clone, query/user-agent Strings for the public dispatch wrapper)
-    // are gone: the canonical path calls the internal decision core directly.
+    // Build only the header snapshot used by the WAF check closure.
     let headers_for_waf_for_check = parts_for_waf.headers.clone();
     let site_bot_config_for_waf = target_for_waf.site_config.bot.clone();
     let site_attack_config_for_waf = target_for_waf.site_config.attack_detection.clone();
@@ -251,9 +244,8 @@ where
     let query_string_for_closure = query_string.map(|s| s.to_string());
     let ja4_for_closure = ja4_hash.clone();
     let waf_for_closure = Arc::clone(&waf);
-    // Phase 51: call the internal decision core directly. `method_str`/`path`
-    // borrow (debug logging only); no owned query/header/body/user-agent
-    // snapshots are constructed for the compatibility wrapper.
+    // Call the internal decision core with borrowed method and path values;
+    // avoid owned compatibility snapshots.
     if let Some(response) = maybe_handle_buffered_request_waf_core(
         target_for_waf,
         skip_waf,
@@ -331,9 +323,8 @@ where
             }
         },
         {
-            // Phase 52: single egress write per blocked response. The adapter
-            // already records global + per-site egress; the previous direct
-            // `bandwidth` writes below double-counted every blocked byte.
+            // The adapter records global and per-site egress; avoid counting
+            // blocked response bytes a second time.
             let req_metrics = req_metrics.clone();
             move |body_len| {
                 if let Some(ref rm) = req_metrics {

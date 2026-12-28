@@ -44,7 +44,6 @@ impl MeshTransport {
                 pending_snapshot_transfers: self.pending.pending_snapshot_transfers.clone(),
             },
             auth_failures: self.auth_failures.clone(),
-            peer_message_times: self.peer_message_times.clone(),
             snapshot_request_times: self.snapshot_request_times.clone(),
             global_rate_limiter: self.global_rate_limiter.clone(),
             org_manager: self.org_manager.clone(),
@@ -343,7 +342,6 @@ impl MeshTransport {
         }
 
         {
-            // Phase 5: Look up persisted cursor for incremental catchup.
             let since_sequence = if let Some(ref ti) = self.application.threat_intel {
                 let bs = ti.get_block_store();
                 let cursor = bs.get_blocklist_peer_cursor(peer_node_id, &self.config.node_id());
@@ -384,8 +382,7 @@ impl MeshTransport {
 
     /// Checked variant of `dht_on_peer_connected` for startup paths.
     /// Returns an error if the DHT routing table is not initialized,
-    /// preventing silent loss of configured-peer routing inserts
-    /// (Iteration 88, Part A — Phase 2).
+    /// preventing silent loss of configured-peer routing inserts.
     pub(crate) async fn dht_on_peer_connected_checked(
         &self,
         peer_node_id: &str,

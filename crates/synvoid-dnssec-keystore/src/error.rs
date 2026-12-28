@@ -1,4 +1,4 @@
-//! Typed keystore errors (Phase 30 Part B).
+//! Typed keystore errors.
 //!
 //! All failures are typed; HSM-required paths fail closed and never fall
 //! back silently to software keys.

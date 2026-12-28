@@ -129,9 +129,8 @@ impl InputNormalizer {
                         let ni = self.normalize_internal(&input_str, &mut buffer, &mut chars);
                         let normalized_data = match ni.normalized {
                             NormalizedData::Borrowed(s) => {
-                                // Phase 54: `acquire(N)` yields N logical
-                                // bytes — copy into them instead of appending
-                                // (append would leave a zero prefix).
+                                // Acquired storage already has logical length N;
+                                // copy directly to avoid a zero-filled prefix.
                                 let mut pooled = BufferPool::acquire(s.len());
                                 pooled.as_mut_slice().copy_from_slice(s.as_bytes());
                                 NormalizedData::pooled(pooled)
@@ -167,7 +166,7 @@ impl InputNormalizer {
 
         buffer.push_str(input);
 
-        // Reuse allocation for prev_content to avoid alloc churn per pass (M-04).
+        // Reuse this allocation across passes to avoid per-pass allocation.
         let mut prev_content = String::with_capacity(buffer.len());
         for _ in 0..self.max_decode_passes {
             let prev_len = buffer.len();
@@ -242,7 +241,7 @@ impl InputNormalizer {
         NormalizedInput {
             normalized,
             passes: total_passes,
-            flags: NormalizationFlags::NONE, // Will be set by caller
+            flags: NormalizationFlags::NONE,
         }
     }
 
@@ -439,25 +438,16 @@ impl InputNormalizer {
         input.len()
     }
 
-    /// Decode an overlong UTF-8 percent-encoded sequence starting at position `start`.
+    /// Decode an overlong percent-encoded UTF-8 sequence at `start`.
     ///
-    /// Overlong encodings use extra bytes to represent codepoints that should fit
-    /// in fewer bytes. For example, `>` (U+003E) can be overlong-encoded as `%C0%BE`
-    /// instead of the canonical `%3E`. The function also detects non-ASCII overlongs
-    /// (e.g. a 3-byte encoding of `é` which canonically fits in 2 bytes) and flags
-    /// `NormalizationFlags::OVERLONG` only when the decoded codepoint is below the
-    /// minimal value for the byte length.
-    ///
-    /// Returns `(decoded_char, total_chars_consumed)` where `total_chars_consumed`
-    /// includes the initial `%XX` at `start`. If the sequence is not a valid
-    /// multi-byte UTF-8 encoding, returns `(None, 3)` (consumes only the initial
-    /// percent-encoded byte).
+    /// Returns the decoded character and consumed encoded characters. Invalid or
+    /// incomplete sequences return `(None, 3)`, consuming only the first `%XX`.
+    /// The `OVERLONG` flag applies only below the minimum codepoint for the length.
     fn decode_overlong_sequence(
         chars: &[char],
         start: usize,
         first_byte: u8,
     ) -> (Option<char>, usize) {
-        // Determine the expected number of bytes from the start byte.
         let expected_bytes = if first_byte & 0xE0 == 0xC0 {
             2
         } else if first_byte & 0xF0 == 0xE0 {
@@ -473,7 +463,6 @@ impl InputNormalizer {
         let mut pos = start + 3; // skip the initial %XX
 
         for _ in 1..expected_bytes {
-            // Expect '%' followed by two hex digits.
             if pos + 2 >= chars.len() {
                 return (None, 3);
             }
@@ -492,7 +481,6 @@ impl InputNormalizer {
             }
         }
 
-        // Decode the codepoint from the multi-byte sequence.
         let codepoint = match bytes.len() {
             2 => ((bytes[0] & 0x1F) as u32) << 6 | (bytes[1] & 0x3F) as u32,
             3 => {
@@ -732,9 +720,7 @@ impl<'a> Clone for NormalizedData<'a> {
             Self::Borrowed(s) => Self::Borrowed(s),
             Self::Owned(s) => Self::Owned(s.clone()),
             Self::Pooled { buf, lossy } => {
-                // Phase 54: byte-identical clone with the same logical
-                // length — copy into the acquired bytes (append would leave
-                // a zero prefix).
+                // Copy into the acquired logical bytes to avoid a zero prefix.
                 let mut new_buf = BufferPool::acquire(buf.len());
                 new_buf.as_mut_slice().copy_from_slice(buf.as_slice());
                 let new_lossy = OnceLock::new();
@@ -844,17 +830,16 @@ impl<'a> NormalizedInputs<'a> {
                 .into_iter()
                 .map(|(k, v)| (k, Cow::Owned(v.into_owned())))
                 .collect(),
-            body: self.body, // body is already static
+            body: self.body,
             body_raw: self.body_raw,
             body_bytes: self.body_bytes.map(|b| Cow::Owned(b.into_owned())),
         }
     }
 
-    /// Every normalized value, in scan order.
+    /// Every normalized value in scan order.
     ///
-    /// Phase 07 (O3): an iterator instead of a `Vec`, so the fast-path
-    /// safety check allocates nothing per request. Order is path, query,
-    /// headers, body, which is what the previous collector produced.
+    /// The iterator avoids a per-request `Vec` allocation. Order is path, query,
+    /// headers, then body.
     pub fn all_values(&self) -> impl Iterator<Item = &str> + '_ {
         self.path
             .as_ref()
@@ -907,10 +892,8 @@ impl<'a> NormalizedInputs<'a> {
         let mut normalized_headers = Vec::new();
         let mut raw_headers = Vec::new();
         for (name, value) in headers.iter() {
-            // Phase 07 (O2): a header no detector may inspect does not need to
-            // be normalized or name-interned. `Skip` means exactly that, so
-            // dropping it here cannot change a verdict; strict mode keeps every
-            // header because its flags are part of the strict contract.
+            // Headers no payload detector inspects need no normalization or
+            // name allocation. Strict mode keeps all headers for flag checks.
             if !strict_normalization
                 && matches!(header_policy.classify(name.as_str()), HeaderScanClass::Skip)
             {
@@ -923,26 +906,17 @@ impl<'a> NormalizedInputs<'a> {
             }
         }
 
-        // Phase 03 (W5b): decide UTF-8 validity from the raw bytes and record
-        // it, so `strict_normalization` and the detectors can tell a body that
-        // was never valid text from one that was. Previously the lossy string
-        // was the only artifact and the flag was never set on this path, which
-        // made a binary body indistinguishable from well-formed text.
-        //
-        // The textual representation stays owned (`String::from_utf8_lossy`
-        // `.into_owned()`) rather than borrowing the caller's slice for valid
-        // UTF-8, because `body`/`body_raw` are `'static` here. Removing that
-        // copy is Phase 07's O1 representation change; this phase only needs
-        // the validity answer, the flag and the raw pass.
+        // Check original bytes before creating the owned lossy view. Strict
+        // normalization and detectors must distinguish invalid input from valid
+        // text; the body fields keep their existing owned lifetime.
         let body_valid_utf8 = body.map(|b| std::str::from_utf8(b).is_ok());
         let body_raw = body.map(|b| String::from_utf8_lossy(b).into_owned().into());
         let body_norm = body_raw.as_ref().map(|s: &Cow<'static, str>| {
             let ni = normalizer.normalize(s.as_ref());
             let normalized_data = match ni.normalized {
                 NormalizedData::Borrowed(s) => {
-                    // Phase 54: copy into the acquired logical bytes.
-                    // (`clear()` zeroizes in place and keeps length, so
-                    // clear-then-append would duplicate the content.)
+                    // Copy into acquired logical bytes; clear-then-append would
+                    // preserve the length and duplicate the content.
                     let mut pooled = BufferPool::acquire(s.len());
                     pooled.as_mut_slice().copy_from_slice(s.as_bytes());
                     NormalizedData::pooled(pooled)
@@ -1057,7 +1031,6 @@ mod tests {
 
     #[test]
     fn test_overlong_gt_decoded() {
-        // %C0%BE is overlong UTF-8 for U+003E ('>')
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("/path/%C0%BEtest%C0%BE");
         assert_eq!(result.as_str(), "/path/>test>");
@@ -1066,7 +1039,6 @@ mod tests {
 
     #[test]
     fn test_overlong_lt_decoded() {
-        // %C0%BC is overlong UTF-8 for U+003C ('<')
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("%C0%BCscript%C0%BC");
         assert_eq!(result.as_str(), "<script<");
@@ -1075,7 +1047,6 @@ mod tests {
 
     #[test]
     fn test_overlong_slash_decoded() {
-        // %C0%AF is overlong UTF-8 for U+002F ('/')
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("a%C0%AFb");
         assert_eq!(result.as_str(), "a/b");
@@ -1084,7 +1055,6 @@ mod tests {
 
     #[test]
     fn test_overlong_paren_decoded() {
-        // %C0%A8 is overlong UTF-8 for U+0028 ('(')
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("alert%C0%A81%C0%A9");
         assert_eq!(result.as_str(), "alert(1)");
@@ -1093,12 +1063,9 @@ mod tests {
 
     #[test]
     fn test_full_xss_overlong_payload() {
-        // The actual corpus fixture payload
         let normalizer = InputNormalizer::new();
         let result = normalizer
             .normalize("/profile/%C0%AE%C0%AE%C0%BCscript%C0%BEalert(1)%C0%BC/script%C0%BE");
-        // After overlong decoding: /profile/>> <script> alert(1) < /script >
-        // Note: %C0%AE maps to '>' (U+003E)
         assert!(result.as_str().contains("<script>"));
         assert!(result.as_str().contains("</script>"));
         assert!(result.flags.contains(NormalizationFlags::OVERLONG));
@@ -1106,7 +1073,6 @@ mod tests {
 
     #[test]
     fn test_canonical_percent_encoding_still_works() {
-        // %3C is the canonical encoding for '<' — should still work
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("%3Cscript%3Ealert(1)%3C/script%3E");
         assert_eq!(result.as_str(), "<script>alert(1)</script>");
@@ -1115,7 +1081,6 @@ mod tests {
 
     #[test]
     fn test_benign_unicode_preserved() {
-        // Normal UTF-8 characters should not be affected
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("/café/naïve/日本語");
         assert_eq!(result.as_str(), "/café/naïve/日本語");
@@ -1124,7 +1089,6 @@ mod tests {
 
     #[test]
     fn test_benign_percent_encoded_unicode() {
-        // %C3%A9 is the canonical UTF-8 for 'é' — should decode normally
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("/caf%C3%A9");
         assert_eq!(result.as_str(), "/café");
@@ -1133,8 +1097,6 @@ mod tests {
 
     #[test]
     fn test_malformed_non_attack_overlong() {
-        // %C1%A9 is overlong UTF-8 for U+0069 ('i')
-        // This is overlong but maps to an ASCII character
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("%C1%A9");
         assert_eq!(result.as_str(), "i");
@@ -1143,17 +1105,13 @@ mod tests {
 
     #[test]
     fn test_bare_continuation_byte_not_overlong() {
-        // %80 is a bare continuation byte — not a valid overlong sequence
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("test%80test");
-        // Should be treated as char U+0080 (control char), not decoded as overlong
         assert!(result.as_str().contains('\u{0080}'));
     }
 
     #[test]
     fn test_overlong_three_byte() {
-        // %E0%80%AE is a 3-byte overlong for U+002E ('.')
-        // (This is a 3-byte encoding of a codepoint that fits in 1 byte)
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("a%E0%80%AEb");
         assert_eq!(result.as_str(), "a.b");
@@ -1162,8 +1120,6 @@ mod tests {
 
     #[test]
     fn test_overlong_idempotency() {
-        // Double-encoded overlong: %25C0%25BE should decode to %C0%BE on first pass,
-        // then to '>' on second pass
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("%25C0%25BE");
         assert_eq!(result.as_str(), ">");
@@ -1172,17 +1128,14 @@ mod tests {
 
     #[test]
     fn test_null_byte_still_detected_with_overlong() {
-        // %C0%80 is overlong UTF-8 for U+0000 (null byte)
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("test%C0%80end");
-        // Should detect null byte AND overlong
         assert!(result.flags.contains(NormalizationFlags::NULL_BYTE));
         assert!(result.flags.contains(NormalizationFlags::OVERLONG));
     }
 
     #[test]
     fn test_double_encoding_with_overlong() {
-        // %253C is double-encoded '<': first pass → %3C, second pass → <
         let normalizer = InputNormalizer::new();
         let result = normalizer.normalize("%253Cscript%253E");
         assert_eq!(result.as_str(), "<script>");
@@ -1191,18 +1144,12 @@ mod tests {
 
     #[test]
     fn test_normalization_bounded_depth() {
-        // Ensure repeated decoding terminates
         let normalizer = InputNormalizer::new();
-        // 10 levels of encoding: %252525252525252525253C
         let input = "%252525252525252525253C";
         let result = normalizer.normalize(input);
-        // Should terminate and produce some decoded result
         assert!(!result.as_str().is_empty());
     }
 
-    /// Phase 54: pooled clones are byte-identical with the same logical
-    /// length — no zero prefix — across NUL-adjacent, overlong, and lossy
-    /// UTF-8 representations.
     #[test]
     fn test_pooled_clone_is_byte_identical() {
         let normalizer = InputNormalizer::new();
@@ -1217,7 +1164,6 @@ mod tests {
         for input in inputs {
             let orig = normalizer.normalize(input);
             let cloned_data = orig.normalized.clone();
-            // Re-wrap to compare through the same public surface.
             let orig_str = orig.as_str().to_string();
             let cloned_str = match &cloned_data {
                 NormalizedData::Borrowed(s) => s.to_string(),
@@ -1230,7 +1176,6 @@ mod tests {
                 cloned_str, orig_str,
                 "pooled clone must be byte-identical for {input:?}"
             );
-            // No zero-prefix: first byte of a non-empty clone matches.
             if !orig_str.is_empty() {
                 let first = match &cloned_data {
                     NormalizedData::Borrowed(s) => s.as_bytes()[0],
@@ -1246,8 +1191,6 @@ mod tests {
         }
     }
 
-    /// Phase 54: borrowed-to-pooled conversion contains exactly the intended
-    /// input (fragment path).
     #[test]
     fn test_fragment_conversion_has_no_prefix() {
         let normalizer = InputNormalizer::new();

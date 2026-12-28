@@ -1,4 +1,4 @@
-//! Operation-specific privilege and mechanism probing (Phase 86).
+//! Operation-specific privilege and mechanism probing.
 //!
 //! The old generic Linux `is_admin()` read `unprivileged_bpf_disabled`,
 //! coupling nftables availability to an unrelated BPF sysctl. Probes here
@@ -112,10 +112,6 @@ impl BackendProbe {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Pure, fixture-testable capability parsing
-// ---------------------------------------------------------------------------
-
 /// Parse the hex capability mask from a `/proc/self/status`-style
 /// `CapEff:` line value (e.g. `"00000000800405fb"`).
 pub fn parse_cap_eff_hex(hex: &str) -> Option<u64> {
@@ -146,10 +142,6 @@ pub fn parse_cap_eff_status(status_text: &str) -> Option<u64> {
 pub fn has_cap_in_status(status_text: &str, bit: u32) -> bool {
     parse_cap_eff_status(status_text).is_some_and(|caps| cap_is_set(caps, bit))
 }
-
-// ---------------------------------------------------------------------------
-// Linux helpers
-// ---------------------------------------------------------------------------
 
 #[cfg(target_os = "linux")]
 fn process_is_root() -> bool {
@@ -309,9 +301,7 @@ pub fn has_privilege_for(op: FilterOperation) -> bool {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Windows helpers (real interface resolution; no stubs)
-// ---------------------------------------------------------------------------
 
 /// Parse a numeric interface index. Pure and unit-testable on every
 /// platform; the WFP backend accepts numeric indices directly.
@@ -454,7 +444,7 @@ pub fn get_network_interfaces() -> Vec<String> {
 #[cfg(target_os = "linux")]
 pub fn is_admin() -> bool {
     // Coarse network-admin check: root or CAP_NET_ADMIN. This intentionally
-    // reads no BPF sysctl (Phase 86): BPF state never affects an nftables
+    // reads no BPF sysctl: BPF state never affects an nftables
     // answer. Backend probes (`probe_nftables`, `probe_ebpf_load`) are
     // authoritative for their operations, not this helper.
     if process_is_root() {
@@ -516,12 +506,10 @@ mod tests {
 
     #[test]
     fn cap_eff_parsing_fixture() {
-        // CAP_NET_ADMIN (bit 12) + CAP_SYS_ADMIN (bit 21) set.
         let caps = parse_cap_eff_hex("0000000000201000").unwrap();
         assert!(cap_is_set(caps, 12));
         assert!(cap_is_set(caps, 21));
         assert!(!cap_is_set(caps, 39));
-        // Empty caps grant nothing.
         assert!(!cap_is_set(0, 12));
         // Out-of-range bit never set.
         assert!(!cap_is_set(u64::MAX, 64));

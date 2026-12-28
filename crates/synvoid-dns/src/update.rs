@@ -370,9 +370,7 @@ impl DynamicUpdateHandler {
 
     /// Enable the handler.
     ///
-    /// `require_tsig` without a verifier would accept any client that sends a
-    /// TSIG-shaped header (D19), so the combination is refused at
-    /// construction. Attach the verifier first with [`Self::with_tsig_verifier`]
+    /// Refuses `require_tsig` without a verifier. Attach one with [`Self::with_tsig_verifier`]
     /// or use [`Self::with_security_config`].
     pub fn with_config(
         mut self,
@@ -641,9 +639,7 @@ impl DynamicUpdateHandler {
             "UPDATE request received"
         );
 
-        // Prerequisites, mutation, validation, and the commit all happen
-        // under the zone's write lock: two concurrent updates serialize on
-        // the zone writer instead of last-write-wins on a clone (R5).
+        // The zone write lock serializes prerequisite checks, mutation, validation, and commit.
         let mut outcome: Option<Result<UpdateOutcome, UpdateDenied>> = None;
         self.zones.update_zone(&zone_origin, |live| {
             outcome = Some(Self::apply_update(
@@ -946,10 +942,7 @@ impl DynamicUpdateHandler {
             });
         }
 
-        // One commit through the single zone-state writer (phase 09 R2):
-        // normalize, deduplicate, journal the pre-update snapshot, bump the
-        // serial, write it into the SOA, and rebuild the owner index and
-        // denial chains. A client-supplied SOA serial wins (RFC 2136 §3.4.1).
+        // Commit through the zone-state writer; a client-supplied SOA serial wins (RFC 2136 §3.4.1).
         let records = std::mem::take(&mut updated.records);
         if let Err(reason) = updated.commit_records(records, SerialPolicy::Bump) {
             tracing::error!(
@@ -1286,22 +1279,17 @@ impl DynamicUpdateHandler {
 
         let id = parsed.id;
 
-        // UPDATE responses: QR=1, AA=1, RA=0, opcode=UPDATE
         let flags = crate::parsed_query::build_response_flags_from_query(
-            &parsed, true,  // authoritative
-            false, // truncated
-            false, // recursion_available
-            false, // authentic_data
-            rcode,
+            &parsed, true, false, false, false, rcode,
         );
 
         let mut response = Vec::with_capacity(12);
         response.extend_from_slice(&id.to_be_bytes());
         response.extend_from_slice(&flags.to_be_bytes());
-        response.extend_from_slice(&0u16.to_be_bytes()); // QDCOUNT
-        response.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-        response.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-        response.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+        response.extend_from_slice(&0u16.to_be_bytes());
+        response.extend_from_slice(&0u16.to_be_bytes());
+        response.extend_from_slice(&0u16.to_be_bytes());
+        response.extend_from_slice(&0u16.to_be_bytes());
         response
     }
 }
@@ -1330,7 +1318,6 @@ mod tests {
     fn test_update_handler_disabled_rejects() {
         let zones = Arc::new(ShardedZoneStore::new());
         let handler = DynamicUpdateHandler::new(zones);
-        // handler is disabled by default
         let result = handler.handle_update(&[0u8; 12], "127.0.0.1".parse().unwrap());
         assert!(result.is_err());
         assert_eq!(handler.updates_received(), 1);

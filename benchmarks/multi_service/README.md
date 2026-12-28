@@ -1,4 +1,4 @@
-# Multi-service benchmark harness (Phase 10, manual-only)
+# Multi-service benchmark harness (manual-only)
 
 End-to-end, same-host measurements for the workloads that the focused Criterion
 benches and `benchmarks/http_transport/` do not cover: many virtual hosts, TLS

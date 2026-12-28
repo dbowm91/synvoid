@@ -1,5 +1,5 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates Phase 41 fail-closed config capability preflight.
+//! Rationale: validates fail-closed config capability preflight.
 //!
 //! Guard for `architecture/config_feature_contract.md`:
 //! - every `#[cfg(feature = ...)]` config field in `synvoid-config` must be
@@ -27,7 +27,6 @@ fn gated_fields() -> Vec<(String, String, String)> {
         if path.extension().and_then(|e| e.to_str()) != Some("rs") {
             continue;
         }
-        // Recurse into dns/ subdir files as well.
         if path.is_dir() {
             continue;
         }
@@ -70,7 +69,6 @@ fn gated_fields() -> Vec<(String, String, String)> {
             }
         }
     }
-    // Include dns/ subdir.
     if let Ok(entries) = fs::read_dir("crates/synvoid-config/src/dns") {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -132,7 +130,6 @@ fn capability_preflight_covers_gated_fields() {
         "from_toml_str seam must exist"
     );
 
-    // Expected capability-bearing TOML paths (Phase 41 matrix).
     for key in ["\"dns\"", "\"mesh\"", "\"tunnel\"", "\"icmp_filter\""] {
         assert!(
             main.contains(key),
@@ -211,7 +208,7 @@ fn capability_matrix_documents_preflight() {
 #[test]
 fn checked_arithmetic_present_at_runtime_derivations() {
     // Config validation is the first barrier; runtime constructors must
-    // still use checked arithmetic (Phase 41 Workstream D).
+    // also use checked arithmetic.
     let supervisor = read_file("src/supervisor/process.rs");
     assert!(
         supervisor.contains("checked_add"),

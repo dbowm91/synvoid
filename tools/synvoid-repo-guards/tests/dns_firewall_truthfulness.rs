@@ -1,23 +1,11 @@
 //! Reachability and truthfulness gates for the DNS geo firewall.
 //!
-//! Registered by `plans/dns_geo_firewall_residual_closure.md`. Three defects are
-//! pinned here, one per gate:
+//! The parser must reject missing countries and malformed ASNs rather than
+//! silently broadening an ASN-scoped rule. Dead duplicate firewall builders
+//! stay absent because their rules diverged from the live definition. Status
+//! checks must not treat contradictory open/complete claims as accurate.
 //!
-//! 1. **F-3** — `GeoLocation::from_str` could not fail, so a malformed geo target
-//!    degraded into a rule that matched nothing, and an unparseable ASN was
-//!    *silently dropped*, widening an ASN-scoped rule to country-only. A parser
-//!    that cannot fail cannot report a typo.
-//! 2. **P-2** — `create_default_firewall_rules` and `create_rate_limit_rules` were
-//!    dead `pub` builders with **zero callers** whose rule sets were not a stale
-//!    copy of the live one but a *divergent* one. They were deleted rather than
-//!    corrected, because a second copy of the internal-IP rule set is a subtler
-//!    trap than the divergent one it replaces.
-//! 3. **Stale status lines** — two `plans/` status lines claimed work was pending
-//!    after it completed, one of which simultaneously claimed a campaign was
-//!    `ACTIVE` and complete.
-//!
-//! Every gate here was mutation-tested against the exact regression it exists to
-//! catch. A gate that cannot fail is worse than no gate, because it is read as
+//! Each gate must fail on its corresponding regression; a vacuous gate is not
 //! evidence.
 
 use std::path::Path;
@@ -84,7 +72,6 @@ fn method_called_on(code: &str, receiver: &str, method: &str) -> bool {
         if chars[i..i + method_len].iter().collect::<String>() != method {
             continue;
         }
-        // Walk back over whitespace, then over the receiver identifier.
         let mut dot = i - 1;
         while dot > 0 && chars[dot - 1].is_whitespace() {
             dot -= 1;
@@ -101,18 +88,10 @@ fn method_called_on(code: &str, receiver: &str, method: &str) -> bool {
     false
 }
 
-/// **Gate 1.** `GeoLocation::from_str` must be able to fail, and must not discard
-/// a malformed field.
+/// `GeoLocation::from_str` must reject missing countries and malformed fields.
 ///
-/// Three regressions are gated:
-/// - a **missing country** must be rejected (the old `parts.is_empty()` branch was
-///   unreachable, because `"".split(',')` always yields one element);
-/// - an ASN parse error must **not** be discarded via `.ok()` / `unwrap_or`, which
-///   silently broadened the rule;
-/// - the unreachable `parts.is_empty()` guard must not return.
-///
-/// The empty-ASN placeholder case is deliberately still legal, so the gate accepts
-/// `None | Some("") => None` and rejects only a discard of a parse *result*.
+/// The empty-ASN placeholder remains valid (`None | Some("") => None`); an
+/// actual ASN parse error must not be discarded, which would broaden the rule.
 #[test]
 fn geo_firewall_target_parsing_is_not_silently_permissive() {
     let root = workspace_root();
@@ -180,19 +159,11 @@ fn geo_firewall_target_parsing_is_not_silently_permissive() {
     violations.assert_ok("F-3 geo firewall target parsing must not be silently permissive");
 }
 
-/// **Gate 2.** The internal-IP block rule set must have exactly one definition.
+/// The internal-IP block rule set must have exactly one definition.
 ///
-/// P-2 recorded `create_default_firewall_rules` as an unverified parallel helper.
-/// Measuring it showed it was not a stale copy but a **divergent** one: it shipped
-/// `block_multicast`, `block_reserved_domains`, `block_example_domains`,
-/// `block_zone_transfer`, and `block_ixfr` — none of which the live path installs —
-/// while omitting loopback, link-local, and every IPv6 internal range. A reader who
-/// trusted it would conclude that multicast and IXFR are blocked in production and
-/// that loopback is not.
-///
-/// The fix was deletion, so this gate stops any builder-shaped reappearance in
-/// `synvoid-dns`, and pins that the live definition still exists where it is
-/// claimed to be.
+/// The former public builder diverged from the live rules: it included unrelated
+/// blocks while omitting loopback and internal ranges. Keep duplicate builders
+/// absent and pin the live definition at its canonical location.
 #[test]
 fn internal_ip_rules_have_exactly_one_definition() {
     let root = workspace_root();
@@ -205,8 +176,6 @@ fn internal_ip_rules_have_exactly_one_definition() {
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
-        // `firewall.rs` (`DnsFirewall::from_runtime`) holds the live,
-        // config-driven definition; `mod.rs` files are the composition layer.
         if name == "mod.rs" {
             continue;
         }
@@ -224,17 +193,9 @@ fn internal_ip_rules_have_exactly_one_definition() {
         }
     }
 
-    // The live definition must still be present, or this gate would pass vacuously
-    // against a deleted posture.
-    //
-    // Whole-token, not substring: `block_loopback` is a prefix of any renamed
-    // variant, so a `contains` check passes on `block_loopback_removed`. That was
-    // not hypothetical — it is how mutation M5 slipped past the first version of
-    // this gate.
-    // The live rule set moved from `server/mod.rs` to `DnsFirewall::from_runtime`
-    // in `firewall.rs` (the single definition both listeners install). The gate
-    // reads the file that actually holds it; a change back must update this line
-    // and the doc together.
+    // Require the live definition to exist; otherwise this gate could pass
+    // vacuously. Match whole tokens so renamed variants cannot satisfy it.
+    // Both listeners install the single definition in `firewall.rs`.
     let live = code_only(&read(&dns_src.join("firewall.rs")));
     for id in [
         "block_internal_ips",
@@ -253,19 +214,11 @@ fn internal_ip_rules_have_exactly_one_definition() {
     violations.assert_ok("the internal-IP rule set must have exactly one definition");
 }
 
-/// **Gate 3.** A `plans/` status line may not claim a campaign is open after
-/// claiming it is closed.
+/// Status text must not describe the same work as both open and complete.
 ///
-/// Two real instances were corrected: `plans/roadmap.md` declared the DNS
-/// residual-truthfulness campaign `ACTIVE` and then, two sentences later, that it
-/// was "complete; no phase remains registered"; and
-/// `plans/runtime_dependency_security_followup_roadmap.md` still read "Phase 38
-/// pending" after Phase 38 completed and `deny.toml` was re-audited.
-///
-/// Scoped per file, and a file only counts once it actually *has* a status line, so
-/// the gate cannot fire on prose that merely discusses the word "ACTIVE". A
-/// corpus-wide counter turns a silently-empty scan into a failure rather than a
-/// pass.
+/// The scan is scoped per file and counts only files that contain a status line,
+/// so prose that merely discusses status words does not trigger this gate. An
+/// empty corpus is a failure rather than a silent pass.
 #[test]
 fn no_plan_status_line_claims_a_closed_campaign_is_open() {
     let root = workspace_root();

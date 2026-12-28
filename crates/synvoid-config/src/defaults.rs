@@ -173,17 +173,10 @@ fn default_ip_burst() -> u32 {
     20
 }
 
-/// Rust `Default` **must** mirror the per-field serde defaults.
-///
-/// `DefaultsConfig` carries a struct-level `#[serde(default)]`, so an omitted or
-/// empty `[defaults]` table is resolved through `DefaultsConfig::default()` and
-/// never consults the `#[serde(default = "...")]` attributes below. Deriving
-/// `Default` on this struct therefore yielded all zeros, so `per_second` resolved
-/// to `0` rather than `10` and the site limiter's `len() >= per_second` check
-/// rejected 100% of traffic with HTTP 429.
-///
-/// Each field delegates to its `default_*` function so there is exactly one
-/// source of truth. Pinned by `tests/serde_defaults_match_rust_defaults.rs`.
+/// Rust `Default` must match serde defaults because an omitted `[defaults]`
+/// table uses the struct's `Default` implementation instead of per-field serde
+/// functions. Divergent values can silently change runtime behavior; each field
+/// delegates to its `default_*` function to keep one source of truth.
 impl Default for IpRateLimitConfig {
     fn default() -> Self {
         Self {
@@ -423,54 +416,37 @@ fn default_known_bots_allow() -> Vec<String> {
 
 fn default_ai_crawlers_block() -> Vec<String> {
     vec![
-        // OpenAI
         "GPTBot".to_string(),
         "ChatGPT-User".to_string(),
         "ChatGPT-Plugin".to_string(),
         "OAI-SearchBot".to_string(),
-        // Anthropic
         "ClaudeBot".to_string(),
         "Claude-Web".to_string(),
         "anthropic-ai".to_string(),
-        // Google
         "Google-Extended".to_string(),
         "GoogleOther".to_string(),
-        // Common Crawl
         "CCBot".to_string(),
-        // Perplexity
         "PerplexityBot".to_string(),
         // Perplexity's user-triggered fetcher (distinct from the crawler).
         "Perplexity-User".to_string(),
-        // Apple
         "Applebot".to_string(),
         "Applebot-Extended".to_string(),
-        // Amazon
         "Amazonbot".to_string(),
-        // Meta / Facebook
         "Meta-ExternalBot".to_string(),
         "FacebookBot".to_string(),
         "meta-externalagent".to_string(),
-        // ByteDance / TikTok
         "Bytespider".to_string(),
-        // xAI
         "Grok".to_string(),
-        // Mistral
         "MistralAI".to_string(),
         "MistralAI-User".to_string(),
-        // Cohere
         "CohereBot".to_string(),
         "cohere-training-data-crawler".to_string(),
         "cohere-ai".to_string(),
-        // AI21
         "AI21".to_string(),
-        // You.com
         "YouBot".to_string(),
-        // Diffbot
         "Diffbot".to_string(),
-        // Common Crawl-derived / image and text indexers
         "ImagesiftBot".to_string(),
         "Timpibot".to_string(),
-        // Webz.io (Omgilibot)
         "omgili".to_string(),
         "webzio".to_string(),
     ]
@@ -596,18 +572,7 @@ impl Default for AsnScrapingConfig {
 
 fn default_whitelisted_asns() -> Vec<u32> {
     vec![
-        15169, // Google
-        13335, // Cloudflare
-        8075,  // Microsoft
-        32934, // Meta
-        14906, // Apple
-        20940, // Akamai
-        16625, // Akamai
-        13414, // Twitter/X
-        14618, // Amazon
-        16509, // Amazon
-        3836,  // Verizon
-        7922,  // Comcast
+        15169, 13335, 8075, 32934, 14906, 20940, 16625, 13414, 14618, 16509, 3836, 7922,
     ]
 }
 

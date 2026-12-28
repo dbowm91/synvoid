@@ -4,19 +4,19 @@ on:
   pull_request:
   push:
     branches: [main]
-  # Phase 25: scheduled security run so newly published advisories are
-  # detected even when the repo has no commit.
+  # Scheduled security run so newly published advisories are detected even
+  # when the repo has no commit.
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
     inputs:
       sandbox_native_qualification:
-        description: Run the Phase 94 Linux Landlock/seccomp and jail proof lane
+        description: Run the Linux Landlock/seccomp and jail proof lane
         type: boolean
         required: false
         default: false
       icmp_native_qualification:
-        description: Run the Phase 93 disposable Linux nftables qualification matrix twice
+        description: Run the disposable Linux nftables qualification matrix twice
         type: boolean
         required: false
         default: false
@@ -36,7 +36,7 @@ jobs:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
     steps:
-      # Pinned third-party Actions (Phase 25 reproducible baseline).
+      # Pinned third-party Actions for reproducible builds.
       # Each pin is an immutable commit SHA; the trailing comment records
       # the human-readable tag for maintenance. Bump intentionally only.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -116,7 +116,7 @@ jobs:
             exit 1
           fi
 
-  # Phase 07 packaging: build the container artifact but never publish it.
+  # Build the container artifact but never publish it.
   # The smoke run proves the image carries a valid config and that the binary
   # parses it as the unprivileged runtime user. Publishing stays release-only.
   docker-build:
@@ -188,7 +188,7 @@ jobs:
       - name: Record proof host
         run: |
           {
-            echo '## Phase 94 Linux sandbox native qualification'
+            echo '## Linux sandbox native qualification'
             echo "- Proof SHA: $GITHUB_SHA"
             echo "- Runner: $RUNNER_OS / $RUNNER_ARCH"
             echo "- Kernel: $(uname -a)"
@@ -232,7 +232,7 @@ jobs:
       - name: Record proof host
         run: |
           {
-            echo '## Phase 93 Linux nftables native qualification'
+            echo '## Linux nftables native qualification'
             echo "- Proof SHA: $GITHUB_SHA"
             echo "- Runner: $RUNNER_OS / $RUNNER_ARCH"
             echo "- Kernel: $(uname -a)"

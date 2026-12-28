@@ -1,8 +1,4 @@
-//! DNS Stress and Resource Limit Tests
-//!
-//! Workstream 7: Resource limits and failure behavior.
-//! Tests that overload returns deterministic errors, shutdown drains cleanly,
-//! no unbounded task growth, and memory stabilizes under repeated load.
+//! Stress tests for DNS resource limits and failure behavior.
 
 use std::sync::Arc;
 
@@ -34,10 +30,6 @@ fn limits_no_degrade(
     l.disable_graceful_degradation();
     l
 }
-
-// ============================================================
-// Workstream 7.1: Max query size stress
-// ============================================================
 
 #[test]
 fn test_query_size_boundary_valid() {
@@ -81,10 +73,6 @@ fn test_record_count_boundary_exceeds_limit() {
     assert!(limits.validate_record_count(101).is_err());
 }
 
-// ============================================================
-// Workstream 7.2: TCP connection limit stress
-// ============================================================
-
 #[test]
 fn test_tcp_connection_limit_enforced() {
     let limits = limits_no_degrade(5, 100, 4096, 65535, 100, 300, 30);
@@ -127,10 +115,6 @@ fn test_query_guard_drop_releases_slot() {
     assert!(limits.try_acquire_query().is_ok());
 }
 
-// ============================================================
-// Workstream 7.3: Graceful degradation
-// ============================================================
-
 #[test]
 fn test_graceful_degradation_activation() {
     let mut limits = limits_no_degrade(100, 1000, 4096, 65535, 100, 300, 30);
@@ -171,10 +155,6 @@ fn test_load_factor_zero_at_start() {
         "load factor should be near 0 at start, got {factor}"
     );
 }
-
-// ============================================================
-// Workstream 7.4: Cache overload behavior
-// ============================================================
 
 #[test]
 fn test_cache_insert_at_capacity() {
@@ -220,10 +200,6 @@ fn test_cache_invalidation_does_not_panic() {
     );
 }
 
-// ============================================================
-// Workstream 7.5: Coalescer overload
-// ============================================================
-
 #[tokio::test]
 async fn test_coalescer_max_entries_bounded() {
     let coalescer = QueryCoalescer::with_config(5000, 10, 30);
@@ -256,10 +232,6 @@ fn test_coalescer_no_skip_regular() {
     assert!(!synvoid_dns::query_coalesce::should_skip_coalescing(28, 0));
 }
 
-// ============================================================
-// Workstream 7.6: Zone trie overload
-// ============================================================
-
 #[test]
 fn test_zone_trie_many_insertions() {
     let mut trie = ZoneTrie::new();
@@ -281,10 +253,6 @@ fn test_zone_trie_lookup_miss_stable() {
         assert!(result.is_none());
     }
 }
-
-// ============================================================
-// Workstream 7.7: Memory stability under repeated load
-// ============================================================
 
 #[test]
 fn test_cache_memory_stability() {
@@ -325,10 +293,6 @@ fn test_cache_concurrent_inserts() {
     cache.run_pending_tasks();
     assert!(cache.len() <= 1000);
 }
-
-// ============================================================
-// Workstream 7.8: Deterministic error behavior under overload
-// ============================================================
 
 #[test]
 fn test_limits_deterministic_rejection_under_overload() {

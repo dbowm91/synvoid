@@ -1,21 +1,12 @@
-//! Eggbench Security Qualification asset materializer (Phase: eggbench_security_qualification_asset_contract).
+//! Deterministic, machine-readable Eggbench qualification asset exporter.
 //!
-//! SynVoid-owned, deterministic, machine-readable qualification asset
-//! contract that Eggbench Security Qualification M002 consumes without
-//! importing SynVoid Rust crates or reinterpreting SynVoid WAF semantics.
+//! M002 consumes these assets without importing SynVoid crates or reinterpreting
+//! WAF semantics. `export` materializes a tree for chosen listener/origin ports
+//! without network access or child processes except optional config testing;
+//! `check` verifies its corpus, schema, provenance digests, and profile.
 //!
-//! Two subcommands:
-//!
-//! - `export` — materialize a complete qualification tree under
-//!   `--output <dir>` for a given `--listen-port` / `--origin-port`. No
-//!   network, no spawned processes (except optionally `--configtest`).
-//!
-//! - `check` — verify a previously materialized tree is internally
-//!   coherent: deterministic corpus, expected schema, provenance
-//!   digests, and `--configtest` against the configured profile.
-//!
-//! The export is deterministic for the same SynVoid source tree,
-//! selected fixture set, listen/origin ports, and policy version.
+//! Output is deterministic for a fixed source tree, fixture set, ports, and
+//! policy version.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -31,12 +22,11 @@ pub const CORPUS_SCHEMA_VERSION: &str = "eggbench.security_qualification.corpus.
 pub const PROVENANCE_SCHEMA_VERSION: &str = "eggbench.security_qualification.provenance.v1";
 pub const CONFIG_SCHEMA_VERSION: &str = "eggbench.security_qualification.config.v1";
 
-// Telemetry contract (M003 corrective v2): identifiers + schema versions
-// for the supervisor-side Prometheus exporter contract. The contract
-// identifier is owned by SynVoid; v2 advances from the withdrawn v1
-// because the corrective fixes a declared unit and clarifies
-// source-aggregation vs trial-aggregation semantics. The v1 contract ID
-// and mapping schema string are retained in Git history only.
+// Telemetry contract identifiers and schema versions for the supervisor-side
+// Prometheus exporter contract. The contract identifier is owned by SynVoid;
+// v2 advances from the withdrawn v1 because it fixes a declared unit and
+// clarifies source-aggregation vs trial-aggregation semantics. The v1
+// contract ID and mapping schema string are retained in Git history only.
 pub const TELEMETRY_CONTRACT_ID: &str = "synvoid.eggbench-telemetry.v2";
 pub const TELEMETRY_CONTRACT_VERSION: &str = "v2";
 pub const TELEMETRY_CONTRACT_SCHEMA_VERSION: &str = "synvoid.eggbench-telemetry.contract.v2";
@@ -78,9 +68,7 @@ pub const EXCLUDED_HEADER_NAMES: &[&str] = &[
     "trailer",
 ];
 
-// ============================================================================
 // Policy / allowlist / exclusion types (on-disk format)
-// ============================================================================
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PolicyV1 {
@@ -124,9 +112,7 @@ pub struct Exclusions {
     pub exclusions: Vec<ExclusionEntry>,
 }
 
-// ============================================================================
 // Source WAF fixture types (mirrors crates/synvoid-waf/tests/corpus.rs)
-// ============================================================================
 
 #[derive(Debug, Clone, Deserialize)]
 struct SourceFixture {
@@ -205,9 +191,7 @@ pub(crate) struct LoadedSourceFixture {
     body_bytes: Option<Vec<u8>>,
 }
 
-// ============================================================================
 // Corpus / provenance types (output format)
-// ============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CorpusCase {
@@ -307,9 +291,7 @@ pub struct ConfigBundle {
     pub origin_port: u16,
 }
 
-// ============================================================================
-// M003 telemetry types (Workstream F: owner manifest + Eggbench mapping)
-// ============================================================================
+// M003 telemetry types (owner manifest + Eggbench mapping)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -407,9 +389,7 @@ pub struct TelemetryMapping {
     pub fields: Vec<TelemetryMappingField>,
 }
 
-// ============================================================================
 // M003 owner metric inventory
-// ============================================================================
 //
 // Every metric shipped under `synvoid.eggbench-telemetry.v1`. Names
 // are underscore-only so Prometheus name sanitization does not become
@@ -680,12 +660,11 @@ pub fn recompute_contract_digest(contract: &TelemetryContract) -> Result<String>
     Ok(sha256_hex(&bytes))
 }
 
-/// Build the Eggbench-consumable telemetry mapping artifact (corrective
-/// v2). Emits exactly the pinned Eggbench `PrometheusMappingV1` shape:
-/// numeric `schema_version == 1`, `source == "prometheus"`, no
-/// `contract_id`, gauge trial aggregation `mean|max|min`, no counter
-/// aggregation, no labels, `subject_*` outputs. Recommended v2 trial
-/// mapping per the corrective plan.
+/// Build the Eggbench-consumable telemetry mapping artifact (contract v2).
+/// Emits exactly the pinned Eggbench `PrometheusMappingV1` shape: numeric
+/// `schema_version == 1`, `source == "prometheus"`, no `contract_id`, gauge
+/// trial aggregation `mean|max|min`, no counter aggregation, no labels,
+/// `subject_*` outputs.
 pub fn build_telemetry_mapping() -> Result<(TelemetryMapping, Vec<u8>)> {
     let fields: Vec<TelemetryMappingField> = TELEMETRY_OWNER_INVENTORY
         .iter()
@@ -707,10 +686,6 @@ pub fn build_telemetry_mapping() -> Result<(TelemetryMapping, Vec<u8>)> {
     let bytes = canonical_json(&mapping)?;
     Ok((mapping, bytes))
 }
-
-// ============================================================================
-// Errors / Results
-// ============================================================================
 
 #[derive(Debug)]
 pub enum MaterializerError {
@@ -744,10 +719,6 @@ fn io_err<E: std::fmt::Display>(e: E) -> MaterializerError {
 fn parse_err<E: std::fmt::Display>(e: E) -> MaterializerError {
     MaterializerError::Parse(e.to_string())
 }
-
-// ============================================================================
-// Workspace / git helpers
-// ============================================================================
 
 /// Find the workspace root (the SynVoid `Cargo.toml` with `[workspace]`).
 pub fn find_workspace_root() -> Result<PathBuf> {
@@ -818,10 +789,6 @@ pub fn synvoid_package_version(workspace: &Path) -> Result<String> {
         })?;
     Ok(version.to_string())
 }
-
-// ============================================================================
-// Hashing helpers
-// ============================================================================
 
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -911,10 +878,6 @@ fn serialize_value(v: &serde_json::Value, out: &mut Vec<u8>) {
     }
 }
 
-// ============================================================================
-// Loaders
-// ============================================================================
-
 pub fn load_policy(workspace: &Path) -> Result<PolicyV1> {
     let path = qualification_dir(workspace).join("policy_v1.json");
     let text = fs::read_to_string(&path).map_err(io_err)?;
@@ -999,9 +962,7 @@ pub fn load_source_fixtures(workspace: &Path) -> Result<Vec<LoadedSourceFixture>
     Ok(fixtures)
 }
 
-// ============================================================================
 // Sanitization (corpus contract)
-// ============================================================================
 
 fn is_header_forbidden(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -1024,10 +985,6 @@ pub fn validate_corpus_case(case: &CorpusCase) -> Result<()> {
     }
     Ok(())
 }
-
-// ============================================================================
-// Build the corpus from the source fixtures + allowlist
-// ============================================================================
 
 pub struct BuildInputs<'a> {
     pub workspace: &'a Path,
@@ -1080,7 +1037,6 @@ pub fn build_corpus(
         let path = fixture.raw.request.path.clone();
         let query_string = fixture.raw.request.query_string.clone();
 
-        // Build the headers list, omitting any forbidden header names.
         let mut headers: Vec<(String, String)> = Vec::new();
         for (name, value) in fixture.raw.request.headers.as_vec() {
             if is_header_forbidden(&name) {
@@ -1223,24 +1179,17 @@ pub struct TelemetryProvenanceFields {
     pub enabled_config_digest: String,
 }
 
-// ============================================================================
-// Loopback-only minimal runtime config (Workstream C)
-// ============================================================================
+// Loopback-only minimal runtime config
 
-/// Build the loopback-only main.toml for the supported minimal binary.
+/// Build the minimal runtime config with a loopback-only listener.
 ///
-/// - bind 127.0.0.1:<listen_port> only
-/// - upstream defaults to a no-op `return_404` fallback (the site file owns
-///   the real upstream); admin disabled; rate limiting disabled; persistence
-///   disabled; logging paths inside the qualification dir; threat_level
-///   disabled; no IP feeds; no traffic shaping; no TLS; no HTTP/3; no
-///   socket-handoff; no mesh; no DNS; no flood/ICMP; tunnelling disabled;
-///   plugins/serverless/app-server disabled; cookie/session defaults left
-///   empty.
-/// - When `metrics_port` is `Some`, the `[metrics]` table enables the
-///   supervisor-side Prometheus exporter on `127.0.0.1:<metrics_port>` and
-///   `admin.enabled` remains `false`. When `metrics_port` is `None`, the
-///   M002 v1 closed-export form is preserved: `[metrics] enabled = false`.
+/// The site owns the upstream; fallback returns 404. Admin, rate limiting,
+/// persistence, threat controls, feeds, shaping, TLS, HTTP/3, socket handoff,
+/// mesh, DNS, flood/ICMP, tunneling, plugins, serverless, and app-server are off.
+/// Logs and state stay under the qualification directory.
+///
+/// `Some(metrics_port)` enables the supervisor exporter on loopback while admin
+/// remains disabled; `None` keeps the metrics exporter disabled.
 pub fn build_main_toml(
     inputs: &BuildInputs,
     output_dir: &Path,
@@ -1654,10 +1603,6 @@ sandbox_enabled = false
     )
 }
 
-// ============================================================================
-// High-level export / check
-// ============================================================================
-
 pub struct ExportOptions {
     pub output_dir: PathBuf,
     pub listen_port: u16,
@@ -1837,7 +1782,6 @@ pub fn run_export(opts: ExportOptions, workspace: &Path) -> Result<BuildOutputs>
     let bundle_bytes = canonical_json(&config_bundle)?;
     fs::write(opts.output_dir.join("config_manifest.json"), &bundle_bytes).map_err(io_err)?;
 
-    // M003 telemetry artifacts.
     if let (Some(_contract), Some(contract_bytes)) =
         (&telemetry_contract, &telemetry_contract_bytes)
     {
@@ -2196,10 +2140,6 @@ pub fn run_check(opts: CheckOptions, workspace: &Path) -> Result<()> {
     Ok(())
 }
 
-// ============================================================================
-// --configtest invocation
-// ============================================================================
-
 pub fn run_configtest(opts: &ExportOptions, workspace: &Path) -> Result<()> {
     let binary = match &opts.configtest_binary {
         Some(b) => b.clone(),
@@ -2250,10 +2190,6 @@ pub fn run_configtest(opts: &ExportOptions, workspace: &Path) -> Result<()> {
     }
     Ok(())
 }
-
-// ============================================================================
-// CLI dispatch
-// ============================================================================
 
 #[derive(Debug)]
 pub enum Subcommand {
@@ -2386,10 +2322,6 @@ pub fn run(args: &[String]) -> Result<String> {
         }
     }
 }
-
-// ============================================================================
-// Tests (Workstream F: self-qualification)
-// ============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -2686,7 +2618,6 @@ mod tests {
         )
         .unwrap();
 
-        // Reconstruct the artifacts under the output dir.
         let _ = fs::remove_dir_all(&output_dir);
         fs::create_dir_all(&output_dir).unwrap();
         let config_dir = output_dir.join("config");
@@ -2740,10 +2671,6 @@ mod tests {
             );
         }
     }
-
-    // ----------------------------------------------------------------
-    // M003 telemetry contract self-tests
-    // ----------------------------------------------------------------
 
     fn temp_dir(label: &str) -> PathBuf {
         let dir = workspace().join(format!(
@@ -2882,7 +2809,6 @@ mod tests {
         let raw = canonical_json(&contract).unwrap();
         let raw_str = String::from_utf8(raw).unwrap();
         assert!(raw_str.contains("source_aggregation"));
-        // Body buffering is bytes; offload/reset counters are count.
         let mut by_name = BTreeMap::new();
         for m in &contract.metrics {
             by_name.insert(m.prometheus_name.as_str(), m);
@@ -2963,7 +2889,6 @@ mod tests {
                     "output must start with subject_"
                 );
             }
-            // Counter/trial-aggregation parity for every field.
             let f = by_name.get(m.prometheus_name()).unwrap();
             assert_eq!(
                 matches!(f.kind, TelemetryMetricKind::Gauge),
@@ -2972,7 +2897,6 @@ mod tests {
                 m.prometheus_name()
             );
         }
-        // Eggbench output names are subject_<suffix> — pin a sample.
         assert_eq!(
             by_name
                 .get("synvoid_subject_event_loop_lag_ms")
@@ -3065,7 +2989,6 @@ mod tests {
         assert_eq!(telemetry_mapping.schema_version, 1);
         assert_eq!(telemetry_mapping.source, "prometheus");
 
-        // Mapped files exist on disk.
         let contract_bytes = fs::read(dir.join(TELEMETRY_CONTRACT_FILENAME)).unwrap();
         let mapping_bytes = fs::read(dir.join(TELEMETRY_MAPPING_FILENAME)).unwrap();
         // The on-disk contract bytes include the populated digest
@@ -3197,7 +3120,6 @@ mod tests {
         };
         let _outputs = run_export(opts, &workspace()).unwrap();
 
-        // Tamper with main.toml by adding a top-level unauthorized section.
         let main_path = dir.join("config/main.toml");
         let mut text = fs::read_to_string(&main_path).unwrap();
         text.push_str("\n[admin]\nenabled = true\n");

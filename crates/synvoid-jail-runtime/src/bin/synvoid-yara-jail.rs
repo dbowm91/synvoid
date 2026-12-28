@@ -1,4 +1,4 @@
-//! Dedicated YARA jail child binary (Phase 29).
+//! Dedicated YARA jail child binary.
 //!
 //! Links only the YARA engine (`yara` feature); it does not link the WASM
 //! runtime or unrelated HTTP/mesh/admin stacks. Parent processes spawn this

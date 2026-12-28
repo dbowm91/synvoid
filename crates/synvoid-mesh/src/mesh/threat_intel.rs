@@ -283,19 +283,10 @@ pub enum ThreatIntelConsumerAction {
 /// Classify whether a consumer may act on a threat-intel indicator given
 /// the current policy decision.
 ///
-/// # Semantics
-///
-/// - `ShadowOnly` → always `ShadowOnly`.
-/// - `RawCompatibility` → always `RawCompatibilityOnly`.
-/// - `Enforcement + Some(Actionable)` → `PermitAction`.
-/// - `Enforcement + Some(AdvisoryOnly | NotActionable)` → `SuppressAction`.
-/// - `Enforcement + Some(Deferred)` → behavior depends on `deferred_mode`:
-///   - `FailOpenNoAction` → `SuppressAction` (safe default, no enforcement).
-///   - `FailClosedNoAction` → `SuppressAction` (explicit fail-closed, logged).
-///   - `ShadowOnly` → `ShadowOnly` (observability-only, never enforces).
-/// - `Enforcement + None` → `SuppressAction` (missing context must not
-///   silently fall back to raw for enforcement).
-/// - `AdvisoryCache` → `SuppressAction` (may store locally but not enforce).
+/// Shadow-only and raw-compatibility consumers never enforce. Enforcement
+/// permits only actionable decisions; absent, deferred, advisory-only, or
+/// rejected decisions suppress mutation. Advisory-cache consumers may store
+/// locally but cannot enforce.
 pub fn classify_consumer_action(
     decision: Option<&crate::threat_intel_policy::ThreatIntelPolicyDecision>,
     consumer: ThreatIntelConsumerKind,
@@ -1597,18 +1588,8 @@ impl ThreatIntelligenceManager {
         true
     }
 
-    /// ## Diagnostic-Only API
-    ///
-    /// This function is a diagnostic/compatibility API. It must NOT be used by
-    /// enforcement consumers. Enforcement consumers must use
-    /// [`lookup_threat_indicator_policy_strict`] instead.
-    ///
-    /// The `threat_intel_boundary_guard.rs` test enforces this boundary mechanically.
-    ///
-    /// Returns the indicator directly from the DHT record store without any
-    /// policy evaluation. Use
-    /// [`lookup_threat_indicator_policy_composed`] or
-    /// [`lookup_threat_indicator_policy_strict`] for actionability-sensitive reads.
+    /// Diagnostic lookup only; enforcement consumers must use
+    /// [`lookup_threat_indicator_policy_strict`].
     pub fn lookup_threat_indicator_in_dht(
         &self,
         indicator_value: &str,
@@ -1643,13 +1624,7 @@ impl ThreatIntelligenceManager {
         Some(indicator)
     }
 
-    /// **Diagnostic-only API** — alias for `lookup_threat_indicator_in_dht`.
-    ///
-    /// This function is a diagnostic/compatibility API. It must NOT be used by
-    /// enforcement consumers. Enforcement consumers must use
-    /// `lookup_threat_indicator_policy_strict` instead.
-    ///
-    /// The `threat_intel_boundary_guard.rs` test enforces this boundary mechanically.
+    /// Diagnostic-only alias for `lookup_threat_indicator_in_dht`.
     pub fn diagnostic_lookup_threat_indicator_in_dht(
         &self,
         indicator_value: &str,
@@ -1658,18 +1633,8 @@ impl ThreatIntelligenceManager {
         self.lookup_threat_indicator_in_dht(indicator_value, threat_type)
     }
 
-    /// ## Diagnostic-Only API
-    ///
-    /// This function is a diagnostic/compatibility API. It must NOT be used by
-    /// enforcement consumers. Enforcement consumers must use
-    /// [`lookup_local_indicator_policy_strict`] instead.
-    ///
-    /// The `threat_intel_boundary_guard.rs` test enforces this boundary mechanically.
-    ///
-    /// Returns the indicator directly from the in-memory store without any
-    /// policy evaluation. Use
-    /// [`lookup_local_indicator_policy_composed`] or
-    /// [`lookup_local_indicator_policy_strict`] for actionability-sensitive reads.
+    /// Diagnostic lookup only; enforcement consumers must use
+    /// [`lookup_local_indicator_policy_strict`].
     pub fn lookup_local_indicator(
         &self,
         indicator_value: &str,
@@ -1680,13 +1645,7 @@ impl ThreatIntelligenceManager {
         indicators.get(&key).map(|entry| entry.indicator.clone())
     }
 
-    /// **Diagnostic-only API** — alias for `lookup_local_indicator`.
-    ///
-    /// This function is a diagnostic/compatibility API. It must NOT be used by
-    /// enforcement consumers. Enforcement consumers must use
-    /// `lookup_local_indicator_policy_strict` instead.
-    ///
-    /// The `threat_intel_boundary_guard.rs` test enforces this boundary mechanically.
+    /// Diagnostic-only alias for `lookup_local_indicator`.
     pub fn diagnostic_lookup_local_indicator(
         &self,
         indicator_value: &str,
@@ -1695,57 +1654,19 @@ impl ThreatIntelligenceManager {
         self.lookup_local_indicator(indicator_value, threat_type)
     }
 
-    /// ## Diagnostic-Only API
-    ///
-    /// This function is a diagnostic/compatibility API. It must NOT be used by
-    /// enforcement consumers. Enforcement consumers must use
-    /// [`lookup_local_indicator_by_ip_policy_strict`] instead.
-    ///
-    /// The `threat_intel_boundary_guard.rs` test enforces this boundary mechanically.
-    ///
-    /// Delegates to [`lookup_local_indicator`](Self::lookup_local_indicator)
-    /// with `ThreatType::IpBlock`. Use
-    /// [`lookup_local_indicator_by_ip_policy_composed`] or
-    /// [`lookup_local_indicator_by_ip_policy_strict`] for actionability-sensitive reads.
+    /// Diagnostic IP lookup; enforcement consumers must use
+    /// [`lookup_local_indicator_by_ip_policy_strict`].
     pub fn lookup_local_indicator_by_ip(&self, ip: &str) -> Option<ThreatIndicator> {
         self.lookup_local_indicator(ip, ThreatType::IpBlock)
     }
 
-    /// **Diagnostic-only API** — alias for `lookup_local_indicator_by_ip`.
-    ///
-    /// This function is a diagnostic/compatibility API. It must NOT be used by
-    /// enforcement consumers. Enforcement consumers must use
-    /// `lookup_local_indicator_by_ip_policy_strict` instead.
-    ///
-    /// The `threat_intel_boundary_guard.rs` test enforces this boundary mechanically.
+    /// Diagnostic-only alias for `lookup_local_indicator_by_ip`.
     pub fn diagnostic_lookup_local_indicator_by_ip(&self, ip: &str) -> Option<ThreatIndicator> {
         self.lookup_local_indicator_by_ip(ip)
     }
 
-    /// Evaluate a threat indicator's actionability using the policy composition
-    /// helper (Iteration 19).
-    ///
-    /// This is the first consumer migration pass for the threat-intel policy
-    /// layer. It composes advisory DHT observations with canonical Raft trust
-    /// to produce an explicit actionability decision.
-    ///
-    /// # Arguments
-    ///
-    /// * `canonical` — Canonical trust reader (Raft-derived snapshot).
-    /// * `advisory` — Advisory DHT record source.
-    /// * `indicator_value` — The indicator value (e.g., an IP address).
-    /// * `threat_type` — The threat type classification.
-    ///
-    /// # Policy Mapping
-    ///
-    /// - `Actionable` → indicator is advisory-present + canonical-trusted.
-    /// - `AdvisoryOnly` → advisory present but canonical trust absent (never actionable).
-    /// - `NotActionable` → advisory missing/expired or canonical explicitly not trusted.
-    /// - `Deferred` → one or both sources unavailable or unknown.
-    ///
-    /// The old raw lookup paths (`lookup_local_indicator`,
-    /// `lookup_local_indicator_by_ip`, `lookup_threat_indicator_in_dht`) remain
-    /// available for comparison and fallback.
+    /// Compose advisory DHT observations with canonical Raft trust; deferred
+    /// or unknown state is not actionable.
     pub fn evaluate_indicator_actionability(
         &self,
         canonical: &dyn crate::canonical::CanonicalTrustReader,
@@ -1762,11 +1683,7 @@ impl ThreatIntelligenceManager {
         )
     }
 
-    /// Evaluate a threat indicator using the injected policy context.
-    ///
-    /// Returns `None` if no policy context is configured (callers should fall
-    /// back to legacy raw paths). Otherwise delegates to the manual evaluation
-    /// method using the stored canonical and advisory readers.
+    /// Evaluate with the injected policy context, or return `None` if absent.
     pub fn evaluate_indicator_actionability_configured(
         &self,
         indicator_value: &str,
@@ -1781,15 +1698,7 @@ impl ThreatIntelligenceManager {
         ))
     }
 
-    /// Preferred policy-composed threat indicator lookup for new
-    /// actionability-sensitive reads.
-    ///
-    /// Requires a configured policy context; without one, falls back to the
-    /// legacy raw DHT lookup. When configured, the policy decision gates the
-    /// result:
-    ///
-    /// - `Actionable` → returns the indicator from the legacy raw DHT lookup.
-    /// - `AdvisoryOnly` / `NotActionable` / `Deferred` → returns `None`.
+    /// Policy-gated DHT lookup; without context, falls back to the raw lookup.
     pub fn lookup_threat_indicator_policy_composed(
         &self,
         indicator_value: &str,
@@ -1820,15 +1729,7 @@ impl ThreatIntelligenceManager {
         }
     }
 
-    /// Preferred policy-composed local threat indicator lookup for new
-    /// actionability-sensitive reads (Iteration 21).
-    ///
-    /// Requires a configured policy context; without one, falls back to the
-    /// legacy raw local lookup. When configured, the policy decision gates the
-    /// result:
-    ///
-    /// - `Actionable` → returns the indicator from the legacy raw local lookup.
-    /// - `AdvisoryOnly` / `NotActionable` / `Deferred` → returns `None`.
+    /// Policy-gated local lookup; without context, falls back to the raw lookup.
     pub fn lookup_local_indicator_policy_composed(
         &self,
         indicator_value: &str,
@@ -1859,12 +1760,7 @@ impl ThreatIntelligenceManager {
         }
     }
 
-    /// Preferred policy-composed IP convenience wrapper for new
-    /// actionability-sensitive reads (Iteration 21).
-    ///
-    /// Delegates to
-    /// [`lookup_local_indicator_policy_composed`](Self::lookup_local_indicator_policy_composed)
-    /// with `ThreatType::IpBlock`.
+    /// Policy-gated IP lookup for `ThreatType::IpBlock`.
     pub fn lookup_local_indicator_by_ip_policy_composed(
         &self,
         ip: &str,
@@ -1882,15 +1778,7 @@ impl ThreatIntelligenceManager {
         )
     }
 
-    /// Strict policy-composed DHT lookup for enforcement consumers.
-    ///
-    /// Unlike [`lookup_threat_indicator_policy_composed`], this method
-    /// returns `None` when no policy context is configured, rather than
-    /// falling back to the legacy raw DHT lookup.
-    ///
-    /// - `Some(Actionable)` → returns the indicator from the raw DHT lookup.
-    /// - `Some(non-actionable)` → returns `None`.
-    /// - `None` policy context → returns `None`.
+    /// Strict DHT lookup for enforcement; missing policy context fails closed.
     pub fn lookup_threat_indicator_policy_strict(
         &self,
         indicator_value: &str,
@@ -1918,15 +1806,7 @@ impl ThreatIntelligenceManager {
         }
     }
 
-    /// Strict policy-composed local lookup for enforcement consumers.
-    ///
-    /// Unlike [`lookup_local_indicator_policy_composed`], this method
-    /// returns `None` when no policy context is configured, rather than
-    /// falling back to the legacy raw local lookup.
-    ///
-    /// - `Some(Actionable)` → returns the indicator from the raw local lookup.
-    /// - `Some(non-actionable)` → returns `None`.
-    /// - `None` policy context → returns `None`.
+    /// Strict local lookup for enforcement; missing policy context fails closed.
     pub fn lookup_local_indicator_policy_strict(
         &self,
         indicator_value: &str,
@@ -1954,9 +1834,7 @@ impl ThreatIntelligenceManager {
         }
     }
 
-    /// Strict policy-composed IP convenience wrapper for enforcement consumers.
-    ///
-    /// Delegates to [`lookup_local_indicator_policy_strict`] with `ThreatType::IpBlock`.
+    /// Strict policy-gated IP lookup for enforcement consumers.
     pub fn lookup_local_indicator_by_ip_policy_strict(&self, ip: &str) -> Option<ThreatIndicator> {
         self.lookup_local_indicator_policy_strict(ip, ThreatType::IpBlock)
     }
@@ -2026,12 +1904,10 @@ impl ThreatIntelligenceManager {
         let decision =
             self.evaluate_indicator_actionability_configured(indicator_value, threat_type);
 
-        // Check raw lookup for disagreement classification
         let raw_present = self
             .lookup_local_indicator(indicator_value, threat_type)
             .is_some();
 
-        // Build shadow DTO
         let shadow = crate::threat_intel_policy::threat_intel_policy_shadow_decision(
             indicator_value,
             &threat_type_str,
@@ -2039,7 +1915,6 @@ impl ThreatIntelligenceManager {
             Some(raw_present),
         );
 
-        // Increment metrics by decision class
         use crate::threat_intel_policy::ThreatIntelPolicyDecisionClass;
         let shadow_decision_label = match shadow.decision_class {
             ThreatIntelPolicyDecisionClass::Actionable => {
@@ -2082,7 +1957,6 @@ impl ThreatIntelligenceManager {
             crate::stubs::metrics::record_threat_intel_policy_shadow_canonical_unavailable();
         }
 
-        // Track advisory missing specifically
         if matches!(
             decision,
             Some(
@@ -2094,7 +1968,6 @@ impl ThreatIntelligenceManager {
             crate::stubs::metrics::record_threat_intel_policy_shadow_advisory_missing();
         }
 
-        // Track raw vs composed disagreement
         if let Some(disagreement) =
             crate::threat_intel_policy::classify_shadow_disagreement(raw_present, decision.as_ref())
         {
@@ -2490,7 +2363,6 @@ impl ThreatIntelligenceManager {
             let request_id = uuid::Uuid::new_v4().to_string();
             let timestamp = MeshMessage::generate_timestamp();
 
-            // Compute a Merkle root of all indicators for payload integrity (Phase 3.1)
             let mut records = HashMap::new();
             for indicator in &indicators {
                 let key = format!(
@@ -2690,7 +2562,6 @@ impl ThreatIntelligenceManager {
 
                 if let Some(signer) = signer {
                     if !signature.is_empty() {
-                        // Compute a Merkle root of all indicators for payload integrity check (Phase 3.1)
                         let mut records = HashMap::new();
                         for indicator in indicators {
                             let key = format!(
@@ -2741,7 +2612,6 @@ impl ThreatIntelligenceManager {
                             });
                         }
 
-                        // C7: Check trusted signers for non-global nodes
                         if !self.node_role.is_global() {
                             if self.config.trusted_signers.is_empty() {
                                 tracing::warn!(
@@ -2774,7 +2644,6 @@ impl ThreatIntelligenceManager {
                     }
                 }
 
-                // Phase 3.1: Gossip Relaying
                 let request_id_str = request_id.to_string();
                 if self.seen_announces.get(&request_id_str).is_none() {
                     self.seen_announces.insert(request_id_str, true);
@@ -3173,10 +3042,6 @@ mod tests {
         assert_eq!(content, "1:1713523200:2:1:192.168.1.1:3,3:10.0.0.1:2");
     }
 
-    // ---------------------------------------------------------------------------
-    // Iteration 19: evaluate_indicator_actionability tests
-    // ---------------------------------------------------------------------------
-
     use crate::canonical::{
         CanonicalFreshness, CanonicalTrustDecision, CanonicalTrustReader, CanonicalTrustReason,
     };
@@ -3323,7 +3188,6 @@ mod tests {
     const TEST_IP: &str = "192.168.1.1";
     const TEST_KEY: &str = "threat_indicator:192.168.1.1:IpBlock";
 
-    // Test 1: Actionable only when advisory present + canonical trusted.
     #[test]
     fn policy_actionable_only_when_both_present_and_trusted() {
         let manager = create_test_manager();
@@ -3345,7 +3209,6 @@ mod tests {
         assert!(matches!(decision, ThreatIntelPolicyDecision::Actionable(_)));
     }
 
-    // Test 2: Advisory present but canonical unknown → not actionable (deferred).
     #[test]
     fn policy_advisory_present_canonical_unknown_not_actionable() {
         let manager = create_test_manager();
@@ -3365,7 +3228,6 @@ mod tests {
         ));
     }
 
-    // Test 3: Advisory missing → not actionable.
     #[test]
     fn policy_advisory_missing_not_actionable() {
         let manager = create_test_manager();
@@ -3391,7 +3253,6 @@ mod tests {
         );
     }
 
-    // Test 4: Canonical explicitly not trusted → not actionable.
     #[test]
     fn policy_canonical_not_trusted_not_actionable() {
         let manager = create_test_manager();
@@ -3419,7 +3280,6 @@ mod tests {
         );
     }
 
-    // Test 5: Canonical unavailable → deferred (conservative).
     #[test]
     fn policy_canonical_unavailable_deferred() {
         let manager = create_test_manager();
@@ -3439,12 +3299,10 @@ mod tests {
         ));
     }
 
-    // Test 6: Legacy raw lookup path remains available and behaves as before.
     #[test]
     fn legacy_lookup_path_still_works() {
         let manager = create_test_manager();
 
-        // Use a fresh indicator with current timestamp to avoid expiry.
         let indicator = ThreatIndicator {
             threat_type: ThreatType::IpBlock,
             indicator_value: TEST_IP.to_string(),
@@ -3461,18 +3319,14 @@ mod tests {
             signer_public_key: None,
         };
 
-        // Register peer so reputation check passes.
         manager.register_peer("test-node".to_string(), MeshNodeRole::GLOBAL);
 
-        // Insert via the normal path.
         manager.handle_incoming_threat(indicator, "test-node", MeshNodeRole::GLOBAL, None);
 
-        // Legacy lookup still returns the indicator.
         let found = manager.lookup_local_indicator(TEST_IP, ThreatType::IpBlock);
         assert!(found.is_some());
         assert_eq!(found.unwrap().indicator_value, TEST_IP);
 
-        // Policy path works independently with the same indicator value.
         let advisory =
             TestAdvisorySource::new().with_record(TEST_KEY, test_advisory_record(TEST_KEY));
         let canonical = TestCanonicalReader::new(CanonicalFreshness::Live).with_trust(
@@ -3490,7 +3344,6 @@ mod tests {
         assert!(matches!(decision, ThreatIntelPolicyDecision::Actionable(_)));
     }
 
-    // Test 7: Comparison — advisory-only records never become actionable.
     #[test]
     fn comparison_advisory_only_never_actionable() {
         let manager = create_test_manager();
@@ -3505,7 +3358,6 @@ mod tests {
             ThreatType::IpBlock,
         );
 
-        // Must NOT be Actionable — advisory-only is never actionable.
         assert!(
             !matches!(decision, ThreatIntelPolicyDecision::Actionable(_)),
             "advisory-only records must never be actionable, got: {:?}",
@@ -3513,7 +3365,6 @@ mod tests {
         );
     }
 
-    // Test 8: No DHT, Raft, or networking required — pure static sources.
     #[test]
     fn policy_evaluation_requires_no_dht_raft_or_networking() {
         let manager = create_test_manager();
@@ -3588,11 +3439,6 @@ mod tests {
         );
     }
 
-    // ---------------------------------------------------------------------------
-    // Iteration 20: ThreatIntelPolicyContext injection tests
-    // ---------------------------------------------------------------------------
-
-    // Test 9: Default manager has no policy context; legacy lookup still works.
     #[test]
     fn iteration20_default_manager_has_no_policy_context() {
         let manager = create_test_manager();
@@ -3601,13 +3447,11 @@ mod tests {
             "default manager must have no policy context"
         );
 
-        // Configured evaluation returns None when no context is set.
         let result =
             manager.evaluate_indicator_actionability_configured(TEST_IP, ThreatType::IpBlock);
         assert!(result.is_none());
     }
 
-    // Test 10: set_policy_context enables configured evaluation.
     #[test]
     fn iteration20_set_policy_context_enables_configured_evaluation() {
         let manager = create_test_manager();
@@ -3630,8 +3474,6 @@ mod tests {
         assert!(matches!(decision, ThreatIntelPolicyDecision::Actionable(_)));
     }
 
-    // Test 11: Configured actionability returns Actionable only when advisory
-    // present and canonical trusted.
     #[test]
     fn iteration20_configured_actionable_only_when_both_present_and_trusted() {
         let manager = create_test_manager();
@@ -3655,8 +3497,6 @@ mod tests {
         assert!(matches!(decision, ThreatIntelPolicyDecision::Actionable(_)));
     }
 
-    // Test 12: Configured actionability returns non-actionable/deferred for
-    // advisory-only, advisory missing, canonical not trusted, canonical unavailable.
     #[test]
     fn iteration20_configured_not_actionable_for_advisory_only() {
         let manager = create_test_manager();
@@ -3672,7 +3512,6 @@ mod tests {
         let decision = manager
             .evaluate_indicator_actionability_configured(TEST_IP, ThreatType::IpBlock)
             .unwrap();
-        // Advisory-only → Deferred(CanonicalUnknown)
         assert!(!matches!(
             decision,
             ThreatIntelPolicyDecision::Actionable(_)
@@ -3756,7 +3595,6 @@ mod tests {
         ));
     }
 
-    // Test 13: Policy-composed read path returns result only for Actionable.
     #[test]
     fn iteration20_policy_composed_lookup_returns_indicator_for_actionable() {
         let manager = create_test_manager();
@@ -3774,8 +3612,6 @@ mod tests {
             Arc::new(advisory),
         )));
 
-        // No transport/record store → DHT lookup returns None → policy-composed
-        // returns None even for Actionable because raw DHT has no record.
         let result = manager.lookup_threat_indicator_policy_composed(TEST_IP, ThreatType::IpBlock);
         assert!(
             result.is_none(),
@@ -3783,7 +3619,6 @@ mod tests {
         );
     }
 
-    // Test 14: Policy-composed read path returns None for advisory-only.
     #[test]
     fn iteration20_policy_composed_lookup_returns_none_for_advisory_only() {
         let manager = create_test_manager();
@@ -3803,17 +3638,13 @@ mod tests {
         );
     }
 
-    // Test 15: Policy-composed read path falls back to legacy when no context.
     #[test]
     fn iteration20_policy_composed_lookup_falls_back_to_legacy_without_context() {
         let manager = create_test_manager();
-        // No policy context set.
         let result = manager.lookup_threat_indicator_policy_composed(TEST_IP, ThreatType::IpBlock);
-        // No transport either → both paths return None.
         assert!(result.is_none());
     }
 
-    // Test 16: Legacy raw path remains available and unchanged.
     #[test]
     fn iteration20_legacy_raw_path_remains_unchanged() {
         let manager = create_test_manager();
@@ -3840,7 +3671,6 @@ mod tests {
         assert!(found.is_some());
         assert_eq!(found.unwrap().indicator_value, TEST_IP);
 
-        // Also verify the manual method still works.
         let advisory =
             TestAdvisorySource::new().with_record(TEST_KEY, test_advisory_record(TEST_KEY));
         let canonical = TestCanonicalReader::new(CanonicalFreshness::Live).with_trust(
@@ -3858,7 +3688,6 @@ mod tests {
         assert!(matches!(decision, ThreatIntelPolicyDecision::Actionable(_)));
     }
 
-    // Test 17: No DHT/Raft/networking required — pure static sources for configured path.
     #[test]
     fn iteration20_configured_evaluation_requires_no_dht_raft_or_networking() {
         let manager = create_test_manager();
@@ -3882,11 +3711,6 @@ mod tests {
         assert!(matches!(decision, ThreatIntelPolicyDecision::Actionable(_)));
     }
 
-    // ---------------------------------------------------------------------------
-    // Iteration 21: lookup_local_indicator_policy_composed tests
-    // ---------------------------------------------------------------------------
-
-    // Test 18: No policy context → falls back to legacy local lookup.
     #[test]
     fn iteration21_no_context_falls_back_to_legacy_local_lookup() {
         let manager = create_test_manager();
@@ -3908,7 +3732,6 @@ mod tests {
         manager.register_peer("test-node".to_string(), MeshNodeRole::GLOBAL);
         manager.handle_incoming_threat(indicator, "test-node", MeshNodeRole::GLOBAL, None);
 
-        // No policy context → falls back to raw local lookup.
         let result = manager.lookup_local_indicator_policy_composed(TEST_IP, ThreatType::IpBlock);
         assert!(
             result.is_some(),
@@ -3917,7 +3740,6 @@ mod tests {
         assert_eq!(result.unwrap().indicator_value, TEST_IP);
     }
 
-    // Test 19: Context with Actionable → returns the local indicator.
     #[test]
     fn iteration21_context_actionable_returns_local_indicator() {
         let manager = create_test_manager();
@@ -3957,7 +3779,6 @@ mod tests {
         assert_eq!(result.unwrap().indicator_value, TEST_IP);
     }
 
-    // Test 20: Advisory present but canonical unknown → None.
     #[test]
     fn iteration21_advisory_present_canonical_unknown_returns_none() {
         let manager = create_test_manager();
@@ -3994,7 +3815,6 @@ mod tests {
         );
     }
 
-    // Test 21: Advisory missing → None.
     #[test]
     fn iteration21_advisory_missing_returns_none() {
         let manager = create_test_manager();
@@ -4032,7 +3852,6 @@ mod tests {
         assert!(result.is_none(), "advisory missing → None");
     }
 
-    // Test 22: Canonical not trusted → None.
     #[test]
     fn iteration21_canonical_not_trusted_returns_none() {
         let manager = create_test_manager();
@@ -4072,7 +3891,6 @@ mod tests {
         assert!(result.is_none(), "canonical not trusted → None");
     }
 
-    // Test 23: Canonical unavailable → None.
     #[test]
     fn iteration21_canonical_unavailable_returns_none() {
         let manager = create_test_manager();
@@ -4106,7 +3924,6 @@ mod tests {
         assert!(result.is_none(), "canonical unavailable → None");
     }
 
-    // Test 24: Raw lookup_local_indicator remains available.
     #[test]
     fn iteration21_raw_lookup_local_indicator_still_works() {
         let manager = create_test_manager();
@@ -4128,7 +3945,6 @@ mod tests {
         manager.register_peer("test-node".to_string(), MeshNodeRole::GLOBAL);
         manager.handle_incoming_threat(indicator, "test-node", MeshNodeRole::GLOBAL, None);
 
-        // Raw lookup always works regardless of policy context.
         let advisory =
             TestAdvisorySource::new().with_record(TEST_KEY, test_advisory_record(TEST_KEY));
         let canonical = TestCanonicalReader::new(CanonicalFreshness::Live).with_trust(
@@ -4148,7 +3964,6 @@ mod tests {
         assert_eq!(result.unwrap().indicator_value, TEST_IP);
     }
 
-    // Test 25: IP convenience wrapper delegates to generic method.
     #[test]
     fn iteration21_ip_convenience_wrapper_delegates() {
         let manager = create_test_manager();
@@ -4170,7 +3985,6 @@ mod tests {
         manager.register_peer("test-node".to_string(), MeshNodeRole::GLOBAL);
         manager.handle_incoming_threat(indicator, "test-node", MeshNodeRole::GLOBAL, None);
 
-        // With Actionable context, IP wrapper returns the indicator.
         let advisory =
             TestAdvisorySource::new().with_record(TEST_KEY, test_advisory_record(TEST_KEY));
         let canonical = TestCanonicalReader::new(CanonicalFreshness::Live).with_trust(
@@ -4191,7 +4005,6 @@ mod tests {
         );
         assert_eq!(result.unwrap().indicator_value, TEST_IP);
 
-        // With non-actionable context, IP wrapper returns None.
         let advisory2 =
             TestAdvisorySource::new().with_record(TEST_KEY, test_advisory_record(TEST_KEY));
         let canonical_not_trusted = TestCanonicalReader::new(CanonicalFreshness::Live).with_trust(
@@ -4213,7 +4026,6 @@ mod tests {
         );
     }
 
-    // Test 26: No DHT/Raft/networking required.
     #[test]
     fn iteration21_local_policy_composed_requires_no_dht_raft_or_networking() {
         let manager = create_test_manager();
@@ -4252,13 +4064,8 @@ mod tests {
         assert!(result.is_some());
     }
 
-    // ---------------------------------------------------------------------------
-    // Iteration 22: shared helper tests
-    // ---------------------------------------------------------------------------
-
     #[test]
     fn iteration22_shared_helper_is_policy_actionable() {
-        // Actionable → true
         assert!(ThreatIntelligenceManager::is_policy_actionable(
             &ThreatIntelPolicyDecision::Actionable(ThreatIntelPolicyEvidence {
                 intel_id: "test".into(),
@@ -4269,7 +4076,6 @@ mod tests {
                 record_signature_valid: true,
             })
         ));
-        // AdvisoryOnly → false
         assert!(!ThreatIntelligenceManager::is_policy_actionable(
             &ThreatIntelPolicyDecision::AdvisoryOnly(ThreatIntelPolicyEvidence {
                 intel_id: "test".into(),
@@ -4280,23 +4086,17 @@ mod tests {
                 record_signature_valid: true,
             })
         ));
-        // NotActionable → false
         assert!(!ThreatIntelligenceManager::is_policy_actionable(
             &ThreatIntelPolicyDecision::NotActionable(
                 ThreatIntelPolicyRejectReason::AdvisoryMissing
             )
         ));
-        // Deferred → false
         assert!(!ThreatIntelligenceManager::is_policy_actionable(
             &ThreatIntelPolicyDecision::Deferred(
                 ThreatIntelPolicyDeferReason::CanonicalUnavailable
             )
         ));
     }
-
-    // ---------------------------------------------------------------------------
-    // Iteration 33: Shadow evaluation helper tests
-    // ---------------------------------------------------------------------------
 
     #[test]
     fn iteration33_shadow_helper_returns_not_configured_without_context() {
@@ -4354,17 +4154,13 @@ mod tests {
     fn iteration33_shadow_helper_does_not_mutate_enforcement() {
         let manager = create_test_manager();
 
-        // Shadow evaluation should not affect block store
         let _shadow = manager.evaluate_indicator_policy_shadow("1.2.3.4", ThreatType::IpBlock);
         let block_store = manager.get_block_store();
         assert!(!block_store.is_blocked(&"1.2.3.4".parse().unwrap(), "default"));
     }
 
-    // ── Iteration 34: Consumer selection and enforcement gate tests ──
-
     #[test]
     fn iteration34_classify_consumer_action_shadow_only_always_suppresses() {
-        // ShadowOnly consumers never permit action regardless of decision.
         let actionable = Some(ThreatIntelPolicyDecision::Actionable(
             ThreatIntelPolicyEvidence {
                 intel_id: "test".to_string(),
@@ -4505,7 +4301,6 @@ mod tests {
 
     #[test]
     fn iteration34_classify_consumer_action_enforcement_none_suppresses() {
-        // Missing policy context must NOT silently permit enforcement.
         assert_eq!(
             classify_consumer_action(
                 None,
@@ -4519,7 +4314,6 @@ mod tests {
     #[test]
     fn iteration34_strict_dht_lookup_returns_none_without_context() {
         let manager = create_test_manager();
-        // No policy context configured → strict returns None
         assert!(manager
             .lookup_threat_indicator_policy_strict("1.2.3.4", ThreatType::IpBlock)
             .is_none());
@@ -4528,7 +4322,6 @@ mod tests {
     #[test]
     fn iteration34_strict_local_lookup_returns_none_without_context() {
         let manager = create_test_manager();
-        // No policy context configured → strict returns None
         assert!(manager
             .lookup_local_indicator_policy_strict("1.2.3.4", ThreatType::IpBlock)
             .is_none());
@@ -4537,7 +4330,6 @@ mod tests {
     #[test]
     fn iteration34_strict_ip_lookup_returns_none_without_context() {
         let manager = create_test_manager();
-        // No policy context configured → strict returns None
         assert!(manager
             .lookup_local_indicator_by_ip_policy_strict("1.2.3.4")
             .is_none());
@@ -4546,8 +4338,6 @@ mod tests {
     #[test]
     fn iteration34_legacy_composed_lookup_falls_back_without_context() {
         let manager = create_test_manager();
-        // Legacy composed lookup falls back to raw when no context
-        // (raw also returns None since transport is None, but the point is it doesn't panic)
         let _ = manager.lookup_threat_indicator_policy_composed("1.2.3.4", ThreatType::IpBlock);
         let _ = manager.lookup_local_indicator_policy_composed("1.2.3.4", ThreatType::IpBlock);
         let _ = manager.lookup_local_indicator_by_ip_policy_composed("1.2.3.4");
@@ -4562,8 +4352,6 @@ mod tests {
         indicator.timestamp = synvoid_utils::safe_unix_timestamp();
         indicator.ttl_seconds = 3600;
 
-        // Block store is disabled in test manager, but the enforcement gate
-        // also suppresses when no policy context is configured.
         let accepted = manager.handle_incoming_threat(
             indicator.clone(),
             "remote-node",
@@ -4571,10 +4359,8 @@ mod tests {
             None,
         );
 
-        // Should be accepted for storage/bookkeeping even without enforcement.
         assert!(accepted);
 
-        // Verify the indicator was stored locally.
         let stored = manager.lookup_local_indicator("10.0.0.1", ThreatType::IpBlock);
         assert!(stored.is_some());
         assert_eq!(stored.unwrap().indicator_value, "10.0.0.1");
@@ -4599,10 +4385,8 @@ mod tests {
 
         let removed = manager.apply_sync(indicators, "sync-node", MeshNodeRole::GLOBAL, None);
 
-        // All indicators should be accepted (stored), none removed.
         assert!(removed.is_empty());
 
-        // Verify indicators were stored locally.
         assert!(manager
             .lookup_local_indicator("10.0.0.2", ThreatType::IpBlock)
             .is_some());
@@ -4627,8 +4411,6 @@ mod tests {
             Some(indicator),
         );
 
-        // The gossip delegates to handle_incoming_threat which stores the
-        // indicator but suppresses enforcement without policy context.
         let stored = manager.lookup_local_indicator("10.0.0.4", ThreatType::IpBlock);
         assert!(stored.is_some());
     }
@@ -4646,8 +4428,6 @@ mod tests {
             manager.handle_incoming_threat(indicator, "remote-node", MeshNodeRole::EDGE, None);
 
         assert!(accepted);
-        // Block store is disabled in test AND enforcement is suppressed.
-        // Verify the block store was NOT called (entry should not exist).
         let entries = manager.block_store.get_all_entries();
         assert!(entries.is_empty());
     }
@@ -4711,8 +4491,6 @@ mod tests {
 
     #[test]
     fn iteration34_regression_raw_indicator_no_canonical_no_block_mutation() {
-        // Core regression test: a raw indicator from mesh without canonical trust
-        // must NOT cause block store mutation via the enforcement path.
         let manager = create_test_manager();
         manager.register_peer("untrusted-mesh-node".to_string(), MeshNodeRole::EDGE);
         let mut indicator = create_test_indicator(
@@ -4730,15 +4508,11 @@ mod tests {
             None,
         );
 
-        // Stored for bookkeeping.
         assert!(accepted);
-        // No enforcement occurred.
         assert!(manager.block_store.get_all_entries().is_empty());
-        // Local lookup finds it (bookkeeping path).
         assert!(manager
             .lookup_local_indicator("192.168.100.1", ThreatType::IpBlock)
             .is_some());
-        // But strict lookup returns None (no policy context).
         assert!(manager
             .lookup_local_indicator_by_ip_policy_strict("192.168.100.1")
             .is_none());
@@ -4749,8 +4523,6 @@ mod tests {
         let deferred = Some(ThreatIntelPolicyDecision::Deferred(
             ThreatIntelPolicyDeferReason::CanonicalUnavailable,
         ));
-        // Even with FailClosedNoAction mode, Deferred still suppresses
-        // (the mode is for future extension; current behavior is always suppress).
         assert_eq!(
             classify_consumer_action(
                 deferred.as_ref(),
@@ -4773,8 +4545,6 @@ mod tests {
                 record_signature_valid: true,
             },
         ));
-        // Even when actionable, ShadowOnly deferred mode does not change
-        // the enforcement kind behavior (consumer kind dominates).
         assert_eq!(
             classify_consumer_action(
                 actionable.as_ref(),
@@ -4789,21 +4559,13 @@ mod tests {
     fn iteration34_evaluate_incoming_threat_policy_returns_suppress_without_context() {
         let manager = create_test_manager();
         let gate = manager.evaluate_incoming_threat_policy("1.2.3.4", ThreatType::IpBlock);
-        // No policy context → SuppressAction
         assert_eq!(gate.action, ThreatIntelConsumerAction::SuppressAction);
         assert!(gate.decision.is_none());
     }
 
-    // ---------------------------------------------------------------------------
-    // Iteration 35: Semantic cleanup tests
-    // ---------------------------------------------------------------------------
-
-    // Test: record_enforcement_suppression_metric classifies decisions correctly.
     #[test]
     fn iteration35_suppression_metric_classifier_not_configured() {
-        // None → not_configured metric (already tested implicitly, but explicit here).
         record_enforcement_suppression_metric(&None);
-        // No panic = metric recorded. Stub metrics are no-ops; this tests the match arms.
     }
 
     #[test]
@@ -4849,11 +4611,9 @@ mod tests {
                 record_signature_valid: true,
             },
         ));
-        // Actionable decisions should not record any suppression metric.
         record_enforcement_suppression_metric(&decision);
     }
 
-    // Test: classify_consumer_action deferred mode dispatch.
     #[test]
     fn iteration35_deferred_mode_fail_open_no_action_suppresses() {
         let deferred = Some(ThreatIntelPolicyDecision::Deferred(
@@ -4901,7 +4661,6 @@ mod tests {
 
     #[test]
     fn iteration35_deferred_mode_shadow_only_does_not_permit_action() {
-        // Even in ShadowOnly deferred mode, Actionable decisions still permit.
         let actionable = Some(ThreatIntelPolicyDecision::Actionable(
             ThreatIntelPolicyEvidence {
                 intel_id: "test".to_string(),
@@ -4924,7 +4683,6 @@ mod tests {
 
     #[test]
     fn iteration35_missing_context_suppresses_regardless_of_deferred_mode() {
-        // None decision → always SuppressAction regardless of deferred mode.
         for mode in [
             ThreatIntelDeferredMode::FailOpenNoAction,
             ThreatIntelDeferredMode::FailClosedNoAction,
@@ -4939,7 +4697,6 @@ mod tests {
         }
     }
 
-    // Test: ASN block is observational — does not produce block store mutation.
     #[test]
     fn iteration35_asn_block_observational_no_block_mutation() {
         let manager = create_test_manager();
@@ -4953,11 +4710,9 @@ mod tests {
             manager.handle_incoming_threat(indicator, "remote-node", MeshNodeRole::EDGE, None);
 
         assert!(accepted);
-        // ASN block is observational — no block store mutation.
         assert!(manager.block_store.get_all_entries().is_empty());
     }
 
-    // Test: Strict lookups return None when no policy context.
     #[test]
     fn iteration35_strict_lookup_returns_none_without_context() {
         let manager = create_test_manager();
@@ -4972,7 +4727,6 @@ mod tests {
             .is_none());
     }
 
-    // Test: Raw/compatibility lookups still return records where expected.
     #[test]
     fn iteration35_raw_lookup_still_returns_records() {
         let manager = create_test_manager();
@@ -4993,13 +4747,11 @@ mod tests {
             signer_public_key: None,
         };
         manager.handle_incoming_threat(indicator, "test-node", MeshNodeRole::GLOBAL, None);
-        // Raw lookup returns the indicator.
         assert!(manager
             .lookup_local_indicator(TEST_IP, ThreatType::IpBlock)
             .is_some());
     }
 
-    // Test: Hot-threat gossip and apply_sync inherit the enforcement gate.
     #[test]
     fn iteration35_hot_threat_gossip_inherits_enforcement_gate() {
         let manager = create_test_manager();
@@ -5009,11 +4761,9 @@ mod tests {
         indicator.timestamp = synvoid_utils::safe_unix_timestamp();
         indicator.ttl_seconds = 3600;
 
-        // Simulate what handle_hot_threat_gossip does: delegate to handle_incoming_threat.
         let accepted =
             manager.handle_incoming_threat(indicator, "remote-node", MeshNodeRole::EDGE, None);
         assert!(accepted);
-        // No policy context → enforcement suppressed.
         assert!(manager.block_store.get_all_entries().is_empty());
     }
 
@@ -5032,15 +4782,11 @@ mod tests {
             ind
         }];
 
-        // apply_sync delegates to handle_incoming_threat per indicator.
         let removed = manager.apply_sync(indicators, "remote-node", MeshNodeRole::EDGE, None);
-        // Indicator was accepted (stored for bookkeeping), so no removed keys.
         assert!(removed.is_empty());
-        // No policy context → enforcement suppressed.
         assert!(manager.block_store.get_all_entries().is_empty());
     }
 
-    // Test: Advisory-only rate-limit does not mutate block store.
     #[test]
     fn iteration35_advisory_only_rate_limit_no_mutation() {
         let manager = create_test_manager();
@@ -5096,7 +4842,6 @@ mod tests {
         assert!(manager.block_store.get_all_entries().is_empty());
     }
 
-    // Test: IncomingThreatPolicyGate carries the decision.
     #[test]
     fn iteration35_policy_gate_carries_decision() {
         let manager = create_test_manager();

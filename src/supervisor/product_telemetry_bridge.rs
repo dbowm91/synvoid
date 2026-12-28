@@ -57,7 +57,7 @@ impl ProductMetric {
     }
 }
 
-pub(crate) const PRODUCT_INVENTORY: &[ProductMetric] = &[
+const PRODUCT_INVENTORY: &[ProductMetric] = &[
     ProductMetric::Requests,
     ProductMetric::Blocked,
     ProductMetric::Challenged,

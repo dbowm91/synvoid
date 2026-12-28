@@ -16,9 +16,9 @@ hyper-util = { version = "0.1", features = ["tokio", "http1", "http2", "client",
 hyper-rustls = { version = "0.27", features = ["http2"] }
 moka = { version = "0.12", features = ["sync"] }
 anyhow = "1"
-# Phase 34: generic transport core. No `synvoid-config` (site conversion lives
-# in `synvoid-upstream`), no `synvoid-core` (WAF scanner trait + body adapter
-# live in `synvoid-http`), no `metrics` (SynVoid metric names are domain-layer).
+# Generic transport core: no synvoid-config (site conversion lives in
+# synvoid-upstream), no synvoid-core (WAF scanner trait + body adapter live in
+# synvoid-http), no metrics (metric names are domain-layer).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -28,13 +28,9 @@ rustls = { version = "0.23", features = ["prefer-post-quantum", "aws-lc-rs"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = "1"
 webpki-roots = "0.26"
-# Phase 58: eggfetch qualification lane (originally pinned to 0.2.0; moved
-# forward to 0.2.1 by Phase 102 — same production eggfetch-core surface, the
-# upstream 0.2.1 release changes only release identity in the manifest).
 # Narrow native H1/H2 + Rustls profile only. No http3/proxy/cookies/compression/
 # redirect-retry policy: SynVoid keeps retry/upstream/WAF/cache/auth/compression/
-# redirect/QUIC-tunnel policy above transport. Pinned exactly during
-# qualification (pre-1.0 line).
+# redirect/QUIC-tunnel policy above transport. Exact pin on the pre-1.0 line.
 [dependencies.eggfetch-core]
 version = "=0.2.1"
 default-features = false
@@ -49,9 +45,7 @@ features = [
 hyperlocal = { version = "0.9", features = ["hyper-util"] }
 
 [dev-dependencies]
-# Phase 34 parity suite reuses versions already in Cargo.lock (no new
-# supply-chain surface): hyper server pieces, rcgen via synvoid-tunnel/mesh,
-# tokio-rustls via the root app, tempfile via the keystore dev-deps.
+# Parity suite reuses versions already in Cargo.lock.
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 http-body-util = "0.1"
 tokio-rustls = "0.26"

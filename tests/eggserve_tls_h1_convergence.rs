@@ -1,9 +1,8 @@
 //! Root-test ownership: QUALIFICATION
-//! Rationale: Phase 77 TLS-H1 convergence. Real Rustls handshakes with ALPN
-//! selection split H2 (unchanged Hyper path) from H1 (EggServe direct
-//! runtime with SynVoid TLS ownership: handshake, JA4 threading point,
-//! shutdown bridging). Corpus mirrors the plaintext adoption matrix over
-//! the encrypted transport, plus H2 regression and ALPN negative guards.
+//! Real TLS handshakes verify ALPN routing: HTTP/2 stays on Hyper, while
+//! HTTP/1 uses EggServe with SynVoid-owned TLS, shutdown bridging, and the
+//! expected JA4 threading point. Tests cover encrypted HTTP/1 parity, HTTP/2
+//! regression, and ALPN rejection.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -23,10 +22,6 @@ use synvoid_proxy::ForwardedProtocol;
 use synvoid_proxy::Router;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
-
-// ---------------------------------------------------------------------------
-// Stub context (same contract as the plaintext lanes).
-// ---------------------------------------------------------------------------
 
 #[derive(Clone)]
 struct StubWaf {
@@ -288,10 +283,6 @@ fn lane_context(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Real-TLS fixtures (rcgen self-signed, ALPN-selectable).
-// ---------------------------------------------------------------------------
-
 fn rcgen_self_signed_der() -> (Vec<u8>, Vec<u8>) {
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     (
@@ -495,10 +486,6 @@ async fn tls_exchange(addr: SocketAddr, cert_der: &[u8], alpn: &[u8], request: &
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-// ---------------------------------------------------------------------------
-// TLS-H1 corpus (EggServe lane over real TLS)
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn tls_h1_control_and_metadata() {
     let echo = spawn_upstream_echo().await;
@@ -552,7 +539,6 @@ async fn tls_h1_body_limits_and_drop() {
     )
     .await;
 
-    // POST body through the encrypted EggServe lane.
     let wire = tls_exchange(
         addr,
         &cert_der,
@@ -562,7 +548,6 @@ async fn tls_h1_body_limits_and_drop() {
     .await;
     assert!(wire.contains("echo:POST:/submit:5:hello"), "{wire}");
 
-    // Chunked + trailers.
     let wire = tls_exchange(
         addr,
         &cert_der,
@@ -586,8 +571,6 @@ async fn tls_h1_body_limits_and_drop() {
         "conflicting framing must not succeed: {wire:?}"
     );
 
-    // WAF Drop: stealth 404 with empty body (blackhole contract), token
-    // fires, connection closes.
     let wire = tls_exchange(
         addr,
         &cert_der,
@@ -607,7 +590,6 @@ async fn tls_h1_parser_bounds_and_timeout() {
     let (shared, _) = build_shared(echo);
     let (cert_der, key_der) = rcgen_self_signed_der();
 
-    // Header count ceiling.
     let count_config = synvoid_config::http::HttpConfig {
         max_headers: 8,
         max_header_size_ingress: 1024 * 1024,
@@ -633,7 +615,6 @@ async fn tls_h1_parser_bounds_and_timeout() {
     let wire = tls_exchange(addr, &cert_der, b"http/1.1", &big).await;
     assert!(wire.starts_with("HTTP/1.1 431"), "{wire}");
 
-    // Slow headers: 1s timeout refuses the stalled head.
     let slow_config = synvoid_config::http::HttpConfig {
         header_read_timeout_secs: 1,
         ..Default::default()
@@ -685,7 +666,6 @@ async fn tls_h1_websocket_and_shutdown() {
     )
     .await;
 
-    // WSS-style upgrade over the real TLS stream: 101 + accept parity.
     let mut stream = tls_connect(addr, &cert_der, b"http/1.1".to_vec()).await;
     stream
         .write_all(b"GET /ws HTTP/1.1\r\nHost: a.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: chat\r\n\r\n")
@@ -714,7 +694,6 @@ async fn tls_h1_websocket_and_shutdown() {
 async fn tls_h2_stays_hyper_with_header_limit() {
     let echo = spawn_upstream_echo().await;
     let (shared, _) = build_shared(echo);
-    // The stock ingress byte budget must admit an ordinary H2 request.
     let h2_config = synvoid_config::http::HttpConfig::default();
     let (cert_der, key_der) = rcgen_self_signed_der();
     let acceptor = server_tls_acceptor(cert_der.clone(), key_der, vec![b"h2".to_vec()]);
@@ -727,7 +706,6 @@ async fn tls_h2_stays_hyper_with_header_limit() {
     .await;
 
     let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
-    // H2 client over the real TLS stream (prior ALPN: h2 only).
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(rustls_pki_types::CertificateDer::from(cert_der.to_vec()))
@@ -761,7 +739,6 @@ async fn tls_h2_stays_hyper_with_header_limit() {
     tokio::spawn(async move {
         let _ = conn.await;
     });
-    // H2 control: ordinary request served on the unchanged Hyper path.
     let req = hyper::Request::builder()
         .method("GET")
         .uri("https://a.test/")
@@ -843,10 +820,6 @@ async fn tls_h2_stays_hyper_with_header_limit() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Phase 78: adversarial extras over the encrypted transport.
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn tls_h1_slow_request_line_and_garbage() {
     let echo = spawn_upstream_echo().await;
@@ -880,7 +853,6 @@ async fn tls_h1_slow_request_line_and_garbage() {
         "stalled TLS head not refused: {wire:?}"
     );
 
-    // Garbage bytes after a good handshake: refused, lane survives.
     let mut stream = tls_connect(addr, &cert_der, b"http/1.1".to_vec()).await;
     stream.write_all(b"HELLO WORLD\r\n\r\n").await.unwrap();
     let mut buf = Vec::new();

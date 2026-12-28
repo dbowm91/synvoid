@@ -38,14 +38,10 @@ pub fn verify_pow(challenge: String, nonce: String, difficulty: u8) -> bool {
     has_leading_zeros(&hash, difficulty as usize)
 }
 
-// =============================================================================
-// ML-KEM-768 Post-Quantum Key Exchange (final FIPS 203, Phase 44)
-// Backend: RustCrypto `ml-kem` 0.3; server speaks the same final ML-KEM-768
-// via aws-lc-rs (`pqc` crate). Secrets are ephemeral per-session state only.
-// =============================================================================
+// Final FIPS 203 ML-KEM-768 exchange. RustCrypto `ml-kem` interoperates with
+// the server backend; secret material remains ephemeral per session.
 
-/// Backend identifier for audits (Phase 44: proves KyberSlash closure by
-/// migration, not by package rename).
+/// Backend identifier for diagnostics and compatibility checks.
 #[wasm_bindgen]
 pub fn ml_kem_backend() -> String {
     pqc::BACKEND.to_string()

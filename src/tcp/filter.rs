@@ -423,7 +423,6 @@ mod tests {
             ..Default::default()
         });
 
-        // Use "all" to allow any protocol, then test block_unknown_ports
         let all_protocols = ProxyUpstreamConfig {
             allowed_protocols: Some(vec!["all".to_string()]),
             ..Default::default()

@@ -1,32 +1,5 @@
-//! DNS Resolver Module
-//!
-//! This module provides recursive DNS resolution capabilities using the Hickory DNS library.
-//!
-//! # Query Name Minimization (RFC 7816)
-//!
-//! Query Name Minimization is a privacy-enhancing technique that reduces the amount of
-//! information leaked to upstream DNS resolvers. Instead of sending the full query name,
-//! the resolver sends only the minimal amount of information needed to resolve the query.
-//!
-//! ## Implementation Status
-//!
-//! Full QNAME minimization support is natively provided by Hickory DNS 0.26's
-//! recursive resolver implementation.
-//!
-//! Current status: The `HickoryRecursor` performs full QNAME minimization
-//! during iterative resolution. `HickoryResolver` (forwarder mode) relies
-//! on the upstream recursive resolver for QNAME minimization.
-//!
-//! ## Benefits
-//!
-//! - Improved privacy: Upstream resolvers only see minimal domain information
-//! - Reduced query traffic: May result in fewer queries to root/TLD servers
-//! - RFC 7816 / RFC 9156 compliant: Standardized approach to query privacy
-//!
-//! ## References
-//!
-//! - [RFC 9156: DNS Query Name Minimization to Improve Privacy](https://tools.ietf.org/html/rfc9156)
-//! - [Hickory DNS Recursor Implementation](https://github.com/hickory-dns/hickory-dns)
+//! Recursive DNS resolution using Hickory. Iterative resolution applies QNAME minimization
+//! as specified by [RFC 9156](https://www.rfc-editor.org/rfc/rfc9156).
 
 use async_trait::async_trait;
 use std::net::IpAddr;

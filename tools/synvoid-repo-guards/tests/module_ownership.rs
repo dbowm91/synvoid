@@ -9,10 +9,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use synvoid_repo_guards::{collect_source_files, workspace_root, Violations};
 
-// ---------------------------------------------------------------------------
-// root_module_ledger_guard
-// ---------------------------------------------------------------------------
-
 #[test]
 fn root_exports_are_recorded_in_ownership_ledger() {
     let repo = workspace_root();
@@ -61,10 +57,6 @@ fn root_exports_are_recorded_in_ownership_ledger() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// root_facade_boundary_guard
-// ---------------------------------------------------------------------------
-
 /// Files in `crates/` that are exempt from the facade boundary because they
 /// are the legacy root re-export facade itself or test utilities.
 const FACADE_EXEMPT: &[&str] = &["crates/synvoid-testkit/"];
@@ -95,7 +87,6 @@ fn domain_crates_do_not_import_root_facade() {
 
         for (line_no, line) in scanned.lines().enumerate() {
             let trimmed = line.trim();
-            // Check for `use synvoid::` imports
             if trimmed.contains("use synvoid::") {
                 violations.push(format!(
                     "{}:{}: imports from root synvoid:: facade (domain crates must use narrow traits)",
@@ -108,10 +99,6 @@ fn domain_crates_do_not_import_root_facade() {
 
     violations.assert_ok("root_facade_boundary_guard: domain crates must not import root facade");
 }
-
-// ---------------------------------------------------------------------------
-// root_dependency_ownership_guard
-// ---------------------------------------------------------------------------
 
 fn root_manifest_dependencies(manifest: &str) -> BTreeSet<String> {
     let mut deps = BTreeSet::new();
@@ -269,30 +256,18 @@ fn ledger_classifications_are_valid() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// root_dependency_entitlement_guard (Phase 25)
+// Root dependency entitlement guard.
 //
-// Inventory-only ledger rows permit entitlement drift: a dependency keeps its
-// row forever while its consumers move to crates. This guard maps `use` /
-// qualified-path references in compiled root source back to manifest
-// dependencies and enforces the `Allowed root paths` ledger column:
-// - composition_runtime / compat_facade: >=1 production (src/) consumer, and
-//   every consumer top-level path must be allowlisted.
-// - migration_blocker / remove_candidate with no allowed paths: fail-closed,
-//   zero production consumers (a new `use` must reclassify first).
-// - test_or_tooling: >=1 tests/benches consumer; no visible production consumer
-//   outside unit tests (prepare_for_scanning strips cfg(test) modules).
-// Macro-generated / proc-macro / build-script-only dependencies that cannot be
-// mechanically attributed must be listed in ENTITLEMENT_EXCEPTIONS with a reason;
-// the list is currently empty because no manifest dependency needs it.
-// ---------------------------------------------------------------------------
+// Map compiled root-source references to manifest dependencies and enforce
+// `Allowed root paths`: runtime/facade entries need allowlisted consumers;
+// migration/removal candidates need none; test/tooling entries need test-only
+// consumers. Unattributable generated uses need an exception reason.
 
 /// Narrow exceptions for dependencies that cannot be mechanically attributed.
 /// Each entry is (manifest dependency name, reason). Adding an entry requires a
 /// ledger row justifying it; the guard fails on unknown names.
-// Phase 31: prost + tonic-prost are codegen runtimes for the supervisor gRPC
-// control API (OUT_DIR/synvoid.control.rs references `::prost::Message` and
-// ProstCodec); no direct `prost::`/`tonic_prost::` in src/ to attribute.
+// `prost` and `tonic-prost` support supervisor gRPC code generated in OUT_DIR;
+// no direct root source references are available to attribute.
 const ENTITLEMENT_EXCEPTIONS: &[(&str, &str)] = &[
     (
         "prost",
@@ -305,7 +280,6 @@ const ENTITLEMENT_EXCEPTIONS: &[(&str, &str)] = &[
 ];
 
 fn parse_entitlement_rows(ledger: &str) -> Vec<(String, String, Vec<String>, bool)> {
-    // Returns (dep, classification, allowed_paths, is_build_table).
     let mut rows = Vec::new();
     let mut in_build = false;
     for line in ledger.lines() {
@@ -382,10 +356,9 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Code reference to `IDENT::` outside string literals and not as part of a
-/// longer identifier (`http_body_util::` must not entitle `http_body`) nor a
-/// longer module path (`synvoid_core::url::` must not entitle the external
-/// `url` crate — Phase 35: `src/utils.rs` re-exports `synvoid_core::url`).
+/// Code reference to `IDENT::` outside strings, not a longer identifier
+/// (`http_body_util::` does not entitle `http_body`) or module path
+/// (`synvoid_core::url::` does not entitle the external `url` crate).
 fn has_path_ref(scanned: &str, ident: &str) -> bool {
     let needle = format!("{ident}::");
     for (i, _) in scanned.match_indices(&needle) {

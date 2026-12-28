@@ -141,8 +141,7 @@ pub fn get_scan_quarantine_on_error() -> u64 {
     UPLOAD_SCAN_QUARANTINE_ON_ERROR.load(Ordering::Relaxed)
 }
 
-/// Phase 26: engine counters live in `synvoid-yara`. These wrappers delegate
-/// so existing upload dashboards keep working while the engine is canonical.
+/// Engine counters live in `synvoid-yara`; wrappers preserve upload dashboards.
 pub fn increment_scan_queue_timeout() {
     YARA_SCAN_QUEUE_TIMEOUT.fetch_add(1, Ordering::Relaxed);
     synvoid_yara::metrics::increment_scan_queue_timeout();
@@ -228,14 +227,12 @@ pub fn get_archive_malformed() -> u64 {
     ARCHIVE_MALFORMED.load(Ordering::Relaxed)
 }
 
-// ---------------------------------------------------------------------------
-// Lane input bounds (Phase 05 residual corrective)
+// Lane input bounds.
 //
 // Canonical counters live in `synvoid-yara`; these wrappers keep upload call
 // sites on one path. Operator-facing families:
 // `yara_full_mode_lane_windowed_total{lane}`,
 // `yara_lane_input_rejected_total{lane}`, `yara_window_clamped_total`.
-// ---------------------------------------------------------------------------
 
 pub fn increment_full_mode_lane_windowed(lane: YaraExecutionMode) {
     synvoid_yara::metrics::increment_full_mode_lane_windowed(lane);

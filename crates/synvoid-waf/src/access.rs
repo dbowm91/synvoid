@@ -5,17 +5,10 @@ use std::sync::Arc;
 
 use crate::traffic_shaper::ConnectionLimiter;
 
-/// Access to WAF infrastructure that HTTP/3 and HTTP server dispatch code needs
-/// but which [`WafProcessor`](crate::traits::WafProcessor) does not cover.
-///
-/// This trait is intentionally narrow (3 methods). It covers:
-/// - Connection limiting (rate-limiting new connections)
-/// - Bandwidth limit checks (monthly bandwidth caps)
-/// - Streaming WAF scanner access (body-scanning for chunked uploads)
-///
-/// Methods like `check_request_full`, `generate_tarpit_response`, and
-/// `stream_tarpit` are already covered by traits in `synvoid-http`
-/// (`Http3RequestWaf`, `BufferedRequestWaf`) and do not belong here.
+/// Narrow infrastructure access for HTTP/3 and HTTP dispatch beyond
+/// [`WafProcessor`](crate::traits::WafProcessor): connection and bandwidth
+/// limits, plus streaming body scanning. Request checks and tarpitting remain
+/// in the HTTP-owned traits.
 pub trait WafAccess: Send + Sync + 'static {
     /// Returns the connection limiter, if configured.
     ///

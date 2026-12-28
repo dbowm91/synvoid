@@ -1,11 +1,6 @@
-//! Local wall-clock helper (Phase 34).
+//! Local wall-clock helper for key validity and rotation timestamps.
 //!
-//! The keystore previously used `synvoid_core::time::current_timestamp_secs`
-//! for key validity and rotation timestamps. That single `u64` primitive was
-//! the only `synvoid-core` edge reachable from this crate, so the equivalent
-//! `std::time` logic now lives here. The custody boundary no longer depends
-//! on the SynVoid application core; timestamps remain plain `u64` Unix
-//! seconds with the same fail-to-zero semantics on a pre-epoch clock.
+//! Timestamps are `u64` Unix seconds; a pre-epoch clock returns zero.
 
 /// Current Unix timestamp in seconds.
 ///
@@ -27,7 +22,6 @@ mod tests {
 
     #[test]
     fn now_secs_is_plausible() {
-        // Well past 2026-01-01 (1_769_000_000); guards against a stubbed clock.
         assert!(now_secs() > 1_769_000_000);
     }
 }

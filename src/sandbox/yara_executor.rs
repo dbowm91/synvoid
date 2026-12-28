@@ -1,27 +1,13 @@
 //! Parent-side `YaraExecutor` adapters over the supervised jail and the CPU
-//! offload worker (Phase 03).
+//! offload worker.
 //!
-//! This module is composition-owned: `synvoid-yara` owns the contract,
-//! `synvoid-upload` owns upload policy, and the root crate owns process/IPC
-//! wiring. Both adapters are local backends (no mesh required) and both fail
-//! closed: a missing child/socket, a digest mismatch, or a dead backend is a
-//! typed error, never a silent in-process fallback.
-//!
-//! Bounds:
-//!
-//! - The jail enforces the SVJL contract (`JAIL_MAX_SCAN_INPUT_BYTES`, rule
-//!   sets, matches). A scan larger than the jail input bound is rejected by the
-//!   child; the upload policy then applies to the failed scan.
-//! - The CPU worker registry enforces the same rule-set/text/match bounds. A
-//!   scan is also bounded by the CPU task payload limit (64 MiB by default), so
-//!   an upload larger than that cannot be offloaded and fails closed under the
-//!   configured upload policy.
-//!
-//! Sync/async boundary: `YaraExecutor::load`/`unload` are synchronous by
-//! contract. The jail call is synchronous; the CPU adapter bridges its async
-//! IPC with `block_in_place` on the caller's multi-threaded runtime, so rule
-//! lifecycle calls must originate from the unified-worker runtime (startup and
-//! reload), never from an async task on a current-thread runtime.
+//! Composition-owned: `synvoid-yara` owns the contract, `synvoid-upload` owns
+//! upload policy, and root owns process/IPC wiring. Both adapters fail closed:
+//! a missing child/socket, digest mismatch, or dead backend is a typed error,
+//! never a silent fallback. The jail and CPU worker enforce SVJL rule-set/text/
+//! match bounds; the CPU task payload limit (64 MiB default) bounds offload,
+//! and upload policy applies to failed or oversized scans. `load`/`unload` are
+//! synchronous and must originate from the unified-worker runtime.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -46,10 +32,6 @@ use synvoid_yara::{
     effective_rules_version, YaraError, YaraExecutionMode, YaraExecutor, YaraMatchMetadata,
     YaraRuleProvenance, YaraRuleSourceType,
 };
-
-// ---------------------------------------------------------------------------
-// Jail
-// ---------------------------------------------------------------------------
 
 /// YARA executor backed by the supervised YARA jail child.
 ///
@@ -121,9 +103,8 @@ fn map_jail_error(err: JailError) -> YaraError {
 impl YaraExecutor for JailYaraExecutor {
     /// Validate by compiling in the child under a scratch id, then evicting.
     ///
-    /// There is no dedicated validate operation in SVJL v1 and the parent must
-    /// not compile rule text itself (Phase 26: compilation stays at the
-    /// execution boundary).
+    /// There is no dedicated validate operation in SVJL v1, and compilation
+    /// must stay at the execution boundary rather than in the parent.
     fn validate(&self, rules: &str) -> Result<(), YaraError> {
         const SCRATCH_ID: &str = "__validate__";
         let digest = synvoid_yara::compute_sha256(rules.as_bytes());
@@ -245,10 +226,6 @@ impl YaraExecutor for JailYaraExecutor {
         self.versions.read().get(&primary).cloned()
     }
 }
-
-// ---------------------------------------------------------------------------
-// CPU offload
-// ---------------------------------------------------------------------------
 
 /// YARA executor backed by the CPU offload worker.
 ///

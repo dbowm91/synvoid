@@ -1,37 +1,3 @@
-//! Eggfetch qualification suite — established for Phase 58 (Workstreams C/D/E)
-//! against `eggfetch-core =0.2.0`, retained as the regression contract for the
-//! current qualified `0.2.x` exact pin (currently `=0.2.1` since Phase 102).
-//!
-//! Proves eggfetch satisfies SynVoid's egress transport and security
-//! contracts through the **native** execution surface
-//! (`Client::execute_http_body`). The Phase 58 historical frame was the
-//! pre-production switch; today the suite is the regression/qualification
-//! contract for the in-production eggfetch-backed transport.
-//!
-//! Coverage:
-//!
-//! - TLS/security: ordinary verification, custom CA, hostname-skip mode
-//!   (chain-validated, untrusted-chain rejection, normal-mode control),
-//!   explicit aws-lc provider + PQ contract, SNI override + pool separation.
-//! - Generic bodies/frames: `Full<Bytes>`, multi-chunk, unknown/known size
-//!   hints, erroring bodies, cancellation, request/response trailers,
-//!   WAF-shaped and H3-channel-shaped producer bodies. No mandatory full
-//!   buffering: multi-chunk bodies stream through the native path.
-//! - H1/H2/pooling/routing/UDS: keepalive reuse, H2 multiplexing, connect /
-//!   total / read timeouts, drop-releases-capacity, bounded saturation,
-//!   resolved-target pinning (incl. no-DNS-fallback proof), UDS on Unix.
-//!
-//! All fixtures are hermetic (loopback TCP / Unix sockets in a tempdir).
-//! TLS fixtures intentionally mirror the translator policy in
-//! `crate::eggfetch_policy` without depending on it: the translator itself
-//! is `pub(crate)` (no new public contract in Phase 58) and is covered by
-//! its own unit tests; this suite proves the underlying eggfetch behavior
-//! the translator relies on.
-//!
-//! Helper `egg_tls()` below is the test-side mirror of
-//! `upstream_tls_to_eggfetch`: explicit aws-lc provider, additive custom CA,
-//! hostname-only skip. Any drift between the two must be treated as a bug.
-
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -53,10 +19,6 @@ use hyper::body::Incoming;
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
-
-// ---------------------------------------------------------------------------
-// Client / TLS helpers (test-side mirror of `eggfetch_policy`)
-// ---------------------------------------------------------------------------
 
 fn egg_tls(ca_path: Option<&std::path::Path>, skip_hostname: bool) -> TlsConfig {
     // Explicit aws-lc provider: never rely on eggfetch's process fallback.
@@ -115,10 +77,6 @@ async fn collect_native(
     (parts.status, parts.headers, bytes)
 }
 
-// ---------------------------------------------------------------------------
-// H1 fixtures
-// ---------------------------------------------------------------------------
-
 type TestBody = http_body_util::combinators::BoxBody<Bytes, hyper::Error>;
 
 fn boxed_full(data: Bytes) -> TestBody {
@@ -175,10 +133,6 @@ fn ok_text(body: &'static str) -> Response<TestBody> {
         .body(boxed_full(Bytes::from_static(body.as_bytes())))
         .unwrap()
 }
-
-// ---------------------------------------------------------------------------
-// TLS fixtures (rcgen self-signed; ALPN-selected H1 or H2)
-// ---------------------------------------------------------------------------
 
 fn rcgen_for(names: Vec<String>) -> (String, Vec<u8>, Vec<u8>) {
     let certified = rcgen::generate_simple_self_signed(names).unwrap();
@@ -249,8 +203,6 @@ async fn spawn_tls_h1(cert_der: Vec<u8>, key_der: Vec<u8>) -> SocketAddr {
     addr
 }
 
-/// TLS H1 server echoing `host` + `path` so SNI tests can prove the logical
-/// authority/path survive the SNI override untouched.
 async fn spawn_tls_h1_echo_host(cert_der: Vec<u8>, key_der: Vec<u8>) -> SocketAddr {
     let acceptor = tokio_rustls::TlsAcceptor::from(server_config_for(
         cert_der,
@@ -336,11 +288,6 @@ async fn spawn_tls_h2_static(
     addr
 }
 
-// ---------------------------------------------------------------------------
-// Custom test bodies
-// ---------------------------------------------------------------------------
-
-/// Multi-chunk streaming body with configurable size hint (exact or unknown).
 struct ChunkBody {
     chunks: VecDeque<Bytes>,
     exact: bool,
@@ -375,7 +322,6 @@ impl http_body::Body for ChunkBody {
     }
 }
 
-/// Body that yields one chunk and then a transport error.
 struct ErrorBody {
     sent: bool,
 }
@@ -397,7 +343,6 @@ impl http_body::Body for ErrorBody {
     }
 }
 
-/// Body emitting DATA frames followed by request trailers.
 struct TrailerBody {
     chunks: VecDeque<Bytes>,
     trailers: Option<http::HeaderMap>,
@@ -418,10 +363,6 @@ impl http_body::Body for TrailerBody {
     }
 }
 
-/// WAF-shaped generic wrapper: forwards frames/size-hint unchanged, like
-/// `synvoid_http::StreamingWafBody` around an inner body (scan hook omitted;
-/// the qualification property is that the native path accepts the generic
-/// wrapper shape without buffering or re-framing).
 struct WafShapedBody<B> {
     inner: B,
 }
@@ -446,8 +387,6 @@ where
     }
 }
 
-/// H3-channel-shaped producer body: chunks arrive from an async mpsc channel
-/// with backpressure, mimicking the H3-originated upstream body shape.
 struct ChannelBody {
     rx: tokio::sync::mpsc::Receiver<Result<Bytes, std::io::Error>>,
 }
@@ -468,10 +407,6 @@ impl http_body::Body for ChannelBody {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Workstream C — TLS/security qualification
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn ordinary_verification_trusted_matching_hostname_succeeds() {
@@ -500,7 +435,6 @@ async fn wrong_hostname_fails_under_normal_verification() {
     let ca = ca_file_for(&pem);
     let addr = spawn_tls_h1(der, key).await;
     let client = tls_client(Some(ca.path()), false);
-    // Same trusted chain, wrong name: must fail.
     let url = format!("https://127.0.0.1:{}/", addr.port());
     let err = exec_full(
         &client,
@@ -518,7 +452,6 @@ async fn wrong_hostname_fails_under_normal_verification() {
 async fn untrusted_chain_fails_closed() {
     let (_pem, der, key) = rcgen_for(vec!["localhost".to_string()]);
     let addr = spawn_tls_h1(der, key).await;
-    // No custom CA: the rcgen self-signed chain is not in native/WebPKI roots.
     let client = tls_client(None, false);
     let url = format!("https://localhost:{}/", addr.port());
     exec_full(
@@ -560,7 +493,6 @@ async fn empty_ca_bundle_fails_closed_at_build() {
 
 #[tokio::test]
 async fn hostname_skip_succeeds_for_trusted_mismatched_chain() {
-    // Cert is for another name, but the chain is in our trust store.
     let (pem, der, key) = rcgen_for(vec!["other-name.test".to_string()]);
     let ca = ca_file_for(&pem);
     let addr = spawn_tls_h1(der, key).await;
@@ -636,8 +568,6 @@ async fn explicit_provider_is_present_in_both_modes() {
 #[cfg(feature = "post-quantum")]
 #[tokio::test]
 async fn post_quantum_build_preserves_tls_contract() {
-    // The PQ feature must not change provider explicitness or verification
-    // semantics; the handshake still completes against the local fixture.
     let (pem, der, key) = rcgen_for(vec!["localhost".to_string()]);
     let ca = ca_file_for(&pem);
     let addr = spawn_tls_h1(der, key).await;
@@ -663,7 +593,6 @@ async fn sni_override_uses_intended_identity_without_corrupting_authority() {
     let addr = spawn_tls_h1_echo_host(der, key).await;
     let client = tls_client(Some(ca.path()), false);
 
-    // TCP destination is the loopback IP; TLS identity comes from the hint.
     let url = format!("https://127.0.0.1:{}/sni/probe?q=1", addr.port());
     let options = NativeRequestOptions::default().transport_hints(TransportHints {
         sni_hostname: Some("sni-target.test".to_string()),
@@ -675,7 +604,6 @@ async fn sni_override_uses_intended_identity_without_corrupting_authority() {
     let (status, _, body) = collect_native(resp).await;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8(body.to_vec()).unwrap();
-    // Host/authority routing is untouched by the SNI override.
     assert!(
         text.contains(&format!("127.0.0.1:{}", addr.port())),
         "Host authority must stay logical, got: {text}"
@@ -685,7 +613,6 @@ async fn sni_override_uses_intended_identity_without_corrupting_authority() {
         "path must survive SNI override, got: {text}"
     );
 
-    // Control: without the hint the same destination fails (cert is not for the IP).
     exec_full(
         &client,
         Method::GET,
@@ -699,8 +626,6 @@ async fn sni_override_uses_intended_identity_without_corrupting_authority() {
 
 #[tokio::test]
 async fn sni_policies_do_not_cross_pool() {
-    // One client, two TLS identities: alternating requests must each verify
-    // against their own SNI hint. Cross-pooling TLS state would fail one leg.
     let (pem_a, der_a, key_a) = rcgen_for(vec!["name-a.test".to_string()]);
     let ca_a = ca_file_for(&pem_a);
     let (pem_b, der_b, key_b) = rcgen_for(vec!["name-b.test".to_string()]);
@@ -708,7 +633,6 @@ async fn sni_policies_do_not_cross_pool() {
     let addr_a = spawn_tls_h1(der_a, key_a).await;
     let addr_b = spawn_tls_h1(der_b, key_b).await;
 
-    // Trust store holds both chains (additive custom roots).
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = TlsConfig::builder()
         .crypto_provider(provider)
@@ -750,10 +674,6 @@ async fn sni_policies_do_not_cross_pool() {
         assert_eq!(collect_native(r).await.0, StatusCode::OK);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Workstream D — generic body and frame parity
-// ---------------------------------------------------------------------------
 
 async fn spawn_echo() -> H1Fixture {
     spawn_h1(|req: Request<Incoming>| async move {
@@ -862,7 +782,6 @@ async fn body_cancellation_before_completion_recovers() {
     let client = Arc::new(plain_client());
     let url = format!("http://{}/", fx.addr);
 
-    // A request whose body producer never yields: cancel it mid-flight.
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     let _tx = tx; // never send: producer stalls forever.
     let req = Request::builder()
@@ -882,7 +801,6 @@ async fn body_cancellation_before_completion_recovers() {
     cancelled.abort();
     let _ = cancelled.await;
 
-    // The client must still serve healthy traffic afterwards.
     let resp = exec_full(
         &client,
         Method::GET,
@@ -921,9 +839,6 @@ async fn request_trailers_reach_upstream() {
     let req = Request::builder()
         .method(Method::POST)
         .uri(&url)
-        // RFC 9112 §7: trailers must be announced or the H1 layer will not
-        // encode them (fixture bug, not a transport gap — verified on both
-        // lanes with `trailer_probe`).
         .header("trailer", "x-req-trailer")
         .body(TrailerBody {
             chunks: [Bytes::from_static(b"trailer-data")].into(),
@@ -940,11 +855,6 @@ async fn request_trailers_reach_upstream() {
 
 #[tokio::test]
 async fn response_data_and_trailers_are_frame_preserved() {
-    // Proven over H2 (first-class trailer frames). Plaintext-H1 probing
-    // showed byte-identical symmetric behavior on both lanes (hyper H1
-    // server shape does not emit the trailer frame in this fixture for
-    // either lane); H2 is therefore the frame-preservation proof, recorded
-    // in `architecture/eggfetch_0_2_compatibility_matrix.md`.
     struct TrailerResponse {
         state: u8,
     }
@@ -1080,10 +990,6 @@ async fn h3_channel_shaped_producer_body_roundtrips() {
     assert_eq!(body.as_ref(), b"h3-a-h3-b-h3-c-");
 }
 
-// ---------------------------------------------------------------------------
-// Workstream E — H1/H2, pooling, resolved targets, UDS
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn h1_keepalive_reuses_single_connection() {
     let fx = spawn_h1(|_| async move { ok_text("hello") }).await;
@@ -1153,7 +1059,6 @@ async fn connect_timeout_is_bounded() {
                 .build(),
         )
         .build();
-    // TEST-NET-1: unroutable; must fail fast, never hang.
     let started = std::time::Instant::now();
     let err = exec_full(
         &client,
@@ -1204,7 +1109,6 @@ async fn read_timeout_covers_stalled_body() {
                 self.sent = true;
                 Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"head")))))
             } else {
-                // Stall forever: the read timeout must fire.
                 cx.waker().wake_by_ref();
                 Poll::Pending
             }
@@ -1235,7 +1139,6 @@ async fn response_drop_releases_capacity() {
     let fx = spawn_h1(|_| async move { ok_text("again") }).await;
     let client = plain_client();
     let url = format!("http://{}/", fx.addr);
-    // Receive headers, drop the body unread (lease must release on drop).
     let resp = exec_full(
         &client,
         Method::GET,
@@ -1247,7 +1150,6 @@ async fn response_drop_releases_capacity() {
     .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     drop(resp);
-    // The next request on the same client must still succeed.
     let resp = exec_full(
         &client,
         Method::GET,
@@ -1296,8 +1198,6 @@ async fn pool_saturation_stays_bounded() {
 async fn resolved_target_pins_routing_without_dns_fallback() {
     let fx = spawn_h1(|_| async move { ok_text("pinned") }).await;
     let client = plain_client();
-    // Hostname is unresolvable: success proves the pinned address was used
-    // and no DNS/network fallback occurred.
     let url = format!(
         "http://nonexistent-eggfetch-qual-12345.test:{}/",
         fx.addr.port()
@@ -1416,10 +1316,6 @@ async fn uds_direct_request_succeeds() {
     assert_eq!(body.as_ref(), b"uds-ok");
 }
 
-// ---------------------------------------------------------------------------
-// Differential preview: legacy vs eggfetch on the same fixture
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn differential_h1_get_matches_legacy() {
     let fx = spawn_h1(|req: Request<Incoming>| async move {
@@ -1437,7 +1333,6 @@ async fn differential_h1_get_matches_legacy() {
     .await;
     let url = format!("http://{}/", fx.addr);
 
-    // Legacy lane.
     let legacy = synvoid_http_client::create_simple_http_client(Duration::from_secs(5));
     let mut headers = http::HeaderMap::new();
     headers.insert("x-parity-probe", "probe-1".parse().unwrap());
@@ -1451,7 +1346,6 @@ async fn differential_h1_get_matches_legacy() {
     .await
     .unwrap();
 
-    // Eggfetch lane, same fixture.
     let egg = plain_client();
     let req = Request::builder()
         .method(Method::GET)

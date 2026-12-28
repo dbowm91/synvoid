@@ -82,11 +82,9 @@ mod tests {
 
     #[test]
     fn test_shutdown_cause_is_fatal() {
-        // Non-fatal causes
         assert!(!SupervisorShutdownCause::Requested.is_fatal());
         assert!(!SupervisorShutdownCause::DrainTimeout.is_fatal());
 
-        // Fatal causes
         assert!(SupervisorShutdownCause::IpcListenerFailed("test".into()).is_fatal());
         assert!(SupervisorShutdownCause::ControlApiFailed("test".into()).is_fatal());
         assert!(SupervisorShutdownCause::WorkerHealthFatal("test".into()).is_fatal());

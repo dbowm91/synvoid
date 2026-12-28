@@ -1,35 +1,13 @@
-//! Crawler identity verification by forward-confirmed reverse DNS.
+//! Crawler identity verification uses forward-confirmed reverse DNS.
 //!
-//! The bot stage is synchronous and runs on the request path, so it cannot
-//! perform DNS itself. This module splits the concern in three:
+//! `CrawlerVerifier` performs a cache lookup and non-blocking enqueue only; DNS
+//! resolution runs on a background blocking-pool consumer supplied by composition.
+//! A positive result requires an allowed PTR suffix and a forward lookup that
+//! contains the client address. DNS is evidence, not authentication: `Unverified`
+//! defaults to challenge, never block.
 //!
-//! * [CrawlerVerifier] is the narrow trait the detector consults. One call is
-//!   a cache read plus a non-blocking try_send into a bounded queue: it never
-//!   blocks the caller and never resolves anything inline.
-//! * [CachedCrawlerVerifier] owns that cache and queue. A single background
-//!   consumer performs lookups on the blocking pool through a
-//!   [CrawlerResolver] supplied by composition (src/waf/), which is the only
-//!   place that knows about std::net name resolution.
-//! * [CrawlerIdentity] is the three-valued answer. Unknown -- no answer yet,
-//!   resolver failure, or a saturated queue -- always preserves the historical
-//!   behaviour (allow). Only a definite Unverified triggers the configured
-//!   action.
-//!
-//! A positive answer requires both halves of forward-confirmed reverse DNS: the
-//! PTR name must end with a suffix published for the claimed crawler
-//! (googlebot.com, search.msn.com, yandex.com, ...) **and** the forward
-//! resolution of that name must contain the client address.
-//!
-//! rDNS is not authentication. An attacker who controls both the PTR and the
-//! forward zone can still spoof; this raises the cost from one header to two
-//! zones. That is why the default action for Unverified is a challenge and
-//! never a block.
-//!
-//! Only crawlers with a published rDNS scheme are verified
-//! ([CRAWLER_FAMILIES]). A UA that matched known_bots_allow but has no
-//! verification recipe (link-preview fetchers, for example) answers Unknown
-//! and keeps today's allow: this phase never invents a requirement the
-//! crawler does not document.
+//! Unknown results, including resolver failure or queue saturation, preserve
+//! allow. Crawlers without published rDNS recipes remain Unknown.
 
 use std::collections::HashSet;
 use std::net::IpAddr;
@@ -1045,7 +1023,6 @@ mod tests {
             "the negative entry must expire after crawler_negative_cache_secs"
         );
 
-        // Past the positive TTL as well.
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(
             verifier.verify(confirmed, GOOGLEBOT_UA),

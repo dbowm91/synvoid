@@ -343,21 +343,12 @@ impl SupervisorConfigBuilder {
     }
 }
 
-/// Hard process/IPC/resource bounds (Phase 41).
+/// Upper bounds for configured process and IPC resources.
 ///
-/// - `MAX_WORKERS` bounds the legacy worker pool (`min_workers`,
-///   `max_workers`, `pre_spawn_workers`, `warm_workers_target`). 1024 keeps
-///   `worker_port_base + max_workers` inside the u16 port range for the
-///   default base and keeps per-worker FD/process counts operable.
-/// - `MAX_UNIFIED_SERVER_WORKERS` bounds the `UnifiedServerWorker` data-plane
-///   pool independently. 256 keeps the derived shared-memory capacities
-///   (`(unified + 10) * 2048` connection slots) to a few megabytes and keeps
-///   process spawn counts operable. It is intentionally independent of
-///   `max_workers`: the two pools are separate capacities in
-///   `synvoid-ipc` (`workers` vs `unified_server_workers`), so no
-///   `unified_server_workers <= max_workers` invariant is enforced.
-/// - `MAX_RESTART_ATTEMPTS` bounds restart counters against accidental
-///   infinite-restart configuration.
+/// `MAX_WORKERS` constrains the legacy pool and keeps worker ports and process
+/// counts operable. `MAX_UNIFIED_SERVER_WORKERS` independently bounds the data
+/// plane and its shared-memory connection slots; the pools have no ordering
+/// invariant. `MAX_RESTART_ATTEMPTS` prevents unbounded restart counters.
 pub const MAX_WORKERS: usize = 1024;
 /// Independent hard maximum for the unified data-plane pool.
 pub const MAX_UNIFIED_SERVER_WORKERS: usize = 256;
@@ -847,7 +838,6 @@ mod tests {
         };
         assert!(cfg.validate().is_err());
 
-        // Unified pool is independent: exceeding max_workers is allowed.
         let cfg = ProcessManagerConfig {
             max_workers: 4,
             min_workers: 2,

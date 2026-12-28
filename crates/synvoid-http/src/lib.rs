@@ -91,7 +91,7 @@ pub use request_parse::{
     should_handle_key_exchange_path, should_skip_waf_from_trust_cookie, EarlyWafHooks,
     InternalEndpointAction, RequestMetadata,
 };
-// Phase 02: one canonical authority type for framing, routing and validation.
+// Framing, routing, and validation share one canonical authority type.
 pub use request_preparation::{
     finalize_request_preparation, prepare_request_after_preflight, prepare_request_preflight,
     BufferedRequestWaf, PreparedRequest, RequestPreflight, RequestPreflightOutcome,

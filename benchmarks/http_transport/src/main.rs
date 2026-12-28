@@ -1,4 +1,4 @@
-//! Phase 63 transport comparison driver (manual-only, never CI).
+//! Manual-only transport comparison driver; it is not part of CI.
 //!
 //! One process invocation runs ONE workload on ONE lane against an
 //! in-process loopback server and writes ONE machine-readable JSON result.
@@ -75,10 +75,7 @@ impl Workload {
     }
 
     fn defaults(&self) -> (usize, usize, usize) {
-        // (requests, concurrency, warmup). Streaming counts are sized so a
-        // repetition is second-scale, never single-digit-millisecond: tail
-        // stalls in a millisecond window dominate the aggregate and cannot
-        // adjudicate a >5% rule (Phase 63 run-1 lesson).
+        // Streaming repetitions last long enough that millisecond-scale tail stalls do not dominate the aggregate.
         match self {
             Self::H1Sequential => (40_000, 1, 2_000),
             Self::H1Concurrent => (200_000, 8, 10_000),
@@ -884,9 +881,7 @@ async fn run_workload(cfg: &Config) -> Result<RunEnvelope> {
     }
 }
 
-// ---------------------------------------------------------------------------
 // summarize: aggregate per-rep JSON into a Markdown adjudication table.
-// ---------------------------------------------------------------------------
 
 #[derive(serde::Deserialize)]
 struct FiledResult {

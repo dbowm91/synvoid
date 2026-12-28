@@ -173,7 +173,6 @@ impl LocationMatcher {
             }
         }
 
-        // 3. Regex match (in order)
         for regex_loc in &self.regex_locations {
             if regex_loc.matches(uri) {
                 return Some((regex_loc.original_order, LocationMatchType::Regex));

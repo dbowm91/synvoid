@@ -13,7 +13,6 @@ pub mod metrics;
 pub mod metrics_events;
 pub(crate) mod middleware;
 pub mod openapi;
-mod prometheus_exporter;
 pub use openapi::synvoidOpenApi;
 mod rate_limit;
 mod routes;
@@ -249,7 +248,6 @@ pub(crate) fn build_admin_state(
 /// 3. `{CARGO_MANIFEST_DIR}/admin-ui/dist` (development, compile-time)
 /// 4. `./admin-ui/dist` (last-resort fallback)
 fn resolve_admin_ui_assets() -> std::path::PathBuf {
-    // 1. Explicit env var override
     if let Ok(dir) = std::env::var("SYNVOID_ADMIN_UI_DIR") {
         let path = std::path::PathBuf::from(dir);
         if path.exists() {
@@ -265,7 +263,6 @@ fn resolve_admin_ui_assets() -> std::path::PathBuf {
         );
     }
 
-    // 2. Relative to the running executable
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             let path = exe_dir.join("admin-ui").join("dist");
@@ -279,7 +276,6 @@ fn resolve_admin_ui_assets() -> std::path::PathBuf {
         }
     }
 
-    // 3. Compile-time manifest directory (development builds)
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let path = manifest_dir.join("admin-ui").join("dist");
     if path.exists() {
@@ -290,7 +286,6 @@ fn resolve_admin_ui_assets() -> std::path::PathBuf {
         return path;
     }
 
-    // 4. CWD-relative fallback
     let path = std::path::PathBuf::from("admin-ui").join("dist");
     tracing::warn!(
         "Admin UI assets not found at any standard location. \
@@ -311,7 +306,6 @@ async fn spa_fallback_handler(
     let asset_dir = resolve_admin_ui_assets();
     let uri_path = req.uri().path();
 
-    // Try to serve the exact static file first
     let file_path = asset_dir.join(uri_path.trim_start_matches('/'));
     if file_path.is_file() {
         if let Ok(bytes) = tokio::fs::read(&file_path).await {
@@ -325,7 +319,6 @@ async fn spa_fallback_handler(
         }
     }
 
-    // Not a static file — check if this is a browser navigation (Accept: text/html)
     let is_html_request = req
         .headers()
         .get("accept")
@@ -361,7 +354,7 @@ pub(crate) fn build_router_from_state(
 ) -> Router {
     // The extractor reads a process-global list; install the configured one
     // so a router built here (server or test) resolves `X-Forwarded-For`
-    // the same way (audit finding S1).
+    // the same way.
     middleware::set_trusted_proxies(trusted_proxies);
     let asset_dir = resolve_admin_ui_assets();
     if !asset_dir.join("index.html").exists() {
@@ -371,10 +364,6 @@ pub(crate) fn build_router_from_state(
         );
     }
 
-    // ── Phase 04: family routers merged in one visible order ──────────
-    // Always-available families first, then feature-gated families. Each
-    // family lives in `routes.rs`; this function only merges, nests under
-    // `/api`, and applies middleware. No per-family state/middleware copies.
     #[allow(unused_mut)]
     let mut api_routes = Router::new()
         .merge(routes::observability_routes())
@@ -385,7 +374,6 @@ pub(crate) fn build_router_from_state(
         .merge(routes::system_process_routes())
         .merge(routes::honeypot_routes());
 
-    // ── Feature-gated families (gate lives in `routes.rs`) ───────────
     #[cfg(feature = "dns")]
     {
         api_routes = api_routes.merge(routes::dns_routes());
@@ -411,7 +399,6 @@ pub(crate) fn build_router_from_state(
         middleware::yara_rate_limit::yara_rate_limit_middleware,
     );
 
-    // ── Protected API router (auth + CSRF middleware) ──────────────────────
     #[allow(unused_mut)]
     let mut api_router = Router::new().nest("/api", api_routes);
 
@@ -437,16 +424,12 @@ pub(crate) fn build_router_from_state(
             state.clone(),
             middleware::csrf_middleware,
         ))
-        // Rate limiting wraps the API (and WS below) only, outside the
-        // auth/CSRF middleware so abusive traffic is shed before bcrypt.
-        // Static assets, the SPA fallback and /health stay unlimited: the
-        // shipped panel fires ~10 requests in its first second (bundle,
-        // WASM, CSS, fonts, theme, capabilities, session restore), which the
-        // default per-second budget would 429 — including the login POST
-        // itself, starved by the page's own boot storm.
+        // Rate limiting wraps the API (and WS) only, outside auth/CSRF so
+        // abusive traffic is shed before bcrypt. Static assets, SPA fallback
+        // and /health stay unlimited: the panel's boot storm (~10 requests in
+        // the first second) would otherwise 429 the login POST itself.
         .layer(rate_limit_layer.clone());
 
-    // ── WebSocket routes (session-authenticated upgrade, no blanket middleware) ──
     // Canonical paths live in `ws::{WS_METRICS_PATH, WS_LOGS_PATH}` so the
     // router, middleware exclusions, frontend hooks, and contract tests share
     // one source of truth.
@@ -455,10 +438,8 @@ pub(crate) fn build_router_from_state(
         .route(ws::WS_LOGS_PATH, get(ws::ws_logs_handler))
         .layer(rate_limit_layer);
 
-    // ── Root health (public, no auth) ─────────────────────────────────────
     let health_route = Router::new().route("/health", get(health_check));
 
-    // ── Combine: protected API + public routes + SPA fallback ──────────────
     Router::new()
         .merge(health_route)
         .merge(protected_api)
@@ -468,10 +449,9 @@ pub(crate) fn build_router_from_state(
         .layer(axum::middleware::from_fn(
             middleware::security_headers_middleware,
         ))
-        // Audit finding S1: `.layer()` wraps the layers added before it, so
-        // the limiter is added first and therefore runs *after*
-        // `extract_client_ip_middleware`. That makes the limiter key on the
-        // resolved client IP instead of the literal `"unknown"`.
+        // `.layer()` wraps layers added before it, so the limiter is added
+        // first and runs after `extract_client_ip_middleware`, keying on the
+        // resolved client IP instead of `"unknown"`.
         .layer(yara_rate_limit_layer)
         .layer(axum::middleware::from_fn(
             middleware::extract_client_ip_middleware,
@@ -545,10 +525,10 @@ async fn health_check(
         });
     }
 
-    // Audit finding S4: report the realized OCSP state, not the configured
-    // wish. `active` means a staple file is on disk to load; a configured
-    // path that is missing or unreadable is `configured_but_inactive` so a
-    // silent unstapled handshake is visible from `/health`.
+    // Report the realized OCSP state, not the configured wish. `active` means
+    // a staple file is on disk to load; a configured path that is missing or
+    // unreadable is `configured_but_inactive` so a silent unstapled handshake
+    // is visible from `/health`.
     {
         let config = state.process.config.read().await;
         let tls = &config.main.tls;
@@ -567,18 +547,15 @@ async fn health_check(
         };
         body["tls"] = serde_json::json!({ "ocsp": ocsp });
 
-        // M3 design D: the tenancy cost, visible before it bites. `server_configs`
-        // is the deduplicated count of per-policy `ServerConfig` allocations, so a
-        // reader can tell "40 sites" from "40 handshake configs".
-        //
-        // Corrective phase 04 (design E): `sites_with_own_log` is the registry's
-        // length, not the number of `[logging] path` declarations. A sink exists
-        // only once `reconcile` opened it, and `reconcile` now closes the sink of
-        // a removed or re-pathed site, so this is the descriptor count the process
-        // actually pays and it drops on the reload that removes the site.
+        // `server_configs` is the deduplicated count of per-policy
+        // `ServerConfig` allocations, so a reader can tell "40 sites" from "40
+        // handshake configs". `sites_with_own_log` is the registry length, not
+        // declared `[logging] path` entries: a sink exists only once `reconcile`
+        // opened it, and removed or re-pathed sites drop their sink, so this is
+        // the descriptor count the process actually pays.
         let sites_with_own_log = state.site_log_sink().len();
-        // Corrective phase 02 (exit criteria): this counts requirements that are
-        // actually enforced, not declarations. `enabled = true, require = false`
+        // This counts requirements that are actually enforced, not declarations.
+        // `enabled = true, require = false`
         // asks for a certificate without requiring one, so it is not a
         // protected site and must not be counted as one.
         let sites_with_client_auth = config
@@ -673,7 +650,7 @@ mod router_layer_order_tests {
             .as_u16()
     }
 
-    /// Audit finding S1: the YARA limiter must key on the client IP that
+    /// The YARA limiter must key on the client IP that
     /// `extract_client_ip_middleware` resolved, which only holds when the
     /// extractor is the outermost layer.
     #[tokio::test]
@@ -727,8 +704,8 @@ mod router_layer_order_tests {
 mod ocsp_health_tests {
     use super::*;
 
-    /// Audit finding S4: `/health` distinguishes the three realized OCSP
-    /// states instead of reporting the configured wish.
+    /// `/health` distinguishes the three realized OCSP states instead of
+    /// reporting the configured wish.
     #[tokio::test]
     async fn ocsp_state_is_reported_in_health() {
         let dir = tempfile::tempdir().expect("temp config dir");
@@ -740,14 +717,12 @@ mod ocsp_health_tests {
             "test_admin_token".to_string(),
         ));
 
-        // Stapling is enabled by default but no staple is configured.
         let (_, Json(body)) = health_check(State(state.clone())).await;
         assert_eq!(
             body["tls"]["ocsp"],
             serde_json::json!("configured_but_inactive")
         );
 
-        // Stapling off: no OCSP at all.
         {
             let mut guard = config.write().await;
             guard.main.tls.ocsp_stapling_enabled = false;
@@ -755,7 +730,6 @@ mod ocsp_health_tests {
         let (_, Json(body)) = health_check(State(state.clone())).await;
         assert_eq!(body["tls"]["ocsp"], serde_json::json!("off"));
 
-        // Enabled with a staple file on disk.
         let staple = dir.path().join("ocsp.der");
         std::fs::write(&staple, b"staple").expect("write staple");
         {
@@ -779,10 +753,6 @@ mod tenancy_health_tests {
         .expect("valid site config")
     }
 
-    /// Corrective phase 04, design E: `/health` reports the sinks the process
-    /// opened, not the paths the file declares. The config below declares two
-    /// paths while only one sink is reconciled, so a declaration count and a
-    /// registry count disagree and the test can tell them apart.
     #[tokio::test]
     async fn sites_with_own_log_matches_the_registry() {
         let dir = tempfile::tempdir().expect("temp config dir");
@@ -800,7 +770,6 @@ mod tenancy_health_tests {
 
         let sink_dir = tempfile::tempdir().expect("temp sink dir");
         let registry = state.site_log_sink();
-        // The registry is process-wide; start and end from a known empty set.
         registry.reconcile(&std::collections::HashMap::new());
         let mut desired = std::collections::HashMap::new();
         desired.insert(

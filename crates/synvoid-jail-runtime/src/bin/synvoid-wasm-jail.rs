@@ -1,4 +1,4 @@
-//! Dedicated WASM jail child binary (Phase 29).
+//! Dedicated WASM jail child binary.
 //!
 //! Links only the WASM engine (`wasm` feature); it does not link YARA.
 //! Parent processes spawn this binary with piped stdio and no payload argv;
@@ -31,7 +31,6 @@ fn main() {
         // reject anything else (no payloads/secrets in argv, ever).
         let ok = first == "wasm" || first == "--kind=wasm" || first == "--kind";
         if !ok {
-            // Support `--kind wasm` two-word form.
             if first != "--kind" {
                 eprintln!("synvoid-wasm-jail: unexpected argument (refusing)");
                 std::process::exit(1);

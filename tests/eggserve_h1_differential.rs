@@ -23,10 +23,6 @@ use synvoid_proxy::Router;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
 
-// ---------------------------------------------------------------------------
-// Scripted stub WAF: deterministic Pass plus scripted Block/Drop paths.
-// ---------------------------------------------------------------------------
-
 #[derive(Clone)]
 struct StubWaf {
     theme: ThemeConfig,
@@ -230,10 +226,6 @@ impl synvoid_http::internal_handlers::HttpDrainControl for StubDrain {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Shared context: two sites (upstream echo + distinct Date/Server policy)
-// ---------------------------------------------------------------------------
-
 struct SharedParts {
     router: Arc<Router>,
     waf: Arc<StubWaf>,
@@ -334,7 +326,6 @@ fn build_shared(echo_addr: SocketAddr, drop_decisions: Arc<AtomicUsize>) -> Shar
             Some(true),
         ),
     );
-    // No-token site for metadata-absence parity.
     sites.insert(
         "site-c".to_string(),
         site_with_policy(
@@ -344,7 +335,6 @@ fn build_shared(echo_addr: SocketAddr, drop_decisions: Arc<AtomicUsize>) -> Shar
             Some(false),
         ),
     );
-    // Dead upstream for failure parity (port 1 is closed).
     sites.insert(
         "site-dead".to_string(),
         site_with_policy(
@@ -396,10 +386,6 @@ fn lane_context(
         serverless_manager: None,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Lanes
-// ---------------------------------------------------------------------------
 
 async fn spawn_hyper_lane(
     ctx: NeutralServiceContext<StubWaf, StubDrain>,
@@ -494,14 +480,9 @@ async fn spawn_eggserve_lane(
     addr
 }
 
-// Helper: fresh per-test shutdown capture for the EggServe lane.
 fn shutdown_slot() -> Arc<std::sync::Mutex<Option<eggserve_server::ConnectionShutdown>>> {
     Arc::new(std::sync::Mutex::new(None))
 }
-
-// ---------------------------------------------------------------------------
-// Corpus runner with date-stripped normalization
-// ---------------------------------------------------------------------------
 
 async fn raw_exchange(addr: SocketAddr, request: &[u8]) -> String {
     let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -515,15 +496,10 @@ async fn raw_exchange(addr: SocketAddr, request: &[u8]) -> String {
 }
 
 fn normalize_wire(wire: &str) -> String {
-    // Adjudicated normalization (Track K): header ORDER is allowed to
-    // differ (EggServe's final boundary applies Date/Server at a different
-    // stage than Hyper's send path) and `date` values are per-second live
-    // data. Status, header multiset, body bytes, and close behavior must
-    // match exactly.
-    //
-    // Pipelined responses share lines with the previous body
-    // ("...body...HTTP/1.1 200 OK"); split blocks at embedded status
-    // lines first. Corpus bodies never contain "HTTP/1.1 " themselves.
+    // Header order and live Date values may differ between the send paths;
+    // status, header multiset, body bytes, and close behavior must match.
+    // Split pipelined responses at embedded status lines because corpus bodies
+    // never contain `HTTP/1.1 ` themselves.
     let mut blocks: Vec<String> = Vec::new();
     let mut current = String::new();
     for line in wire.lines() {
@@ -619,10 +595,6 @@ fn get(host: &str, path: &str) -> Vec<u8> {
     format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").into_bytes()
 }
 
-// ---------------------------------------------------------------------------
-// Corpus
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn differential_core_corpus() {
     let echo = spawn_upstream_echo().await;
@@ -644,48 +616,39 @@ async fn differential_core_corpus() {
     )
     .await;
 
-    // Ordinary upstream echo.
     assert_lane_parity(hyper_addr, egg_addr, &get("a.test", "/")).await;
-    // Internal endpoint (no upstream, no body).
     assert_lane_parity(hyper_addr, egg_addr, &get("a.test", "/__internal__/health")).await;
-    // Small fixed body round-trips through body policy + upstream echo.
     assert_lane_parity(
         hyper_addr,
         egg_addr,
         b"POST /submit HTTP/1.1\r\nHost: a.test\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world",
     )
     .await;
-    // Chunked/unknown-length body.
     assert_lane_parity(
         hyper_addr,
         egg_addr,
         b"POST /submit HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
     )
     .await;
-    // Chunked body with terminal trailers.
     assert_lane_parity(
         hyper_addr,
         egg_addr,
         b"POST /submit HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked\r\nTrailer: x-sum\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\nx-sum: abc\r\n\r\n",
     )
     .await;
-    // HEAD: status/headers parity, empty bodies.
     assert_lane_parity(
         hyper_addr,
         egg_addr,
         b"HEAD / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n",
     )
     .await;
-    // Framing fails closed identically.
     assert_lane_parity(
         hyper_addr,
         egg_addr,
         b"POST /submit HTTP/1.1\r\nHost: a.test\r\nContent-Length: 5\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
     )
     .await;
-    // WAF block renders identically.
     assert_lane_parity(hyper_addr, egg_addr, &get("a.test", "/waf-block")).await;
-    // 1 MiB streamed body.
     let mut big = b"POST /big HTTP/1.1\r\nHost: a.test\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n".to_vec();
     big.extend(std::iter::repeat_n(b'x', 1048576));
     assert_lane_parity(hyper_addr, egg_addr, &big).await;
@@ -1033,12 +996,8 @@ async fn placeholder_invariance_under_external_ownership() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Phase 78 closeout matrix: adversarial framing (B), full valid-config
-// space (C), metadata residuals (D). Both lanes share the pipeline; these
-// cases pin transport-level parity and fail-closed behavior at and beyond
-// the legacy EggServe 0.3.0 bounds.
-// ---------------------------------------------------------------------------
+// Adversarial framing, valid-config, and metadata cases pin parity and
+// fail-closed behavior at and beyond the legacy EggServe 0.3.0 bounds.
 
 struct LanePair {
     hyper_addr: SocketAddr,
@@ -1111,10 +1070,8 @@ async fn adversarial_invalid_host_and_garbage() {
     let echo = spawn_upstream_echo().await;
     let shared = build_shared(echo, Arc::new(AtomicUsize::new(0)));
     let lanes = lane_pair_for(&shared, synvoid_config::http::HttpConfig::default(), 1024).await;
-    // Space in Host value: EggServe's pre-service authority validation
-    // fail-closes to 400 while Hyper routes to 404. Both deny with 4xx;
-    // the stricter parse-time rejection is the approved EggServe semantic
-    // (documented in the adoption closeout).
+    // A space in Host fails closed to 400 in EggServe and routes to 404 in
+    // Hyper. Both deny with 4xx; the stricter parse-time rejection is expected.
     let hyper_wire = raw_exchange(
         lanes.hyper_addr,
         b"GET / HTTP/1.1\r\nHost: bad host!\r\nConnection: close\r\n\r\n",
@@ -1181,9 +1138,8 @@ async fn adversarial_oversized_body() {
         normalize_wire(&egg_wire),
         "lane divergence"
     );
-    // Phase 09 body policy: both declared-length and unknown-length oversize
-    // bodies are request-body limits, not WAF verdicts, so both lanes return
-    // 413 (never 403).
+    // Declared- and unknown-length oversize bodies are request-body limits,
+    // not WAF verdicts, so both lanes return 413 (never 403).
     assert!(hyper_wire.starts_with("HTTP/1.1 413"), "{hyper_wire}");
 }
 
@@ -1203,7 +1159,6 @@ async fn adversarial_early_eof_then_resilience() {
         socket.shutdown().await.unwrap();
         let mut buf = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(10), socket.read_to_end(&mut buf)).await;
-        // Lane survives the truncation: fresh exchange works.
         let wire = raw_exchange(addr, &get("a.test", "/")).await;
         assert!(wire.starts_with("HTTP/1.1 200"), "{wire}");
     }
@@ -1361,25 +1316,17 @@ async fn config_deprecated_keys_stay_compatible() {
 }
 
 #[tokio::test]
-async fn config_admission_queues() {
+async fn config_admission_releases_permit_between_requests() {
     let echo = spawn_upstream_echo().await;
     let shared = build_shared(echo, Arc::new(AtomicUsize::new(0)));
     let lanes = lane_pair_for(&shared, synvoid_config::http::HttpConfig::default(), 1).await;
-    // Single permit: concurrent exchanges all succeed via queueing.
-    let mut handles = Vec::new();
-    for lane in [
-        lanes.hyper_addr,
-        lanes.egg_addr,
-        lanes.hyper_addr,
-        lanes.egg_addr,
-    ] {
-        handles.push(tokio::spawn(async move {
-            raw_exchange(lane, &get("a.test", "/")).await
-        }));
-    }
-    for handle in handles {
-        let wire = handle.await.unwrap();
-        assert!(wire.starts_with("HTTP/1.1 200"), "{wire}");
+    // Admission is non-blocking, so sequential requests succeed only if each
+    // request releases its permit before the next one starts.
+    for _ in 0..4 {
+        for addr in [lanes.hyper_addr, lanes.egg_addr] {
+            let wire = raw_exchange(addr, &get("a.test", "/")).await;
+            assert!(wire.starts_with("HTTP/1.1 200"), "{wire}");
+        }
     }
 }
 

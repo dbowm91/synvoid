@@ -1,26 +1,11 @@
-//! Native Windows Job Object + mitigation verification tests (Phase 81
-//! Workstreams D/E/G).
+//! Native Windows Job Object and mitigation verification tests.
 //!
-//! Job Objects with kill-on-close constrain the APPLYING process tree, so
-//! enforcement cases run in child processes (the test binary re-executed
-//! with `SYNVOID_SANDBOX_PROBE` set) — never in the test runner (dropping
-//! the owned Job handle with kill-on-close would terminate the runner).
-//! The child applies the sandbox, queries the effective state back, and
-//! exits with a machine-readable code: 0 = verified, 2 = NOT enforced,
-//! 1 = harness error.
-//!
-//! Verifies:
-//! - extended-limit information class 9 reports the intended 256 MiB
-//!   per-process / 512 MiB per-job limits and kill-on-close flags;
-//! - mitigation setters received the documented structures (DEP/ASLR
-//!   enabled or already-enforced, never misreported);
-//! - nested-job assignment failure surfaces a typed conflict, never
-//!   "limits installed" (child pre-joins an incompatible outer job);
-//! - no host-global DACL mutation exists behind sandbox method names;
-//! - the Job handle is owned for the confinement lifetime.
-//!
-//! Non-Windows hosts compile this file to an empty target
-//! (`#![cfg(target_os = "windows")]`).
+//! Kill-on-close constrains the applying process tree, so cases run in a
+//! re-executed child, not the test runner. The child applies the sandbox and
+//! queries effective state, returning verified, unenforced, or harness error.
+//! Tests cover memory limits, kill-on-close, DEP/ASLR, nested-job conflicts,
+//! absence of host-global DACL mutation, and Job-handle lifetime.
+//! Non-Windows hosts compile this file to an empty target.
 
 #![cfg(target_os = "windows")]
 
@@ -53,13 +38,8 @@ fn child_main() -> i32 {
                 Ok(g) => g,
                 Err(_) => return 1,
             };
-            // Query back the CURRENT process job limits via the generated
-            // ABI: open the job through the process (IsProcessInJob) is
-            // indirect; instead verify through a second observable — create
-            // a sibling job object is not the same object. The truthful
-            // query-back happens INSIDE apply (verified flags/limits or
-            // EntryFailed/PartialEnforcement); reaching here with Ok means
-            // the query-back passed. Assert the ABI constants independently:
+            // `apply` queries effective limits and returns success only when
+            // verification passes. Check the generated ABI constants too:
             use windows_sys::Win32::System::JobObjects::{
                 JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -127,8 +107,7 @@ fn windows_no_dacl_mutation_behind_sandbox_names() {
     if std::env::var(PROBE_ENV).is_ok() {
         return;
     }
-    // Static regression: no DACL/security-descriptor mutation exists in
-    // the sandbox backend (removed by Phase 81 Workstream F).
+    // The sandbox backend must not mutate host-global DACLs or descriptors.
     let src = include_str!("../src/sandbox.rs");
     let start = src.find("pub mod windows").expect("windows module");
     let end = src[start..]

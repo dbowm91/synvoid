@@ -217,10 +217,8 @@ impl ProxyExecutor {
 
         let body = body.unwrap_or_default();
 
-        // Phase 60: eggfetch lane. `send_buffered` returns `HttpResponse`
-        // directly — the legacy `from_hyper` collect step disappears.
-        // No size cap here (legacy `from_hyper` with `None` collected
-        // unbounded); the cacheability/size policy applies downstream.
+        // Collect the buffered response without a transport-level size cap;
+        // cacheability and size policy apply downstream.
         match self
             .lane_client
             .send_buffered(

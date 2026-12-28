@@ -1021,8 +1021,7 @@ impl StaticFileHandler {
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
-    //! Phase 02 (finding F2): a response must describe the bytes it actually
-    //! returns, and its validator must identify that representation.
+    //! Responses and validators must describe the returned representation.
     use super::{StaticFileHandler, StaticResponse, StaticResponseBody};
     use http::StatusCode;
     use std::io::Write;
@@ -1175,9 +1174,7 @@ mod tests {
         }
     }
 
-    /// The step-E baseline: a `.gz` sidecar is served with the *compressed*
-    /// length and its own validator. Before Phase 02 the response declared the
-    /// source length and the source ETag while returning gzip bytes.
+    /// A `.gz` sidecar uses its compressed length and its own validator.
     #[tokio::test]
     async fn gzip_sidecar_declares_the_compressed_length() {
         let dir = tempfile::tempdir().expect("tempdir");

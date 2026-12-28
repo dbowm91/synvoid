@@ -1,4 +1,4 @@
-//! Portable ICMP enforcement policy (Phase 85 canonical semantic owner).
+//! Portable ICMP enforcement policy.
 //!
 //! This module owns enforcement semantics. It is intentionally independent of:
 //! TOML/OpenAPI schema concerns, admin DTOs, metrics names, tracing text,
@@ -6,9 +6,8 @@
 //! discovery policy. Backend knobs (table identity, eBPF object path) live in
 //! [`BackendOptions`], not in the protocol policy value.
 //!
-//! Serialization here uses neutral lowercase `serde` only so scope/policy
-//! values round-trip deterministically. It must not gain `schemars`/`utoipa`
-//! or SynVoid config/admin dependencies.
+//! Neutral lowercase `serde` keeps policy values deterministic; schema and
+//! SynVoid config/admin dependencies stay outside this crate.
 
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -161,8 +160,8 @@ impl IcmpV4Type {
 
 /// Typed ICMPv6 message vocabulary with an explicit raw escape hatch.
 ///
-/// Covers the current SynVoid rules plus the operationally significant
-/// neighbor-discovery / path-MTU messages called out in the Phase 85 plan.
+/// Covers the current SynVoid rules and operationally significant
+/// neighbor-discovery and path-MTU messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IcmpV6Type {
@@ -357,22 +356,7 @@ impl RateLimitPolicy {
     }
 }
 
-/// Portable enforcement policy: the single semantic owner for Phase 85.
-///
-/// ```
-/// use synvoid_icmp_filter::policy::{
-///     IcmpFamily, IcmpPolicy, IcmpRule, IcmpSelector, IcmpVerdict,
-/// };
-///
-/// let mut policy = IcmpPolicy::default();
-/// // Numeric type 8 is ambiguous without a family; the selector binds it.
-/// policy.rules.push(IcmpRule::new(
-///     IcmpSelector::raw_v4(8, None),
-///     IcmpVerdict::Block,
-/// ));
-/// assert_eq!(policy.rules_for_family(IcmpFamily::V4).count(), 1);
-/// assert_eq!(policy.rules_for_family(IcmpFamily::V6).count(), 0);
-/// ```
+/// Portable enforcement policy and single owner of ICMP semantics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IcmpPolicy {
     #[serde(default)]
@@ -411,8 +395,8 @@ impl IcmpPolicy {
     }
 
     /// Capability requirements a backend must satisfy to express this policy
-    /// exactly. Phase 86 evaluates backend capability against this, not
-    /// against a single static boolean.
+    /// exactly; compatibility depends on the probed backend, not one static
+    /// boolean.
     pub fn requirements(&self) -> PolicyRequirements {
         PolicyRequirements {
             needs_rate_limit_global: self.rate_limit.is_some(),
@@ -435,7 +419,7 @@ pub struct PolicyRequirements {
 }
 
 /// Requested backend. `Auto` may probe and fall back in a documented order;
-/// every other variant is strict (Phase 86 enforces no silent fallback).
+/// every other variant is strict and never silently falls back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum RequestedBackend {

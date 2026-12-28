@@ -24,8 +24,6 @@ use support::zone::zone_with_soa;
 const CLASS_ANY: u16 = 255;
 const CLASS_NONE: u16 = 254;
 
-// ── Helpers ─────────────────────────────────────────────────────────────
-
 fn zone_with_a_record(origin: &str, serial: u32, name: &str, ip: &str) -> Zone {
     let mut z = zone_with_soa(origin, serial);
     z.records.insert(
@@ -94,9 +92,7 @@ fn build_multi_record_update(zone: &str, records: &[(&str, u16, Vec<u8>, u32)]) 
     buf
 }
 
-// ══════════════════════════════════════════════════════════════════════
 // Section 1: Atomicity — add succeeds, zone contains new record
-// ══════════════════════════════════════════════════════════════════════
 
 /// Single A record add: zone must contain the record under the relative
 /// owner name the query path looks up.
@@ -145,9 +141,7 @@ fn atomic_add_increments_serial() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
 // Section 2: Atomicity — prerequisite failure leaves zone unchanged
-// ══════════════════════════════════════════════════════════════════════
 
 /// NONE + type (RRset does not exist) on an existing RRset → YXRRSET.
 #[test]
@@ -211,9 +205,7 @@ fn atomic_prerequisite_yxrrset_nonexistent() {
     assert_eq!(z.serial, 1, "serial must remain 1");
 }
 
-// ══════════════════════════════════════════════════════════════════════
 // Section 3: Atomicity — apex guards
-// ══════════════════════════════════════════════════════════════════════
 
 /// An apex SOA RRset delete is ignored (RFC 2136 §3.4.2.3), zone unchanged.
 #[test]
@@ -242,9 +234,7 @@ fn atomic_soa_deletion_ignored() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
 // Section 4: Rollback — invalid update doesn't corrupt zone
-// ══════════════════════════════════════════════════════════════════════
 
 /// CNAME + A coexistence attempt: the CNAME add is ignored, the zone stays
 /// consistent (RFC 2136 §3.4.2.2).
@@ -255,11 +245,10 @@ fn atomic_cname_coexistence_preserves_zone() {
     let handler = handler(zones.clone());
     let client: IpAddr = "10.0.0.1".parse().unwrap();
 
-    // Add CNAME + A for same name
     let mut buf = build_update_header(1, 0, 0, 2);
     buf.extend_from_slice(&build_zone_question("test.local"));
-    buf.extend_from_slice(&build_rr("www", 5, b"target.test.local.", 300)); // CNAME
-    buf.extend_from_slice(&build_rr("www", 1, &[10, 0, 0, 1], 300)); // A
+    buf.extend_from_slice(&build_rr("www", 5, b"target.test.local.", 300));
+    buf.extend_from_slice(&build_rr("www", 1, &[10, 0, 0, 1], 300));
 
     let _result = handler.handle_update(&buf, client);
     let z = zones.get("test.local").unwrap();
@@ -304,9 +293,7 @@ fn atomic_out_of_zone_record_rejects_whole_update() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
 // Section 5: Cache invalidation on atomic commit
-// ══════════════════════════════════════════════════════════════════════
 
 /// Successful update invalidates zone cache.
 #[test]
@@ -365,9 +352,7 @@ fn atomic_failed_prerequisite_preserves_cache() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
 // Section 6: Serial preservation on refused updates
-// ══════════════════════════════════════════════════════════════════════
 
 /// TSIG required but absent → serial unchanged.
 #[test]
@@ -408,9 +393,7 @@ fn atomic_unknown_zone_returns_notauth() {
     assert_eq!(z.serial, 1, "known zone serial must be unchanged");
 }
 
-// ══════════════════════════════════════════════════════════════════════
 // Section 7: Multi-record add atomicity
-// ══════════════════════════════════════════════════════════════════════
 
 /// Adding multiple records in one UPDATE: all must appear in zone.
 #[test]

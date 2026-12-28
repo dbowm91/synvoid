@@ -132,10 +132,7 @@ impl DoqServer {
         config: Arc<DoqRuntimeConfig>,
         mut shutdown_rx: oneshot::Receiver<()>,
     ) {
-        // Phase 03 (D33): cap concurrent QUIC connections exactly like the
-        // stream transports. The permit is acquired before the handshake is
-        // awaited, so a flood of half-open QUIC handshakes cannot pin an
-        // unbounded number of connection tasks.
+        // Acquire before the handshake so half-open connections count against the concurrency cap.
         let max_connections = dns_server
             .read()
             .as_ref()
@@ -331,7 +328,7 @@ impl DoqServer {
         };
         let ctx = server.query_context();
 
-        // One admission gate for every transport (D12b).
+        // All transports use the same admission gate.
         let admitted = match crate::server::admit(
             &query_buf,
             client_ip,
@@ -438,7 +435,7 @@ mod tests {
         }
     }
 
-    /// Phase 45 Workstream C: explicit IPv4 loopback binds resolve.
+    /// An explicit IPv4 loopback bind resolves.
     #[test]
     fn test_doq_bind_ipv4_loopback() {
         let addr = DoqServer::doq_bind_addr(&doq_config("127.0.0.1", 7853)).unwrap();
@@ -446,7 +443,7 @@ mod tests {
         assert_eq!(addr.port(), 7853);
     }
 
-    /// Phase 45 Workstream C: explicit IPv6 binds resolve where supported.
+    /// An explicit IPv6 loopback bind resolves where supported.
     #[test]
     fn test_doq_bind_ipv6_loopback() {
         let addr = DoqServer::doq_bind_addr(&doq_config("::1", 7853)).unwrap();
@@ -454,9 +451,7 @@ mod tests {
         assert_eq!(addr.port(), 7853);
     }
 
-    /// Phase 45 Workstream C: a transport with no parsed address fails fast
-    /// instead of producing a confusing QUIC endpoint error. An unparseable
-    /// address never reaches here — the adapter rejects it.
+    /// A missing bind address fails fast instead of producing a QUIC endpoint error.
     #[test]
     fn test_doq_bind_absent_fails_fast() {
         let err = DoqServer::doq_bind_addr(&doq_config("not-an-ip", 7853)).unwrap_err();
@@ -477,7 +472,7 @@ mod tests {
         assert!(err.contains("must be set explicitly"), "got: {}", err);
     }
 
-    /// Phase 45 Workstream C: zero port fails fast.
+    /// A zero port fails fast.
     #[test]
     fn test_doq_bind_zero_port_fails_fast() {
         let err = DoqServer::doq_bind_addr(&doq_config("127.0.0.1", 0)).unwrap_err();

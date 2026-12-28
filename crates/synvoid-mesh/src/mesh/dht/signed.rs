@@ -41,14 +41,8 @@ impl<'a> QuorumVerifierContext<'a> {
     }
 }
 
-// DHT MESSAGE IDENTITY HIERARCHY (see docs/identity_hierarchy.md):
-// L1: peer_id (TLS/cert) → L2: envelope signer → L3: record signer → L4: source_node_id → L5: quorum signer
-// Msg types: DhtRecordAnnounce(TS✓RoleRepEnv✓Rec✓BindP), DhtSyncRequest(TS✓Role-Env✓RecN/A), DhtSyncResponse(TS✓Env✓Rec✓BindP)
-//   DhtAntiEntropyRequest(TS✓Env✓RecN/A), DhtAntiEntropyResponse(TS✓Env✓Rec✓BindP), DhtRecordPush(TS✓Env✓Rec✓)
-//   Raft(N/A✓P✓Replay✓)
-// All priority DHT envelopes now include nonce + protocol_version + signature
-// coverage (see MR-4). Remaining binding gaps (BindP) require L1↔L4 cert
-// hierarchy for global nodes (MESH-14).
+// Identity layers distinguish the authenticated peer, envelope signer, record
+// signer, claimed source, and quorum signer; see `docs/identity_hierarchy.md`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IngressPath {
@@ -1267,7 +1261,6 @@ pub fn verify_dht_record_signature(record: &crate::protocol::DhtRecord) -> bool 
     let signed_record = dht_record_to_signed_record(record);
     let content = signed_record.get_signable_content();
 
-    // Hybrid auto-detection
     let default_signer = MeshMessageSigner::new([0u8; 32]);
     default_signer.verify_auto(&content, &record.signature, &pk_bytes)
 }
@@ -3398,10 +3391,6 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    // ========================================================================
-    // Phase 7: Adversarial regression tests for DHT/Raft boundary hardening
-    // ========================================================================
-
     fn make_test_keypair(seed: u8) -> (ed25519_dalek::SigningKey, String) {
         let mut secret = [0u8; 32];
         secret[0] = seed;
@@ -3410,8 +3399,6 @@ mod tests {
             .encode(signing_key.verifying_key().as_bytes());
         (signing_key, public)
     }
-
-    // --- Anti-entropy request envelope signature tests ---
 
     #[test]
     fn test_anti_entropy_request_valid_signature_accepted() {
@@ -3514,7 +3501,6 @@ mod tests {
         let (signer, public_key) = make_test_keypair(0x01);
         let timestamp = synvoid_utils::safe_unix_timestamp();
 
-        // Sign with one set of content
         let content = get_anti_entropy_request_signable_content(
             "req-001",
             "node-alpha",
@@ -3527,7 +3513,7 @@ mod tests {
         // Verify with tampered data (different node_id)
         assert!(!verify_dht_anti_entropy_request_envelope_signature(
             "req-001",
-            "tampered-node-id", // tampered
+            "tampered-node-id",
             b"root_hash",
             timestamp,
             "nonce",
@@ -3535,30 +3521,26 @@ mod tests {
             Some(&public_key),
         ));
 
-        // Verify with tampered root hash
         assert!(!verify_dht_anti_entropy_request_envelope_signature(
             "req-001",
             "node-alpha",
-            b"different_root_hash", // tampered
+            b"different_root_hash",
             timestamp,
             "nonce",
             &signature,
             Some(&public_key),
         ));
 
-        // Verify with tampered timestamp
         assert!(!verify_dht_anti_entropy_request_envelope_signature(
             "req-001",
             "node-alpha",
             b"root_hash",
-            timestamp + 1000, // tampered
+            timestamp + 1000,
             "nonce",
             &signature,
             Some(&public_key),
         ));
     }
-
-    // --- Anti-entropy response envelope signature tests ---
 
     #[test]
     fn test_anti_entropy_response_valid_signature_accepted() {
@@ -3642,7 +3624,7 @@ mod tests {
         assert!(!verify_dht_anti_entropy_response_envelope_signature(
             request_id,
             responder_node_id,
-            tampered_root_hash, // tampered
+            tampered_root_hash,
             &records,
             timestamp,
             &signature,
@@ -3696,12 +3678,6 @@ mod tests {
         ));
     }
 
-    // ========================================================================
-    // Phase 8: Adversarial regression tests for DHT/Raft boundary hardening
-    // ========================================================================
-
-    // --- Ingress context encapsulation tests ---
-
     #[test]
     fn test_ingress_context_fields_are_encapsulated() {
         let ctx = DhtRecordIngressContext::new_local("node1".to_string());
@@ -3732,8 +3708,6 @@ mod tests {
             SourceClassification::GlobalNode
         );
     }
-
-    // --- Envelope signer binding tests ---
 
     #[test]
     fn test_verify_envelope_signer_binding_correct_key() {
@@ -3781,8 +3755,6 @@ mod tests {
             SignerBindingError::EmptySignerPublicKey
         ));
     }
-
-    // --- Sync request envelope signature tests ---
 
     #[test]
     fn test_sync_request_valid_signature_accepted() {
@@ -3904,8 +3876,6 @@ mod tests {
             Some(&public_key),
         ));
     }
-
-    // --- Sync response envelope signature tests ---
 
     #[test]
     fn test_sync_response_valid_signature_accepted() {

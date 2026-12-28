@@ -107,7 +107,6 @@ impl AcmeManager {
             .as_ref()
             .ok_or(AcmeError::Config("ACME email not configured".into()))?;
 
-        // Try loading existing credentials
         if self.credentials_path.exists() {
             match std::fs::read_to_string(&self.credentials_path) {
                 Ok(creds_json) => match serde_json::from_str::<AccountCredentials>(&creds_json) {
@@ -142,7 +141,6 @@ impl AcmeManager {
             }
         }
 
-        // Create new account
         let contact_str = format!("mailto:{}", email);
         let contact = &[contact_str.as_str()];
         let new_account = NewAccount {
@@ -233,7 +231,6 @@ impl AcmeManager {
             .await
             .map_err(|e| AcmeError::Protocol(format!("Failed to create ACME order: {}", e)))?;
 
-        // Process authorizations and set up challenges
         let mut auths = order.authorizations();
         let mut challenge_guard = ChallengeGuard::new(self.http_challenges.clone());
         while let Some(auth_result) = auths.next().await {
@@ -244,10 +241,8 @@ impl AcmeManager {
                 continue;
             }
 
-            // Determine which challenge type to use
             let challenge_type = self.get_acme_challenge_type();
 
-            // Try to get a challenge handle for the desired type
             let mut challenge_handle = auth.challenge(challenge_type.clone()).ok_or_else(|| {
                 AcmeError::Protocol(format!(
                     "No {:?} challenge available for domain: {}",
@@ -259,8 +254,6 @@ impl AcmeManager {
 
             match challenge_type {
                 ChallengeType::Http01 => {
-                    // Store key authorization for HTTP-01 challenge
-                    // ChallengeHandle derefs to Challenge which has a `token` field
                     let token = challenge_handle.token.clone();
                     let token_for_log = token.clone();
                     self.http_challenges
@@ -276,7 +269,6 @@ impl AcmeManager {
                 ChallengeType::Dns01 => {
                     #[cfg(feature = "dns")]
                     {
-                        // DNS-01 challenge: store in AcmeDnsChallenge for DNS server to serve
                         let key_auth_str = key_auth.as_str();
                         if let Some(ref dns_challenges) = self.dns_challenges {
                             dns_challenges.prepare_challenge(domain, key_auth_str);
@@ -305,7 +297,6 @@ impl AcmeManager {
                 }
             }
 
-            // Set challenge as ready
             challenge_handle.set_ready().await.map_err(|e| {
                 AcmeError::Protocol(format!("Failed to set challenge ready: {}", e))
             })?;
@@ -313,7 +304,6 @@ impl AcmeManager {
         // challenge_guard is dropped here on early return, cleaning up challenges
         // On success, explicit cleanup below also runs (may be redundant but harmless)
 
-        // Poll for order readiness
         let retry = RetryPolicy::new().timeout(Duration::from_secs(120));
         let status = order
             .poll_ready(&retry)
@@ -327,19 +317,16 @@ impl AcmeManager {
             )));
         }
 
-        // Finalize — generates CSR via rcgen
         let private_key_pem = order
             .finalize()
             .await
             .map_err(|e| AcmeError::Protocol(format!("Failed to finalize order: {}", e)))?;
 
-        // Poll for certificate
         let cert_pem = order
             .poll_certificate(&retry)
             .await
             .map_err(|e| AcmeError::Protocol(format!("Failed to get certificate: {}", e)))?;
 
-        // Write cert and key to configured paths
         let cache_dir = self
             .config
             .cache_dir
@@ -378,7 +365,6 @@ impl AcmeManager {
             let _ = synvoid_platform::fs::set_file_permissions(&key_path, false);
         }
 
-        // Parse expiry from cert
         let expires_at = parse_cert_expiry(&cert_pem).unwrap_or_else(|_| {
             SystemTime::now() + Duration::from_secs(90 * 24 * 3600) // default 90 days
         });
@@ -400,7 +386,6 @@ impl AcmeManager {
             cert_path
         );
 
-        // Reload cert resolver
         if let Err(e) = self.cert_resolver.load_certificates() {
             tracing::warn!("Failed to reload certificates after ACME issuance: {}", e);
         }
@@ -410,7 +395,6 @@ impl AcmeManager {
 
     /// Returns key authorization for HTTP-01 challenge path.
     pub fn handle_http_challenge(&self, path: &str) -> Option<String> {
-        // Extract token from path: /.well-known/acme-challenge/{token}
         let token = path.strip_prefix("/.well-known/acme-challenge/")?;
         self.http_challenges.get(token).map(|v| v.clone())
     }
@@ -430,7 +414,7 @@ impl AcmeManager {
             return Ok(Vec::new());
         }
 
-        let threshold = SystemTime::now() + Duration::from_secs(30 * 24 * 3600); // 30 days
+        let threshold = SystemTime::now() + Duration::from_secs(30 * 24 * 3600);
         let mut renewed = Vec::new();
 
         let domains_to_renew: Vec<String> = self
@@ -484,7 +468,6 @@ impl AcmeManager {
                     }
                 }
 
-                // Also reload certs from disk (in case external tools updated them)
                 if let Err(e) = self.cert_resolver.load_certificates() {
                     tracing::error!("Failed to reload certificates: {}", e);
                 }
@@ -506,7 +489,6 @@ impl AcmeManager {
 }
 
 fn parse_cert_expiry(pem: &str) -> Result<SystemTime, String> {
-    // Use x509-parser to extract the not_after field
     let der_start = pem
         .find("-----BEGIN CERTIFICATE-----")
         .ok_or("No certificate block found")?;
@@ -515,7 +497,6 @@ fn parse_cert_expiry(pem: &str) -> Result<SystemTime, String> {
         .ok_or("No end certificate block")?;
     let cert_block = &pem[der_start..der_start + der_end];
 
-    // Extract base64 content between headers
     let b64: String = cert_block
         .lines()
         .filter(|l| !l.starts_with("-----"))

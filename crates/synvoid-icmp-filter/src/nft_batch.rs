@@ -1,52 +1,10 @@
-//! Pure nftables batch rendering for the Linux baseline (Phase 95).
+//! Pure nftables batch rendering; this module performs no kernel mutation.
+//! The Linux backend loads the rendered commands in one `nft -f -` transaction.
 //!
-//! This module is platform-independent and performs zero kernel mutation.
-//! The Linux `NftablesFilter` backend (`nftables.rs`) loads the exact string
-//! rendered here through a single `nft -f -` transaction.
-//!
-//! Batch grammar (all imperative, one command per line):
-//!
-//! ```text
-//! destroy table inet <table>
-//! add table inet <table>
-//! add chain inet <table> input_icmp { type filter hook input priority -150; policy accept; }
-//! add rule inet <table> input_icmp <match> <verdict>
-//! ...
-//! add chain inet <table> output_icmp { type filter hook output priority -150; policy accept; }
-//! add rule inet <table> output_icmp <match> <verdict>
-//! ...
-//! add chain inet <table> gen_<16hex>
-//! ```
-//!
-//! Rule order inside each hook chain is load-bearing:
-//!
-//! 1. exempt-source ACCEPTs (bypass everything, including the global cap);
-//! 2. global rate-limit DROP-over-limit (when enabled; must precede per-type
-//!    ACCEPTs or allowed types bypass the cap — native `rate_limit_global`
-//!    proved this in Phase 95 run `36333721321`);
-//! 3. per-type ALLOW/BLOCK rules (double-protocol form
-//!    `ip protocol icmp icmp type …`, likewise `ip6 nexthdr icmpv6 …`);
-//! 4. plain base DROP (no embedded limit; the limit already ran early).
-//!
-//! Why this shape:
-//!
-//! - `nft -f -` (stdin batch) rejects the previous composition of
-//!   `flush table inet ...` followed by a declarative `table inet ... { ... }`
-//!   block split across lines (`table inet <t>` + newline + `{`). Native
-//!   nftables 1.0.9 reported `syntax error, unexpected '{'` at the opening
-//!   brace and cascading errors for every inner `chain`/`type`/`policy`/rule
-//!   line (Phase 93 run `36279326809`, 0/8). Every line here is a complete
-//!   imperative command, which is what stdin batch mode parses.
-//! - `destroy table` is idempotent (no error when the table is absent, unlike
-//!   `delete`), so the same batch serves first install and replacement, and
-//!   unlike `flush table` (which leaves chains behind and caused stale
-//!   `gen_*` markers plus rule-append instead of replace in run
-//!   `36333721321`) it truly clears the previous generation.
-//! - A single `nft -f` load is atomic: on failure the previous owned table
-//!   survives, which is what the rollback/failure-path case requires. No
-//!   `flush ruleset`, no host-scoped flush, no unrelated-table mutation.
-//! - Disable never uses this batch; it runs scoped
-//!   `delete table inet <owned-table>` only.
+//! Each hook chain orders exempt-source accepts, the global rate-limit drop,
+//! per-type rules, then the base drop. `destroy table` supports first install
+//! and replacement; an atomic failure preserves the prior owned table. No
+//! unrelated table is mutated. Disable uses a scoped delete.
 
 use crate::config::{Direction, IcmpFilterConfig, IcmpTypeRule, InterfaceSpec};
 use crate::enforce::fingerprint_hex;
@@ -91,10 +49,8 @@ fn icmp_type_match_body(rule: &IcmpTypeRule, interface_filter: &str, is_v6: bool
     let action = if rule.is_block() { "drop" } else { "accept" };
     let proto = if is_v6 { "icmpv6" } else { "icmp" };
     let ip_proto = if is_v6 { "ip6 nexthdr" } else { "ip protocol" };
-    // `ip protocol icmp` selects the L4 proto; the following `icmp type …`
-    // (and optional `icmp code …`) selects within the ICMP header. Both
-    // `icmp` tokens are required: `ip protocol icmp type 8` parses `type`
-    // as unexpected (native nft 1.0.9, Phase 95 run 36332367209).
+    // Both the protocol and ICMP-header selectors are required; omitting the
+    // second `icmp` makes nft parse `type` as unexpected.
     let type_match = if let Some(code) = rule.icmp_code {
         format!(
             "{} type {} {} code {} {}",
@@ -140,21 +96,9 @@ fn limit_match_bodies(config: &IcmpFilterConfig, interface_filter: &str) -> Vec<
     ]
 }
 
-/// Paired echo-reply auto-allowance.
-///
-/// A stateless `ALLOW echo-request` alone cannot make `ping` work: the
-/// request (v4 type 8 / v6 type 128) is accepted on ingress, but the
-/// kernel-generated reply (v4 type 0 / v6 type 129) leaves via the opposite
-/// hook chain and hits the terminal base DROP. Native
-/// `atomic_update_replacement` (allow-echo generation B) and
-/// `rate_limit_global` (allow-echo under-limit) both proved
-/// `allowed_b=false` / `below=0/3` without this.
-///
-/// When the policy explicitly allows the request type and carries no
-/// explicit rule (allow or block) for the paired reply type, emit an
-/// `ALLOW` for the reply in both hook chains so bidirectional echo works.
-/// An explicit reply rule always wins (no auto-add), and a blocked request
-/// never auto-allows its reply.
+/// Add a paired echo-reply allowance when the request is allowed and no
+/// explicit rule exists for its reply. An explicit reply rule always wins,
+/// and a blocked request never auto-allows its reply.
 fn echo_reply_auto_allows(config: &IcmpFilterConfig) -> Vec<(u8, bool)> {
     let mut out = Vec::new();
     let v4_has = |t: u8| config.icmp_type_rules.iter().any(|r| r.icmp_type == t);
@@ -333,7 +277,7 @@ mod tests {
     fn batch_rejects_legacy_flush_plus_declarative() {
         let cfg = minimal_config();
         let batch = render_batch(&cfg, 1);
-        // The Phase 93 failure: `flush table ...` + bare `table inet ...` + `{`.
+        // A declarative table block cannot follow a flush command in this batch.
         assert!(
             !batch.contains("flush table inet synvoid_q_abc123\ntable inet"),
             "must not compose flush with a declarative table block"
@@ -356,7 +300,6 @@ mod tests {
                 panic!("declarative brace-only line is forbidden, got: {line}");
             }
         }
-        // Every nft line is an imperative command.
         for line in batch.lines() {
             assert!(
                 line.starts_with("destroy table ")
@@ -490,7 +433,6 @@ mod tests {
             limit_pos < allow_pos,
             "limit must precede type allow, got:\n{batch}"
         );
-        // Base stays a plain terminal drop; the cap already ran early.
         assert!(
             batch.contains("add rule inet synvoid_q_abc123 input_icmp ip protocol icmp drop"),
             "base must remain a plain drop, got:\n{batch}"
@@ -523,7 +465,6 @@ mod tests {
     #[test]
     fn allow_echo_auto_allows_reply_both_chains() {
         let mut cfg = minimal_config();
-        // minimal_config blocks echo; switch to allow to trigger pairing.
         cfg.icmp_type_rules = vec![IcmpTypeRule::new(8, IcmpAction::Allow)];
         let batch = render_batch(&cfg, 77);
         assert!(

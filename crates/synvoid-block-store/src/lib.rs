@@ -118,7 +118,6 @@ impl LastAppliedBlocklistEvent {
     /// 4. Timestamp fallback (backward compatible, higher wins)
     /// 5. Equal — not strictly newer
     fn is_newer_than(&self, other: &LastAppliedBlocklistEvent) -> bool {
-        // 1. Explicit version wins
         match (self.version, other.version) {
             (Some(a), Some(b)) => {
                 if a != b {
@@ -157,7 +156,6 @@ impl LastAppliedBlocklistEvent {
     /// Determine which ordering tier would be used to compare this event against `other`.
     /// Returns a label indicating the deciding factor.
     fn ordering_tier_used(&self, other: &LastAppliedBlocklistEvent) -> &'static str {
-        // 1. Version
         match (self.version, other.version) {
             (Some(a), Some(b)) => {
                 if a != b {
@@ -175,7 +173,6 @@ impl LastAppliedBlocklistEvent {
                 }
             }
         }
-        // 3. HLC/logical_time
         if self.logical_time.is_some()
             && other.logical_time.is_some()
             && self.logical_time != other.logical_time
@@ -238,16 +235,12 @@ const DEFAULT_EVENT_LOG_MAX: usize = 10_000;
 
 /// A bounded in-memory event log for blocklist events.
 ///
-/// Records locally-originated and received blocklist events after they are
-/// accepted for propagation/application. Enables offline-peer catchup by
-/// allowing reconnecting peers to request recent events since a cursor.
+/// Records locally-originated and received events after acceptance, enabling
+/// offline peers to request recent events since a cursor.
 ///
-/// # Invariants
-///
-/// - Events are deduplicated by event ID before insertion.
-/// - Capacity is bounded; oldest events are evicted FIFO when at capacity.
-/// - The log is in-memory only; restart loses retained events.
-/// - The log does not block the request path.
+/// Invariants: events are deduplicated by ID before insertion; capacity is
+/// bounded with FIFO eviction; the log is in-memory only and never blocks the
+/// request path.
 #[derive(Debug)]
 pub struct BlocklistEventLog {
     events: VecDeque<synvoid_core::block_store::BlocklistEvent>,
@@ -583,29 +576,23 @@ struct PersistRequest {
     mesh_entries: Vec<(String, MeshBlockEntry)>,
 }
 
+fn sibling_persist_path(persist_path: &Option<PathBuf>, filename: &str) -> Option<PathBuf> {
+    persist_path.as_ref().map(|p| {
+        p.parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join(filename)
+    })
+}
+
 impl BlockStore {
     pub fn new(enabled: bool, data_dir: Option<PathBuf>, config: DenyListLimitsConfig) -> Self {
         let persist_path = data_dir.map(|d| d.join("blocks.json"));
-        let mesh_persist_path = persist_path.as_ref().map(|p| {
-            p.parent()
-                .unwrap_or(std::path::Path::new("."))
-                .join("mesh_blocks.json")
-        });
-        let target_state_path = persist_path.as_ref().map(|p| {
-            p.parent()
-                .unwrap_or(std::path::Path::new("."))
-                .join("blocklist_target_state.json")
-        });
-        let cursor_persist_path = persist_path.as_ref().map(|p| {
-            p.parent()
-                .unwrap_or(std::path::Path::new("."))
-                .join("blocklist_peer_cursors.json")
-        });
-        let local_sequence_path = persist_path.as_ref().map(|p| {
-            p.parent()
-                .unwrap_or(std::path::Path::new("."))
-                .join("blocklist_local_sequence.json")
-        });
+        let mesh_persist_path = sibling_persist_path(&persist_path, "mesh_blocks.json");
+        let target_state_path = sibling_persist_path(&persist_path, "blocklist_target_state.json");
+        let cursor_persist_path =
+            sibling_persist_path(&persist_path, "blocklist_peer_cursors.json");
+        let local_sequence_path =
+            sibling_persist_path(&persist_path, "blocklist_local_sequence.json");
         let max_entries = if config.max_entries > 0 {
             config.max_entries
         } else {
@@ -720,7 +707,6 @@ impl BlockStore {
             initial_mesh_count = 0;
         };
 
-        // Phase 4: Load persisted target state records and hydrate TargetStateCache.
         let mut target_state_cache = TargetStateCache::new();
         let mut target_state_loaded = 0usize;
         let mut target_state_expired = 0usize;
@@ -780,7 +766,6 @@ impl BlockStore {
             }
         }
 
-        // Phase 5: Hydrate peer cursors from disk.
         let mut peer_cursor_cache: ahash::AHashMap<
             (String, String),
             synvoid_core::block_store::BlocklistPeerCursorRecord,
@@ -835,7 +820,6 @@ impl BlockStore {
             }
         }
 
-        // Phase 5: Hydrate local sequence counter.
         let mut initial_local_sequence = 0u64;
         if let Some(ref seq_path) = local_sequence_path {
             if seq_path.exists() {
@@ -1007,7 +991,6 @@ impl BlockStore {
             }
         }
 
-        // Persist peer cursors to disk.
         if let Some(ref cur_path) = self.cursor_persist_path {
             let records: Vec<synvoid_core::block_store::BlocklistPeerCursorRecord> = {
                 let cursors = self.peer_cursors.read();
@@ -1028,7 +1011,6 @@ impl BlockStore {
                 Self::set_secure_permissions(cur_path).await;
             }
 
-            // Persist local sequence.
             let seq = self
                 .local_sequence
                 .load(std::sync::atomic::Ordering::Relaxed);
@@ -1402,20 +1384,11 @@ impl BlockStore {
         false
     }
 
-    /// Block an IP address.
+    /// Block an IP address with the given reason and duration.
     ///
-    /// Adds an IP to the blocklist with the given reason and duration.
-    /// If the store is at capacity, the least recently accessed entry is
-    /// evicted to make room (LRU eviction).
-    ///
-    /// # Arguments
-    /// * `ip` - The IP address to block
-    /// * `reason` - Reason for blocking (e.g., "rate_limit", "attack")
-    /// * `ban_expire_seconds` - Duration of block in seconds (0 = permanent)
-    /// * `site_scope` - Scope of block ("global" or site-specific)
-    ///
-    /// # Returns
-    /// `true` if the IP was successfully blocked, `false` if store is disabled
+    /// If the store is at capacity, the least recently accessed entry is evicted.
+    /// `ban_expire_seconds` of 0 means permanent; `site_scope` is `"global"` or
+    /// site-specific. Returns `true` if blocked, `false` if the store is disabled.
     pub fn block_ip(
         &self,
         ip: IpAddr,
@@ -1569,17 +1542,6 @@ impl BlockStore {
         true
     }
 
-    /// Check if an IP is blocked.
-    ///
-    /// Checks both site-specific and global blocklists.
-    /// Automatically removes expired entries.
-    ///
-    /// # Arguments
-    /// * `ip` - The IP address to check
-    /// * `site_scope` - Scope to check ("global" or site-specific)
-    ///
-    /// # Returns
-    /// `Some(BlockEntry)` if blocked, `None` otherwise
     fn remove_expired_ip_if_present(&self, idx: usize, key: &str) {
         // Capacity admission, explicit removal, and expiry removal must use
         // the same lock. Re-check after taking it because a concurrent block
@@ -1996,21 +1958,13 @@ impl BlockStore {
 
     /// Apply a blocklist event idempotently with last-writer-wins ordering.
     ///
-    /// Dispatches based on `(operation, target_kind)`:
-    /// - `(Block, Ip)` → `block_ip_with_provenance`
-    /// - `(Unblock, Ip)` → `unblock_ip`
-    /// - `(Block, MeshId)` → `block_mesh_id_with_provenance`
-    /// - `(Unblock, MeshId)` → `unblock_mesh_id`
+    /// Dispatches by `(operation, target_kind)`: Block+Ip →
+    /// `block_ip_with_provenance`, Unblock+Ip → `unblock_ip`, Block+MeshId →
+    /// `block_mesh_id_with_provenance`, Unblock+MeshId → `unblock_mesh_id`.
     ///
-    /// # Ordering Rules
-    ///
-    /// 1. Invalid target → `InvalidTarget` (no state recorded).
-    /// 2. Duplicate event ID → `NoopDuplicate` (no further processing).
-    /// 3. Per-target stale check: if a newer event was already applied for this
-    ///    target, reject the older event as `IgnoredStale`.
-    /// 4. After successful or intentional no-op application, record both the
-    ///    event ID (for dedup) and the per-target last-applied state (for
-    ///    stale suppression).
+    /// Ordering: invalid target → `InvalidTarget`; duplicate event ID →
+    /// `NoopDuplicate`; stale target event → `IgnoredStale`; otherwise record
+    /// event ID and per-target last-applied state.
     pub fn apply_blocklist_event(
         &self,
         event: &synvoid_core::block_store::BlocklistEvent,
@@ -2102,7 +2056,6 @@ impl BlockStore {
             // No previous state — this is the first event for this target.
         }
 
-        // Step 4: Mutate BlockStore.
         let result = match (&event.operation, &event.target_kind) {
             (BlocklistOperation::Block, BlockTargetKind::Ip) => {
                 let Ok(ip) = event.identifier.parse::<IpAddr>() else {
@@ -2176,7 +2129,6 @@ impl BlockStore {
             log.append(event.clone());
         }
 
-        // Phase 9: Record blocklist apply metrics.
         let source_label = match &event.provenance.kind {
             BlockProvenanceKind::AdminManual => "admin",
             BlockProvenanceKind::SupervisorManual | BlockProvenanceKind::SupervisorSync => {
@@ -2607,7 +2559,6 @@ impl BlockStore {
             options.max_items as usize
         };
 
-        // Decode page token as offset index.
         let offset: usize = cursor
             .page_token
             .as_ref()
@@ -2616,7 +2567,6 @@ impl BlockStore {
 
         let mut all_items: Vec<SnapshotItem> = Vec::new();
 
-        // Collect IP blocks if requested.
         if options.include_ip_blocks {
             for entry in self.get_all_entries() {
                 if entry.is_expired() {
@@ -2641,7 +2591,6 @@ impl BlockStore {
             }
         }
 
-        // Collect mesh blocks if requested.
         if options.include_mesh_id_blocks {
             for entry in self.get_all_mesh_entries() {
                 if entry.is_expired() {
@@ -2666,7 +2615,6 @@ impl BlockStore {
             }
         }
 
-        // Collect target-state records if requested.
         if options.include_target_state {
             let ts = self.target_state.read();
             let entries = ts.export_entries();
@@ -2760,9 +2708,7 @@ impl BlockStore {
 
         let mut result = BlocklistSnapshotApplyResult::default();
 
-        // Apply IP blocks from snapshot.
         for record in &snapshot.ip_blocks {
-            // Validate IP.
             let ip = match record.identifier.parse::<IpAddr>() {
                 Ok(ip) => ip,
                 Err(_) => {
@@ -2771,7 +2717,6 @@ impl BlockStore {
                 }
             };
 
-            // Check expiry.
             if record.ban_expire_seconds > 0 {
                 let now = synvoid_utils::safe_unix_timestamp();
                 if now > record.blocked_at.saturating_add(record.ban_expire_seconds) {
@@ -2809,7 +2754,6 @@ impl BlockStore {
                 }
             }
 
-            // Check if entry already exists.
             let key = BlockEntry::key(&record.site_scope, &ip);
             let idx = Self::shard_index(&key);
             let exists = self.shards[idx].read().contains_key(&key);
@@ -2826,15 +2770,12 @@ impl BlockStore {
             }
         }
 
-        // Apply mesh blocks from snapshot.
         for record in &snapshot.mesh_blocks {
-            // Validate mesh ID is non-empty.
             if record.identifier.is_empty() {
                 result.invalid_records_ignored += 1;
                 continue;
             }
 
-            // Check expiry.
             if record.ban_expire_seconds > 0 {
                 let now = synvoid_utils::safe_unix_timestamp();
                 if now > record.blocked_at.saturating_add(record.ban_expire_seconds) {
@@ -2843,7 +2784,6 @@ impl BlockStore {
                 }
             }
 
-            // Check target state for LWW.
             let target_key = BlocklistTargetKey {
                 target_kind: BlockTargetKind::MeshId,
                 site_scope: record.site_scope.clone(),
@@ -2871,7 +2811,6 @@ impl BlockStore {
                 }
             }
 
-            // Check if entry already exists.
             let key = MeshBlockEntry::key(&record.site_scope, &record.identifier);
             let idx = Self::shard_index(&key);
             let exists = self.mesh_shards[idx].read().contains_key(&key);
@@ -2888,9 +2827,7 @@ impl BlockStore {
             }
         }
 
-        // Apply target state records from snapshot.
         for ts_record in &snapshot.target_state_records {
-            // Check expiry.
             if ts_record.is_expired() {
                 result.expired_records_ignored += 1;
                 continue;
@@ -2924,7 +2861,6 @@ impl BlockStore {
                 }
             }
 
-            // Insert into target state cache.
             let mut targets = self.target_state.write();
             targets.insert(target_key, this_event);
             result.target_state_records_applied += 1;
@@ -3807,7 +3743,6 @@ mod tests {
                 source: Some("test_source".to_string()),
             },
         );
-        // Trigger persist and reload
         store.trigger_persist();
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -3927,7 +3862,7 @@ mod tests {
         assert_eq!(sentinel_entries[0].reason, "mesh_id_ban:mesh-2:reason2");
     }
 
-    // Phase 1 regression: IP counter must not drift on overwrite
+    // IP counter must not drift on overwrite
 
     #[tokio::test]
     async fn test_block_ip_counter_no_drift_on_overwrite() {
@@ -4011,8 +3946,6 @@ mod tests {
         let ip1_entry = entries.iter().find(|e| e.ip == "10.0.0.1").unwrap();
         assert_eq!(ip1_entry.reason, "updated");
     }
-
-    // Phase 2: Mesh-ID counter semantics
 
     #[tokio::test]
     async fn test_mesh_id_counter_new_entry() {
@@ -4143,7 +4076,7 @@ mod tests {
         assert!(store.is_mesh_id_blocked("mesh-x", "site_a").is_none());
     }
 
-    // Phase 4: Legacy sentinel migration with real persisted data
+    // Legacy sentinel migration with real persisted data
 
     #[tokio::test]
     async fn test_migration_on_load_from_disk() {
@@ -4285,7 +4218,7 @@ mod tests {
         );
     }
 
-    // Phase 5: Unified BlockRecord invariant tests
+    // Unified BlockRecord invariant tests
 
     #[tokio::test]
     async fn test_block_records_ip_target_kind() {
@@ -4418,8 +4351,6 @@ mod tests {
         assert_eq!(records[0].identifier, "legacy-mesh");
     }
 
-    // Phase 6: Admin-level regression tests (block-store-backed)
-
     #[tokio::test]
     async fn test_admin_two_mesh_ids_ban_and_list() {
         let temp_dir = TempDir::new().unwrap();
@@ -4537,7 +4468,7 @@ mod tests {
         assert_eq!(store.get_mesh_stats(), 0);
     }
 
-    // Phase 5+6: apply_blocklist_event and dedup tests
+    // apply_blocklist_event and dedup tests
 
     #[tokio::test]
     async fn test_apply_blocklist_event_block_ip() {
@@ -4906,7 +4837,7 @@ mod tests {
         );
     }
 
-    // === Iteration 47: Per-target stale suppression tests ===
+    // Per-target stale suppression tests
 
     #[tokio::test]
     async fn test_stale_suppression_older_block_after_newer_unblock_ip() {
@@ -5142,7 +5073,6 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), default_config());
 
-        // Fill target state cache to capacity.
         for i in 0..TARGET_STATE_MAX as u64 {
             let event = BlocklistEvent::block_ip(
                 &format!("10.0.{}.{}", (i / 256) % 256, i % 256),
@@ -5496,7 +5426,6 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), default_config());
 
-        // Block a mesh ID.
         let block = BlocklistEvent::block_mesh_id(
             "mesh-1",
             "attack",
@@ -5509,7 +5438,6 @@ mod tests {
         assert_eq!(r, BlocklistApplyResult::Applied);
         assert!(store.is_mesh_id_blocked("mesh-1", "global").is_some());
 
-        // Unblock it.
         let unblock =
             BlocklistEvent::unblock_mesh_id("mesh-1", "global", BlockProvenance::default(), 200)
                 .with_event_id("unblock-mesh-1".to_string());
@@ -5739,8 +5667,6 @@ mod tests {
         assert_eq!(store.get_mesh_stats(), 1);
     }
 
-    // === Catchup message roundtrip tests ===
-
     #[test]
     fn test_blocklist_event_data_from_event_roundtrip() {
         let event = BlocklistEvent::block_ip(
@@ -5810,8 +5736,6 @@ mod tests {
         assert_eq!(decoded.event_id, Some("all-fields-1".to_string()));
         assert_eq!(decoded.source_node, Some("node-1".to_string()));
     }
-
-    // === Iteration 49: Cursor semantics tests ===
 
     #[test]
     fn from_start_includes_sequence_zero() {
@@ -5955,7 +5879,7 @@ mod tests {
         assert_eq!(result.latest_sequence, 4);
     }
 
-    // ── Iteration 50: IPC provenance preservation tests ──────────────
+    // IPC provenance preservation tests
 
     #[tokio::test]
     async fn test_block_records_preserve_provenance_after_block_with_admin_manual() {
@@ -6143,10 +6067,6 @@ mod tests {
         assert_eq!(entry.provenance.source, None);
     }
 
-    // ============================================================
-    // Iteration 52: Persisted target state / tombstone tests
-    // ============================================================
-
     fn target_state_config() -> DenyListLimitsConfig {
         DenyListLimitsConfig {
             max_entries: 1000,
@@ -6240,7 +6160,6 @@ mod tests {
         };
         assert!(!record.is_expired());
 
-        // Expired: expires_at is in the past
         let record_expired = BlocklistTargetStateRecord {
             expires_at: Some(now - 1),
             ..record.clone()
@@ -6275,7 +6194,6 @@ mod tests {
             store.shutdown().await;
         }
 
-        // Verify the target state file was created.
         let ts_path = temp_dir.path().join("blocklist_target_state.json");
         assert!(ts_path.exists(), "target state file should exist");
 
@@ -6299,7 +6217,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config = target_state_config();
 
-        // Phase 1: Block IP, then unblock it (newer event).
+        // Block IP, then unblock it (newer event).
         {
             let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config.clone());
             let block_event = BlocklistEvent::block_ip(
@@ -6326,7 +6244,7 @@ mod tests {
             store.shutdown().await;
         }
 
-        // Phase 2: Restart. Replay the older block event.
+        // Restart. Replay the older block event.
         let store2 = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config);
         let stale_block = BlocklistEvent::block_ip(
             "10.0.0.60",
@@ -6354,7 +6272,6 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config = target_state_config();
 
-        // Phase 1: Block mesh ID, then unblock it.
         {
             let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config.clone());
             let block_event = BlocklistEvent::block_mesh_id(
@@ -6381,7 +6298,7 @@ mod tests {
             store.shutdown().await;
         }
 
-        // Phase 2: Restart. Replay the older block event.
+        // Restart. Replay the older block event.
         let store2 = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config);
         let stale_block = BlocklistEvent::block_mesh_id(
             "mesh-abc",
@@ -6403,7 +6320,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config = target_state_config();
 
-        // Phase 1: Block IP (newer event).
+        // Block IP (newer event).
         {
             let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config.clone());
             let block_event = BlocklistEvent::block_ip(
@@ -6423,7 +6340,7 @@ mod tests {
         // Allow any in-flight async persist tasks to complete.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-        // Phase 2: Restart. Replay an older unblock event.
+        // Restart. Replay an older unblock event.
         let store2 = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config);
         let stale_unblock = BlocklistEvent::unblock_ip(
             "10.0.0.70",
@@ -6450,7 +6367,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config = target_state_config();
 
-        // Phase 1: Block mesh ID (newer event).
+        // Block mesh ID (newer event).
         {
             let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config.clone());
             let block_event = BlocklistEvent::block_mesh_id(
@@ -6470,7 +6387,7 @@ mod tests {
         // Allow any in-flight async persist tasks to complete.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-        // Phase 2: Restart. Replay an older unblock event.
+        // Restart. Replay an older unblock event.
         let store2 = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config);
         let stale_unblock =
             BlocklistEvent::unblock_mesh_id("mesh-xyz", "global", BlockProvenance::default(), 1000);
@@ -6523,7 +6440,6 @@ mod tests {
         let removed = store.unblock_mesh_id("mesh-missing", "global");
         assert!(!removed, "Mesh ID was never blocked");
 
-        // Verify target state was recorded.
         let old_block = BlocklistEvent::block_mesh_id(
             "mesh-missing",
             "old_block",
@@ -6545,7 +6461,6 @@ mod tests {
         let config = target_state_config();
         let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config.clone());
 
-        // Block an IP and a mesh ID.
         let ip_event = BlocklistEvent::block_ip(
             "10.0.0.90",
             "test_ip",
@@ -6718,16 +6633,14 @@ mod tests {
         );
     }
 
-    // ============================================================
-    // Iteration 53: Provenance preservation in target-state persistence
-    // ============================================================
+    // Provenance preservation in target-state persistence
 
     #[tokio::test]
     async fn test_event_apply_preserves_provenance_through_persist_reload() {
         let temp_dir = TempDir::new().unwrap();
         let config = target_state_config();
 
-        // Phase 1: Apply a block event with specific provenance, shutdown.
+        // Apply a block event with specific provenance, shutdown.
         {
             let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config.clone());
             let provenance = BlockProvenance {
@@ -6756,7 +6669,7 @@ mod tests {
             store.shutdown().await;
         }
 
-        // Phase 2: Restart and verify the persisted JSON carries provenance.
+        // Restart and verify the persisted JSON carries provenance.
         let ts_path = temp_dir.path().join("blocklist_target_state.json");
         let content = std::fs::read_to_string(&ts_path).unwrap();
         let records: Vec<BlocklistTargetStateRecord> = serde_json::from_str(&content).unwrap();
@@ -6819,7 +6732,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config = target_state_config();
 
-        // Phase 1: Apply a block with AdminManual provenance (newer).
+        // Apply a block with AdminManual provenance (newer).
         {
             let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config.clone());
             let event = BlocklistEvent {
@@ -6847,7 +6760,7 @@ mod tests {
             store.shutdown().await;
         }
 
-        // Phase 2: Restart, apply an older block with different provenance.
+        // Restart, apply an older block with different provenance.
         {
             let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config.clone());
             let stale_event = BlocklistEvent {
@@ -6875,7 +6788,7 @@ mod tests {
             store.shutdown().await;
         }
 
-        // Phase 3: Verify the persisted record still has the newer provenance.
+        // Verify the persisted record still has the newer provenance.
         let ts_path = temp_dir.path().join("blocklist_target_state.json");
         let content = std::fs::read_to_string(&ts_path).unwrap();
         let records: Vec<BlocklistTargetStateRecord> = serde_json::from_str(&content).unwrap();
@@ -7008,7 +6921,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config = target_state_config();
 
-        // Phase 1: Apply event with provenance, shutdown.
+        // Apply event with provenance, shutdown.
         {
             let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config.clone());
             let event = BlocklistEvent {
@@ -7036,7 +6949,7 @@ mod tests {
             store.shutdown().await;
         }
 
-        // Phase 2: Restart and verify the hydrated state still rejects stale.
+        // Restart and verify the hydrated state still rejects stale.
         let store2 = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config);
         let stale = BlocklistEvent::block_ip(
             "10.0.0.201",
@@ -7057,7 +6970,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let config = target_state_config();
 
-        // Phase 1: Apply an unblock, shutdown.
+        // Apply an unblock, shutdown.
         {
             let store = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config.clone());
             let unblock = BlocklistEvent::unblock_ip(
@@ -7073,7 +6986,7 @@ mod tests {
             store.shutdown().await;
         }
 
-        // Phase 2: Restart. Replay an older block via catchup (simulated).
+        // Restart. Replay an older block via catchup (simulated).
         let store2 = BlockStore::new(true, Some(temp_dir.path().to_path_buf()), config);
         let stale_block = BlocklistEvent::block_ip(
             "10.0.0.110",
@@ -7092,8 +7005,6 @@ mod tests {
             "Stale block from catchup should be rejected after restart"
         );
     }
-
-    // ==================== Blocklist Snapshot Tests (Iteration 56) ====================
 
     #[test]
     fn test_export_snapshot_includes_ip_blocks_with_provenance() {
@@ -7499,8 +7410,6 @@ mod tests {
         assert!(!result.history_complete);
     }
 
-    // ==================== Blocklist Snapshot Pagination Cleanup Tests (Iteration 57) ====================
-
     #[test]
     fn test_snapshot_multi_page_with_target_state_records() {
         let store = BlockStore::new(true, None, target_state_config());
@@ -7531,7 +7440,6 @@ mod tests {
         assert!(!page1.snapshot_complete);
         assert!(page1.next_page_token.is_some());
 
-        // Collect all pages.
         let mut all_ip: Vec<String> = page1
             .ip_blocks
             .iter()
@@ -7567,7 +7475,6 @@ mod tests {
             };
         }
 
-        // All 5 IPs collected.
         assert_eq!(all_ip.len(), 5);
         // No duplicate target-state records across pages.
         let mut sorted_ts: Vec<String> = all_ts.iter().map(|(_, id)| id.clone()).collect();
@@ -7589,10 +7496,8 @@ mod tests {
     fn test_snapshot_final_page_snapshot_complete_with_target_state() {
         let store = BlockStore::new(true, None, target_state_config());
 
-        // Add 1 IP block (also creates a target-state entry via record_target_state_from_direct_op).
         store.add_block("10.0.0.1", "test", 3600, "global");
 
-        // Single page — all items fit.
         let options = BlocklistSnapshotOptions {
             include_ip_blocks: true,
             include_mesh_id_blocks: false,
@@ -7810,7 +7715,6 @@ mod tests {
         };
         store.apply_blocklist_snapshot(&block_chunk);
 
-        // Verify block was applied.
         assert!(store
             .is_blocked(&"10.0.0.1".parse().unwrap(), "global")
             .is_some());
@@ -7841,7 +7745,6 @@ mod tests {
         };
         store.apply_blocklist_snapshot(&ts_chunk);
 
-        // Verify target state was updated.
         let targets = store.target_state.read();
         let key = BlocklistTargetKey {
             target_kind: BlockTargetKind::Ip,
@@ -7889,7 +7792,6 @@ mod tests {
         let last_mesh_idx = last_ip_idx + chunk.mesh_blocks.len();
         // All target-state records should appear after all block entries.
         for ts in &chunk.target_state_records {
-            // Verify it's an IP or Mesh target kind.
             assert!(
                 ts.target_kind == BlockTargetKind::Ip || ts.target_kind == BlockTargetKind::MeshId
             );
@@ -7964,8 +7866,6 @@ mod tests {
         );
     }
 
-    // ── Phase 5: Peer Cursor Persistence Tests ──────────────────────────
-
     #[tokio::test]
     async fn test_peer_cursor_persists_and_hydrates() {
         use tempfile::TempDir;
@@ -7976,7 +7876,6 @@ mod tests {
             ..Default::default()
         };
 
-        // Create store, add a peer cursor, persist, drop.
         {
             let store = BlockStore::new(true, data_dir.clone(), config.clone());
             let now = synvoid_utils::safe_unix_timestamp();
@@ -8016,7 +7915,6 @@ mod tests {
             ..Default::default()
         };
 
-        // Create store with an expired cursor.
         {
             let store = BlockStore::new(true, data_dir.clone(), config.clone());
             let now = synvoid_utils::safe_unix_timestamp();
@@ -8067,7 +7965,6 @@ mod tests {
         let result = store.apply_blocklist_event(&event);
         assert_eq!(result, BlocklistApplyResult::Applied);
 
-        // Update cursor.
         let cursor_record = BlocklistPeerCursorRecord {
             peer_id: "peer-x".to_string(),
             source_node: "local".to_string(),
@@ -8097,7 +7994,7 @@ mod tests {
         assert_eq!(seq3, 2);
     }
 
-    // ── Phase 5: Ordering Enhancement Tests ─────────────────────────────
+    // Ordering Enhancement Tests
 
     #[test]
     fn test_ordering_source_sequence_despite_clock_skew() {
@@ -8351,7 +8248,6 @@ mod tests {
         let store = BlockStore::new(true, data_dir.clone(), config.clone());
         let now = synvoid_utils::safe_unix_timestamp();
 
-        // Set a cursor.
         let record = BlocklistPeerCursorRecord {
             peer_id: "peer-snap".to_string(),
             source_node: "node-snap".to_string(),
@@ -8402,14 +8298,11 @@ mod tests {
         assert_eq!(store.peer_cursor_count(), 2);
     }
 
-    // ── Phase 5: Cursor Behavior Tests ─────────────────────────────────
-
     #[test]
     fn test_cursor_does_not_advance_on_failed_event() {
         let store = BlockStore::new(true, None, target_state_config());
         let now = synvoid_utils::safe_unix_timestamp();
 
-        // Set cursor to seq=5.
         store.update_blocklist_peer_cursor(BlocklistPeerCursorRecord {
             peer_id: "peer-fail".to_string(),
             source_node: "node-fail".to_string(),
@@ -8443,7 +8336,6 @@ mod tests {
         let store = BlockStore::new(true, None, target_state_config());
         let now = synvoid_utils::safe_unix_timestamp();
 
-        // Set cursor to seq=5.
         store.update_blocklist_peer_cursor(BlocklistPeerCursorRecord {
             peer_id: "peer-dup".to_string(),
             source_node: "node-dup".to_string(),
@@ -8498,7 +8390,6 @@ mod tests {
         let now = synvoid_utils::safe_unix_timestamp();
         let base = 1000000;
 
-        // Set cursor to seq=5.
         store.update_blocklist_peer_cursor(BlocklistPeerCursorRecord {
             peer_id: "peer-stale".to_string(),
             source_node: "node-stale".to_string(),

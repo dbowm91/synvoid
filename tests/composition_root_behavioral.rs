@@ -1,7 +1,7 @@
 //! Root-test ownership: COMPOSITION
 //! Rationale: validates worker+mesh composition root dataflow
 //!
-//! Composition-root behavioral tests (Iteration 89, Phases 21-23).
+//! Composition-root behavioral tests.
 //!
 //! These tests exercise the actual composition-root dataflow for optional
 //! support bundle handoff and required support failure, using real
@@ -16,8 +16,6 @@ use synvoid::worker::task_registry::{TaskId, WorkerTaskRegistry};
 use synvoid::worker::unified_server::{
     stop_mesh_generation_support, MeshGenerationSupport, SupportStopContext,
 };
-
-// ── Helpers ─────────────────────────────────────────────────────────────────
 
 /// Build a `MeshGenerationSupport` that wraps real task IDs from a registry.
 fn make_support(registry: &mut WorkerTaskRegistry, generation: u64) -> MeshGenerationSupport {
@@ -61,8 +59,6 @@ async fn required_support_failure_blocks_ready() {
     );
 }
 
-// ── Phase 23: Optional success returns/stores bundle ────────────────────────
-
 #[tokio::test]
 async fn optional_success_returns_bundle() {
     let (tx, mut rx) =
@@ -77,8 +73,6 @@ async fn optional_success_returns_bundle() {
     assert_eq!(bundle.generation, 1);
     assert!(bundle.task_ids.is_empty());
 }
-
-// ── Phase 23: Optional degradation performs bounded subset cleanup ───────────
 
 #[tokio::test]
 async fn optional_degradation_performs_bounded_cleanup() {
@@ -113,8 +107,6 @@ async fn optional_degradation_performs_bounded_cleanup() {
     );
 }
 
-// ── Phase 23: Optional immediate-exit race leaves no support tasks ──────────
-
 #[tokio::test]
 async fn optional_immediate_exit_leaves_no_tasks() {
     let registry = Arc::new(tokio::sync::Mutex::new(WorkerTaskRegistry::new()));
@@ -135,8 +127,6 @@ async fn optional_immediate_exit_leaves_no_tasks() {
     assert_eq!(report.failed, 0);
 }
 
-// ── Phase 23: Cleanup report classifications are correct ────────────────────
-
 #[tokio::test]
 async fn cleanup_report_classifications_correct() {
     let registry = Arc::new(tokio::sync::Mutex::new(WorkerTaskRegistry::new()));
@@ -152,22 +142,18 @@ async fn cleanup_report_classifications_correct() {
     )
     .await;
 
-    // Verify the report has consistent counts.
     let total = report.cooperative + report.aborted + report.failed;
     assert!(
         total >= 2,
         "report must account for at least 2 tasks, got {:?}",
         report
     );
-    // clean() requires no aborts and no failures.
     if report.aborted == 0 && report.failed == 0 {
         assert!(report.clean());
     } else {
         assert!(!report.clean());
     }
 }
-
-// ── Phase 23: Forced abort path awaits every handle ─────────────────────────
 
 #[tokio::test]
 async fn forced_abort_path_awaits_every_handle() {
@@ -186,7 +172,6 @@ async fn forced_abort_path_awaits_every_handle() {
     )
     .await;
 
-    // Verify registry no longer contains the tasks.
     let reg = registry.lock().await;
     for id in &task_ids {
         assert!(
@@ -200,8 +185,6 @@ async fn forced_abort_path_awaits_every_handle() {
         "all tasks must be accounted for in report"
     );
 }
-
-// ── Phase 23: No task ID remains registered after support teardown ──────────
 
 #[tokio::test]
 async fn no_task_id_remains_after_teardown() {
@@ -228,14 +211,11 @@ async fn no_task_id_remains_after_teardown() {
             id
         );
     }
-    // Active count should have decreased by at least the number of tasks we registered.
     assert!(
         reg.active_count() <= initial_count,
         "active count should not increase after teardown"
     );
 }
-
-// ── Phase 6: Support-registration failure produces no bundle ────────────────
 
 #[tokio::test]
 async fn support_failure_produces_no_bundle() {
@@ -255,8 +235,6 @@ async fn support_failure_produces_no_bundle() {
     }
 }
 
-// ── Phase 6: Channel closure returns None ───────────────────────────────────
-
 #[tokio::test]
 async fn completion_channel_closure_returns_none() {
     let (tx, mut rx) =
@@ -264,8 +242,6 @@ async fn completion_channel_closure_returns_none() {
     drop(tx);
     assert!(rx.recv().await.is_none(), "closed channel must return None");
 }
-
-// ── Phase 10: Ready not emitted before support assignment ───────────────────
 
 #[tokio::test]
 async fn ready_not_emitted_before_support_assignment() {
@@ -282,7 +258,6 @@ async fn ready_not_emitted_before_support_assignment() {
     );
     drop(reg);
 
-    // After stop, report.clean() determines readiness.
     let report = stop_mesh_generation_support(
         &registry,
         support,
@@ -291,14 +266,11 @@ async fn ready_not_emitted_before_support_assignment() {
     )
     .await;
 
-    // clean() is the readiness gate.
     assert!(
         report.clean(),
         "cooperative stop must be clean (ready allowed)"
     );
 }
-
-// ── Phase 10: Empty support set still permits ready ─────────────────────────
 
 #[tokio::test]
 async fn empty_support_set_permits_ready() {
@@ -317,8 +289,6 @@ async fn empty_support_set_permits_ready() {
     assert_eq!(report.generation, 7);
 }
 
-// ── Phase 10: Repeated ready emission remains impossible ────────────────────
-
 #[tokio::test]
 async fn repeated_ready_emission_impossible() {
     let registry = Arc::new(tokio::sync::Mutex::new(WorkerTaskRegistry::new()));
@@ -326,7 +296,6 @@ async fn repeated_ready_emission_impossible() {
     let support = make_support(&mut reg, 1);
     drop(reg);
 
-    // First stop.
     let report1 = stop_mesh_generation_support(
         &registry,
         support,
@@ -336,7 +305,6 @@ async fn repeated_ready_emission_impossible() {
     .await;
     assert!(report1.clean());
 
-    // Second stop with empty support — still clean, still valid.
     let support2 = MeshGenerationSupport::empty(2);
     let report2 = stop_mesh_generation_support(
         &registry,

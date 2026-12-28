@@ -7,8 +7,7 @@ use parking_lot::RwLock;
 
 use crate::dnssec::{Algorithm, KeyMetadata};
 
-// Phase 30: mesh trust anchors carry public key metadata only. Raw private
-// signing keys are never distributed through DHT/best-effort gossip (Part F).
+// Mesh trust anchors carry public metadata only; private signing keys never enter DHT or gossip.
 
 #[derive(Clone)]
 pub struct MeshTrustAnchor {
@@ -196,7 +195,7 @@ impl MeshDnsSecValidator {
 
             let canonical_dnskey = crate::dnssec::compute_dnskey_canonical(
                 key.flags,
-                3, // protocol
+                3,
                 key.algorithm.to_u8(),
                 &key.public_key,
             );

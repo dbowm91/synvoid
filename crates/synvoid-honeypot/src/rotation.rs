@@ -355,7 +355,6 @@ mod tests {
 
         let ports = manager.select_ports();
 
-        // Default config has 3 ports
         assert_eq!(ports.len(), 3);
 
         // All ports should be in valid range

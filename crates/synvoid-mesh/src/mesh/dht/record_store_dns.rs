@@ -53,7 +53,6 @@ impl RecordStoreManager {
             request_id: None,
         };
 
-        // Sign the DNS domain registration record with the record signer
         let rs = self.record_state.read();
         if let Some(ref signer) = rs.record_signer {
             let signed_record = crate::dht::SignedDhtRecord::new(
@@ -187,7 +186,6 @@ impl RecordStoreManager {
             request_id: None,
         };
 
-        // Sign the anycast record with the record signer
         let rs = self.record_state.read();
         if let Some(ref signer) = rs.record_signer {
             let signed_record = crate::dht::SignedDhtRecord::new(

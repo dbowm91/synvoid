@@ -24,9 +24,8 @@ path = "src/bin/server.rs"
 [features]
 default = ["socket-handoff", "mesh", "dns", "erased_pool", "swagger-ui"]
 dns = ["synvoid-config/dns", "synvoid-tls/dns", "synvoid-dns", "synvoid-dns/mesh", "synvoid-http/dns", "synvoid-admin/dns"]
-# Phase 30: opt-in PKCS#11/HSM backing for DNSSEC via the keystore custody
-# boundary. Off by default so normal builds carry no `cryptoki` in the
-# dependency graph and perform no dynamic provider loading.
+# Opt-in PKCS#11/HSM DNSSEC backing; off by default so normal builds carry
+# no cryptoki dependency or dynamic provider loading.
 dns-hsm = ["dns", "synvoid-dns/hsm"]
 socket-handoff = ["synvoid-admin/socket-handoff"]
 wireguard = ["synvoid-tunnel/wireguard", "synvoid-admin/wireguard"]
@@ -45,10 +44,8 @@ macos-sandbox = ["synvoid-admin/macos-sandbox", "synvoid-platform/macos-sandbox"
 test-utils = []
 swagger-ui = ["dep:utoipa-swagger-ui"]
 fastcgi_streaming = ["synvoid-app-handlers/fastcgi_streaming"]  # Additive, opt-in: streaming FastCGI response handling (no default impact)
-# Phase 28: explicit opt-in for in-process unsafe native extensions. Off by
-# default so default builds carry no shared-library loader for plugins.
-# (Windows Wintun DLL loading lives in synvoid-platform, #[cfg(windows)];
-# the isolation target is the plugin-runtime capability, not the crate universe.)
+# Opt-in in-process unsafe native extensions; off by default so normal builds
+# carry no shared-library loader for plugins.
 unsafe-native-extensions = ["synvoid-plugin-runtime/unsafe-native-extensions", "dep:synvoid-native-extension"]
 
 [workspace]
@@ -75,49 +72,32 @@ synvoid-filter = { path = "crates/synvoid-filter" , version = "0.1" }
 tokio = { workspace = true }
 hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-graceful", "http1", "http2", "client", "client-legacy"] }
-# hyper-rustls: Phase 31 removed; owned by synvoid-http-client (egress TLS)
-# tower: Phase 31 moved to [dev-dependencies] (test-only: tower::ServiceExt::oneshot in admin contract tests)
 tower-http = { version = "0.6", features = ["fs", "cors"] }
 axum = { version = "0.8", features = ["ws", "macros", "json"] }
-# axum-extra: Phase 31 removed; 0 root src uses (canonical use in domain crates)
-# http-body: Phase 31 removed; 0 root src uses (http-body-util retained for BoxBody adapters)
 http-body-util = "0.1"
-# http-body: reintroduced narrowly for the Phase 75 EggServe adapter
-# (frame polling/mapping in src/http/eggserve_h1.rs only)
+# Used only by the EggServe adapter's frame polling/mapping.
 http-body = "1"
-# tokio-util: removed; owned by synvoid-static-files (see plans/root_dependency_ownership.md)
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# postcard for distributed state (Phase 31: direct rkyv removed; 0 root src uses, canonical use in domain crates)
+# Postcard for distributed state.
 postcard = { version = "1", features = ["alloc"] }
 
 toml = "0.8"
 anyhow = "1"
-# bitflags: Phase 31 removed; 0 root src uses (canonical use in domain crates)
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# tracing-appender: Phase 31 removed; 0 root src uses
-# isbot: moved to synvoid-waf (see plans/root_dependency_ownership.md)
 stegoeggo = "0.2"
 regex = "1"
 parking_lot = "0.12"
 dashmap = "7.0.0-rc2"
 arc-swap = "1"
-# moka: Phase 31 removed; 0 root src uses (canonical use in domain crates)
-# memmap2: Phase 42 removed; 0 root src uses (mmap owned by synvoid-upstream)
 metrics = "0.22"
-# Phase M003 telemetry contract: bridge module installs the
-# `metrics-exporter-prometheus` recorder as the metrics 0.24 global
-# recorder; the rest of the workspace continues to use the metrics 0.22
-# macros (which resolve to the 0.22 global recorder; the bridge is the
-# sole consumer of the 0.24 surface). Two parallel versions of metrics
-# are tolerated because the exporter crate hard-pins 0.24 and a single
-# workspace-wide bump would ripple through every caller.
+# Telemetry bridge installs the exporter's metrics 0.24 global recorder; the
+# workspace stays on metrics 0.22 because the exporter hard-pins 0.24.
 metrics-024 = { package = "metrics", version = "0.24" }
 metrics-exporter-prometheus = "0.18"
 http = "1"
-# ipnetwork: Phase 31 removed; 0 root src uses (canonical use in domain crates)
 rand = "0.9"
 base64 = "0.22"
 sha2 = "0.10"
@@ -126,22 +106,12 @@ futures = "0.3"
 sysinfo = "0.38"
 nix = { version = "0.29", features = ["signal", "process", "socket", "fs", "net", "uio", "sched"] }
 chrono = { version = "0.4", features = ["serde"] }
-# notify: Phase 31 removed from root; owned by synvoid-tls (cert watcher) + synvoid-plugin-runtime (hot-reload)
-# aho-corasick: Phase 31 removed; 0 root src uses (canonical WAF use in synvoid-waf)
-# unicode-normalization: Phase 31 removed; 0 root src uses (canonical use in domain crates)
-# libinjectionrs: Phase 31 removed; 0 root src uses (canonical WAF use in synvoid-waf)
-# serde_bytes: Phase 31 removed; 0 root src uses (canonical use in synvoid-ipc)
 synvoid-cli = { path = "crates/synvoid-cli" , version = "0.1" }
 synvoid-config = { path = "crates/synvoid-config" , version = "0.1" }
 synvoid-dns = { path = "crates/synvoid-dns", optional = true , version = "0.1" }
-# Phase 134: `src/tls/dns_providers.rs` implements the DNS-owned
-# `SecureTransportConfig` capability, whose signature is
-# `Result<Arc<rustls::ServerConfig>, String>`. Composition must name that type
-# to satisfy the trait, so root depends on rustls directly again. Reverts the
-# Phase 31 removal (which was correct then: 0 root src uses) for one real use.
-# Defaults are aws-lc-rs + prefer-post-quantum + tls12 and deliberately exclude
-# `ring`, so the process still has a single CryptoProvider — the same feature
-# set `synvoid-tls` already pins, and no new supply-chain surface.
+# SecureTransportConfig names rustls::ServerConfig, so composition needs the
+# direct edge. Defaults (aws-lc-rs + prefer-post-quantum + tls12) exclude ring
+# to keep a single process CryptoProvider, matching synvoid-tls.
 rustls = "0.23"
 synvoid-icmp-filter = { path = "crates/synvoid-icmp-filter", optional = true , version = "0.1" }
 synvoid-honeypot = { path = "crates/synvoid-honeypot" , version = "0.1" }
@@ -153,73 +123,36 @@ synvoid-platform = { path = "crates/synvoid-platform" , version = "0.1" }
 synvoid-upstream = { path = "crates/synvoid-upstream" , version = "0.1" }
 synvoid-tunnel = { path = "crates/synvoid-tunnel" , version = "0.1" }
 
-# DNS support (Phase 31: hickory-proto/hickory-resolver/getrandom removed from root;
-# 0 root src uses — DNS wire/resolution owned by synvoid-dns via its own hickory edges)
 thiserror = { version = "2", package = "thiserror" }
 
 clap = { version = "4", features = ["derive"] }
-# infer: removed; owned by synvoid-app-handlers (see plans/root_dependency_ownership.md)
-# tempfile: Phase 31 moved to [dev-dependencies] (test-only fixtures)
 uuid = { version = "1", features = ["v4", "serde"] }
-# pin-project-lite: Phase 31 removed; 0 root src uses (canonical use in domain crates)
-# bcrypt: Phase 43 removed; 0 root src uses (canonical bcrypt use in synvoid-auth/synvoid-admin behind bounded executors)
-# dirs: Phase 31 removed; 0 root src uses (canonical use in domain crates)
-# flate2: Phase 31 moved to [dev-dependencies] (worker minifier unit-test fixtures only)
-# tar: Phase 31 removed; 0 root src uses (canonical use in domain crates)
 mime_guess = "2"
-
-# Post-Quantum Cryptography (Phase 31: pqc/zeroize removed from root;
-# pqc owned by synvoid-config/synvoid-integrity, zeroize by keystore cratess)
-# Minification deps: all moved to synvoid-static-files (see plans/root_dependency_ownership.md)
-
-# File system utilities (Phase 31: walkdir removed; 0 root src uses)
 
 # Database
 rusqlite = { version = "0.41", features = ["bundled", "backup", "fallible_uint"] }
 
-# TLS + Post-Quantum Cryptography (Phase 31: rustls/rustls-pki-types/aws-lc-rs
-# removed from root; 0 direct `rustls::` uses — PQ/TLS features owned by
-# synvoid-tls + synvoid-http-client, unified via Cargo feature resolution)
+# TLS client/server adapters; rustls features are unified via Cargo resolution.
 tokio-rustls = "0.26"
-# rustls-post-quantum: removed; PQ handled by rustls `prefer-post-quantum` + `aws-lc-rs` features (see plans/root_dependency_ownership.md)
-# x509-parser: removed from root (RHP-R02 batch 1); declared in synvoid-tls and synvoid-mesh
-# instant-acme: moved to synvoid-tls (see plans/root_dependency_ownership.md)
 
 # Cryptography utilities
 subtle = "2"
 
-# EggServe direct H1 runtime (Phase 75: exact GO-artifact pins, no semver
-# range; consumed only by src/http/eggserve_h1.rs + its tests — never by
-# request-path crates. No eggserve-core. `http-interop` on primitives is a
-# dependency-free cfg gate exposing the canonical trailer accessors the
-# request adapter needs; the server stays default-features.)
-# Phase 79 Finding B: 0.3.1 cannot put a terminal trailer block on the H1
-# wire (Hyper only renders one when the response head carries `Trailer`,
-# which 0.3.1 canonical normalization strips as hop-by-hop and never
-# re-adds). 0.4.0/0.2.2 adds runtime-owned `Trailer` synthesis gated on
-# `TE: trailers` + a head-time declaration — the separately justified
-# upstream release the plan's pin constraint allows.
+# EggServe direct H1 runtime: exact pins (no semver range), consumed only by
+# src/http/eggserve_h1.rs and its tests. http-interop exposes trailer
+# accessors; the server stays default-features.
 eggserve-server = { version = "=0.4.0", default-features = false }
 eggserve-primitives = { version = "=0.2.2", default-features = false, features = ["http-interop"] }
 
-# HSM / PKCS#11 support (Phase 30): owned by `synvoid-dnssec-keystore`
-# behind its opt-in `pkcs11`/`hsm` features (root `dns-hsm`). There is no
-# root `cryptoki` edge; normal builds carry no PKCS#11 provider surface.
+# PKCS#11/HSM support lives in synvoid-dnssec-keystore behind its opt-in
+# features (root dns-hsm); no root cryptoki edge.
 
-# QUIC — root-owned for DNS-over-QUIC (crates/synvoid-dns/src/doq.rs) and TCP protocol detection (src/tcp/listener.rs)
-# h3, h3-quinn: owned by synvoid-http3 (see plans/architecture_boundary_cleanup_iteration_1.md)
+# QUIC for DNS-over-QUIC and TCP protocol detection; HTTP/3 owns h3/h3-quinn.
 quinn = { version = "0.11", features = ["runtime-tokio"] }
 
 
-# GeoIP support
-# maxminddb: removed; owned by synvoid-geoip (see plans/root_dependency_ownership.md)
-# zip: Phase 32 removed; 0 root src uses (Wintun extraction owned by
-# synvoid-platform, server archives by synvoid-serverless)
-
-# Dynamic plugin loading lives in synvoid-native-extension (Phase 28, opt-in via
-# the `unsafe-native-extensions` feature). There is no root `libloading` edge:
-# Windows Wintun loading moved to synvoid-platform with the Phase 32
-# canonicalization (crates/synvoid-platform, #[cfg(windows)]).
+# Dynamic plugin loading lives in synvoid-native-extension behind the opt-in
+# unsafe-native-extensions feature; there is no root libloading edge.
 
 synvoid-utils = { path = "crates/synvoid-utils", features = ["buffer"] , version = "0.1" }
 synvoid-rate-limit = { path = "crates/synvoid-rate-limit" , version = "0.1" }
@@ -232,7 +165,6 @@ synvoid-plugin-runtime = { path = "crates/synvoid-plugin-runtime" , version = "0
 synvoid-native-extension = { path = "crates/synvoid-native-extension", optional = true , version = "0.1" }
 synvoid-jail-runtime = { path = "crates/synvoid-jail-runtime" , version = "0.1" }
 synvoid-tls = { path = "crates/synvoid-tls" , version = "0.1" }
-# synvoid-proxy-cache: Phase 31 removed; 0 root src uses (root proxy_cache/ removed Phase 03)
 synvoid-admin = { path = "crates/synvoid-admin" , version = "0.1" }
 synvoid-proxy = { path = "crates/synvoid-proxy" , version = "0.1" }
 synvoid-http = { path = "crates/synvoid-http" , version = "0.1" }
@@ -251,69 +183,29 @@ synvoid-vpn-client = { path = "crates/synvoid-vpn-client" , version = "0.1" }
 synvoid-static-files = { path = "crates/synvoid-static-files" , version = "0.1" }
 synvoid-filter = { path = "crates/synvoid-filter" , version = "0.1" }
 
-# WASM support for plugins
-# wasmtime: moved to synvoid-plugin-runtime (see plans/root_dependency_ownership.md)
-
-# URL parsing (already used elsewhere)
+# URL parsing
 url = "2"
-
-# WireGuard (optional - requires defguard_boringtun)
-# defguard_boringtun: moved to synvoid-tunnel (see plans/root_dependency_ownership.md)
-
-# Unix domain socket support for HTTP client
-# hyperlocal: moved to synvoid-http-client (see plans/root_dependency_ownership.md)
-
-
-# systemd readiness notification
-# sd-notify: removed (see plans/root_dependency_ownership.md)
-
-# Logging facade (Phase 31: log removed; 0 `log::` uses — tracing is the facade)
 
 # OpenAPI / Swagger UI
 schemars = "0.8"
 utoipa = { version = "6", features = ["axum_extras", "chrono"] }
 utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"], optional = true }
-# prost is required for tonic codegen: build.rs `tonic-prost-build` emits
-# `::prost::Message` derives in OUT_DIR/synvoid.control.rs (Phase 31: retained
-# as composition_runtime for gRPC control API, no direct `prost::` in src/).
+# tonic-prost-build emits ::prost::Message derives in OUT_DIR for the control API.
 prost = "0.14"
-# prost-build: removed from root (RHP-R02 batch 1); 0 uses anywhere; was in wrong [dependencies] section
 lru_time_cache = "0.11"
-# linked-hash-map: removed (see plans/root_dependency_ownership.md)
 ahash = "0.8"
-# smallvec: Phase 31 removed; 0 root src uses
-# aes-gcm: Phase 31 removed; 0 root src uses (canonical use in domain crates)
 async-trait = "0.1"
 daemonize2 = "0.6"
-# digest: Phase 31 removed; 0 `digest::` uses (sha2::Digest via sha2 crate)
 ed25519-dalek = { version = "2" }
-# rsa: Phase 31 removed; 0 `rsa::` uses (verification via synvoid-dns/keystore)
-# rand_core_06: Phase 31 removed with pqc (shim owned by pqc crate)
-# hkdf: Phase 31 removed from root; 0 root `hkdf::` uses (canonical HKDF lives in
-# synvoid-dns, synvoid-mesh and synvoid-tunnel)
 hmac = "0.12"
 socket2 = "0.6"
-# sha1: Phase 31 removed; 0 `sha1::` uses (DS/NSEC3 interop owned by synvoid-dns/keystore)
-# sha3: Phase 31 removed; 0 `sha3::` uses (canonical use in domain crates)
-# x25519-dalek: Phase 31 removed; 0 root src uses
-# base32: Phase 31 removed; 0 root src uses
 libc = "0.2"
-# windows-sys: Phase 32 removed; 0 root src uses (Windows API bindings owned by
-# synvoid-platform and other domain crates, #[cfg(windows)])
 tonic = { version = "0.14", features = ["gzip", "transport", "tls-native-roots"] }
-# tonic-reflection: Phase 31 removed; 0 root src uses
 tonic-prost = "0.14"
-
-# Raft consensus (Phase 31: openraft removed from root; 0 root src uses — Raft owned by synvoid-mesh)
-# openraft-legacy: removed from root (RHP-R02 batch 1); 0 uses anywhere
 async-stream = "0.3.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 aya = { version = "0.13", optional = true }
-
-# (No [target.'cfg(windows)'.dependencies]: Phase 32 removed the last
-# Windows-only root edge (libloading for Wintun); Windows API access is owned
-# by synvoid-platform and other domain crates.)
 
 [build-dependencies]
 tonic-prost-build = "0.14"
@@ -338,50 +230,36 @@ panic = "unwind"
 strip = true
 
 [dev-dependencies]
-# Phase 25: this self edge MUST keep `default-features = false`. Enabling default
-# features here leaks mesh/dns into nominal `--no-default-features` test builds,
-# which silently compiles out every `#[cfg(not(feature = ...))]` absence branch
-# repo-wide (see architecture/admin_contract_phase05_closeout.md and the
-# `root_no_default_feature_leak_guard`). Tests needing mesh/dns declare explicit
-# `required-features` on their [[test]] target or `#[cfg(feature = ...)]` gates.
+# MUST keep default-features = false: enabling features here leaks mesh/dns
+# into --no-default-features test builds and hides absence branches. Tests
+# needing features declare required-features on their target.
 synvoid = { path = ".", features = ["test-utils"], default-features = false , version = "1.1" }
 libfuzzer-sys = "0.4"
 proptest = "1.5"
 proptest-derive = "0.4"
 criterion = { version = "0.5", features = ["html_reports"] }
-# Phase 01/103: direct Wasmtime is the 36 LTS line from crates.io (36.0.14+
-# carries the RUSTSEC-2026-0269 fix; 36.0.20 carries the RUSTSEC-2026-0380 /
-# -0379 / -0363 / -0424 fixes; 36.0.21 carries RUSTSEC-2026-0566 / -0569 /
-# -0571; supported through 2027-08-20). Used by
-# benches/bench_wasm.rs; must match synvoid-plugin-runtime's direct version.
+# Must match synvoid-plugin-runtime's wasmtime version. 36.0.25 carries the
+# RUSTSEC-2026-0269/0380/0379/0363/0424/0566/0569/0571 fixes (supported through 2027-08-20).
 wasmtime = "36.0.25"
 wat = "1"
-# Phase 125: DNS runtime-DTO adapter parity fixtures deserialize the shipped
-# `examples/dns/*.toml` profiles. Already in Cargo.lock via synvoid-dns dev-deps;
-# no new supply-chain surface.
+# Deserializes examples/dns/*.toml in the runtime-DTO parity fixtures.
 toml = "0.8"
-# Phase 31: test-only runtime deps moved from [dependencies] (0 production src uses)
+# Test-only runtime deps; no production src uses.
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
 flate2 = "1"
-# Phase 72: real TLS-H1 transport fixture (`tests/http_h1_tls_transport.rs`).
-# Reuses versions already in Cargo.lock (no new supply-chain surface): plain
-# `rustls` keeps the single aws-lc-rs process provider from the unified graph
-# (adding `ring` here would make the process CryptoProvider ambiguous and
-# panic at ServerConfig build time); `rcgen` matches synvoid-tunnel/mesh.
+# Real TLS-H1 transport fixture: plain rustls keeps the single aws-lc-rs
+# provider (adding ring makes it ambiguous and panics at ServerConfig build);
+# rcgen matches synvoid-tunnel/mesh.
 rustls = "0.23"
 rustls-pki-types = "1"
 rcgen = "0.13"
-# Phase 75: differential-harness stub surface (`tests/eggserve_h1_differential.rs`
-# implements the request-path capability traits). Already in Cargo.lock via the
-# workspace graph; no new supply-chain surface.
+# Differential-harness stub capabilities.
 synvoid-proxy = { path = "crates/synvoid-proxy", version = "0.1" }
 synvoid-waf = { path = "crates/synvoid-waf", version = "0.1" }
-# Phase 76: tunneled WebSocket echo upstream in the adoption loopback.
-# Already in Cargo.lock via synvoid-http; no new supply-chain surface.
+# Tunneled WebSocket echo upstream fixture.
 tokio-tungstenite = "0.28"
-# Phase 75: Date-validity assertions in the differential harness. Already in
-# Cargo.lock via eggserve; no new supply-chain surface.
+# Date-validity assertions in the differential harness.
 httpdate = "1"
 
 [[bench]]
@@ -417,7 +295,7 @@ harness = false
 name = "bench_attack_detection_wave10"
 harness = false
 
-# Phase 49: performance-campaign benchmark truth (not routine CI).
+# Local-only focused benchmarks; not routine CI.
 [[bench]]
 name = "bench_upstream_selection"
 harness = false
@@ -434,56 +312,33 @@ harness = false
 name = "bench_honeypot_persistence"
 harness = false
 
-# Phase 25: feature-specific integration targets. These tests import mesh-gated
-# items at top level and cannot build minimally; `required-features` keeps
-# `cargo test --no-default-features` honest instead of failing to compile.
+# Feature-gated integration targets; required-features keeps
+# cargo test --no-default-features honest.
 [[test]]
 name = "mesh_startup_rollback"
 required-features = ["mesh"]
 
-# Phase 125: DNS runtime-DTO adapter parity fixtures exercise the
-# application-owned persisted-config adapter, which is DNS-gated.
+# DNS runtime-DTO adapter parity fixtures.
 [[test]]
 name = "dns_runtime_config_parity"
 required-features = ["dns"]
 
-# Phase 132: authoritative zone startup activation, proven end to end through
-# the application-owned adapter into a started, serving `DnsServer`. The parity
-# suite above stays a pure projection ledger, so this live-wire coverage lives
-# in its own target rather than changing that suite's character.
+# Authoritative zone startup activation against a live serving DnsServer.
 [[test]]
 name = "dns_zone_startup_activation"
 required-features = ["dns"]
 
-# Phase 08: `/health` realization matrix and `/config/dns` secret redaction.
-# Both halves are assembled in the root package (the admin router owns the
-# config endpoint; the DNS checker is a `synvoid-dns` value), so the suite
-# lives here. `required-features` makes a non-DNS run skip the target instead
-# of reporting an empty green binary.
+# /health realization matrix and /config/dns secret redaction; assembled in
+# the root package so required-features skips it cleanly in non-DNS runs.
 [[test]]
 name = "dns_truthfulness_contract"
 required-features = ["dns"]
 
-# Phase 39 (temporary): Oxc/bumpalo resolver unblock. `minify-html 0.18.1`
-# (crates.io) pins Oxc 0.95 -> `oxc_allocator 0.95 =bumpalo 3.19.0`, which
-# conflicts with modern Wasmtime (bumpalo ^3.20) required by current YARA-X.
-# This path patch redirects the single `minify-html` consumer
-# (`synvoid-static-files`) at workspace builds to the vendored manifest-only
-# compat fork in `third-party/minify-html-compat` (exact 0.18.1 `src/`, Oxc
-# 0.95 -> 0.111; Oxc 0.111 `oxc_allocator` has no external bumpalo edge).
-# No git source is introduced: `deny.toml` keeps `unknown-git = "deny"` with
-# zero allows. Owner: security / static-files. Added: 2026-09-18.
-# Reviewed: 2026-11-10. Re-audit: 2027-02-10. Removal condition: delete
-# this section and `third-party/minify-html-compat/` as soon as an official
-# minify-html release eliminates the Oxc 0.95 / external bumpalo 3.19 path
-# and passes `crates/synvoid-static-files/tests/minify_parity.rs`. This must
-# remain the only `[patch]` section in the workspace (it carries the single
-# temporary minify-html entry; adding another entry requires a new
-# removal-tracked phase).
+# Phase 39 (temporary): minify-html Oxc/bumpalo compat fork. Owner:
+# security / static-files. Reviewed: 2026-11-10. Re-audit: 2027-02-10.
+# Removal condition: delete this section and third-party/minify-html-compat
+# once official minify-html drops the Oxc/bumpalo conflict and passes
+# synvoid-static-files minify_parity. Keep this the only [patch.crates-io]
+# entry; path override only, no git source.
 [patch.crates-io]
 minify-html = { path = "third-party/minify-html-compat" }
-# Phase 01 (2026-11-10): the temporary YARA-X compat fork was removed after
-# official crates.io yara-x 1.23.0 (2026-11-05) resolved Wasmtime ^48.0.8 and
-# zip ^9.0.5, satisfying the fork's removal condition. `synvoid-yara` now
-# consumes the official release directly; no `[patch.crates-io]` entry and no
-# git source are required.

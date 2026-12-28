@@ -576,7 +576,7 @@ const DEFAULT_BAD_MESH_NAMES: &[&str] = &[
     "undefined",
 ];
 
-pub fn sanitize_org_name(name: &str) -> Result<String, NameValidationError> {
+fn sanitize_name(name: &str, bad_words: &[&str]) -> Result<String, NameValidationError> {
     let trimmed = name.trim();
     let collapsed = collapse_whitespace(trimmed);
 
@@ -592,13 +592,17 @@ pub fn sanitize_org_name(name: &str) -> Result<String, NameValidationError> {
     }
 
     let lower = collapsed.to_lowercase();
-    for bad in DEFAULT_BAD_ORG_NAMES {
+    for bad in bad_words {
         if lower.contains(bad) {
             return Err(NameValidationError::ContainsBadWord);
         }
     }
 
     Ok(collapsed)
+}
+
+pub fn sanitize_org_name(name: &str) -> Result<String, NameValidationError> {
+    sanitize_name(name, DEFAULT_BAD_ORG_NAMES)
 }
 
 pub fn sanitize_org_name_with_config(
@@ -618,28 +622,7 @@ pub fn sanitize_org_name_with_config(
 }
 
 pub fn sanitize_mesh_name(name: &str) -> Result<String, NameValidationError> {
-    let trimmed = name.trim();
-    let collapsed = collapse_whitespace(trimmed);
-
-    if collapsed.len() < 2 {
-        return Err(NameValidationError::TooShort);
-    }
-    if collapsed.len() > 50 {
-        return Err(NameValidationError::TooLong);
-    }
-
-    if !is_valid_name_chars(&collapsed) {
-        return Err(NameValidationError::InvalidCharacters);
-    }
-
-    let lower = collapsed.to_lowercase();
-    for bad in DEFAULT_BAD_MESH_NAMES {
-        if lower.contains(bad) {
-            return Err(NameValidationError::ContainsBadWord);
-        }
-    }
-
-    Ok(collapsed)
+    sanitize_name(name, DEFAULT_BAD_MESH_NAMES)
 }
 
 pub fn sanitize_mesh_name_with_config(
@@ -1218,7 +1201,7 @@ mod tests {
         let mut org = Organization::new(None, Some("Test".to_string()));
         org.add_member_node("node1".to_string());
         org.add_member_node("node2".to_string());
-        org.add_member_node("node1".to_string()); // duplicate
+        org.add_member_node("node1".to_string());
 
         assert_eq!(org.member_nodes.len(), 2);
         assert!(org.is_member("node1"));
@@ -1257,7 +1240,7 @@ mod tests {
             1,
             b"expired_key".to_vec(),
             now - 1000,
-            now - 100, // expired
+            now - 100,
             "issuer".to_string(),
         );
         org.tier_keys.push(key);
@@ -1380,7 +1363,7 @@ mod tests {
             "invited_node".to_string(),
             Some("pubkey".to_string()),
             "token123".to_string(),
-            24, // 24 hours
+            24,
         );
 
         mgr.add_invitation(invitation);
@@ -1552,14 +1535,12 @@ mod tests {
         // Set org key BEFORE creating certificate (so cert has correct key_id ref)
         org.set_org_key(org_key.clone());
 
-        // Add member certificate
         let cert = MemberCertificate::new("node_1".to_string(), "org_1".to_string(), &org_key, 30);
         org.add_member_certificate(cert);
 
         let mut mgr = OrganizationManager::new();
         mgr.register_organization(org);
 
-        // Create tier claim for the node
         let mut claim = TierClaim::new(
             1,
             tier_key_id.clone(),

@@ -34,12 +34,9 @@ impl Default for UpstreamTlsConfig {
     }
 }
 
-// NOTE (Phase 34): the `synvoid-config` site conversion
-// (`upstream_tls_from_site_config`) now lives in
-// `synvoid_upstream::tls_adapter`, next to upstream selection/health
-// checking. This module keeps only the generic transport policy
-// (`UpstreamTlsConfig`), root/CA loading, and rustls `ClientConfig`
-// construction so the transport layer has no SynVoid config dependency.
+// Site-config conversion lives in `synvoid_upstream::tls_adapter`. This
+// module owns only neutral transport policy, root loading, and rustls client
+// configuration so the transport layer has no SynVoid config dependency.
 
 #[derive(Hash, PartialEq, Eq, Clone)]
 pub(crate) struct UpstreamTlsConfigHashable {
@@ -96,12 +93,9 @@ pub(crate) fn build_tls_config(
         );
     });
 
-    // Phase 59: explicit provider only. A version-negotiation failure here
-    // must fail closed (empty roots => every handshake fails) rather than
-    // falling back to `ClientConfig::builder()`, whose process-global
-    // provider selection becomes ambiguous once ring and aws-lc coexist in
-    // the unified feature graph (eggfetch `tls-rustls` enables
-    // `hyper-rustls/ring`).
+    // An explicit provider keeps provider selection deterministic when ring and
+    // aws-lc coexist. Failure to negotiate versions leaves empty roots, so
+    // every handshake fails closed rather than using an implicit default.
     let builder = match rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
     {
@@ -163,8 +157,7 @@ pub(crate) fn build_tls_config(
             }
         }
 
-        // Phase 59: explicit provider (never the process default, which is
-        // ambiguous now that ring and aws-lc coexist in the unified graph).
+        // Use an explicit provider because ring and aws-lc coexist in this build.
         let inner = match WebPkiServerVerifier::builder_with_provider(
             Arc::new(root_store),
             provider.clone(),
@@ -195,7 +188,6 @@ pub(crate) fn build_tls_config(
         return config;
     }
 
-    // Try native roots, fall back to webpki
     let mut root_store = rustls::RootCertStore::empty();
     let native_certs = rustls_native_certs::load_native_certs();
     for cert in native_certs.certs {
@@ -212,7 +204,6 @@ pub(crate) fn build_tls_config(
         );
     }
 
-    // Load custom CA certificates from file
     if let Some(ca_path) = ca_cert_path {
         match load_ca_certs_from_path(ca_path) {
             Ok(certs) => {

@@ -1,31 +1,10 @@
-//! Child-side sandbox entry sequencing (Phase 29 canonical owner, Phase 82
-//! guarantee migration, Phase 89 single-entry corrective).
+//! Child-side jail startup captures parent-created stdio pipes, applies the
+//! required sandbox once, then enters the framed request loop. The entered
+//! guard stays live through serving; setup failures fail closed.
 //!
-//! Preserves the Phase 22 startup order exactly:
-//!
-//! 1. parent opens pipes and spawns child;
-//! 2. child initializes only resources that must exist before sandbox
-//!    (captures inherited stdio handles; no I/O yet);
-//! 3. child applies OS isolation via the portable guarantee contract in
-//!    exactly one irreversible transition (`prepare_sandbox(request)?.enter()`;
-//!    jail requirements come from `jail_guarantee_request()` — actual workload
-//!    needs, not the old word "Strict");
-//! 4. child enters the framed request loop with the `EnteredSandbox`
-//!    witness retained;
-//! 5. engine operations execute only after isolation when `Required`;
-//! 6. any isolation setup failure terminates/fails closed before workload
-//!    handling.
-//!
-//! Phase 89 Finding A: production startup performs exactly one sandbox entry.
-//! No legacy `ProcessSandbox::with_paths(Strict, ..)` compatibility probe
-//! enters a sandbox as a side effect; legacy compatibility is a pure
-//! projection/test-only concern, never a second irreversible transition.
-//!
-//! Linux remains the primary verified target (Landlock). macOS/Windows
-//! behavior is classified in `architecture/sandbox_jail_protocol.md` §8:
-//! enforced where the backend supports strict mode, otherwise fail-closed
-//! unless the test-only `SYNVOID_JAIL_PERMIT_NO_SANDBOX=1` hatch is set.
-//! Production spawn paths never set the hatch.
+//! Unsupported strict backends fail closed in production. The explicit
+//! `SYNVOID_JAIL_PERMIT_NO_SANDBOX=1` escape hatch is test-only. See
+//! `architecture/sandbox_jail_protocol.md` for the platform contract.
 
 use std::io::{Read, Write};
 
@@ -76,15 +55,9 @@ fn run_jail_main(kind: JailKind) -> i32 {
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
 
-    // Phase 81 Workstream G: retain the entered-sandbox guard through the
-    // serve loop. Dropping it before workload execution would discard
-    // security-significant backend state on platforms where a handle
-    // controls lifetime (Windows Job kill-on-close). Landlock/seccomp are
-    // irreversible so the guard is a witness there, but retention is still
-    // required so a failed installation can never fall through to `serve`.
-    // The Option makes the test-only unenforced path explicit: Some(guard)
-    // = enforced and retained; None = hatch-bypassed (test-only, never
-    // production); Err = fail closed before serve.
+    // Keep the sandbox guard alive through serving: some backends tie
+    // enforcement to its lifetime. `None` is reserved for the test-only
+    // escape hatch; setup errors return before the request loop.
     let _sandbox_guard = match apply_jail_sandbox(kind) {
         Ok(guard) => guard,
         Err(code) => return code,
@@ -133,37 +106,12 @@ fn serve(
     }
 }
 
-/// Phase 81 Workstream A/G call-site inventory (production callers of the
-/// sandbox surface; retained-vs-dropped discipline):
-///
-/// - `run_jail_main` (this file): jail guarantee request (ambient-FS deny,
-///   read allowlist `/usr/lib`+`/lib`, inherited-IPC usable, descendants
-///   confined, plus Phase 89 no-network/no-child/no-exec) prepared then
-///   entered in exactly one irreversible transition; `EnteredSandbox`
-///   witness RETAINED through the framed serve loop (`_sandbox_guard`);
-///   failure fails closed before any workload (returns exit 1) unless the
-///   test-only `SYNVOID_JAIL_PERMIT_NO_SANDBOX=1` hatch is set (production
-///   spawn paths never set it — pinned by `tests/jail_isolation_guard.rs`).
-///   Runs after stdio capture, before threads/resources for workloads.
-/// - `synvoid-upload::SandboxConfig::apply_platform_sandbox`:
-///   caller-chosen level (default `Off`); guard DROPPED after apply by
-///   design (directory-isolation helper, fail-open to basic isolation with
-///   a warning — NOT security-critical jail isolation; documented).
-/// - Tests / docs: `with_stub` / `Off` probes only; never retained as
-///   enforcement evidence.
-/// - Config/operator docs: `sandbox_level = "strict"` maps to the legacy
-///   adapter (Phase 82 pins behavior; no global reinterpretation).
-///
-/// Security-critical claim: a successful `IsolationPolicy::Required` jail
-/// never enters its request loop after a sandbox installation failure
-/// (pinned by `jail_sandbox_failure_never_enters_serve_loop` below and the
-/// platform fake-backend conformance suite).
+/// Applies the required jail isolation and returns its live guard. A failed
+/// installation cannot reach the request loop; only the explicit test hatch
+/// permits an unenforced path.
 fn apply_jail_sandbox(kind: JailKind) -> Result<Option<EnteredSandbox>, i32> {
-    // Phase 83 Workstream H: audit inherited descriptors/handles present at
-    // entry. stdin/stdout are required IPC capabilities, stderr is logging;
-    // no listener/admin/mesh/config/plugin/secret handle may leak in.
-    // Unix: enumerate fds >= 3 and warn (fd numbers only). Windows: stdio
-    // inheritance is explicit at spawn (documented in the closeout).
+    // Audit inherited descriptors: stdio is required for IPC/logging, but
+    // unrelated listener, admin, mesh, config, plugin, or secret handles are not.
     #[cfg(unix)]
     {
         let unexpected = synvoid_platform::sandbox::audit_inherited_fds();
@@ -175,19 +123,10 @@ fn apply_jail_sandbox(kind: JailKind) -> Result<Option<EnteredSandbox>, i32> {
             );
         }
     }
-    // Minimal read-only system library paths for the dynamic loader. The jail
-    // needs no other filesystem access: modules and rules arrive over IPC.
-    // Requirements come from actual workload needs (Phase 82 Workstream I +
-    // Phase 89 Finding D: the no-network/no-child/no-exec boundary is now
-    // authoritative in `jail_guarantee_request()` and installed via the
-    // guarantee-selected seccomp categories on Linux).
-    //
-    // Phase 89 Finding A: exactly one irreversible sandbox entry. There is
-    // no legacy `ProcessSandbox::with_paths(Strict, ..)` probe here: on
-    // enforcing platforms that call would irreversibly enter a second
-    // sandbox (stacked Landlock domains / double seccomp on Linux,
-    // unveil-lock/pledge ordering hazards on OpenBSD) and falsify the
-    // Phase 82 "single irreversible transition" lifecycle.
+    // Only the dynamic loader's system libraries are readable; modules and
+    // rules arrive over IPC. The guarantee request also denies network, child
+    // creation, and exec. Enter the sandbox exactly once: a second transition
+    // can change or invalidate platform enforcement.
     let request = jail_guarantee_request()
         .read_path("/usr/lib")
         .read_path("/lib");
@@ -242,10 +181,8 @@ mod tests {
     use super::*;
     use synvoid_platform::{ProcessSandbox, SandboxLevel, SandboxPaths};
 
-    /// Phase 81 Workstream A: a failed sandbox installation must never
-    /// reach the request loop. The guard-returning signature makes this
-    /// structural (`Err` carries no guard to retain), and this test pins
-    /// the fail-closed branch on a backend that cannot enforce Strict.
+    /// A failed sandbox installation must never reach the request loop.
+    /// `Err` carries no guard, so the caller cannot serve without enforcement.
     #[test]
     fn jail_sandbox_failure_never_enters_serve_loop() {
         // Simulate an unenforcing backend: Strict must fail closed.
@@ -271,10 +208,8 @@ mod tests {
         // guard (Some(retained) / None(hatch-explicit) / Err(fail-closed)).
     }
 
-    /// Phase 82 Workstream I + Phase 89 Finding D: the jail guarantee
-    /// request carries the full boundary (ambient-FS deny, read allowlist,
-    /// inherited IPC, descendants confined, plus authoritative
-    /// no-network/no-child/no-exec) and validates cleanly.
+    /// The jail request requires filesystem confinement, inherited IPC,
+    /// confined descendants, and denial of network, child creation, and exec.
     #[test]
     fn jail_guarantee_request_is_minimal_and_valid() {
         let req = jail_guarantee_request()
@@ -293,10 +228,8 @@ mod tests {
         assert!(req
             .required
             .contains(&synvoid_platform::Guarantee::DescendantsConfined));
-        // Phase 89 Finding D: the no-network/no-child/no-exec boundary is
-        // now authoritative in the request itself (Linux installs the
-        // corresponding seccomp categories; other backends satisfy or fail
-        // closed per the backend matrix).
+        // These guarantees are required explicitly; backends must satisfy
+        // them or fail closed.
         assert!(req
             .required
             .contains(&synvoid_platform::Guarantee::NetworkDenied));
@@ -308,11 +241,8 @@ mod tests {
             .contains(&synvoid_platform::Guarantee::ExecDenied));
     }
 
-    /// Phase 89 Finding A regression: production jail startup must contain
-    /// exactly one irreversible sandbox-entry path. The legacy
-    /// `ProcessSandbox::with_paths(SandboxLevel::Strict, ..)` probe must
-    /// never return to this file's production path (it would enter a second
-    /// irreversible sandbox on enforcing platforms).
+    /// Production jail startup must enter the sandbox exactly once. A legacy
+    /// strict-mode probe could create a second irreversible transition.
     #[test]
     fn jail_entry_has_single_irreversible_transition() {
         let source = include_str!("sandbox_entry.rs");

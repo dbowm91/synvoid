@@ -65,7 +65,6 @@ pub fn AuditLogs() -> Html {
     let error = use_state(|| None as Option<String>);
     let loading = use_state(|| false);
 
-    // Filters
     let filter = use_state(|| AuditFilter::None);
     let query = use_state(String::new);
     let offset = use_state(|| 0usize);
@@ -161,7 +160,6 @@ pub fn AuditLogs() -> Html {
                 </p>
             </header>
 
-            // ── Filters ─────────────────────────────────────────────────────
             <div class="bg-secondary rounded-lg border border-default p-4 space-y-3">
                 <div class="flex flex-wrap gap-2">
                     { for FILTERS.iter().map(|f| {

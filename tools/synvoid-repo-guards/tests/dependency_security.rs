@@ -1,11 +1,7 @@
-//! Phase 25 dependency-security guards: Wasmtime advisory baseline, advisory-ignore
-//! metadata, verification-contract dependency policy, and root self-dev
-//! feature-leak prevention.
-//!
-//! These guards keep `deny.toml`, `.cargo/audit.toml`,
-//! `architecture/dependency_security_baseline_phase25.md`, `Cargo.toml`, and
-//! `tools/xtask/src/verify.rs` mutually consistent so dependency policy cannot
-//! silently drift.
+//! Dependency-security guards cover advisory baselines, ignore metadata,
+//! verification-contract policy, and root self-dev feature isolation. They keep
+//! `deny.toml`, `.cargo/audit.toml`, `Cargo.toml`, and `tools/xtask/src/verify.rs`
+//! consistent with the documented dependency baseline.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -15,10 +11,6 @@ fn read_repo(rel: &str) -> String {
     let repo = workspace_root();
     fs::read_to_string(repo.join(rel)).unwrap_or_else(|_| panic!("read {rel}"))
 }
-
-// ---------------------------------------------------------------------------
-// wasmtime_baseline_guard (Phase 25 Part B)
-// ---------------------------------------------------------------------------
 
 fn guard_anchor(doc: &str, key: &str) -> Option<String> {
     for line in doc.lines() {
@@ -38,7 +30,6 @@ fn wasmtime_direct_version_matches_baseline() {
     let expected = guard_anchor(&baseline, "wasmtime-direct-version")
         .expect("baseline must anchor wasmtime-direct-version");
 
-    // 1. Plugin-runtime manifest pins the documented direct version.
     let plugin_manifest = read_repo("crates/synvoid-plugin-runtime/Cargo.toml");
     assert!(
         plugin_manifest.contains(&format!("wasmtime = {{ version = \"{expected}\""))
@@ -48,9 +39,7 @@ fn wasmtime_direct_version_matches_baseline() {
          upgrade requires updating the baseline evidence first"
     );
 
-    // 2. No wasmtime [patch.crates-io] git source may remain: the direct LTS
-    // runtime resolves from crates.io (Phase 37 removed the 42.0.2 git patch;
-    // re-adding one requires baseline evidence first).
+    // No Wasmtime git patch may bypass the baseline; the runtime resolves from crates.io.
     let root_manifest = read_repo("Cargo.toml");
     assert!(
         !root_manifest.contains("bytecodealliance/wasmtime"),
@@ -111,22 +100,13 @@ fn wasmtime_wasi_stays_absent_without_exposure_update() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Phase 38 Part E (Phase 40 + Phase 103 update): supported Wasmtime ownership guards
-//
-// The direct plugin runtime is Wasmtime 36 LTS (36.0.24+ patched for the
-// 2026 advisories); the transitive YARA engine is a separate 48.0.11 instance
-// (Phase 01: official yara-x 1.23.0, after the temporary
-// `third-party/yara-x-compat` fork was retired; wasmtime 40.x and 47.x are
-// gone). These guards keep the two lines from being confused and fail closed
-// on ownership/source drift.
-// ---------------------------------------------------------------------------
+// Supported Wasmtime ownership checks distinguish the direct plugin-runtime
+// line from the transitive YARA-engine line and fail closed on source drift.
 
 /// Extract `wasmtime` dependency declarations as (manifest-rel, version-req).
 fn wasmtime_declaring_manifests() -> Vec<(String, String)> {
     let repo = workspace_root();
     let mut out = Vec::new();
-    // Workspace crates.
     let crates_dir = repo.join("crates");
     if let Ok(entries) = std::fs::read_dir(&crates_dir) {
         for entry in entries.flatten() {
@@ -280,9 +260,7 @@ fn wasmtime_lockfile_matches_baseline() {
 
 #[test]
 fn wasmtime_transitive_matches_baseline() {
-    // Phase 40: the YARA transitive Wasmtime line is pinned by the baseline
-    // anchor. Drift — a silent return of 40.0.4, an unreviewed bump, or a
-    // third instance — fails closed here before policy can silently follow.
+    // The baseline anchor rejects an unreviewed bump or extra Wasmtime instance.
     let baseline = read_repo("architecture/dependency_security_baseline_phase25.md");
     let expected_direct = guard_anchor(&baseline, "wasmtime-direct-version")
         .expect("baseline must anchor wasmtime-direct-version");
@@ -314,8 +292,7 @@ fn wasmtime_transitive_matches_baseline() {
 
 #[test]
 fn wasmtime_has_no_git_source() {
-    // No direct Wasmtime git source may exist unless a future evidence
-    // document explicitly authorizes it (Phase 37 removed the 42.0.2 patch).
+    // No direct Wasmtime git source may bypass the documented baseline.
     let root_manifest = read_repo("Cargo.toml");
     assert!(
         !root_manifest.contains("bytecodealliance/wasmtime"),
@@ -390,10 +367,6 @@ fn wasmtime_major_change_requires_baseline_update() {
         "baseline must describe the direct LTS line for the anchored major"
     );
 }
-
-// ---------------------------------------------------------------------------
-// deny_ignore_metadata_guard (Phase 25 Part D)
-// ---------------------------------------------------------------------------
 
 /// Comment lines immediately preceding an ignored advisory ID carry its metadata.
 /// A contiguous comment block preceding a RUN of consecutive IDs applies to the
@@ -470,7 +443,7 @@ fn advisory_ids(deny: &str) -> Vec<String> {
     ids
 }
 
-/// Effective review date for advisory `Re-audit:` deadlines (corrective pass).
+/// Effective review date for advisory `Re-audit:` deadlines.
 ///
 /// Production uses the current UTC civil date so an exception expires
 /// automatically — no source-constant bump is required. Tests and release
@@ -570,19 +543,9 @@ pub fn evaluate_advisory_block(id: &str, block: &str, as_of: chrono::NaiveDate) 
     violations
 }
 
-// ---------------------------------------------------------------------------
-// Fork-review metadata helpers (Phase 103 Workstream E)
-//
-// Reusable strict `Reviewed:` / `Re-audit:` / `Owner:` / `Removal condition:`
-// evaluator for the temporary `third-party/minify-html-compat` and
-// `third-party/yara-x-compat` forks. Mirrors `evaluate_advisory_block` for
-// advisory metadata but enforces the fork-specific shape: each fork block
-// must carry exactly one parseable `Reviewed:` AND exactly one parseable
-// `Re-audit:` date, with `Re-audit > Reviewed` and `Re-audit > as_of`.
-// Tests and release tooling may pin a deterministic date via
-// `SYNVOID_SECURITY_REVIEW_AS_OF`; the same override is used for advisory
-// re-audit so the two policies share a single time source.
-// ---------------------------------------------------------------------------
+// Fork metadata parsing enforces one valid `Reviewed:` and `Re-audit:` date,
+// with the deadline after both review and the effective date. Tests and release
+// tooling can set `SYNVOID_SECURITY_REVIEW_AS_OF` for deterministic checks.
 
 /// Extract the first `Reviewed: YYYY-MM-DD` date from a metadata block.
 /// Returns `Err(malformed)` if any `Reviewed:` marker fails to parse.
@@ -913,7 +876,6 @@ mod fork_block_unit_tests {
             reviewed_date_in_block(block).unwrap(),
             Some(date("2026-10-01"))
         );
-        // Inline form (single line carries multiple metadata markers).
         let inline = "# Owner: security. Reviewed: 2026-10-01. Re-audit: 2026-11-01.";
         assert_eq!(
             reviewed_date_in_block(inline).unwrap(),
@@ -1018,9 +980,7 @@ mod fork_block_unit_tests {
     }
 }
 
-// ---------------------------------------------------------------------------
-// verify_contract_dependency_policy_guard (Phase 25 Part C)
-// ---------------------------------------------------------------------------
+// Verify-contract dependency-policy guard.
 
 #[test]
 fn verify_contract_runs_dependency_policy() {
@@ -1044,10 +1004,6 @@ fn verify_contract_runs_dependency_policy() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// root_no_default_feature_leak_guard (Phase 25 Part G)
-// ---------------------------------------------------------------------------
 
 fn test_target_required_features(manifest: &str, target: &str) -> Option<String> {
     let mut current: Option<String> = None;
@@ -1091,7 +1047,6 @@ fn strip_line_comments(content: &str) -> String {
     content
         .lines()
         .map(|l| {
-            //naive `//` strip that respects `://` (URLs) — good enough for `use` scans
             if let Some(idx) = l.find("//") {
                 if !l[..idx].ends_with(':') {
                     return l[..idx].to_string();
@@ -1125,16 +1080,13 @@ fn inside_string(line: &str, pos: usize) -> bool {
 /// Track `#[cfg(feature = "..")]`-gated scopes by brace depth. Returns the set
 /// of feature names whose cfg gates enclose each byte offset of a mesh/dns `use`.
 fn gated_use_ok(content: &str, use_pos: usize) -> bool {
-    // Walk lines up to use_pos, maintaining (depth, gated_features) stack.
     let upto = &content[..use_pos];
     let mut depth: i32 = 0;
-    // stack of (depth_at_open, features or None)
     let mut stack: Vec<(i32, Option<String>)> = Vec::new();
     let mut pending_cfg: Option<String> = None;
     for line in upto.lines() {
         let t = line.trim();
         if t.starts_with("#[cfg(") || t.starts_with("#![cfg(") {
-            // extract feature = "x" occurrences
             let mut feats = Vec::new();
             let mut s = t;
             while let Some(idx) = s.find("feature = \"") {
@@ -1269,21 +1221,11 @@ fn mesh_dns_test_imports_are_gated_or_declared() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// minify_fork_is_temporary_guard (Phase 39 Part D)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn minify_fork_is_temporary_guard() {
-    // The vendored `minify-html` compat fork is a temporary Oxc/bumpalo
-    // resolver unblock, not a standing vendoring policy. This guard keeps it
-    // narrow: exactly one `[patch]` section (the Phase 01 yara-x fork was
-    // retired, so minify-html is now the only entry), the `minify-html`
-    // entry via a workspace path (no git source), with owner + reviewed +
-    // re-audit + removal metadata in both the root manifest and the fork
-    // manifest (semantically time-aware via the shared
-    // `evaluate_fork_block` helper, not a literal-date assertion), and
-    // byte-identical `src/` to upstream 0.18.1 except the manifest Oxc bump.
+    // The temporary `minify-html` path patch must be the sole patch entry,
+    // carry time-aware review metadata in both manifests, and preserve upstream
+    // source except for the manifest's Oxc dependency adjustment.
     let root_manifest = read_repo("Cargo.toml");
     let patch_sections = root_manifest
         .lines()
@@ -1308,13 +1250,7 @@ fn minify_fork_is_temporary_guard() {
         !code.contains("git ="),
         "temporary minify-html fork must not introduce a git source (path patch only)"
     );
-    // Phase 103: the fork-review metadata is now time-aware. The root
-    // patch metadata block carries Owner / Reviewed / Re-audit /
-    // Removal condition; reuse the shared `evaluate_fork_block` helper
-    // (same machine-enforced deadline semantic as advisory ignores,
-    // overridable via SYNVOID_SECURITY_REVIEW_AS_OF for deterministic
-    // tests). The literal "Phase 39" + path needles are still required
-    // so prose still links the fork back to its origin phase.
+    // Evaluate the root patch's review deadline using the shared date source.
     let as_of = effective_review_date();
     let root_block = patch_section_metadata_block(&root_manifest);
     let root_violations =
@@ -1418,17 +1354,10 @@ fn minify_fork_is_temporary_guard() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// yara_fork_is_retired_after_official_upgrade (Phase 01; was Phase 40)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn yara_fork_is_retired_after_official_upgrade() {
-    // Phase 01: official yara-x 1.23.0 resolves Wasmtime ^48.0.8 and zip
-    // ^9.0.5, satisfying the temporary compat fork's documented removal
-    // condition. The fork must stay absent (no [patch] path redirect, no
-    // vendored directory dependency) and the single consumer must track the
-    // official release without the upstream-removed `linkme` feature.
+    // The official yara-x release satisfies the former fork's removal
+    // condition; keep the path patch absent and avoid the removed `linkme` feature.
     let root_manifest = read_repo("Cargo.toml");
     assert!(
         !root_manifest.contains("third-party/yara-x-compat"),
@@ -1502,20 +1431,11 @@ fn yara_fork_is_retired_after_official_upgrade() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// pqc_backend_is_maintained_ml_kem (Phase 44: KyberSlash closure)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn pqc_backend_is_maintained_ml_kem() {
-    // The WASM PoW ML-KEM path must rest on a maintained final-FIPS-203
-    // implementation, not on a renamed package escaping RUSTSEC-2023-0079.
-    // `pqc_kyber` (unpatched upstream) and its renamed fork `pqc_kyber_edit`
-    // must not resolve in Cargo.lock nor appear as a dependency in any
-    // manifest. Reintroducing either requires updating this guard plus
-    // SECURITY.md, architecture/wasm_pow.md, and the crypto skills with exact
-    // upstream base commit, mitigation diff, owner, review/re-audit dates, and
-    // removal condition — a bare version bump is not sufficient.
+    // WASM PoW must use a maintained final-FIPS-203 implementation. Draft
+    // Kyber packages must stay absent from the lockfile and all manifests; any
+    // replacement requires documented security review and removal conditions.
     let lock = read_repo("Cargo.lock");
     for banned in ["name = \"pqc_kyber\"", "name = \"pqc_kyber_edit\""] {
         assert!(
@@ -1560,16 +1480,12 @@ fn pqc_backend_is_maintained_ml_kem() {
             .to_string_lossy()
             .into_owned();
         for banned in ["pqc_kyber_edit", "pqc_kyber\""] {
-            // `pqc_kyber"` with trailing quote avoids matching prose like
-            // "pqc_kyber_edit was removed" in comments (already stripped) while
-            // still catching `pqc_kyber =` dependency entries.
+            // Match dependency-key syntax without matching the maintained `pqc` crate.
             if banned == "pqc_kyber\"" {
                 if code.contains("pqc_kyber =") || code.contains("pqc_kyber\"") {
-                    // Allow the historical `pqc` crate name itself (`pqc = ...`)
-                    // which is the maintained aws-lc-rs wrapper, not draft Kyber.
-                    // Only fail on the `pqc_kyber` package (with underscore).
+                    // The `pqc` wrapper is maintained; reject only `pqc_kyber`.
                     if code.contains("pqc_kyber") && !code.contains("pqc_kyber_edit") {
-                        // Double-check it is a dependency entry, not prose.
+                        // Only dependency entries are rejected.
                         for line in code.lines() {
                             let t = line.trim();
                             if t.starts_with("pqc_kyber") || t.contains(" pqc_kyber") {
@@ -1590,7 +1506,7 @@ fn pqc_backend_is_maintained_ml_kem() {
         }
     }
 
-    // The maintained backend must actually be present where the PoW crate needs it.
+    // The PoW crate must depend on the maintained backend.
     let pow_manifest = read_repo("crates/synvoid-wasm-pow/Cargo.toml");
     assert!(
         pow_manifest.contains("ml-kem"),

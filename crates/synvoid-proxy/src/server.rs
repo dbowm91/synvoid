@@ -68,10 +68,8 @@ pub trait QuicTunnelSender: Send + Sync + 'static {
 pub struct ProxyServer<W: WafProcessor> {
     lane_client: Option<EggfetchUpstreamClient>,
     revalidation_lane: Option<EggfetchUpstreamClient>,
-    /// Phase 62: terminal lane-construction failure (invalid requested TLS
-    /// policy, e.g. unreadable custom CA). Stored instead of substituting a
-    /// default policy so every request fails before network I/O with site
-    /// context. `None` means the lane built successfully.
+    /// Terminal lane-construction error. Invalid TLS policy is stored rather
+    /// than replaced with a default, so requests fail before network I/O.
     lane_init_error: Option<String>,
     upstream_url: String,
     waf: Arc<W>,
@@ -104,9 +102,8 @@ pub struct ProxyServer<W: WafProcessor> {
 }
 
 impl<W: WafProcessor> ProxyServer<W> {
-    /// Phase 62: terminal lane-construction error, if any. `Some` means the
-    /// requested TLS policy failed to build and every request fails before
-    /// network I/O with this context. No raw usable client is exposed.
+    /// Returns the lane-construction error, if present. Failed TLS policy
+    /// construction prevents requests from reaching the network.
     pub fn lane_init_error(&self) -> Option<&str> {
         self.lane_init_error.as_deref()
     }
@@ -198,12 +195,8 @@ impl<W: WafProcessor> ProxyServer<W> {
         tarpit_service: Option<Arc<dyn TarpitService>>,
         block_store: Option<Arc<dyn BlockListStore>>,
     ) -> Self {
-        // Phase 62: fail-closed lane construction. An invalid requested
-        // TLS policy (missing/malformed/empty custom CA, etc.) stores a
-        // terminal error instead of silently substituting the verifying
-        // default. Every send/execute path checks it before I/O (see
-        // `send_single_request`); no panic is used for ordinary
-        // configuration handling. Constructor signatures are preserved.
+        // Invalid TLS policy fails closed and is checked before I/O; it never
+        // silently substitutes the verifying default.
         let plaintext_default = UpstreamTlsConfig {
             allow_plaintext: true,
             ..UpstreamTlsConfig::default()
@@ -328,8 +321,7 @@ impl<W: WafProcessor> ProxyServer<W> {
             }
         }
 
-        // Phase 60: the boundary takes plain `Bytes` now that the lane
-        // sends concrete bodies — no erase/collect/re-box round-trip.
+        // The lane sends concrete `Bytes` bodies without erase/collect/re-box.
         let (full_body_bytes, body): (Option<bytes::Bytes>, Option<Bytes>) = if !skip_waf_check {
             const MAX_WAF_BODY_SIZE: usize = 1024 * 1024; // 1MB limit for WAF inspection
             if let Some(bytes) = body {
@@ -652,9 +644,8 @@ impl<W: WafProcessor> ProxyServer<W> {
                             let is_swr = matches!(hit_status, Some(CacheHit::StaleWhileRevalidate));
 
                             if is_swr {
-                                // Phase 62: poisoned lane never revalidates through a
-                                // substituted default policy. Serve the stale cached
-                                // entry without background I/O.
+                                // Do not revalidate through a substituted TLS policy;
+                                // serve the stale entry without background I/O.
                                 if self.lane_init_error.is_some() {
                                     tracing::error!(
                                         site_id = %self.site_id,
@@ -668,7 +659,6 @@ impl<W: WafProcessor> ProxyServer<W> {
                                     let method_clone = method.clone();
                                     let upstream_url_clone = self.upstream_url.clone();
 
-                                    // Build headers for revalidation (standard forward headers)
                                     let reval_headers = build_forward_headers(
                                         client_ip,
                                         headers,
@@ -928,9 +918,8 @@ impl<W: WafProcessor> ProxyServer<W> {
 
         let url = join_upstream_url(&upstream_url, &path);
 
-        // Phase 60: eggfetch lane. `send_buffered` returns `HttpResponse`
-        // directly (same type the legacy collect produced): status, headers,
-        // and body flow into the cache update unchanged.
+        // Buffered response status, headers, and body flow directly into the
+        // cache update.
         match lane
             .send_buffered(
                 method,
@@ -1149,8 +1138,7 @@ impl<W: WafProcessor> ProxyServer<W> {
     ) -> Result<ProxyResponse, Box<dyn std::error::Error + Send + Sync>> {
         use crate::headers::HOP_BY_HOP_HEADERS;
 
-        // Phase 62: poisoned lane fails before any network I/O with the
-        // stored site/policy context. No default-policy substitution.
+        // Fail before network I/O and preserve the stored site/policy context.
         if let Some(ref msg) = self.lane_init_error {
             return Err(msg.clone().into());
         }
@@ -1168,9 +1156,7 @@ impl<W: WafProcessor> ProxyServer<W> {
 
         if is_quictunnel_url(url) {
             if let Some(ref sender) = self.quic_tunnel_sender {
-                // Phase 60: the body arrives as `Bytes` — the legacy
-                // manual frame-pump drain disappears. A collection failure
-                // can no longer occur here (fail-closed by construction).
+                // The body is already `Bytes`, so no collection step is needed.
                 let bytes_body = body;
 
                 let (status, resp_headers, response_body) = sender
@@ -1214,9 +1200,7 @@ impl<W: WafProcessor> ProxyServer<W> {
             headers.cloned().unwrap_or_default()
         };
 
-        // Phase 60: eggfetch lane. `execute` streams the response like the
-        // legacy erased path did; `SyncBody` adapts the non-`Sync` native
-        // body for the boxed response exactly as the canonical dispatch does.
+        // `SyncBody` adapts the native streaming response for the boxed body.
         let mut req = http::Request::builder()
             .method(method)
             .uri(url)
@@ -1397,7 +1381,7 @@ mod tests {
         );
     }
 
-    // Phase 62: poisoned-lane fail-closed proofs.
+    // Invalid TLS policy must fail before network I/O.
     struct AllowWaf;
     #[async_trait::async_trait]
     impl synvoid_waf::traits::WafProcessor for AllowWaf {
@@ -1425,7 +1409,7 @@ mod tests {
             ..synvoid_http_client::UpstreamTlsConfig::default()
         };
         let server = super::ProxyServer::new_with_pool_config(
-            "http://127.0.0.1:0/".to_string(), // Phase 63: construction-only URL (no I/O); port 0 is never dialable
+            "http://127.0.0.1:0/".to_string(), // Port zero is used only for construction tests.
             std::sync::Arc::new(AllowWaf),
             1024,
             None,
@@ -1522,7 +1506,7 @@ mod tests {
             ..synvoid_http_client::UpstreamTlsConfig::default()
         };
         let poisoned = super::ProxyServer::new_with_pool_config(
-            "http://127.0.0.1:0/".to_string(), // Phase 63: construction-only URL (no I/O); port 0 is never dialable
+            "http://127.0.0.1:0/".to_string(), // Port zero is used only for construction tests.
             std::sync::Arc::new(AllowWaf),
             1024,
             None,
@@ -1538,7 +1522,7 @@ mod tests {
         );
         assert!(poisoned.lane_init_error().is_some());
         let recovered = super::ProxyServer::new_with_pool_config(
-            "http://127.0.0.1:0/".to_string(), // Phase 63: construction-only URL (no I/O); port 0 is never dialable
+            "http://127.0.0.1:0/".to_string(), // Port zero is used only for construction tests.
             std::sync::Arc::new(AllowWaf),
             1024,
             None,

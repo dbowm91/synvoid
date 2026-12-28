@@ -203,19 +203,9 @@ pub struct MainConfig {
     pub security: MainSecurityConfig,
     /// GeoIP database and country allow/block settings.
     ///
-    /// Phase 138: `GeoIpConfig` was declared in this crate and consumed by
-    /// `synvoid-geoip`'s API signatures, but **no config struct owned a
-    /// `geoip` field**, so `[geoip]` in `main.toml` was not a real section and
-    /// nothing could deserialise it. This field is what makes the type
-    /// reachable, and it is the first place the DNS geo rules have a config
-    /// source at all.
-    ///
-    /// Defaults to `enabled = false`, so every existing configuration is
-    /// unaffected and the section is strictly opt-in. `GeoIpConfig` has a
-    /// hand-written `Default` that agrees with its serde defaults, so
-    /// `#[serde(default)]` here and `Default::default()` cannot diverge — the
-    /// hazard recorded for `DnsFirewallConfig` in
-    /// `architecture/dns_config_runtime_matrix.md`.
+    /// The `[geoip]` section is opt-in and defaults to `enabled = false`, so
+    /// existing configurations retain their behavior. The type's Rust and
+    /// serde defaults agree, including when the whole field is omitted.
     #[serde(default)]
     pub geoip: GeoIpConfig,
     #[serde(default)]
@@ -248,7 +238,7 @@ pub struct MainConfig {
     pub honeypot_port: HoneypotPortConfig,
 }
 
-/// Compile-time capability set for fail-closed config preflight (Phase 41).
+/// Compile-time feature set used by config preflight.
 ///
 /// Each flag records whether the current binary was built with the
 /// corresponding Cargo feature. The raw-TOML preflight rejects
@@ -271,20 +261,12 @@ impl CompiledCapabilities {
     }
 }
 
-/// Feature-independent preflight over the raw TOML (Phase 41).
+/// Reject capability-bearing sections unsupported by this binary.
 ///
-/// Inspects only capability-bearing keys whose silent omission is
-/// security/operationally meaningful:
-/// - top-level `[dns]`
-/// - top-level `[mesh]`
-/// - nested `[tunnel.mesh]`
-/// - top-level `[icmp_filter]`
-///
-/// Any presence (even an inert table with only `enabled = false`) is
-/// rejected when the corresponding feature is absent: the binary did not
-/// understand the section, and accepting it would let operators believe
-/// otherwise. Absent sections are always accepted. Comments are ignored by
-/// construction (they never appear in `toml::Value`).
+/// Checks `[dns]`, `[mesh]`, `[tunnel.mesh]`, and `[icmp_filter]` before typed
+/// deserialization. Any present section is rejected when its feature is absent,
+/// even if the section is disabled; absent sections are accepted. TOML comments
+/// do not appear in the parsed value.
 pub fn validate_config_capability_presence(
     raw: &toml::Value,
     compiled: CompiledCapabilities,
@@ -324,16 +306,10 @@ pub fn validate_config_capability_presence(
 impl MainConfig {
     /// Parse and validate a main config from a TOML string.
     ///
-    /// In-memory seam shared by [`MainConfig::from_file`] and the
-    /// `config_parse_validation` fuzz target: no filesystem reads, no socket
-    /// creation, no child processes. Validation follows the exact production
-    /// path, including admin-token validation (which may consult the
-    /// `SYNVOID_ADMIN_TOKEN` environment variable or generate an ephemeral
-    /// token, exactly as file loads do). Mesh key/identity realization lives
-    /// in the mesh runtime adapter at the application composition boundary.
+    /// Parse and validate TOML without filesystem or process side effects.
     ///
-    /// Order (Phase 41): raw TOML parse → capability preflight → typed
-    /// deserialization → typed validation.
+    /// Validation runs capability preflight before typed deserialization, then
+    /// applies the same typed checks used for file loads.
     pub fn from_toml_str(input: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let raw: toml::Value = toml::from_str(input)?;
         validate_config_capability_presence(&raw, CompiledCapabilities::current())?;
@@ -376,9 +352,8 @@ impl MainConfig {
         self.fallback.validate()?;
         self.logging.validate()?;
         self.admin.validate()?;
-        // Phase 04: the admin panel is worker-local. Make the multi-worker
-        // acknowledgement explicit at the top level so a config that also
-        // enables `[admin]` gets the admin-specific limitation in the error.
+        // Admin state is worker-local; require explicit acknowledgement when
+        // multiple workers and the admin panel are enabled.
         if self.defaults.worker_pool.workers > 1
             && !self.defaults.worker_pool.allow_multi_worker
             && self.admin.enabled
@@ -428,8 +403,7 @@ impl MainConfig {
         self.tcp.validate()?;
         self.udp.validate()?;
         self.tunnel.validate()?;
-        // Phase 41: process/supervisor capacities are operator-reachable and
-        // feed derived runtime capacities. Validate before use.
+        // Validate operator-configured capacities before deriving runtime sizes.
         self.process_manager.validate().map_err(|e| {
             // Prefix with the owning section when the inner validator used a
             // short field path (defense: keep exact config paths).
@@ -478,11 +452,8 @@ impl MainConfig {
                 })?;
         }
 
-        // Mesh supervision truthfulness (Phase 41): reject
-        // `restart_enabled = true` and non-default restart tuning before
-        // runtime composition. Both mesh locations are validated; the
-        // preflight above already rejected any mesh section when the feature
-        // is absent, so typed validation only runs when the feature exists.
+        // Reject unsupported mesh restart settings before runtime composition.
+        // Both mesh locations are checked after capability preflight.
         #[cfg(feature = "mesh")]
         {
             if let Some(ref mesh) = self.mesh {
@@ -697,7 +668,7 @@ mod tests {
         assert_eq!(via_file.server.port, via_str.server.port);
     }
 
-    // ---- Phase 41: fail-closed capability preflight ----
+    // Reject configuration for features absent from this binary.
 
     #[test]
     #[cfg(not(feature = "dns"))]

@@ -158,9 +158,9 @@ impl ConfigManager {
         let config = SiteConfig::from_file(&path)?;
         let site_id = config.site_id();
         // Reject a second site on the same `[logging] path` before it enters
-        // the table (corrective phase 04, decision D-C4 = A): two writers on
-        // one file interleave lines. The check needs the assembled table, so
-        // it lives in `site_log_paths`, not in per-site validation.
+        // the table: two writers on one file interleave lines. The check needs
+        // the assembled table, so it lives in `site_log_paths`, not in per-site
+        // validation.
         if config.logging.has_own_path() {
             let mut candidate = self.sites.clone();
             candidate.insert(site_id.clone(), config.clone());
@@ -228,9 +228,8 @@ impl ConfigManager {
         // Two sites declaring one `[logging] path` are rejected rather than
         // served: per-site validation cannot see the collision, and two
         // writers on one file interleave lines and overwrite each other's
-        // rotated segments (corrective phase 04, decision D-C4 = A). Both
-        // sites leave the table and are reported, so a reload cannot
-        // silently pick a winner.
+        // rotated segments. Both sites leave the table and are reported, so
+        // a reload cannot silently pick a winner.
         for duplicate in crate::site_log_paths::duplicate_site_log_paths(&self.sites) {
             let message = duplicate.message();
             tracing::error!("{}", message);
@@ -270,8 +269,7 @@ impl ConfigManager {
             if path.exists() {
                 match SiteConfig::from_file(&path) {
                     Ok(new_config) => {
-                        // The table must keep exactly one writer per path
-                        // (corrective phase 04, decision D-C4 = A).
+                        // The table must keep exactly one writer per path.
                         let mut candidate = self.sites.clone();
                         candidate.insert(site_id.clone(), new_config.clone());
                         if let Some(message) =
@@ -305,26 +303,12 @@ impl ConfigManager {
         results
     }
 
-    /// Re-read `main.toml` and every site file from disk.
+    /// Reload `main.toml` and site files from disk.
     ///
-    /// `main.toml` is parsed and validated into a temporary value first: a
-    /// parse or validation failure leaves `self.main` and every site exactly as
-    /// they were, so a caller can keep serving the previous policy and report
-    /// the failure. On success the sites are re-read through
-    /// [`Self::discover_sites`], which picks up added files and re-parses the
-    /// existing ones; its per-file outcomes are folded into the report instead
-    /// of dropped.
-    ///
-    /// `discover_sites` only ever inserts, so the pass then reconciles the
-    /// sites it already knew about:
-    ///
-    /// - A site whose file disappeared is reported as a failure and removed, so
-    ///   it stops serving its last parsed copy.
-    /// - A site file whose first domain changed is re-keyed: the old site id is
-    ///   removed instead of continuing to serve the pre-change policy. The new
-    ///   site is not a failure, because discovery already loaded it.
-    /// - A site whose file still parses keeps its id and is replaced by the
-    ///   configuration that was just read.
+    /// Parse and validate the main config before replacing serving state; on
+    /// failure, the current policy remains active. Re-discover site files,
+    /// reporting parse failures, removing deleted sites, and re-keying sites
+    /// whose first domain changed.
     pub fn reload_from_disk(&mut self) -> Result<ReloadReport, ReloadError> {
         let main_path = self.config_dir.join("main.toml");
         let parsed = MainConfig::from_file(&main_path).map_err(|error| ReloadError {
@@ -397,27 +381,11 @@ impl ConfigManager {
     }
 }
 
-/// Names the configuration tables that are read once at startup and cannot be
-/// applied by a reload.
+/// Report per-site TLS handshake policy changes that need a worker restart.
 ///
-/// Each table is compared whole, so a field added to one of these structs is
-/// caught by this diff instead of being silently ignored. The startup-only
-/// structures are: listener bindings, the TCP/UDP flood protectors and socket
-/// options, the global connection semaphore, the `[defaults.theme]` seed for
-/// the live theme handle (which survives reloads and is edited at runtime
-/// through `PUT /theme`), and the `[defaults.pow_challenge]` /
-/// `[defaults.css_challenge]` machinery, of which only live attempt state
-/// survives a reload. `[defaults.bot]` is the exception: the table is mostly
-/// reloadable (it feeds the bot detector that a reload rebuilds), so only the
-/// four keys that feed the same challenge engine are compared — see
-/// [`bot_challenge_restart_changes`].
-/// Per-site TLS client-auth and minimum-version changes that require a
-/// restart, each entry naming the site (audit finding M3, design B).
-///
-/// [`restart_required_diff`] returns `Vec<&'static str>` — a shape fixed by the
-/// reload outcome type in the root crate — so it cannot carry a runtime site
-/// name. This companion carries the names, and `restart_required_diff` pushes a
-/// single static entry whenever this returns anything.
+/// Client-auth and minimum-version policies are part of the listener's
+/// `ServerConfig`, so changed or newly added policies cannot take effect on
+/// reload. Return site names because the generic reload diff uses static text.
 pub fn tls_client_auth_restart_changes(
     before: &ConfigManager,
     after: &ConfigManager,
@@ -461,22 +429,11 @@ pub fn tls_client_auth_restart_changes(
     changes
 }
 
-/// The four `[defaults.bot]` keys that feed the process-global challenge
-/// engine.
+/// The `[defaults.bot]` fields copied into the startup-assembled challenge
+/// engine. Other bot settings feed the detector, which is rebuilt on reload.
 ///
-/// `challenge_config_from` in the root composition (`src/waf/assembly.rs`)
-/// copies exactly these keys into `ChallengeConfig`, which is assembled once at
-/// startup; `WafCore::rebuild` keeps the previous manager across a reload. The
-/// rest of `[defaults.bot]` feeds the bot detector, which *is* rebuilt from the
-/// new configuration, so a change there does apply on reload. Comparing this
-/// projection rather than the whole table is therefore what keeps a live
-/// bot-detector edit from being reported as restart-required (audit finding
-/// C7, decision D-C6 = A).
-///
-/// The crate boundary forbids `synvoid-config` from depending on
-/// `synvoid-waf`, so the projection is spelled out here. Each field is pinned
-/// by a test in `tests/bot_challenge_reload_truth.rs`; dropping one from the
-/// struct fails that test rather than silently losing the key from the report.
+/// The crate boundary prevents depending on `synvoid-waf`, so this projection
+/// stays explicit and is pinned by `tests/bot_challenge_reload_truth.rs`.
 #[derive(Debug, PartialEq, Eq)]
 struct BotChallengeProjection<'a> {
     challenge_cookie_name: &'a str,
@@ -496,18 +453,11 @@ impl<'a> BotChallengeProjection<'a> {
     }
 }
 
-/// Names the `[defaults.bot]` change when a key that feeds the startup-assembled
-/// challenge engine differs between the serving configuration and a reload.
+/// Report changes to `[defaults.bot]` fields used by the startup-assembled
+/// challenge engine, which is retained across reloads.
 ///
-/// A reload reports success and keeps the previous `ChallengeManager`, so
-/// without this entry an operator who tightens
-/// `challenge_max_attempts` (or renames the cookie, or changes the rate
-/// window) would be told the new policy is in force while the old one keeps
-/// running.
-///
-/// Only the four fields of [`BotChallengeProjection`] are compared: every other
-/// `[defaults.bot]` key is applied by the reload, and naming the whole table
-/// would produce a false restart-required notice for them.
+/// Only [`BotChallengeProjection`] is compared; other bot settings apply when
+/// the detector is rebuilt and must not trigger a restart notice.
 pub fn bot_challenge_restart_changes(
     before: &ConfigManager,
     after: &ConfigManager,
@@ -558,13 +508,11 @@ pub fn restart_required_diff(before: &ConfigManager, after: &ConfigManager) -> V
     {
         required.push("[defaults.css_challenge] changed; restart the worker to apply it");
     }
-    // Four `[defaults.bot]` keys feed that same engine
-    // (`challenge_config_from`); the rest of the table is rebuilt on reload, so
-    // only the projection is compared (audit finding C7).
+    // Only the four startup-assembled challenge settings require a restart;
+    // detector settings are rebuilt on reload.
     required.extend(bot_challenge_restart_changes(before, after));
-    // M3 designs B and C: the client verifier and protocol floor are fields of
-    // the `ServerConfig` a listener builds at startup, so a change here needs a
-    // restart rather than appearing applied.
+    // Client-auth and minimum-version policies are part of the startup-built
+    // `ServerConfig`, so changes require a restart.
     if !tls_client_auth_restart_changes(before, after).is_empty() {
         required.push(
             "per-site TLS client authentication or minimum version changed; restart the worker to apply it (the affected site names are logged)",
@@ -946,9 +894,8 @@ default = "http://localhost:3000"
             "a live rate limit must not be restart-required: {names:?}"
         );
     }
-    /// M3 designs B and C: a handshake policy is baked into the `ServerConfig`
-    /// built at startup, so changing it is restart-required — and the site name
-    /// has to travel with the report rather than being lost in a static string.
+    /// Handshake policies are baked into the startup-built `ServerConfig`;
+    /// report the affected site because a change requires a restart.
     #[test]
     fn client_auth_change_is_named_restart_required() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1032,9 +979,8 @@ default = "http://localhost:3000"
         );
     }
 
-    /// M3 designs B and C: the new `[tls]` surface parses from TOML, and
-    /// `client_auth.require` defaults to refusing an anonymous client so that
-    /// adding the key does not weaken an existing mTLS deployment.
+    /// The per-site `[tls]` policy parses from TOML, and client auth defaults
+    /// to requiring a client certificate when enabled.
     #[test]
     fn site_tls_handshake_policy_parses_from_toml() {
         let parsed = SiteConfig::from_toml_str(

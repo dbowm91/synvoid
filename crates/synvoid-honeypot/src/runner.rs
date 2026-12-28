@@ -13,20 +13,11 @@ use crate::storage::HoneypotStorage;
 use crate::storage_writer::HoneypotWriter;
 #[cfg(feature = "mesh")]
 use crate::threat_intel::HoneypotIntelExtractor;
-/// Phase 57: private runner lifecycle ownership, separate from the
-/// user-visible `is_running()` status.
+/// Lifecycle ownership for one runner instance.
 ///
-/// - `Idle`: never started; the only state from which `run()` may acquire
-///   ownership.
-/// - `Running`: one active `run()` lifecycle owns listener selection,
-///   maintenance, and writer drain. `is_running()` reports true only here.
-/// - `Stopping`: `stop()` has requested durable shutdown. `is_running()`
-///   already reports false, but lifecycle ownership is still held until
-///   teardown completes, so a second `run()` must be rejected.
-/// - `Stopped`: terminal. Teardown (listener exit, maintenance join, writer
-///   drain) has completed. Because `HoneypotWriter::shutdown()` is terminal,
-///   one runner instance is one lifecycle; a second `run()` after `Stopped`
-///   must not start a partial lifecycle.
+/// `Running` owns listener service, maintenance, and writer drain. `Stopping`
+/// rejects another `run()` until teardown completes. `Stopped` is terminal
+/// because writer shutdown closes intake; restarting requires a new runner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunnerLifecycle {
     Idle,
@@ -40,17 +31,13 @@ pub struct PortHoneypotRunner {
     storage: Arc<HoneypotStorage>,
     writer: Arc<HoneypotWriter>,
     listener: Arc<PortHoneypotListener>,
-    /// Single port/rotation/pause model. The admin controller and the mesh
-    /// facade share this instance (Phase 07), so pause state cannot diverge.
+    /// Shared port, rotation, and pause state for controller and mesh callers.
     port_manager: Arc<PortManager>,
     /// Last bind/selection error, surfaced by `/health`.
     last_error: Arc<RwLock<Option<String>>>,
     lifecycle: Arc<Mutex<RunnerLifecycle>>,
     shutdown_tx: watch::Sender<bool>,
-    /// Phase 57 test-only teardown barrier. Production code never sets this;
-    /// lifecycle tests install a `Notify` gate to hold teardown in `Stopping`
-    /// deterministically while a second `run()` is attempted. Not an
-    /// operator-facing knob.
+    /// Test-only gate that holds teardown in `Stopping` while another `run()` is attempted.
     #[cfg(test)]
     teardown_gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
@@ -192,9 +179,7 @@ impl PortHoneypotRunner {
         let config = Arc::new(config);
         let listener = PortHoneypotListener::new((*config).clone(), writer.clone(), ai_budget)?;
 
-        // Phase 57: stateful cancellation. `watch` retains `true` once `stop()`
-        // requests shutdown, so a receiver subscribing after the request still
-        // observes it. No edge-triggered loss window.
+        // `watch` retains shutdown requests made before a receiver subscribes.
         let (shutdown_tx, _) = watch::channel(false);
 
         Ok(Arc::new(Self {
@@ -236,21 +221,9 @@ impl PortHoneypotRunner {
         *self.lifecycle.lock() == RunnerLifecycle::Running
     }
 
-    /// Phase 57 terminal contract: one runner instance is one lifecycle.
-    ///
-    /// `run()` may transition the instance from idle to active once. After
-    /// terminal shutdown begins/completes, the same instance must not start a
-    /// second overlapping or partially-functional lifecycle, because
-    /// `HoneypotWriter::shutdown()` is terminal (intake closes, queued
-    /// records drain, later writes fail). A future operational
-    /// "enable after disable" feature must construct a new runner/writer
-    /// instance unless a separate plan makes the writer restartable.
-    ///
-    /// `is_running()` retains its user-facing meaning: true only while
-    /// actively serving (`Running`). It reports false once `Stopping` begins,
-    /// but that visible status is no longer the guard permitting a second
-    /// lifecycle; the private `RunnerLifecycle` ownership guard blocks overlap
-    /// through `Stopping` until terminal `Stopped`.
+    /// Test-only lifecycle snapshot. `Stopping` is not restartable: the
+    /// active run retains ownership until writer drain completes, and terminal
+    /// writer shutdown prevents a second lifecycle on the same instance.
     #[cfg(test)]
     pub(crate) fn test_lifecycle(&self) -> RunnerLifecycle {
         *self.lifecycle.lock()
@@ -302,23 +275,7 @@ impl PortHoneypotRunner {
         }
     }
 
-    /// Lifecycle-owned maintenance loop shared by production and tests.
-    ///
-    /// Phase 56: exactly one initial maintenance pass runs, then each cycle
-    /// awaits one bounded blocking operation before the next wait, so at most
-    /// one SQLite maintenance operation is ever in flight and cycles can
-    /// never overlap. The loop exits on the shutdown receiver without
-    /// starting a new cycle.
-    ///
-    /// Phase 57: the shutdown signal is a stateful `watch<bool>`. A receiver
-    /// subscribing after `stop()` already observes `true`, so an early stop
-    /// cannot be lost to a late subscription. No sleeps, repeated sends, or
-    /// polling.
-    /// Durable shutdown wait on a stateful `watch<bool>`: returns once the
-    /// value is `true` or the sender is gone. `borrow()` pre-checks make a
-    /// stop requested before the wait observable; `changed()` wakes on a
-    /// later request. The returned `()` is `Send`, unlike `wait_for`'s
-    /// lock-guarded `Ref`, so this can run inside spawned (`Send`) futures.
+    /// Wait until the retained shutdown state is true or its sender is dropped.
     async fn shutdown_requested(rx: &mut watch::Receiver<bool>) {
         loop {
             if *rx.borrow() {
@@ -380,10 +337,7 @@ impl PortHoneypotRunner {
     }
 
     pub async fn run(self: &Arc<Self>) {
-        // Phase 57: durable shutdown. Subscribe before acquiring lifecycle
-        // ownership so the receivers exist before the instance is externally
-        // visible as active. `watch` retains a requested stop, so even a
-        // `stop()` racing acquisition is observed via `borrow()`/`wait_for`.
+        // Subscribe before publishing `Running`; `watch` retains early stop requests.
         let maintenance_shutdown_rx = self.shutdown_tx.subscribe();
         let main_shutdown_rx = self.shutdown_tx.subscribe();
         let pause_notify = self.port_manager.pause_notify();
@@ -397,8 +351,7 @@ impl PortHoneypotRunner {
             *guard = RunnerLifecycle::Running;
         }
 
-        // Phase 56 (retained): own exactly one maintenance lifecycle for this
-        // run. Phase 57 carries the same watch cancellation into it.
+        // This run owns one maintenance task and its shutdown receiver.
         let maintenance_storage = self.storage.clone();
         let maintenance_handle = tokio::spawn(async move {
             Self::maintenance_task(
@@ -510,24 +463,15 @@ impl PortHoneypotRunner {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
-        // Phase 56 (retained): the periodic maintenance task is owned by this
-        // run. Awaiting here guarantees no maintenance task survives
-        // successful return from `run()` and no new cycle starts after
-        // shutdown. An in-progress blocking SQLite operation may finish during
-        // this await. Phase 57: `stop()` no longer spawns a concurrent writer
-        // shutdown for the active lifecycle; this path is the single owner of
-        // listener shutdown, maintenance join, and writer drain.
+        // Join maintenance before draining the writer; no maintenance task or
+        // new cycle survives a successful return. An active SQLite operation may finish here.
         if let Err(join_err) = maintenance_handle.await {
             tracing::error!("Honeypot maintenance task failed: {}", join_err);
         }
-        // `HoneypotWriter::shutdown()` is idempotent and stateful (Phase 56);
-        // `run()` does not return before queued records have drained.
+        // Do not return until the writer has drained queued records.
         self.writer.shutdown().await;
 
-        // Phase 57 test-only deterministic barrier: hold terminal transition
-        // in `Stopping` while a test attempts a second `run()`. Production
-        // never installs a gate. The lock guard is dropped before the await
-        // so the future stays `Send` (`parking_lot` guards are `!Send`).
+        // Drop the lock guard before awaiting so this future remains `Send`.
         #[cfg(test)]
         {
             let gate_opt = { self.teardown_gate.lock().clone() };
@@ -543,9 +487,7 @@ impl PortHoneypotRunner {
     }
 
     pub fn stop(&self) {
-        // Phase 57: durable synchronous cancellation request. `watch` retains
-        // `true` so a stop racing `run()` acquisition cannot be lost to a late
-        // subscription. Repeated calls are idempotent.
+        // `watch` retains the synchronous request, including before `run()` subscribes.
         let _ = self.shutdown_tx.send(true);
         let previous = {
             let mut guard = self.lifecycle.lock();
@@ -555,20 +497,10 @@ impl PortHoneypotRunner {
             }
             previous
         };
-        // Phase 57 Workstream D single ownership: the active `run()` path owns
-        // listener shutdown, maintenance join, and writer drain, so `stop()`
-        // must not spawn a concurrent writer shutdown for the active
-        // lifecycle and must not release ownership early (`Stopping` still
-        // blocks a second `run()`; only the terminal transition after drain
-        // marks `Stopped`).
-        //
-        // If no run lifecycle was ever active (`Idle`), arrange writer closure
-        // separately so an never-started instance does not leak its writer
-        // task. A pending `run()` that later acquires `Idle` still observes
-        // the durable watch shutdown, skips listener work, drains (idempotent
-        // with this spawn), and marks terminal. Requires a Tokio runtime, as
-        // did the Phase 56 `stop()` spawn; outside a runtime the pending
-        // `run()` remains responsible for the drain.
+        // Active runs own listener shutdown, maintenance join, and writer drain;
+        // `Stopping` retains ownership until that teardown completes. If no run
+        // ever started, close the writer separately when a Tokio runtime exists.
+        // A later run still observes the retained request and completes teardown.
         if previous == RunnerLifecycle::Idle && tokio::runtime::Handle::try_current().is_ok() {
             let writer = self.writer.clone();
             tokio::spawn(async move {
@@ -592,7 +524,6 @@ impl PortHoneypotRunner {
         let threat_intel = threat_intel.clone();
         let site_scope = self.config.site_scope.clone();
         let scoring_config = self.config.threat_intel.scoring.clone();
-        let origin_node_id = origin_node_id;
 
         tokio::spawn(async move {
             let mut interval = time::interval(Duration::from_secs(publish_interval_secs));
@@ -739,7 +670,7 @@ impl PortHoneypotRunner {
         });
     }
 
-    /// The shared port/rotation/pause model (Phase 07's controller uses it).
+    /// Shared port, rotation, and pause state.
     pub fn port_manager(&self) -> &Arc<PortManager> {
         &self.port_manager
     }
@@ -859,9 +790,7 @@ mod runner_maintenance_tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    /// Phase 56: initial maintenance executes exactly once when shutdown
-    /// arrives before the first periodic interval elapses.
-    /// Phase 57: shutdown is stateful `watch<bool>`; retained here.
+    /// Shutdown before the first interval still runs the initial pass exactly once.
     #[tokio::test]
     async fn test_maintenance_initial_runs_once_not_twice() {
         let (tx, rx) = watch::channel(false);
@@ -887,9 +816,7 @@ mod runner_maintenance_tests {
         );
     }
 
-    /// Phase 56: periodic maintenance never overlaps itself. The operation
-    /// asserts single-flight with an in-flight flag across several short
-    /// cycles.
+    /// Periodic maintenance operations never overlap.
     #[tokio::test]
     async fn test_maintenance_periodic_does_not_overlap() {
         let (tx, rx) = watch::channel(false);
@@ -926,8 +853,7 @@ mod runner_maintenance_tests {
         );
     }
 
-    /// Phase 56: stop causes the maintenance task to exit promptly, and the
-    /// owning `run()` await pattern (join on the handle) completes.
+    /// Stop lets the owning `run()` task join maintenance promptly.
     #[tokio::test]
     async fn test_maintenance_stop_exits_task() {
         let (tx, rx) = watch::channel(false);
@@ -944,9 +870,7 @@ mod runner_maintenance_tests {
             .expect("no panic");
     }
 
-    /// Phase 56: `run()`-style ownership awaits the maintenance handle, so
-    /// return implies no live periodic task. A restart creates one new
-    /// lifecycle rather than accumulating tasks.
+    /// Joining each maintenance handle prevents periodic tasks from accumulating.
     #[tokio::test]
     async fn test_maintenance_restart_creates_single_lifecycle() {
         for _ in 0..2 {
@@ -973,8 +897,7 @@ mod runner_maintenance_tests {
         }
     }
 
-    /// Phase 56: no new cycle starts after shutdown, even if the interval
-    /// elapses while an in-progress operation finishes.
+    /// Shutdown prevents a new cycle after in-progress work finishes.
     #[tokio::test]
     async fn test_maintenance_no_new_cycle_after_shutdown() {
         let (tx, rx) = watch::channel(false);
@@ -1064,10 +987,7 @@ mod runner_lifecycle_tests {
         });
     }
 
-    /// Phase 57.1: an early `stop()` cannot be lost. The real `run()` task
-    /// must exit within a bounded timeout even when `stop()` races lifecycle
-    /// acquisition. `watch` retains the request; there is no late-subscriber
-    /// window.
+    /// An early stop request remains observable if it races lifecycle acquisition.
     #[tokio::test]
     async fn test_runner_early_stop_cannot_be_lost() {
         let runner = test_runner();
@@ -1091,9 +1011,7 @@ mod runner_lifecycle_tests {
         assert!(!runner.is_running());
     }
 
-    /// Phase 57.2: `stop()` does not release lifecycle ownership early. While
-    /// teardown is held at a deterministic test barrier (`Stopping`), a
-    /// second `run()` must return without starting listener/maintenance work.
+    /// A second run cannot acquire ownership while teardown is held in `Stopping`.
     #[tokio::test]
     async fn test_runner_stop_does_not_release_ownership_early() {
         let runner = test_runner();
@@ -1142,10 +1060,7 @@ mod runner_lifecycle_tests {
         runner.clear_teardown_gate();
     }
 
-    /// Phase 57.3: real `run()` return owns maintenance. `run()` awaits the
-    /// maintenance handle, so return implies the periodic task observed
-    /// shutdown and exited. If maintenance ignored shutdown, this `run()`
-    /// would hang on the hourly sleep past the timeout.
+    /// Returning from `run()` implies its maintenance task observed shutdown and exited.
     #[tokio::test]
     async fn test_runner_teardown_owns_maintenance() {
         let runner = test_runner();
@@ -1163,8 +1078,7 @@ mod runner_lifecycle_tests {
         assert!(!runner.is_running());
     }
 
-    /// Phase 57.4: repeated `stop()` is idempotent. Several sync callers
-    /// converge on one `run()` exit and one writer drain without hang/panic.
+    /// Repeated synchronous stop requests converge on one writer drain.
     #[tokio::test]
     async fn test_runner_repeated_stop_idempotent() {
         let runner = test_runner();
@@ -1228,10 +1142,7 @@ mod runner_lifecycle_tests {
         );
     }
 
-    /// Phase 57.5: terminal same-instance behavior. After the first real
-    /// `run()` fully returns, a second `run()` on the terminal instance must
-    /// not create a partial second lifecycle (writer intake is already
-    /// closed). Operational re-enable must construct a new runner/writer.
+    /// A terminal runner cannot start again after writer intake closes.
     #[tokio::test]
     async fn test_runner_terminal_same_instance_no_second_lifecycle() {
         let runner = test_runner();
@@ -1261,9 +1172,7 @@ mod runner_lifecycle_tests {
         );
     }
 
-    /// Phase 57.6: status truth. `is_running()` is true only in `Running`;
-    /// the internal guard still blocks overlap while `Stopping`, even though
-    /// the visible status is already false.
+    /// `is_running()` is false in `Stopping`, while lifecycle ownership remains held.
     #[tokio::test]
     async fn test_runner_status_truth_vs_ownership() {
         let runner = test_runner();

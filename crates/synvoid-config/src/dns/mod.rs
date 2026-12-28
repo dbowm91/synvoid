@@ -206,18 +206,12 @@ impl DnsConfig {
 
         self.anycast.validate()?;
 
-        // Phase 132: zones declared in config are activated at startup, and
-        // activation rejects a zone with no SOA record (RFC 1035 §3.3.13).
-        // Reject it here instead, so `--configtest` and config validation
-        // point at the file rather than letting startup fail later with a
-        // less specific message.
+        // Reject zones without an SOA record during config validation, so
+        // `--configtest` identifies the file instead of failing at startup.
         self.zones.validate()?;
 
-        // Phase 45 fail-closed contract: deferred features must not be
-        // activatable. A default/inactive value stays parseable, but any
-        // non-default value that the runtime would silently ignore is
-        // rejected here with a typed config path. See
-        // `architecture/dns_config_runtime_matrix.md`.
+        // Keep inactive settings parseable, but reject non-default values
+        // that the runtime would otherwise silently ignore.
         self.rpz.validate()?;
         self.prefetch.validate()?;
         self.trust_anchors.validate()?;
@@ -241,15 +235,11 @@ pub enum DnsConfigError {
     InvalidMesh(String),
     InvalidAnycast(String),
     InvalidRecursive(String),
-    /// Phase 132: a zone was declared with no records. Every authoritative
-    /// zone must carry at least one SOA record (RFC 1035 §3.3.13), so a
-    /// record-less entry can never be activated. `zone` is the declared
-    /// origin.
+    /// A declared zone has no SOA record. RFC 1035 §3.3.13 requires one for
+    /// every authoritative zone; `zone` is the declared origin.
     InvalidZone(String),
-    /// Phase 45 fail-closed contract: the operator tried to activate a
-    /// deferred/unsupported feature. `path` is the typed config path
-    /// (e.g. `dns.rpz.enabled`); `reason` explains what to do instead.
-    /// Default/inactive values stay parseable — only activation is rejected.
+    /// An unsupported feature was activated. `path` is the typed config path
+    /// and `reason` explains the restriction; inactive defaults remain parseable.
     Unsupported {
         path: String,
         reason: String,
@@ -298,7 +288,7 @@ impl From<DnsConfigError> for ConfigValidationError {
     }
 }
 
-/// Convenience constructor for Phase 45 fail-closed rejections.
+/// Build a typed error for an unsupported DNS setting.
 ///
 /// `path` must be the typed serde config path (e.g. `dns.rpz.enabled`).
 pub(crate) fn unsupported(path: &str, reason: &str) -> DnsConfigError {
@@ -376,8 +366,7 @@ mod phase45_contract_tests {
         }
     }
 
-    /// R9: requesting validation on a forwarder is a startup error unless the
-    /// operator accepts delegated validation explicitly.
+    /// Validation on a forwarder requires explicit acceptance of delegated validation.
     #[test]
     fn unvalidated_forwarding_requires_opt_in() {
         let mut cfg = valid_base();
@@ -470,12 +459,10 @@ mod phase45_contract_tests {
 
     #[test]
     fn firewall_ignored_knobs_rejected_only_when_enabled() {
-        // Disabled firewall: whole section inactive, stays parseable.
         let mut cfg = valid_base();
         cfg.firewall.rebinding_protection.enabled = true;
         assert!(cfg.validate().is_ok());
 
-        // Enabled firewall with serde defaults except rebinding off: valid.
         let mut cfg = valid_base();
         cfg.firewall.enabled = true;
         cfg.firewall.max_rules = 1000;
@@ -501,7 +488,6 @@ mod phase45_contract_tests {
 
     #[test]
     fn encrypted_transport_bind_validation() {
-        // Disabled transports accept empty binds (inactive).
         assert!(valid_base().validate().is_ok());
 
         let mut cfg = valid_base();

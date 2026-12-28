@@ -162,8 +162,7 @@ pub fn cpu_task_site_id(payload: &CpuTaskPayload) -> Option<String> {
         | CpuTaskPayload::WasmExecute { site_id, .. }
         | CpuTaskPayload::ServerlessInvoke { site_id, .. }
         | CpuTaskPayload::WasmTransformResponse { site_id, .. } => Some(site_id.clone()),
-        // Phase 03 rule-lifecycle payloads are not site-scoped: they mutate
-        // worker-global rule state, so per-site admission does not apply.
+        // These payloads mutate worker-global rule state, not site-scoped data.
         CpuTaskPayload::YaraLoad { .. } | CpuTaskPayload::YaraUnload { .. } => None,
     }
 }

@@ -1,4 +1,4 @@
-//! Phase 29 jail runtime package/process-split boundary guards.
+//! Jail runtime package and process-boundary guards.
 //!
 //! Pins the process-authority split: child execution lives in
 //! `synvoid-jail-runtime` (never root), sandbox backends live in
@@ -166,9 +166,6 @@ fn root_sandbox_services_remain_pure_facades() {
 
 #[test]
 fn root_platform_sandbox_remains_facade_over_crate() {
-    // Phase 32: the sandbox facade file collapsed into src/platform/mod.rs
-    // (a `pub use synvoid_platform::sandbox;` module alias); the assertion
-    // target moved with it.
     let facade = read_repo("src/platform/mod.rs");
     let code = prepare_for_scanning(&facade);
     assert!(

@@ -42,22 +42,13 @@ pub fn setup() -> (
 
 /// Build a `QueryContext` with all optional fields set to `None`.
 ///
-/// This matches the context shape used by the majority of integration
-/// tests (authoritative queries, interop, etc.).  Fields you will
-/// typically override after construction:
-///
-/// - `cache` — for cache-hit / serve-stale tests
-/// - `update_handler` — for dynamic UPDATE tests
-/// - `notify_handler` — for NOTIFY tests
-/// - `zone_transfer` — for AXFR/IXFR tests
-/// - `dnssec` — for DNSSEC validation tests
-/// - `ecs_filter_config` — for ECS filtering tests (already wired to `ecs_filter_config`)
+/// Matches the common integration-test shape; override `cache`,
+/// `update_handler`, `notify_handler`, `zone_transfer`, `dnssec`, or
+/// `ecs_filter_config` as needed.
 ///
 /// # Lifetime
 ///
-/// The returned `QueryContext` borrows from `zones`, `zone_trie`, and
-/// `ecs_filter_config`.  The caller must keep those values alive at
-/// least as long as the context.
+/// Borrows `zones`, `zone_trie`, and `ecs_filter_config`, which must outlive it.
 pub fn make_ctx<'a>(
     zones: &'a Arc<ShardedZoneStore>,
     zone_trie: &'a Arc<RwLock<ZoneTrie>>,
@@ -91,13 +82,10 @@ pub fn make_ctx<'a>(
     }
 }
 
-/// Create a `DnsConfig` for `127.0.0.1` on the given port.
+/// Create a DNS runtime configuration for `127.0.0.1` on `port`.
 ///
-/// The returned config has default settings with `cache_enabled` left
-/// at its default (true).  Set `config.settings.cache_enabled = false`
-/// in tests that need a cold server.
-/// Authoritative runtime for a loopback bind on `port` (Phase 128: the
-/// persisted `DnsConfig` is no longer reachable from this crate).
+/// Defaults match a default server with caching enabled; set
+/// `config.settings.cache_enabled = false` for cold-server tests.
 pub fn make_config(port: u16) -> synvoid_dns::runtime_config::AuthoritativeRuntimeConfig {
     let mut config = crate::support::runtime_config::authoritative_runtime();
     config.bind_address = format!("127.0.0.1:{port}").parse().expect("bind address");

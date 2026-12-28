@@ -138,7 +138,6 @@ impl CssManager {
         }
 
         for name in &invalid_names {
-            // Impossible aspect ratios (negative or zero)
             let (num, den) = if rng.random_bool(0.5) {
                 (
                     -(rng.random_range(1..1000) as i32),

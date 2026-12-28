@@ -398,8 +398,7 @@ impl StreamingWafCore {
         let old_start = self.state.trailing_window.len() - take;
         let previous_content = self.state.trailing_window[old_start..].to_vec();
 
-        // Phase 54: `resize(0)` empties the window; `clear()` only zeroizes
-        // in place and would make the extends below accumulate unboundedly.
+        // Resize to zero before extending; clear() preserves length and grows the window.
         self.state.trailing_window.resize(0);
         self.state
             .trailing_window
@@ -434,9 +433,8 @@ impl StreamingWafCore {
                         // Scan preamble bytes before first boundary (H06)
                         let preamble_len = pos.saturating_sub(current_pos);
                         if preamble_len > 0 {
-                            // Phase 54: `acquire(N)` yields N logical bytes;
-                            // empty before filling via `copy_from_fragments`
-                            // (which appends) to avoid a zero prefix.
+                            // Empty the acquired buffer before append-based copying
+                            // so a zero-filled prefix is not scanned.
                             let mut preamble = BufferPool::acquire(preamble_len);
                             preamble.resize(0);
                             Self::copy_from_fragments(
@@ -466,7 +464,7 @@ impl StreamingWafCore {
                         // No boundary found — scan preamble as regular content (H06)
                         let preamble_len = total_len - current_pos;
                         if preamble_len > 0 {
-                            // Phase 54: empty before filling (see above).
+                            // Empty the pooled buffer before appending so no zero prefix is scanned.
                             let mut preamble = BufferPool::acquire(preamble_len);
                             preamble.resize(0);
                             Self::copy_from_fragments(
@@ -530,7 +528,7 @@ impl StreamingWafCore {
                             }
                         } else {
                             self.state.multipart_state = MultipartState::ReadingField;
-                            // Phase 54: empty (not zeroize) before reuse.
+                            // Empty the buffer before reuse; zeroizing alone preserves its length.
                             self.state.multipart_field_buffer.resize(0);
                             self.state.field_trailing_window.resize(0);
                             if let Some(name) = Self::header_param_value(&header_str, "name") {
@@ -563,7 +561,7 @@ impl StreamingWafCore {
                         Self::find_in_fragments(&combined_view, current_pos, boundary)
                     {
                         let field_len = pos - current_pos;
-                        // Phase 54: empty before filling (see above).
+                        // Empty the pooled buffer before appending to avoid a zero prefix.
                         let mut field_fragment = BufferPool::acquire(field_len);
                         field_fragment.resize(0);
                         Self::copy_from_fragments(
@@ -593,7 +591,7 @@ impl StreamingWafCore {
                         current_pos = pos + boundary.len();
                     } else {
                         let fragment_len = total_len - current_pos;
-                        // Phase 54: empty before filling (see above).
+                        // Empty the pooled buffer before appending to avoid a zero prefix.
                         let mut field_fragment = BufferPool::acquire(fragment_len);
                         field_fragment.resize(0);
                         Self::copy_from_fragments(
@@ -622,9 +620,8 @@ impl StreamingWafCore {
                             TRAILING_WINDOW_SIZE.saturating_sub(field_fragment.len());
                         let previous_start =
                             previous_window.len().saturating_sub(keep_from_previous);
-                        // Phase 54: the window holds only real trailing bytes —
-                        // empty before filling so no zero-filled prefix lands
-                        // in the scanned content.
+                        // Keep only real trailing bytes; empty before appending
+                        // so no zero-filled prefix reaches the scanner.
                         let mut trailing_window = BufferPool::acquire(TRAILING_WINDOW_SIZE);
                         trailing_window.resize(0);
                         trailing_window.extend_from_slice(&previous_window[previous_start..]);
@@ -647,7 +644,7 @@ impl StreamingWafCore {
                         // Scan file content before next boundary (H01)
                         let file_len = pos.saturating_sub(current_pos);
                         if file_len > 0 && self.state.file_part_is_text {
-                            // Phase 54: empty before filling (see above).
+                            // Empty the pooled buffer before appending so no zero prefix is scanned.
                             let mut file_fragment = BufferPool::acquire(file_len);
                             file_fragment.resize(0);
                             Self::copy_from_fragments(
@@ -677,7 +674,7 @@ impl StreamingWafCore {
                         // No boundary — scan file chunk incrementally (H01)
                         let file_len = total_len - current_pos;
                         if file_len > 0 && self.state.file_part_is_text {
-                            // Phase 54: empty before filling (see above).
+                            // Empty the pooled buffer before appending so no zero prefix is scanned.
                             let mut file_fragment = BufferPool::acquire(file_len);
                             file_fragment.resize(0);
                             Self::copy_from_fragments(
@@ -720,7 +717,7 @@ impl StreamingWafCore {
         let window_len = total_len - window_start;
 
         let mut temp_buf = BufferPool::acquire(window_len);
-        // Phase 54: empty before filling (see above).
+        // Empty the pooled buffer before appending to avoid a zero prefix.
         temp_buf.resize(0);
         Self::copy_from_fragments(&mut temp_buf, &combined_view, window_start, window_len);
 
@@ -823,8 +820,7 @@ impl StreamingWafCore {
         state.file_part_is_text = true;
         state.value_region_start = None;
         state.log_only_allowed = false;
-        // Phase 54: `reset` must empty the windows (`clear()` only zeroizes
-        // in place and keeps length).
+        // Empty the windows; clear() zeroizes in place but keeps their length.
         state.trailing_window.resize(0);
         state.multipart_header_buffer.resize(0);
         state.multipart_field_buffer.resize(0);
@@ -922,10 +918,8 @@ mod tests {
         assert!(matches!(result, StreamingWafDecision::Block(..)));
     }
 
-    /// Phase 54: adversarial split patterns — attacks fragmented at every
-    /// byte position across chunk boundaries must still be caught, and the
-    /// trailing window must contain only real trailing bytes (no zero
-    /// prefix, no unbounded growth).
+    /// Attacks split at every byte position must still be caught, and the
+    /// trailing window must stay prefix-free and bounded.
     #[test]
     fn test_streaming_cross_chunk_split_patterns() {
         use crate::attack_detection::AttackDetectionConfig;
@@ -959,8 +953,7 @@ mod tests {
         }
     }
 
-    /// Phase 54: the trailing window stays bounded and prefix-free over many
-    /// benign chunks (the old clear-then-append pattern grew it unboundedly).
+    /// The trailing window stays bounded and prefix-free across benign chunks.
     #[test]
     fn test_streaming_window_stays_bounded() {
         use crate::attack_detection::AttackDetectionConfig;

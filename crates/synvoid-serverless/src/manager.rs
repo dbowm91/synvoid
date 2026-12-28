@@ -286,9 +286,7 @@ impl ServerlessManager {
 
     pub fn initialize(&self, config: ServerlessConfig) -> Result<(), ServerlessError> {
         #[cfg(feature = "mesh")]
-        use crate::mesh_integration::{
-            get_mesh_dht, get_mesh_routing, get_mesh_transport, get_mesh_wasm_dist,
-        };
+        use crate::mesh_integration::{get_mesh_dht, get_mesh_routing, get_mesh_transport};
 
         if !config.enabled {
             return Err(ServerlessError::Disabled);
@@ -330,48 +328,14 @@ impl ServerlessManager {
                     let func_def = func_def_clone.clone();
                     let runtime = runtime.clone();
                     move || {
-                        #[cfg(feature = "mesh")]
-                        if let Some(wasm_dist) = get_mesh_wasm_dist() {
-                            if let Some(data) = wasm_dist.get_module_data(&func_def.name) {
-                                let limits = WasmResourceLimits {
-                                    max_memory_mb: func_def.memory_mb.unwrap_or(64),
-                                    max_table_elements: None,
-                                    max_cpu_fuel: func_def.cpu_fuel.unwrap_or(1000000),
-                                    timeout: Duration::from_secs(
-                                        func_def.timeout_seconds.unwrap_or(30),
-                                    ),
-                                    max_instances: 1,
-                                    memory_budget_mb: None,
-                                    wasi_enabled: false,
-                                    allowed_dht_prefixes: Vec::new(),
-                                    ..Default::default()
-                                };
-                                return runtime.load_plugin_from_memory(
-                                    &func_def.name,
-                                    &data,
-                                    limits,
-                                );
-                            }
-                        }
-                        let wasm_dir = std::path::PathBuf::from("plugins");
-                        let wasm_path = wasm_dir.join(&func_def.name).with_extension("wasm");
-                        if !wasm_path.exists() {
-                            return Err(synvoid_plugin_runtime::WasmPluginError::LoadFailed(
-                                format!("WASM file not found: {}", wasm_path.display()),
-                            ));
-                        }
-                        let limits = WasmResourceLimits {
-                            max_memory_mb: func_def.memory_mb.unwrap_or(64),
-                            max_table_elements: None,
-                            max_cpu_fuel: func_def.cpu_fuel.unwrap_or(1000000),
-                            timeout: Duration::from_secs(func_def.timeout_seconds.unwrap_or(30)),
-                            max_instances: 1,
-                            memory_budget_mb: None,
-                            wasi_enabled: false,
-                            allowed_dht_prefixes: Vec::new(),
-                            ..Default::default()
-                        };
-                        runtime.load_plugin_with_limits(&wasm_path, limits)
+                        ServerlessManager::load_function_wasm_blocking(
+                            &runtime,
+                            &func_def,
+                            (64, 1_000_000, 30),
+                        )
+                        .map_err(|e| {
+                            synvoid_plugin_runtime::WasmPluginError::LoadFailed(e.to_string())
+                        })
                     }
                 })
                 .await;
@@ -480,37 +444,27 @@ impl ServerlessManager {
             .map(|h| h.poll_state())
     }
 
-    #[allow(dead_code)]
-    #[cfg(feature = "mesh")]
-    async fn register_function_dht(&self, func_def: &FunctionDefinition) {
-        use crate::mesh_integration::{get_mesh_dht, get_mesh_transport};
-
-        if let Some(dht) = get_mesh_dht() {
-            let node_id = get_mesh_transport()
-                .map(|t| t.node_id())
-                .unwrap_or_else(|| "unknown".to_string());
-            let value = serde_json::json!({
-                "function_name": func_def.name,
-                "version": 1,
-                "node_id": node_id,
-                "routes": func_def.routes,
-                "allowed_methods": func_def.allowed_methods,
-                "memory_mb": func_def.memory_mb,
-                "timeout_seconds": func_def.timeout_seconds,
-                "priority": 100,
-                "announced_at": chrono::Utc::now().timestamp(),
-            });
-            if let Ok(bytes) = serde_json::to_vec(&value) {
-                dht.store_function(&func_def.name, bytes, 3600);
-                tracing::debug!("Registered serverless function {} in DHT", func_def.name);
-            }
+    fn wasm_limits(
+        func_def: &FunctionDefinition,
+        defaults: (usize, u64, u64),
+    ) -> WasmResourceLimits {
+        WasmResourceLimits {
+            max_memory_mb: func_def.memory_mb.unwrap_or(defaults.0),
+            max_table_elements: None,
+            max_cpu_fuel: func_def.cpu_fuel.unwrap_or(defaults.1),
+            timeout: Duration::from_secs(func_def.timeout_seconds.unwrap_or(defaults.2)),
+            max_instances: 1,
+            memory_budget_mb: None,
+            wasi_enabled: false,
+            allowed_dht_prefixes: Vec::new(),
+            ..Default::default()
         }
     }
 
-    #[allow(dead_code)]
-    fn load_function_wasm(
-        &self,
+    fn load_function_wasm_blocking(
+        runtime: &WasmPluginManager,
         func_def: &FunctionDefinition,
+        defaults: (usize, u64, u64),
     ) -> Result<Arc<WasmRuntime>, ServerlessError> {
         #[cfg(feature = "mesh")]
         if let Some(wasm_dist) = crate::mesh_integration::get_mesh_wasm_dist() {
@@ -519,22 +473,8 @@ impl ServerlessManager {
                     "Loading serverless function '{}' from mesh WASM store",
                     func_def.name
                 );
-                let (default_memory, default_cpu, default_timeout) = self.get_default_limits();
-                let limits = WasmResourceLimits {
-                    max_memory_mb: func_def.memory_mb.unwrap_or(default_memory),
-                    max_table_elements: None,
-                    max_cpu_fuel: func_def.cpu_fuel.unwrap_or(default_cpu),
-                    timeout: Duration::from_secs(
-                        func_def.timeout_seconds.unwrap_or(default_timeout),
-                    ),
-                    max_instances: 1,
-                    memory_budget_mb: None,
-                    wasi_enabled: false,
-                    allowed_dht_prefixes: Vec::new(),
-                    ..Default::default()
-                };
-                return self
-                    .runtime
+                let limits = Self::wasm_limits(func_def, defaults);
+                return runtime
                     .load_plugin_from_memory(&func_def.name, &data, limits)
                     .map_err(|e| ServerlessError::WasmError(e.to_string()));
             }
@@ -550,21 +490,8 @@ impl ServerlessManager {
             )));
         }
 
-        let (default_memory, default_cpu, default_timeout) = self.get_default_limits();
-        let limits = WasmResourceLimits {
-            max_memory_mb: func_def.memory_mb.unwrap_or(default_memory),
-            max_table_elements: None,
-            max_cpu_fuel: func_def.cpu_fuel.unwrap_or(default_cpu),
-            timeout: Duration::from_secs(func_def.timeout_seconds.unwrap_or(default_timeout)),
-            max_instances: 1,
-            memory_budget_mb: None,
-            wasi_enabled: false,
-            allowed_dht_prefixes: Vec::new(),
-            ..Default::default()
-        };
-
-        self.runtime
-            .load_plugin_with_limits(&wasm_path, limits)
+        runtime
+            .load_plugin_with_limits(&wasm_path, Self::wasm_limits(func_def, defaults))
             .map_err(|e| ServerlessError::WasmError(e.to_string()))
     }
 
@@ -574,65 +501,13 @@ impl ServerlessManager {
     ) -> Result<Arc<WasmRuntime>, ServerlessError> {
         let runtime = self.runtime.clone();
         let func_def = func_def.clone();
-        let default_limits = self.get_default_limits();
+        let defaults = self.get_default_limits();
 
-        let result = tokio::task::spawn_blocking(move || {
-            #[cfg(feature = "mesh")]
-            if let Some(wasm_dist) = crate::mesh_integration::get_mesh_wasm_dist() {
-                if let Some(data) = wasm_dist.get_module_data(&func_def.name) {
-                    tracing::debug!(
-                        "Loading serverless function '{}' from mesh WASM store (async)",
-                        func_def.name
-                    );
-                    let limits = WasmResourceLimits {
-                        max_memory_mb: func_def.memory_mb.unwrap_or(default_limits.0),
-                        max_table_elements: None,
-                        max_cpu_fuel: func_def.cpu_fuel.unwrap_or(default_limits.1),
-                        timeout: Duration::from_secs(
-                            func_def.timeout_seconds.unwrap_or(default_limits.2),
-                        ),
-                        max_instances: 1,
-                        memory_budget_mb: None,
-                        wasi_enabled: false,
-                        allowed_dht_prefixes: Vec::new(),
-                        ..Default::default()
-                    };
-                    return runtime
-                        .load_plugin_from_memory(&func_def.name, &data, limits)
-                        .map_err(|e| ServerlessError::WasmError(e.to_string()));
-                }
-            }
-
-            let wasm_dir = std::path::PathBuf::from("plugins");
-            let wasm_path = wasm_dir.join(&func_def.name).with_extension("wasm");
-
-            if !wasm_path.exists() {
-                return Err(ServerlessError::FunctionNotFound(format!(
-                    "WASM file not found: {}",
-                    wasm_path.display()
-                )));
-            }
-
-            let limits = WasmResourceLimits {
-                max_memory_mb: func_def.memory_mb.unwrap_or(default_limits.0),
-                max_table_elements: None,
-                max_cpu_fuel: func_def.cpu_fuel.unwrap_or(default_limits.1),
-                timeout: Duration::from_secs(func_def.timeout_seconds.unwrap_or(default_limits.2)),
-                max_instances: 1,
-                memory_budget_mb: None,
-                wasi_enabled: false,
-                allowed_dht_prefixes: Vec::new(),
-                ..Default::default()
-            };
-
-            runtime
-                .load_plugin_with_limits(&wasm_path, limits)
-                .map_err(|e| ServerlessError::WasmError(e.to_string()))
+        tokio::task::spawn_blocking(move || {
+            Self::load_function_wasm_blocking(&runtime, &func_def, defaults)
         })
         .await
-        .map_err(|e| ServerlessError::WasmError(format!("Task join error: {}", e)))??;
-
-        Ok(result)
+        .map_err(|e| ServerlessError::WasmError(format!("Task join error: {}", e)))?
     }
 
     fn get_default_limits(&self) -> (usize, u64, u64) {
@@ -1115,7 +990,6 @@ pub async fn handle_serverless_function(
         route.priority
     );
 
-    // Check if we have a local WASM runtime for this function or compilation in progress
     let compilation_in_progress = function
         .compilation_handle
         .as_ref()

@@ -15,7 +15,7 @@ pub enum BucketError {
 }
 
 /// Error returned by `KBucket::force_replace` when the bucket is full and
-/// the target contact is not present (Iteration 76, Part C).
+/// the target contact is not present.
 ///
 /// Restoration paths must never silently evict an unrelated contact to
 /// make room for a missing target — that would corrupt the bucket.
@@ -190,7 +190,7 @@ impl KBucket {
     }
 
     /// Error returned by `force_replace` when the bucket is full and the
-    /// target contact is not present (Iteration 76, Part C).
+    /// target contact is not present.
     ///
     /// Restoration paths must never silently evict an unrelated contact to
     /// make room for a missing target — that would corrupt the bucket.
@@ -210,7 +210,7 @@ impl KBucket {
 
         // No existing contact — insert if there's room. If the bucket is
         // full, refuse the insertion rather than evicting an unrelated
-        // contact (Iteration 76, Part C).
+        // contact.
         if self.peers.len() < K_SIZE {
             self.peers.push(contact);
             self.last_updated = Instant::now();
@@ -361,8 +361,7 @@ mod tests {
         // Snapshot the bucket contents before the failed restore
         let before: Vec<NodeId> = bucket.get_all().iter().map(|p| p.node_id).collect();
 
-        // Force-replace a peer that is not in the bucket — must NOT evict
-        // an unrelated contact (Iteration 76, Phase 13-14).
+        // Restoring an absent peer must not evict an unrelated contact.
         let new_peer = make_contact(0xFF);
         let result = bucket.force_replace(new_peer);
         assert!(matches!(
@@ -409,7 +408,6 @@ mod tests {
         }
         assert_eq!(bucket.len(), K_SIZE - 1);
 
-        // Bucket has room — insertion succeeds.
         let new_peer = make_contact(0xFE);
         let result = bucket.force_replace(new_peer).unwrap();
         assert!(result.is_none()); // no previous

@@ -216,7 +216,6 @@ pub fn ChallengeDefaultsSection() -> Html {
     let loading = use_state(|| true);
     let saving = use_state(|| false);
 
-    // CSS challenge
     let css_enabled = use_state(|| true);
     let invalid_min = use_state(|| "80".to_string());
     let invalid_max = use_state(|| "120".to_string());
@@ -228,7 +227,6 @@ pub fn ChallengeDefaultsSection() -> Html {
     let css_ban_duration = use_state(|| "24h".to_string());
     let exempt_paths = use_state(|| "/_waf_css_challenge\n/_waf_assets".to_string());
 
-    // PoW
     let pow_enabled = use_state(|| true);
     let pow_difficulty = use_state(|| "6".to_string());
     let pow_adaptive = use_state(|| true);

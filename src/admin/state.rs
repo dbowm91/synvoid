@@ -310,12 +310,12 @@ pub struct AdminState {
     /// endpoints read this, never the `HoneypotState` defaults.
     honeypot_controller: Arc<RwLock<Option<Arc<crate::honeypot_port::PortHoneypotController>>>>,
 
-    /// Per-site access-log sinks (audit finding M3, design A).
+    /// Per-site access-log sinks.
     ///
     /// `emit` routes a record here first; a site that declares no
-    /// `[logging] path` is absent from the registry and keeps the
-    /// process-wide behaviour. The reload path reconciles this same handle,
-    /// so a reload swaps the files behind it without re-installing a sink.
+    /// `[logging] path` is absent from the registry and keeps process-wide
+    /// behaviour. The reload path reconciles this handle, swapping files behind
+    /// it without re-installing a sink.
     site_logs: Arc<crate::log_controller::SiteLogRegistry>,
 }
 
@@ -1036,8 +1036,6 @@ impl RequestLogSink for AdminState {
             0,
             0,
         );
-        // The WAF-logs tab streams this broadcaster over `/api/ws/logs`;
-        // the payload matches the UI `LogEntry` shape it parses.
         let level = if entry.status >= 500 {
             "error"
         } else if entry.status >= 400 {
@@ -1058,10 +1056,10 @@ impl RequestLogSink for AdminState {
             "status": entry.status,
         });
         let payload = line.to_string();
-        // M3 design A: a site that declares `[logging] path` writes its own
-        // access-log line before `add_request_log` consumes the record. A
-        // site with no sink is absent from the registry, so it pays one
-        // lookup and keeps today's single process-wide behaviour.
+        // A site that declares `[logging] path` writes its access-log line
+        // before `add_request_log` consumes the record. A site with no sink is
+        // absent from the registry, paying one lookup and keeping the single
+        // process-wide behaviour.
         if let Some(sink) = self.site_logs.sink(&entry.site_id) {
             let site_line = site_access_log_line(&sink.spec().format, &entry, &payload);
             self.site_logs.dispatch(&entry.site_id, &site_line);
@@ -1071,13 +1069,12 @@ impl RequestLogSink for AdminState {
     }
 }
 
-/// One access-log line for a site that owns its file (M3 design A).
+/// One access-log line for a site that owns its file.
 ///
-/// `combined` uses the NCSA shape with `-` for the two fields the
-/// `synvoid_http::RequestLogRecord` does not carry (bytes and referer). Every
-/// other declared format gets the same JSON object the admin broadcast
-/// publishes, so a site log and the UI cannot describe one request
-/// differently.
+/// `combined` uses the NCSA shape with `-` for the two fields
+/// `RequestLogRecord` does not carry (bytes and referer). Other declared
+/// formats get the same JSON object the admin broadcast publishes, so a site
+/// log and the UI cannot describe one request differently.
 fn site_access_log_line(format: &str, entry: &RequestLogEntry, payload: &str) -> String {
     if format.eq_ignore_ascii_case("combined") {
         format!(
@@ -1416,9 +1413,6 @@ mod tests {
         AdminState::new(config, "test_admin_token".to_string())
     }
 
-    /// M3 design A hook: a record whose site owns a `[logging] path` reaches
-    /// that file through `AdminState::emit`, and the registry the reload path
-    /// reconciles is the same one the request path writes through.
     #[tokio::test]
     async fn emit_routes_a_site_record_to_its_own_file() {
         let state = create_test_state();
@@ -1455,7 +1449,6 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        // Leave the shared registry empty for the rest of the test binary.
         registry.reconcile(&HashMap::new());
 
         assert!(seen.contains("GET /hello"), "{seen:?}");

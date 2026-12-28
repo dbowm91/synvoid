@@ -1,24 +1,13 @@
 //! Plugin ABI frame serialization and validation.
 //!
-//! This module defines the canonical serialization and validation for request
-//! input frames and response transform output across the WASM plugin ABI.
+//! Defines canonical request/response frame encoding across the WASM ABI.
+//! Reject rather than truncate security-relevant metadata, preserve raw bytes
+//! where HTTP allows non-UTF8, normalize only under an explicit shared policy,
+//! keep request and response validation symmetric, and treat plugin transforms
+//! as untrusted proposals bounded by effective plugin policy.
 //!
-//! # Design Principles
-//!
-//! 1. Reject rather than truncate security-relevant request metadata.
-//! 2. Preserve raw bytes where HTTP allows non-UTF8 header values.
-//! 3. Normalize only when the normalization policy is explicit and shared.
-//! 4. Keep request serialization and response validation symmetric.
-//! 5. Make output limits part of the effective plugin policy.
-//! 6. Treat plugin transforms as untrusted proposals.
-//!
-//! # Architecture
-//!
-//! - [`RequestFramePolicy`] bounds request metadata before guest memory write.
-//! - [`ResponseFramePolicy`] validates response transform output before application.
-//! - [`PluginHttpView`] defines what plugins see for each HTTP version.
-//! - [`PluginResponseMutationPolicy`] controls what response mutations are allowed.
-//! - [`SerializationFailureClass`] classifies rejection reasons for metrics/audit.
+//! Entry points: [`serialize_headers_canonical`], [`build_request_frame`],
+//! [`validate_response_transform_output`].
 
 use std::fmt;
 
@@ -27,9 +16,7 @@ use http::{HeaderMap, Method, StatusCode, Uri};
 
 use crate::sandbox::types::PluginCapabilities;
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Workstream 4: Serialization Failure Classes
-// ═══════════════════════════════════════════════════════════════════════════════
+// Serialization failure classes
 
 /// Classifies why a serialization or validation operation rejected input/output.
 ///
@@ -120,10 +107,6 @@ impl fmt::Display for SerializationError {
 }
 
 impl std::error::Error for SerializationError {}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Workstream 1: Versioned ABI Frame Policies
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Bounds for serializing request metadata into a WASM input frame.
 ///
@@ -224,25 +207,16 @@ pub fn response_frame_policy_from_limits(max_output_bytes: usize) -> ResponseFra
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Workstream 1: Canonical Header Serialization
-// ═══════════════════════════════════════════════════════════════════════════════
+// Canonical header serialization
 
-/// Canonical binary header serialization for the WASM plugin ABI.
+/// Serialize headers into the canonical WASM plugin ABI binary format.
 ///
-/// Format: `[header_count: u16 LE] [per entry: u16 LE name_len | name | u16 LE val_len | val]`
+/// Format: `[count: u16 LE] [name_len: u16 LE | name | val_len: u16 LE | val]`.
+/// All plugin serialization paths must use this function.
 ///
-/// This is the single authoritative serializer. All plugin serialization paths
-/// must use this function — ad hoc header encoding is forbidden.
-///
-/// # Policy
-///
-/// - Header count must fit u16.
-/// - Each header name length must fit u16.
-/// - Each header value length must fit u16.
-/// - Total encoded size must not exceed `policy.max_serialized_headers_bytes`.
-/// - Repeated header names are preserved as separate entries in iteration order.
-/// - Header values with non-UTF8 bytes are preserved (raw bytes).
+/// Policy: counts and lengths must fit u16; total encoded size must not exceed
+/// `policy.max_serialized_headers_bytes`; repeated names stay separate in
+/// iteration order; non-UTF8 values are preserved as raw bytes.
 pub fn serialize_headers_canonical(
     headers: &HeaderMap,
     policy: &RequestFramePolicy,
@@ -327,9 +301,7 @@ pub fn serialize_headers_canonical(
     Ok(buf)
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Workstream 1: Canonical Request Frame Builder
-// ═══════════════════════════════════════════════════════════════════════════════
+// Canonical request frame builder
 
 /// The serialized pieces of a request input frame for WASM.
 ///
@@ -359,18 +331,12 @@ impl RequestFrame {
 
 /// Build a canonical request input frame from HTTP request parts.
 ///
-/// Validates all fields against the provided [`RequestFramePolicy`].
-/// Returns [`SerializationError`] with the specific failure class
-/// if any field exceeds its bound.
+/// Validates fields against [`RequestFramePolicy`] and returns a typed
+/// [`SerializationError`] on bounds violations.
 ///
-/// # Normalization
-///
-/// - Method: raw bytes from `http::Method`.
-/// - URI: raw bytes from `http::Uri` (origin-form or absolute-form as received).
-/// - Authority: extracted from URI authority or `Host` header.
-/// - Scheme: extracted from URI or `None` for origin-form requests.
-/// - Headers: canonical binary serialization via [`serialize_headers_canonical`].
-/// - Body: raw bytes as received.
+/// Normalization: method and URI are raw bytes; authority comes from the URI
+/// or `Host`; scheme is `None` for origin-form; headers use
+/// [`serialize_headers_canonical`]; body is raw bytes as received.
 pub fn build_request_frame(
     method: &Method,
     uri: &Uri,
@@ -459,10 +425,6 @@ pub fn build_request_frame(
     })
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Workstream 2: Plugin HTTP View
-// ═══════════════════════════════════════════════════════════════════════════════
-
 /// Controls how much of the request body the plugin can see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginBodyMode {
@@ -474,27 +436,13 @@ pub enum PluginBodyMode {
     None,
 }
 
-/// What the plugin sees for an HTTP request, after normalization.
+/// What a plugin sees for an HTTP request after normalization.
 ///
-/// This is the authoritative description of plugin-visible metadata.
-/// Plugins never see raw connection-level details; they see this
-/// normalized view.
-///
-/// # HTTP Version Semantics
-///
-/// - **HTTP/1.1**: `authority` is derived from the `Host` header. `scheme`
-///   is inferred from the listener (TLS vs plain). Headers retain their
-///   original casing but names are lowercased per HTTP/2 rules.
-/// - **HTTP/2 and HTTP/3**: `authority` comes from the `:authority` pseudo-header.
-///   `scheme` comes from the `:scheme` pseudo-header. Regular headers are
-///   already lowercase.
-///
-/// # Header Behavior
-///
-/// - Repeated header names are preserved as separate entries in iteration order.
-/// - Header names are lowercased (standard HTTP normalization).
-/// - Hop-by-hop headers (`connection`, `keep-alive`, `proxy-authenticate`, etc.)
-///   are included in the plugin view. Stripping happens after plugin inspection.
+/// Plugins never see raw connection details. HTTP/1.1 derives `authority` from
+/// `Host` and infers `scheme` from the listener; HTTP/2 and HTTP/3 take both
+/// from pseudo-headers. Header names are lowercased while repeated names stay
+/// separate in iteration order. Hop-by-hop headers are included; stripping
+/// happens after plugin inspection.
 pub struct PluginHttpView<'a> {
     /// HTTP method (e.g., `GET`, `POST`).
     pub method: &'a Method,
@@ -538,9 +486,7 @@ impl<'a> PluginHttpView<'a> {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Workstream 3: Response Transform Output Validation
-// ═══════════════════════════════════════════════════════════════════════════════
+// Response transform output validation
 
 /// Controls whether a plugin can mutate response transform output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -645,24 +591,12 @@ pub struct ValidatedResponseTransform {
 
 /// Validate response transform output from a WASM plugin.
 ///
-/// The plugin's proposed response is an untrusted proposal. This function
-/// validates status code, headers, body length, and mutation policy before
-/// the transform is applied.
+/// The output is an untrusted proposal: validate status (100-599), header
+/// names and values, body length against `policy.max_body_bytes`, and the
+/// denied security-sensitive and hop-by-hop headers.
 ///
-/// # Validation Rules
-///
-/// - Status must be a valid HTTP status code (100-599).
-/// - Header names must be valid HTTP header names.
-/// - Header values must be non-empty and valid.
-/// - Body length must be within `policy.max_body_bytes`.
-/// - Headers must not include denied security-sensitive headers.
-/// - Hop-by-hop headers are denied by default.
-///
-/// # Fail-Open/Fail-Closed
-///
-/// On validation failure, the error contains a [`SerializationFailureClass`]
-/// for metrics. The caller decides fail-open (preserve original) or
-/// fail-closed (return error) based on the mutation policy's `fail_open` field.
+/// On failure the error carries a [`SerializationFailureClass`] for metrics;
+/// the caller decides fail-open or fail-closed from `policy.fail_open`.
 pub fn validate_response_transform_output(
     status: StatusCode,
     headers: Option<&HeaderMap>,
@@ -741,10 +675,6 @@ pub fn validate_response_transform_output(
     })
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Metrics helper
-// ═══════════════════════════════════════════════════════════════════════════════
-
 /// Record a serialization rejection metric with bounded cardinality labels.
 ///
 /// Labels: plugin_name, hook_type, failure_class, trust_tier.
@@ -764,10 +694,6 @@ pub fn record_serialization_rejection(
     )
     .increment(1);
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════════════════════════════
 
 #[cfg(test)]
 mod tests {
@@ -792,7 +718,7 @@ mod tests {
         }
     }
 
-    // ── serialize_headers_canonical tests ──────────────────────────────
+    // serialize headers canonical tests
 
     #[test]
     fn test_serialize_headers_canonical_basic() {
@@ -920,8 +846,6 @@ mod tests {
         assert_eq!(count, 2);
     }
 
-    // ── build_request_frame tests ──────────────────────────────────────
-
     #[test]
     fn test_build_request_frame_basic() {
         let method = Method::GET;
@@ -1047,8 +971,6 @@ mod tests {
         );
     }
 
-    // ── PluginHttpView tests ───────────────────────────────────────────
-
     #[test]
     fn test_plugin_http_view_from_parts_with_authority() {
         let method = Method::GET;
@@ -1082,8 +1004,6 @@ mod tests {
         assert_eq!(PluginBodyMode::None, PluginBodyMode::None);
         assert_ne!(PluginBodyMode::Full, PluginBodyMode::None);
     }
-
-    // ── PluginResponseMutationPolicy tests ─────────────────────────────
 
     #[test]
     fn test_mutation_policy_inspect_only() {
@@ -1140,8 +1060,6 @@ mod tests {
         assert!(policy.is_header_allowed("x-plugin-id"));
         assert!(policy.is_header_allowed("x-custom-header"));
     }
-
-    // ── validate_response_transform_output tests ───────────────────────
 
     #[test]
     fn test_validate_response_valid() {
@@ -1280,8 +1198,6 @@ mod tests {
         );
     }
 
-    // ── SerializationFailureClass tests ────────────────────────────────
-
     #[test]
     fn test_failure_class_labels_are_unique() {
         let classes = [
@@ -1310,8 +1226,6 @@ mod tests {
         );
     }
 
-    // ── Policy derivation tests ────────────────────────────────────────
-
     #[test]
     fn test_request_frame_policy_from_limits() {
         let policy = request_frame_policy_from_limits(262_144);
@@ -1325,7 +1239,7 @@ mod tests {
         let policy = request_frame_policy_from_limits(100);
         assert_eq!(policy.max_body_bytes, 100);
         assert_eq!(policy.max_total_frame_bytes, 100);
-        assert_eq!(policy.max_serialized_headers_bytes, 4096); // min 4096
+        assert_eq!(policy.max_serialized_headers_bytes, 4096);
     }
 
     #[test]

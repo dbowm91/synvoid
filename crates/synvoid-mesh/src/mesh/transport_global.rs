@@ -23,7 +23,6 @@ impl MeshTransport {
             return;
         };
 
-        // Get current commit index from Raft
         let current_index = raft.get_last_log_index().await;
 
         if current_index <= last_sync_index {
@@ -38,7 +37,6 @@ impl MeshTransport {
             return;
         }
 
-        // If the gap is too large, suggest a snapshot
         let next_index = last_sync_index.saturating_add(1);
         let gap = current_index.saturating_sub(last_sync_index);
         let snapshot_required = gap > 5000
@@ -114,7 +112,6 @@ impl MeshTransport {
             // Global nodes must be authorized by the genesis key
             let signable = format!("{}:{}:{}:{}", node_id, public_key, action as u8, timestamp);
 
-            // Check if we have a genesis key configured
             if let Some(genesis) = self.config.genesis_key() {
                 if let Some(ref priv_key) = genesis.private_key {
                     // Derive the genesis public key from the private key and verify with Ed25519
@@ -144,7 +141,6 @@ impl MeshTransport {
             action
         );
 
-        // MESH-14: Verify cert chain if present
         if let Some(cert_chain) = cert_chain {
             let trusted_keys = self.cert_manager.read().get_global_node_public_keys();
             if let Err(e) =
@@ -177,7 +173,6 @@ impl MeshTransport {
             }
         }
 
-        // Store in DHT
         if let Some(ref record_store) = self.record_store {
             match action {
                 crate::protocol::GlobalNodeAction::Add => {
@@ -227,7 +222,6 @@ impl MeshTransport {
                 }
             }
 
-            // Broadcast to other peers if we're a global node
             if self
                 .config
                 .role
@@ -254,11 +248,6 @@ impl MeshTransport {
                 }
             }
         }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) async fn announce_global_node(&self) {
-        tracing::warn!("Global nodes cannot self-announce - must be added via genesis key");
     }
 
     pub(crate) async fn publish_global_node_heartbeat(&self) {
@@ -348,7 +337,6 @@ impl MeshTransport {
             }
         };
 
-        // Store in local DHT
         if let Some(ref record_store) = self.record_store {
             let key = format!("global_node_key:{}", target_node_id);
             let record = crate::dht::GlobalNodeKeyEndpointRecord {
@@ -435,13 +423,11 @@ impl MeshTransport {
             }
         };
 
-        // Remove from local DHT
         if let Some(ref record_store) = self.record_store {
             let key = format!("global_node_key:{}", target_node_id);
             record_store.remove(&key);
         }
 
-        // Broadcast removal to other global nodes
         let msg = crate::protocol::MeshMessage::GlobalNodeAnnounce {
             node_id: target_node_id.into(),
             public_key: target_pubkey.into(),
@@ -515,7 +501,6 @@ impl MeshTransport {
         let expires_at: u64 = parts[2].parse().ok()?;
         let signature_hex = parts[3];
 
-        // Check expiration
         let now = synvoid_utils::safe_unix_timestamp();
 
         if now > expires_at {
@@ -523,7 +508,6 @@ impl MeshTransport {
             return None;
         }
 
-        // Verify signature
         let invitation_data = format!("{}:{}:{}:add_global", mesh_id, timestamp, expires_at);
         let genesis_key = match self.config.genesis_key() {
             Some(k) => k,

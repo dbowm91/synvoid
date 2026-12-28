@@ -1,17 +1,11 @@
-//! Jail process supervision: child serve loop, restart policy, and the
-//! parent-side [`JailHandle`].
+//! Supervise jail processes through parent-created anonymous stdio pipes
+//! ([`crate::jail_protocol`]). The child inherits descriptors, enters the
+//! sandbox, then serves framed requests; descriptor inheritance establishes
+//! peer identity.
 //!
-//! Transport is parent-created anonymous stdio pipes (see
-//! `architecture/sandbox_jail_protocol.md`): the parent spawns the jail with
-//! piped stdin/stdout, the child inherits the descriptors, applies the strict
-//! sandbox, then enters [`serve_jail_connection`]. There is no connectable
-//! namespace, so peer identity rests on descriptor inheritance.
-//!
-//! The parent allows at most one in-flight request per jail (no pipelining). A
-//! dedicated reader thread demultiplexes the single outstanding response with
-//! a deadline; any timeout, mismatch, or framing error quarantines that
-//! instance (pipes discarded) and restarts within a bounded budget rather than
-//! continuing on a desynchronized stream.
+//! Each jail accepts one in-flight request. A timeout, mismatch, or framing
+//! error quarantines the instance and triggers a bounded restart rather than
+//! reusing a desynchronized stream.
 
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -23,7 +17,6 @@ use std::time::{Duration, Instant};
 use super::jail_protocol::*;
 
 // Restart policy (platform-independent, unit-tested)
-// ---------------------------------------------------------------------------
 
 /// Bounded restart tracker with exponential backoff. Shared by [`JailHandle`];
 /// also unit-testable without spawning processes.
@@ -88,9 +81,7 @@ impl RestartTracker {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Parent side: spawn spec and handle
-// ---------------------------------------------------------------------------
 
 /// How to spawn a jail child. Argv carries only the mode flag — never
 /// secrets, digests, or payloads.
@@ -674,7 +665,6 @@ mod tests {
             tracker.record_failure().unwrap(),
             Duration::from_millis(400)
         );
-        // Capped at max.
         assert_eq!(
             tracker.record_failure().unwrap(),
             Duration::from_millis(500)
@@ -854,7 +844,6 @@ mod tests {
         });
         let mut req = JailRequest::new(1, JailOperation::Ping);
         req.version = 99;
-        // encode_request refuses; hand-encode to simulate a future peer.
         let payload = synvoid_utils::serialization::serialize(&req).unwrap();
         let mut raw = Vec::new();
         raw.extend_from_slice(&(payload.len() as u32).to_be_bytes());

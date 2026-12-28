@@ -1,16 +1,8 @@
-//! Concrete follow-up seam for a future external native-extension host.
+//! Typed contract for a possible external native-extension host.
 //!
-//! Phase 28 deliberately does NOT implement out-of-process hosting and does
-//! NOT add a generic command-execution IPC API. This module defines the
-//! smallest typed contract a future external host backend would need, so the
-//! follow-up has versioned DTOs and explicit bounds to build on — with tests
-//! asserting the seam claims no execution today.
-//!
-//! Non-goals (explicit):
-//! - no generic command execution or remote-eval operations from the request path;
-//! - no inherited secrets beyond explicit capability grants;
-//! - no mesh-distributed native binaries (mesh peers distribute signed WASM,
-//!   never shared libraries).
+//! This module defines bounded DTOs but no execution or generic command IPC.
+//! It does not inherit secrets, permit arbitrary commands or remote evaluation,
+//! or distribute native libraries over mesh (peers distribute signed WASM).
 
 /// Wire/protocol version of the external-host contract.
 pub const EXTERNAL_HOST_CONTRACT_VERSION: u32 = 1;

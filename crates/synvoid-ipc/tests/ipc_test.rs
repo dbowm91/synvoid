@@ -10,7 +10,7 @@ mod ipc_tests {
     use tempfile::TempDir;
     use tokio::net::UnixListener;
 
-    // ── Malformed deserialization tests ──────────────────────────────
+    // Malformed deserialization tests
 
     #[test]
     fn test_deserialize_truncated_json() {
@@ -41,7 +41,6 @@ mod ipc_tests {
 
     #[test]
     fn test_deserialize_missing_required_field() {
-        // Missing 'id' field
         let json = r#"{"WorkerStarted":{"pid":1234,"port":8080,"timestamp":0}}"#;
         let result: Result<Message, _> = serde_json::from_str(json);
         assert!(result.is_err());
@@ -70,8 +69,6 @@ mod ipc_tests {
         let result: Result<Message, _> = serde_json::from_str(json);
         assert!(result.is_err());
     }
-
-    // ── Round-trip serialization tests ───────────────────────────────
 
     #[test]
     fn test_roundtrip_worker_started() {
@@ -532,7 +529,7 @@ mod ipc_tests {
         assert!(result.is_err());
     }
 
-    // ── Phase L.2: HMAC Signature Edge Case Tests ──────────────────
+    // Phase L.2: HMAC Signature Edge Case Tests
 
     #[test]
     fn test_hmac_signature_verification_empty_data() {
@@ -683,9 +680,6 @@ mod ipc_tests {
         assert_eq!(msg, decoded);
     }
 
-    // ── Phase L.1: Message Roundtrip Coverage ────────────────────────
-
-    // Helper macro for simple roundtrip tests
     macro_rules! roundtrip_test {
         ($name:ident, $msg:expr) => {
             #[test]
@@ -697,7 +691,6 @@ mod ipc_tests {
         };
     }
 
-    // Worker Lifecycle Messages
     roundtrip_test!(
         test_roundtrip_worker_started_full,
         Message::WorkerStarted {
@@ -746,7 +739,6 @@ mod ipc_tests {
         }
     );
 
-    // Master Command Messages
     roundtrip_test!(
         test_roundtrip_master_shutdown_full,
         Message::MasterShutdown {
@@ -879,7 +871,6 @@ mod ipc_tests {
         }
     );
 
-    // Threat Intel Messages
     roundtrip_test!(
         test_roundtrip_threat_indicator_announce,
         Message::ThreatIndicatorAnnounce {
@@ -1001,7 +992,6 @@ mod ipc_tests {
         }
     );
 
-    // Static Content Messages
     roundtrip_test!(
         test_roundtrip_minify_request_full,
         Message::MinifyRequest {
@@ -1082,7 +1072,6 @@ mod ipc_tests {
         }
     );
 
-    // App Server Messages
     roundtrip_test!(
         test_roundtrip_app_server_started,
         Message::AppServerStarted {
@@ -1139,7 +1128,6 @@ mod ipc_tests {
         }
     );
 
-    // Unified Server Messages
     roundtrip_test!(
         test_roundtrip_unified_server_worker_started_full,
         Message::UnifiedServerWorkerStarted {
@@ -1208,7 +1196,6 @@ mod ipc_tests {
         }
     );
 
-    // Upgrade Messages
     roundtrip_test!(
         test_roundtrip_upgrade_ready,
         Message::UpgradeReady {
@@ -1292,7 +1279,6 @@ mod ipc_tests {
         }
     );
 
-    // Overseer Messages
     roundtrip_test!(
         test_roundtrip_overseer_drain_workers,
         Message::SupervisorDrainWorkers { timeout_secs: 30 }
@@ -1507,7 +1493,6 @@ mod ipc_tests {
         }
     );
 
-    // Socket Handoff Messages
     roundtrip_test!(
         test_roundtrip_socket_handoff_request_full,
         Message::SocketHandoffRequest {
@@ -1545,7 +1530,6 @@ mod ipc_tests {
         }
     );
 
-    // Worker Restart Messages
     roundtrip_test!(
         test_roundtrip_restart_worker_request,
         Message::RestartWorkerRequest { id: WorkerId(0) }
@@ -1569,7 +1553,6 @@ mod ipc_tests {
         }
     );
 
-    // Plugin Messages
     roundtrip_test!(
         test_roundtrip_plugin_state_sync,
         Message::PluginStateSync {
@@ -1617,7 +1600,7 @@ mod ipc_tests {
         assert!(very_long_path.validate().is_err());
     }
 
-    // ── Iteration 50: IPC provenance preservation tests ──────────────
+    // IPC provenance preservation tests
 
     #[test]
     fn test_block_entry_data_preserves_provenance_roundtrip() {

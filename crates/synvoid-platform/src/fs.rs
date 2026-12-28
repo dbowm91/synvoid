@@ -88,22 +88,11 @@ impl SecureDir {
     }
 }
 
-/// Application-aware platform directory layout.
-///
-/// [`PlatformPaths::new`] preserves the exact historical SynVoid paths and is
-/// equivalent to `for_app("synvoid")`. External embedders should use
-/// [`PlatformPaths::for_app`] with their own validated identifier instead of
-/// inheriting SynVoid names.
-///
-/// Method naming convention (Phase 32, Part D):
-/// - generic primitives: [`PlatformPaths::ipc_path`], `*_dir`, `*_shm_path`,
-///   [`PlatformPaths::panic_log_path`] (caller-supplied names);
-/// - SynVoid-specific helpers: [`PlatformPaths::pid_file`],
-///   [`PlatformPaths::socket_path`], [`PlatformPaths::supervisor_socket_path`],
-///   [`PlatformPaths::cpu_worker_socket_path`],
-///   [`PlatformPaths::unified_worker_socket_path`]. These interpolate the
-///   owning application id, so they stay correct for `for_app` layouts while
-///   returning byte-identical SynVoid paths for `new()`.
+/// Application-aware platform directory layout. [`PlatformPaths::new`]
+/// preserves SynVoid paths and is equivalent to `for_app("synvoid")`;
+/// embedders should use [`PlatformPaths::for_app`] with their own identifier.
+/// Generic helpers accept caller-supplied names, while SynVoid-specific paths
+/// include the application id so custom layouts remain correct.
 #[derive(Debug, Clone)]
 pub struct PlatformPaths {
     app_id: String,

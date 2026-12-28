@@ -1,7 +1,7 @@
 //! Root-test ownership: COMPOSITION
 //! Rationale: validates worker+mesh supervision control flow composition
 //!
-//! Integration tests for the worker supervision control flow (Iteration 63).
+//! Integration tests for the worker supervision control flow.
 //!
 //! Tests the supervision loop behavior: non-fatal exits don't stop the worker,
 //! critical exits do, receiver lag is handled, etc.
@@ -48,7 +48,6 @@ async fn test_background_exit_does_not_stop_worker() {
         }
     });
 
-    // Simulate the supervision loop logic.
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     // Process exit events.
@@ -85,7 +84,6 @@ async fn test_critical_panic_triggers_shutdown() {
         panic!("critical failure");
     });
 
-    // Wait for the exit notification.
     let exit = tokio::time::timeout(Duration::from_secs(2), exit_rx.recv())
         .await
         .expect("timeout")
@@ -145,7 +143,6 @@ async fn test_receiver_lag_triggers_shutdown() {
     let mut registry = WorkerTaskRegistry::new();
     let shutdown_flag = registry.shutdown_started_flag();
 
-    // Create a receiver, drop it, then create a new one to simulate lag.
     {
         let _rx = registry.subscribe_exits();
     }
@@ -236,7 +233,7 @@ async fn test_shutdown_cause_properties() {
                 expected_during_shutdown: false,
             }),
             true,
-            true, // ServerExitedUnexpectedly now notifies (Phase 9)
+            true, // ServerExitedUnexpectedly notifies
             false,
         ),
         (WorkerShutdownCause::SupervisorShutdown, false, false, true),
@@ -279,9 +276,7 @@ async fn test_shutdown_cause_properties() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Iteration 64 — Coordinated shutdown intent and lifecycle tests
-// ---------------------------------------------------------------------------
+// Coordinated shutdown intent and lifecycle tests
 
 /// Verify that begin_shutdown marks intent before IPC/server tasks would return.
 #[tokio::test]
@@ -400,7 +395,6 @@ async fn test_broadcast_shutdown_sends_cancellation() {
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert_eq!(registry.background_count(), 1);
 
-    // broadcast_shutdown sends the cancel signal.
     registry.broadcast_shutdown();
     let exits = registry
         .shutdown_and_join(Duration::from_secs(5), Duration::from_secs(5))
@@ -423,9 +417,7 @@ async fn test_begin_shutdown_idempotent_no_broadcast() {
     assert!(!*token.borrow());
 }
 
-// ---------------------------------------------------------------------------
-// Iteration 65 — Lifecycle event channel and acknowledgement tests
-// ---------------------------------------------------------------------------
+// Lifecycle event channel and acknowledgement tests
 
 /// Real MasterShutdown via lifecycle channel produces clean task completion,
 /// not UnexpectedCompletion.
@@ -440,7 +432,6 @@ async fn test_lifecycle_channel_master_shutdown_classifies_cleanly() {
     let (lifecycle_tx, mut lifecycle_rx) = tokio::sync::mpsc::channel::<LifecycleRequest>(4);
 
     registry.spawn_critical("ipc_loop_sim", async move {
-        // Simulate receiving MasterShutdown from supervisor.
         let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
         let _ = lifecycle_tx
             .send(LifecycleRequest {
@@ -451,7 +442,6 @@ async fn test_lifecycle_channel_master_shutdown_classifies_cleanly() {
                 accepted: ack_tx,
             })
             .await;
-        // Wait for composition root acknowledgement.
         let _ = ack_rx.await;
     });
 
@@ -470,7 +460,6 @@ async fn test_lifecycle_channel_master_shutdown_classifies_cleanly() {
     registry.begin_shutdown();
     let _ = request.accepted.send(());
 
-    // Now join the IPC task.
     let exits = registry
         .shutdown_and_join(Duration::from_secs(5), Duration::from_secs(5))
         .await;
@@ -504,7 +493,6 @@ async fn test_lifecycle_channel_closure_during_shutdown() {
     let _registry = WorkerTaskRegistry::new();
     let (_lifecycle_tx, mut lifecycle_rx) = tokio::sync::mpsc::channel::<LifecycleRequest>(4);
 
-    // Drop the sender to simulate channel closure.
     drop(_lifecycle_tx);
 
     // The receiver should return None.
@@ -617,9 +605,7 @@ async fn test_shutdown_ordering_begin_before_stop_accepting() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Iteration 66 — Supervision cause preservation and SupervisionOutcome tests
-// ---------------------------------------------------------------------------
+// Supervision cause preservation and SupervisionOutcome tests
 
 use synvoid::worker::task_registry::{
     map_exit_recv_error_to_shutdown_cause, map_lifecycle_channel_closed,
@@ -770,7 +756,6 @@ async fn test_normal_master_shutdown_via_lifecycle() {
         synvoid::worker::unified_server::lifecycle::LifecycleRequest,
     >(4);
 
-    // Simulate IPC task sending MasterShutdown.
     registry.spawn_critical("ipc_sim", async move {
         let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
         let _ = lifecycle_tx
@@ -993,9 +978,7 @@ async fn test_critical_task_exit_notification_routing() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Iteration 67 — Lifecycle transition failure and shutdown ordering tests
-// ---------------------------------------------------------------------------
+// Lifecycle transition failure and shutdown ordering tests
 
 /// request_lifecycle_transition returns IpcLoopError::Unexpected when coordinator channel is closed.
 #[tokio::test]
@@ -1103,7 +1086,6 @@ async fn test_lifecycle_failure_produces_task_error() {
     >(4);
     drop(_lifecycle_rx);
 
-    // Simulate an IPC-like task that uses `?` on lifecycle transition.
     registry.spawn_critical_result("ipc_sim", async move {
         synvoid::worker::unified_server::lifecycle::request_lifecycle_transition(
             &lifecycle_tx,
@@ -1171,11 +1153,9 @@ async fn test_critical_failure_secondary_exit_classified_cleanly() {
         .tasks_unexpectedly_completed
         .load(Ordering::Relaxed);
 
-    // Simulate the composition root: begin_shutdown then broadcast.
     registry.begin_shutdown();
     registry.broadcast_shutdown();
 
-    // Now join all tasks.
     let _exits = registry
         .shutdown_and_join(Duration::from_secs(5), Duration::from_secs(5))
         .await;
@@ -1197,14 +1177,13 @@ async fn test_registry_failure_secondary_exit_clean() {
     let mut registry = WorkerTaskRegistry::new();
     let shutdown_flag = registry.shutdown_started_flag();
 
-    // Simulate registry exit receiver lag.
     let cause = map_exit_recv_error_to_shutdown_cause(
         tokio::sync::broadcast::error::RecvError::Lagged(42),
         false,
     );
     assert_eq!(cause, Some(WorkerShutdownCause::RegistryExitChannelClosed));
 
-    // Begin shutdown before any stop signal (Phase 4 ordering).
+    // Begin shutdown before any stop signal.
     registry.begin_shutdown();
     let shutdown_started = shutdown_flag.load(Ordering::Acquire);
     assert!(shutdown_started);
@@ -1258,8 +1237,6 @@ async fn test_server_failure_preserves_named_task_exit_detail() {
         other => panic!("Expected ServerExitedUnexpectedly, got {:?}", other),
     }
 }
-
-// ── Mesh exit integration tests ────────────────────────────────────────────
 
 /// MeshServiceExit with a fatal exit reason is classified as fatal.
 #[cfg(feature = "mesh")]
@@ -1345,8 +1322,6 @@ async fn test_mesh_exit_maps_to_mesh_service_exit() {
         class: MeshTaskClass::CriticalService,
         reason: MeshTaskExitReason::Error("QUIC handshake timeout".into()),
     };
-    // map_task_exit_to_shutdown_cause maps non-"server_run" critical exits to CriticalTaskExit
-    // MeshServiceExit is constructed manually by the mesh integration layer
     let cause = WorkerShutdownCause::MeshServiceExit(mesh_exit);
     match &cause {
         WorkerShutdownCause::MeshServiceExit(exit) => {
@@ -1372,7 +1347,6 @@ async fn test_primary_cause_cannot_be_replaced() {
     // Spawn a task that returns early (also fatal).
     registry.spawn_critical("early_return", async {});
 
-    // Collect both exits.
     let mut exits_received = Vec::new();
     for _ in 0..2 {
         let exit = tokio::time::timeout(Duration::from_secs(2), exit_rx.recv())
@@ -1403,7 +1377,7 @@ async fn test_primary_cause_cannot_be_replaced() {
     );
 }
 
-// ── Iteration 84 — Mesh supervision behavioral tests ──────────────────────
+// Mesh supervision behavioral tests
 //
 // Pure decision-logic and status-transition tests proving the behavioral
 // contracts of the mesh supervision system without spinning up a full worker.
@@ -1495,7 +1469,6 @@ mod iter84_behavioral_tests {
             ..Default::default()
         };
         assert!(!is_mesh_ready_with_status(&policy, &status));
-        // Ready in Running
         let status = WorkerMeshStatus {
             phase: WorkerMeshPhase::Running,
             ..Default::default()
@@ -1553,7 +1526,6 @@ mod iter84_behavioral_tests {
         let policy = MeshSupervisionPolicy::required();
         let phase = WorkerMeshPhase::Running;
 
-        // Observer exit (CriticalService)
         let exit = MeshTaskExit {
             id: MeshTaskId(1),
             name: "mesh_exit_observer",
@@ -1567,7 +1539,6 @@ mod iter84_behavioral_tests {
             MeshSupervisorDecision::ShutdownWorker(_)
         ));
 
-        // Coordinator exit (CriticalService)
         let exit = MeshTaskExit {
             id: MeshTaskId(2),
             name: "mesh_supervision_coordinator",
@@ -1621,8 +1592,6 @@ mod iter84_behavioral_tests {
         ));
     }
 
-    // --- Test 11: config-derived policy matches expected fields ---
-
     #[test]
     fn config_derived_policy_matches_expected() {
         let config = synvoid_config::MeshSupervisionConfig {
@@ -1638,12 +1607,10 @@ mod iter84_behavioral_tests {
             .unwrap()
             .unwrap();
         assert!(policy.required);
-        assert_eq!(policy.restart_limit, 0); // restart_enabled=false
+        assert_eq!(policy.restart_limit, 0);
         assert!(!policy.allow_degraded_readiness);
         assert_eq!(policy.startup_failure, MeshFailureAction::ShutdownWorker);
     }
-
-    // --- Test 12: status transitions cover full lifecycle ---
 
     #[test]
     fn status_transitions_cover_lifecycle() {
@@ -1756,8 +1723,6 @@ mod iter84_behavioral_tests {
         ));
     }
 
-    // --- Test 14: apply_mesh_event_to_status transitions ---
-
     #[test]
     fn apply_started_event_transitions_to_running() {
         let mut status = WorkerMeshStatus::default();
@@ -1789,8 +1754,6 @@ mod iter84_behavioral_tests {
         apply_mesh_event_to_status(&mut status, &MeshSupervisionEvent::WorkerShutdownStarted);
         assert_eq!(status.phase, WorkerMeshPhase::Stopping);
     }
-
-    // --- Test 15: apply_mesh_decision_to_status transitions ---
 
     #[test]
     fn apply_degraded_decision_transitions_to_degraded() {
@@ -1897,8 +1860,6 @@ mod iter84_behavioral_tests {
         assert!(is_mesh_ready_with_status(&policy, &status));
     }
 
-    // --- Test 20: optional mesh disabled status stays ready ---
-
     #[test]
     fn optional_mesh_disabled_still_ready() {
         let policy = MeshSupervisionPolicy::optional();
@@ -1908,7 +1869,7 @@ mod iter84_behavioral_tests {
     }
 }
 
-// --- Iteration 84 (Part F): Shutdown coordination behavioral tests ---
+// Shutdown coordination behavioral tests
 
 #[cfg(test)]
 mod shutdown_coordination_tests {
@@ -1945,7 +1906,6 @@ mod shutdown_coordination_tests {
 
         tx.send(true).unwrap();
 
-        // All receivers see the new value
         assert!(*rx1.borrow());
         assert!(*rx2.borrow());
         assert!(rx3.changed().await.is_ok());
@@ -1973,7 +1933,6 @@ mod shutdown_coordination_tests {
             true
         });
 
-        // Give the task time to start
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         // Send shutdown
@@ -2041,7 +2000,6 @@ mod shutdown_coordination_tests {
             completed_work
         });
 
-        // Let some iterations run
         tokio::time::sleep(Duration::from_millis(50)).await;
         tx.send(true).unwrap();
 
@@ -2078,9 +2036,7 @@ mod one_shot_task_tests {
         // Subscribe BEFORE spawning to avoid missing the exit event.
         let mut exit_rx = registry.subscribe_exits();
 
-        registry.spawn_one_shot("test_oneshot", async {
-            // Clean completion — expected for one-shot tasks.
-        });
+        registry.spawn_one_shot("test_oneshot", async {});
 
         let exit = exit_rx.recv().await.expect("exit event should arrive");
         assert_eq!(exit.name, "test_oneshot");
@@ -2164,20 +2120,6 @@ mod one_shot_task_tests {
     }
 }
 
-// ===========================================================================
-// Part G — Composition-Root Behavioral Tests (Iteration 84, Phases 27-33)
-//
-// These tests prove that the mesh supervision runtime behaves correctly
-// under controlled conditions. They exercise:
-// - Pure decision logic (decide_mesh_action)
-// - Status transitions (apply_mesh_event_to_status, apply_mesh_decision_to_status)
-// - Coordinator loop (event → decision via channels)
-// - Observer event forwarding
-// - Mesh readiness gating (is_mesh_ready)
-// - Policy builder (build_mesh_supervision_policy)
-// - Restart-disabled invariant
-// ===========================================================================
-
 #[cfg(feature = "mesh")]
 mod mesh_supervision_behavioral {
     use std::sync::atomic::Ordering;
@@ -2198,9 +2140,7 @@ mod mesh_supervision_behavioral {
     };
     use synvoid_mesh::worker_integration::{ManagedMeshService, MeshFailureCause};
 
-    // -----------------------------------------------------------------------
     // FakeManagedMeshService — controllable test double
-    // -----------------------------------------------------------------------
 
     /// A fake `ManagedMeshService` for behavioral tests.
     struct FakeManagedMeshService {
@@ -2311,9 +2251,7 @@ mod mesh_supervision_behavioral {
         }
     }
 
-    // -----------------------------------------------------------------------
     // Helper: create a MeshTaskExit with the given class and reason
-    // -----------------------------------------------------------------------
 
     fn make_mesh_exit(class: MeshTaskClass, reason: MeshTaskExitReason) -> MeshTaskExit {
         MeshTaskExit {
@@ -2324,9 +2262,7 @@ mod mesh_supervision_behavioral {
         }
     }
 
-    // ====================================================================
-    // Phase 28 — Required Startup Ordering
-    // ====================================================================
+    // Required Startup Ordering
 
     #[tokio::test]
     async fn required_startup_failure_triggers_shutdown() {
@@ -2363,7 +2299,7 @@ mod mesh_supervision_behavioral {
     #[tokio::test]
     async fn required_policy_blocks_readiness_until_running() {
         let policy = MeshSupervisionPolicy::required();
-        let status = WorkerMeshStatus::default(); // phase = Disabled
+        let status = WorkerMeshStatus::default();
 
         // Disabled phase with required policy → not ready
         // is_mesh_ready checks: !required (false) || phase == Running || (phase == Degraded && allow_degraded)
@@ -2402,10 +2338,6 @@ mod mesh_supervision_behavioral {
         assert_eq!(status.phase, WorkerMeshPhase::Failed);
         // Failed is not Running or Degraded → not ready for required policy
     }
-
-    // ====================================================================
-    // Phase 29 — Optional Startup
-    // ====================================================================
 
     #[tokio::test]
     async fn optional_startup_failure_degrades_not_shutdown() {
@@ -2457,10 +2389,6 @@ mod mesh_supervision_behavioral {
             decision
         );
     }
-
-    // ====================================================================
-    // Phase 30 — Supervision Infrastructure Exit
-    // ====================================================================
 
     #[tokio::test]
     async fn required_exit_stream_closed_triggers_shutdown() {
@@ -2577,13 +2505,8 @@ mod mesh_supervision_behavioral {
         );
     }
 
-    // ====================================================================
-    // Phase 31 — Disabled Runtime
-    // ====================================================================
-
     #[test]
     fn disabled_mesh_policy_has_no_required_pipeline() {
-        // When mesh is disabled, build_mesh_supervision_policy returns None
         let result =
             build_mesh_supervision_policy(false, &synvoid_config::MeshSupervisionConfig::default());
         assert!(
@@ -2609,10 +2532,6 @@ mod mesh_supervision_behavioral {
         assert_eq!(status.phase, WorkerMeshPhase::Disabled);
         // MeshServiceHealth::Healthy is the default; no Debug derive, so just check phase.
     }
-
-    // ====================================================================
-    // Phase 32 — Restart Disabled
-    // ====================================================================
 
     #[tokio::test]
     async fn restart_disabled_policy_never_emits_restart_mesh() {
@@ -2689,17 +2608,12 @@ mod mesh_supervision_behavioral {
         let event = MeshSupervisionEvent::TaskExit(exit);
         let decision = decide_mesh_action(&policy, &WorkerMeshPhase::Running, &event, false);
 
-        // Part B: restart_enabled is overridden to false, so restartable_exit is Degrade
         assert!(
             matches!(decision, MeshSupervisorDecision::MarkDegraded(_)),
             "restart-enabled policy with restart disabled must produce MarkDegraded for restartable exit: {:?}",
             decision
         );
     }
-
-    // ====================================================================
-    // Status Transition Tests
-    // ====================================================================
 
     #[tokio::test]
     async fn apply_started_transitions_to_running() {
@@ -2782,10 +2696,6 @@ mod mesh_supervision_behavioral {
         assert_eq!(status.phase, WorkerMeshPhase::Running);
     }
 
-    // ====================================================================
-    // Readiness Gating Tests
-    // ====================================================================
-
     #[tokio::test]
     async fn readiness_required_running_is_ready() {
         let mut status = WorkerMeshStatus::default();
@@ -2793,7 +2703,6 @@ mod mesh_supervision_behavioral {
 
         let policy = MeshSupervisionPolicy::required();
         assert!(policy.required);
-        // Running → ready
         assert_eq!(status.phase, WorkerMeshPhase::Running);
     }
 
@@ -2815,7 +2724,6 @@ mod mesh_supervision_behavioral {
 
         let mut policy = MeshSupervisionPolicy::required();
         policy.allow_degraded_readiness = true;
-        // Degraded + allow_degraded_readiness=true → ready
         assert_eq!(status.phase, WorkerMeshPhase::Degraded);
     }
 
@@ -2828,7 +2736,7 @@ mod mesh_supervision_behavioral {
 
     #[tokio::test]
     async fn readiness_disabled_not_ready_for_required() {
-        let status = WorkerMeshStatus::default(); // Disabled
+        let status = WorkerMeshStatus::default();
         let policy = MeshSupervisionPolicy::required();
         // Disabled is not Running or Degraded → not ready
         assert!(!matches!(
@@ -2838,19 +2746,10 @@ mod mesh_supervision_behavioral {
         let _ = policy;
     }
 
-    // ====================================================================
-    // Coordinator Behavioral Tests (Phase 27 — runtime proof)
-    //
-    // The coordinator loop is tightly coupled to channel lifetime and task
-    // ownership. Rather than spawning the full coordinator in tests (which
-    // introduces complex cancellation/drop ordering), we prove the pipeline
-    // correctness by testing:
-    // 1. Pure decision function (decide_mesh_action) — exhaustive event coverage
-    // 2. Pure status mutation (apply_mesh_event_to_status) — all transitions
-    // 3. Coordinator creation (create_supervision_pipeline) — channels wired
-    // 4. Observer forwarding (run_mesh_exit_observer) — event relay proven
-    // 5. Full event→decision composition via pure functions (below)
-    // ====================================================================
+    // Coordinator behavioral tests: because the loop is tightly coupled to
+    // channel lifetime and task ownership, the pipeline is proven through pure
+    // decision/status functions, pipeline creation, observer forwarding, and
+    // event-to-decision composition.
 
     #[tokio::test]
     async fn coordinator_pipeline_creation_succeeds() {
@@ -2878,11 +2777,9 @@ mod mesh_supervision_behavioral {
         apply_mesh_event_to_status(&mut status, &event);
         assert_eq!(status.phase, WorkerMeshPhase::Running);
 
-        // Step 2: Classify with decision function
         let decision = decide_mesh_action(&policy, &status.phase, &event, false);
         assert!(matches!(decision, MeshSupervisorDecision::NoAction));
 
-        // Step 3: Apply decision to status
         apply_mesh_decision_to_status(&mut status, &decision);
         assert_eq!(status.phase, WorkerMeshPhase::Running); // NoAction doesn't change phase
     }
@@ -2904,7 +2801,6 @@ mod mesh_supervision_behavioral {
             MeshSupervisorDecision::ShutdownWorker(_)
         ));
 
-        // Step 3: Apply decision
         apply_mesh_decision_to_status(&mut status, &decision);
         assert_eq!(status.phase, WorkerMeshPhase::Failed); // already Failed
     }
@@ -2914,7 +2810,6 @@ mod mesh_supervision_behavioral {
         let policy = MeshSupervisionPolicy::optional();
         let mut status = WorkerMeshStatus::default();
 
-        // StartupFailed → Degrade → MarkDegraded
         let event = MeshSupervisionEvent::StartupFailed("test".to_string());
         apply_mesh_event_to_status(&mut status, &event);
         let decision = decide_mesh_action(&policy, &status.phase, &event, false);
@@ -2924,17 +2819,9 @@ mod mesh_supervision_behavioral {
         assert_eq!(status.phase, WorkerMeshPhase::Degraded);
     }
 
-    // ====================================================================
-    // Observer Behavioral Tests
-    //
-    // The observer (run_mesh_exit_observer) is a thin relay from broadcast
-    // to mpsc. Its behavior is verified by:
-    // 1. Source-text guard tests (observer_forwards_exit_stream_closed_to_coordinator, etc.)
-    // 2. The coordinator pipeline tests below which compose observer→coordinator→decision
-    //
-    // Direct async broadcast tests are fragile due to tokio runtime scheduling
-    // non-determinism. The pure-function tests provide stronger behavioral proof.
-    // ====================================================================
+    // Observer behavioral tests: the relay from broadcast to mpsc is covered by
+    // source guards and coordinator pipeline tests; direct async broadcast tests
+    // would be scheduling-dependent.
 
     #[tokio::test]
     async fn observer_stops_on_shutdown() {
@@ -2953,7 +2840,6 @@ mod mesh_supervision_behavioral {
             .await;
         });
 
-        // Give observer time to start
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         // Signal shutdown
@@ -2964,10 +2850,6 @@ mod mesh_supervision_behavioral {
         assert!(result.is_ok(), "observer must exit after shutdown signal");
     }
 
-    // ====================================================================
-    // Policy Builder Tests
-    // ====================================================================
-
     #[test]
     fn build_policy_disabled_returns_none() {
         let config = synvoid_config::MeshSupervisionConfig::default();
@@ -2977,8 +2859,8 @@ mod mesh_supervision_behavioral {
 
     #[test]
     fn build_policy_required_config() {
-        // Phase 41 contract: restart tuning must be default while restart is
-        // disabled (limit 3 here); the builder forces the policy limit to 0.
+        // Restart tuning must be default while restart is disabled (limit 3
+        // here); the builder forces the policy limit to 0.
         let config = synvoid_config::MeshSupervisionConfig {
             required: true,
             restart_enabled: false,
@@ -3016,7 +2898,6 @@ mod mesh_supervision_behavioral {
             .unwrap();
 
         assert!(!policy.required);
-        // Part B: restart_enabled is overridden to false, so restart_limit is 0
         assert_eq!(policy.restart_limit, 0);
         assert!(!policy.readiness_requires_mesh);
         assert!(policy.allow_degraded_readiness);
@@ -3026,8 +2907,8 @@ mod mesh_supervision_behavioral {
 
     #[test]
     fn build_policy_restart_disabled_overrides_limit() {
-        // Default tuning in (Phase 41 rejects non-default tuning while restart
-        // is disabled); the builder still forces the policy limit to 0.
+        // Non-default tuning is rejected while restart is disabled; the builder
+        // still forces the policy limit to 0.
         let config = synvoid_config::MeshSupervisionConfig {
             required: true,
             restart_enabled: false,
@@ -3062,10 +2943,6 @@ mod mesh_supervision_behavioral {
             "restart_enabled must have limit overridden to 0 (restart not implemented)"
         );
     }
-
-    // ====================================================================
-    // MeshShutdownReport Disposition Tests
-    // ====================================================================
 
     #[test]
     fn clean_shutdown_report_classifies_clean() {
@@ -3128,23 +3005,19 @@ mod mesh_supervision_behavioral {
         );
     }
 
-    // ====================================================================
-    // Integration: Full Pipeline (pure function composition)
-    // ====================================================================
-
     #[tokio::test]
     async fn full_pipeline_started_then_failure() {
         let policy = MeshSupervisionPolicy::optional();
         let mut status = WorkerMeshStatus::default();
 
-        // Phase 1: Started event
+        // Started event
         let event1 = MeshSupervisionEvent::Started;
         apply_mesh_event_to_status(&mut status, &event1);
         let decision1 = decide_mesh_action(&policy, &status.phase, &event1, false);
         apply_mesh_decision_to_status(&mut status, &decision1);
         assert_eq!(status.phase, WorkerMeshPhase::Running);
 
-        // Phase 2: StartupFailed event
+        // StartupFailed event
         let event2 = MeshSupervisionEvent::StartupFailed("connection refused".to_string());
         apply_mesh_event_to_status(&mut status, &event2);
         let decision2 = decide_mesh_action(&policy, &status.phase, &event2, false);
@@ -3173,10 +3046,6 @@ mod mesh_supervision_behavioral {
             decision
         );
     }
-
-    // ====================================================================
-    // WorkerShutdownCause Mapping Tests
-    // ====================================================================
 
     #[test]
     fn mesh_failure_startup_failed_maps_correctly() {
@@ -3218,25 +3087,18 @@ mod mesh_supervision_behavioral {
         );
     }
 
-    // ====================================================================
-    // Phase 33 — Background Ownership (structural proof)
-    // ====================================================================
-
     #[test]
     fn mesh_init_has_all_background_task_fields() {
-        // Verify that MeshInit carries the background task descriptors
-        // that the composition root spawns in Phase 13.5.
-        // This is a structural proof that the ownership contract is enforced.
+        // MeshInit must carry the background task descriptors spawned by the
+        // composition root.
         let content = std::fs::read_to_string("src/worker/unified_server/init_mesh.rs")
             .expect("failed to read init_mesh.rs");
 
-        // DNS verification registries
         assert!(
             content.contains("dns_verification_registries"),
             "MeshInit must carry dns_verification_registries"
         );
 
-        // YARA broadcast
         assert!(
             content.contains("yara_broadcast"),
             "MeshInit must carry yara_broadcast"
@@ -3260,7 +3122,6 @@ mod mesh_supervision_behavioral {
         let content = std::fs::read_to_string("src/worker/unified_server/mod.rs")
             .expect("failed to read mod.rs");
 
-        // Phase 13.5 must exist with registry spawn calls
         assert!(
             content.contains("spawn_background") || content.contains("spawn_one_shot"),
             "composition root must spawn mesh tasks via registry"
@@ -3296,10 +3157,6 @@ mod mesh_supervision_behavioral {
         );
     }
 
-    // ====================================================================
-    // Iteration 86 Phase 5: Startup-Order Behavioral Tests
-    // ====================================================================
-
     #[tokio::test]
     async fn required_startup_blocked_implies_no_support_tasks() {
         // When required mesh startup fails, support tasks must never be registered.
@@ -3327,7 +3184,6 @@ mod mesh_supervision_behavioral {
         let mut status = WorkerMeshStatus::default();
         status.transition_starting();
 
-        // Simulate successful startup
         let event = MeshSupervisionEvent::Started;
         apply_mesh_event_to_status(&mut status, &event);
         let decision = decide_mesh_action(&policy, &status.phase, &event, false);
@@ -3401,17 +3257,12 @@ mod mesh_supervision_behavioral {
             MeshSupervisorDecision::ShutdownWorker(_)
         ));
 
-        // Optional success → NoAction
         let opt_policy = MeshSupervisionPolicy::optional();
         let opt_event = MeshSupervisionEvent::Started;
         let opt_decision =
             decide_mesh_action(&opt_policy, &WorkerMeshPhase::Starting, &opt_event, false);
         assert!(matches!(opt_decision, MeshSupervisorDecision::NoAction));
     }
-
-    // ====================================================================
-    // Iteration 86 Phase 25: Status Transition Behavioral Tests
-    // ====================================================================
 
     #[tokio::test]
     async fn optional_startup_reports_starting_while_blocked() {
@@ -3442,7 +3293,6 @@ mod mesh_supervision_behavioral {
         let t2 = status.last_transition;
         assert!(t2 >= t1);
 
-        // Verify phase is Running
         assert_eq!(status.phase, WorkerMeshPhase::Running);
     }
 
@@ -3508,7 +3358,6 @@ mod mesh_supervision_behavioral {
         status.transition_starting();
         status.transition_running();
 
-        // Simulate heartbeat reading
         let phase = status.phase;
         let health = &status.health;
         assert_eq!(phase, WorkerMeshPhase::Running);
@@ -3518,8 +3367,6 @@ mod mesh_supervision_behavioral {
         );
     }
 }
-
-// --- Iteration 87 Phase 14: Support generation behavioral tests ---
 
 #[cfg(test)]
 mod support_generation_tests {
@@ -3547,7 +3394,6 @@ mod support_generation_tests {
         tx.send(true).unwrap();
         assert!(*rx.borrow_and_update());
 
-        // Second cancel is safe.
         tx.send(true).unwrap();
         assert!(*rx.borrow_and_update());
     }
@@ -3658,14 +3504,13 @@ mod support_generation_tests {
         );
     }
 
-    /// Option::take() correctly clears the bundle, matching the Phase 11
-    /// pattern where active_mesh_support.take() cancels and clears.
+    /// Option::take() clears the bundle, matching active_mesh_support.take()
+    /// cancelling and clearing.
     #[test]
     fn active_mesh_support_take_clears_bundle() {
         let mut opt: Option<i32> = Some(42);
         assert_eq!(opt.take(), Some(42));
         assert_eq!(opt, None);
-        // Second take is safe and returns None.
         assert_eq!(opt.take(), None);
     }
 }

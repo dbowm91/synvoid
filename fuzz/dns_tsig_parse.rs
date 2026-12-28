@@ -2,12 +2,9 @@
 
 //! Fuzz target for the TSIG RR parser.
 //!
-//! The audit (D12) found `parse_tsig_from_query` did not follow the RR layout,
-//! skipped CLASS but not TTL/RDLENGTH, and could read `query[pos]` with
-//! `pos == len`. The function is reachable before any ACL check on AXFR/IXFR,
-//! so a panic here is a pre-authentication remote panic once transfers are
-//! enabled. This target runs it at several `qd_end` values, including one
-//! taken from the input itself.
+//! Exercises TSIG parsing on arbitrary query bytes and several question-end
+//! offsets. Parsing occurs before AXFR/IXFR ACL checks, so bounds failures are
+//! remotely reachable when transfers are enabled.
 
 use libfuzzer_sys::fuzz_target;
 use synvoid::dns::tsig::parse_tsig_from_query;

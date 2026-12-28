@@ -60,7 +60,6 @@ fn domain_crates_do_not_import_root_synvoid_crate() {
     for path in &files {
         let relative = path.strip_prefix(&repo).unwrap().display().to_string();
 
-        // Check allowlist
         if allowset.iter().any(|a| relative.contains(a)) {
             continue;
         }

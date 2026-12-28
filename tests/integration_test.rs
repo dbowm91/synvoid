@@ -1340,7 +1340,6 @@ mod mesh_protocol_roundtrip_tests {
 
     fn roundtrip_with_length(msg: &MeshMessage) -> MeshMessage {
         let encoded = msg.encode_with_length().expect("encode_with_length failed");
-        // Skip 4-byte length prefix
         MeshMessage::decode(&encoded[4..]).expect("decode failed")
     }
 
@@ -1874,8 +1873,6 @@ mod ipc_serialization_tests {
         }
     }
 
-    // ── Admin config validation tests ────────────────────────────────
-
     mod admin_config_tests {
         use synvoid::config::admin::{AdminConfig, AdminCorsConfig, AdminRateLimitConfig};
 
@@ -2307,7 +2304,6 @@ mod xff_validation_tests {
 
     #[test]
     fn test_validate_and_truncate_xff_private_ip_rejected() {
-        // Private IPs are now preserved (H-01 fix) — proxy no longer strips them.
         let result = validate_and_truncate_xff("10.0.0.1", "8.8.8.8");
         assert_eq!(result, "10.0.0.1, 8.8.8.8");
     }
@@ -4097,10 +4093,8 @@ mod waf_attack_detection_tests {
         ));
     }
 
-    /// Phase 03 (W5c): max_request_body_size is a standalone/test seam, not a
-    /// request-path cap. The pipeline (collect_and_scan_request_body) is the
-    /// only owner of the 413, so the request path no longer reports a
-    /// body_size pseudo-attack.
+    /// Direct callers that set a body cap keep the standalone `body_size`
+    /// result; the application pipeline sets the cap to `None` and owns 413.
     #[tokio::test]
     async fn test_body_size_limit() {
         let config = AttackDetectionConfig {
@@ -4135,9 +4129,33 @@ mod waf_attack_detection_tests {
                 .0
                 .as_ref()
                 .and_then(|r| r.fingerprint.as_deref())
-                .is_none_or(|f| !f.starts_with("body_size:")),
-            "the request path must not report body_size, got {:?}",
+                .is_some_and(|f| f.starts_with("body_size:")),
+            "a direct caller with an explicit cap must report body_size, got {:?}",
             result.0
+        );
+
+        let app_detector = AttackDetector::new(AttackDetectionConfig {
+            max_request_body_size: None,
+            ..Default::default()
+        });
+        let app_result = app_detector
+            .check_request(
+                client_ip,
+                &http::Method::POST,
+                "/upload",
+                None,
+                &make_headers(),
+                Some(b"this body is way too long for the limit"),
+            )
+            .await;
+        assert!(
+            app_result
+                .0
+                .as_ref()
+                .and_then(|r| r.fingerprint.as_deref())
+                .is_none_or(|f| !f.starts_with("body_size:")),
+            "the application request path must not report body_size, got {:?}",
+            app_result.0
         );
     }
 
@@ -4605,8 +4623,6 @@ mod waf_attack_detection_tests {
         let normal_detector = create_attack_detector();
         let high_detector = create_high_paranoia_detector();
 
-        // Use a query that won't trigger any patterns even at high paranoia level 3
-        // High paranoia adds patterns like "=" so we avoid those characters
         let normal_client_ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
         let normal_result = normal_detector
             .check_request(

@@ -8,11 +8,11 @@
 pub mod server;
 
 // Composition: the configured site table becomes the per-tenant handshake
-// plan that `HttpsServer` materializes (audit finding M3, designs B and C).
+// plan that `HttpsServer` materializes.
 pub mod tenancy;
 
 // Composition-owned adapters bridging `synvoid-tls` providers to the
-// DNS-owned encrypted-transport capabilities (Phase 134).
+// DNS-owned encrypted-transport capabilities.
 #[cfg(feature = "dns")]
 pub mod dns_providers;
 

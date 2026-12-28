@@ -1,15 +1,4 @@
-//! Phase 133 Workstream A — TLS **provider** evidence for `CertResolver`.
-//!
-//! Phase 130 recorded that DNS calls *zero* methods on `CertResolver` and
-//! left the inversion target unproven. That is wrong: DNS calls exactly one —
-//! `build_server_config()`, which returns a rustls `ServerConfig`. This suite
-//! pins what that one call actually produces, because every one of those
-//! behaviors is what a DNS-owned trait in Phase 134 would have to reproduce
-//! byte for byte.
-//!
-//! Everything here runs against a real rustls handshake rather than by
-//! inspecting struct fields alone, so the SNI, ALPN, and protocol-version
-//! claims are observed rather than inferred.
+//! TLS handshake and certificate-selection regression tests.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -33,8 +22,6 @@ use synvoid_tls::{InternalClientAuthConfig, InternalTlsConfig};
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
-
-// ---- certificate material --------------------------------------------------
 
 struct Pki {
     dir: PathBuf,
@@ -82,8 +69,6 @@ fn ca_and_signed_leaf() -> ((String, String), (String, String)) {
     (ca, leaf)
 }
 
-/// Three server certificates with distinct keys (so the presented chain
-/// identifies which one was selected), plus a client certificate and a CA.
 fn pki(name: &str) -> Pki {
     let dir = temp_dir(name);
     let (default_pem, default_key) = self_signed(&["default.invalid"]);
@@ -122,10 +107,6 @@ fn leaf_der(pem: &str) -> Vec<u8> {
     certs[0].as_ref().to_vec()
 }
 
-// ---- handshake harness -----------------------------------------------------
-
-/// A verifier that records the presented leaf instead of validating it, so the
-/// suite can assert *which* certificate the resolver selected.
 struct Capture {
     leaf: Arc<Mutex<Option<Vec<u8>>>>,
     provider: Arc<CryptoProvider>,
@@ -314,9 +295,6 @@ fn handshake(server_config: Arc<ServerConfig>, options: ClientOptions<'_>) -> Ha
     let (client, alpn) = match ServerName::try_from(options.server_name.to_string()) {
         Ok(name) => match ClientConnection::new(Arc::new(config), name) {
             Ok(connection) => {
-                // `StreamOwned` takes the connection by value; passing `&mut`
-                // would leave the `Deref<Target = ConnectionCommon<_>>` bound
-                // unsatisfied.
                 let mut stream = StreamOwned::new(connection, socket);
                 let outcome = {
                     let StreamOwned { conn, sock } = &mut stream;
@@ -324,9 +302,6 @@ fn handshake(server_config: Arc<ServerConfig>, options: ClientOptions<'_>) -> Ha
                 };
                 match outcome {
                     Ok(_) => {
-                        // The echo is best effort: a rejected handshake may
-                        // have already torn the connection down, and this suite
-                        // asserts on the handshake, not on the echo.
                         let _ = stream.write_all(b"ping");
                         let _ = stream.flush();
                         let mut buf = [0u8; 4];
@@ -355,7 +330,6 @@ fn handshake(server_config: Arc<ServerConfig>, options: ClientOptions<'_>) -> Ha
     }
 }
 
-/// Accept one connection, complete the server handshake, and echo 4 bytes.
 fn drive_server(listener: &TcpListener, config: Arc<ServerConfig>) -> Result<(), String> {
     let (socket, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
     bound(&socket);
@@ -382,9 +356,7 @@ fn tls_config(pki: &Pki, mutate: impl FnOnce(&mut InternalTlsConfig)) -> Interna
         enabled: true,
         cert_path: Some(pki.dir.join("default.pem")),
         key_path: Some(pki.dir.join("default.key")),
-        // The watch directory populates the SNI map keyed by file stem.
         watch_dir: Some(pki.dir.clone()),
-        // Keep the fixture deterministic: the real default is `true` for both.
         prefer_post_quantum: false,
         tls_1_3_only: true,
         enable_tls_12_fallback: false,
@@ -403,11 +375,6 @@ fn loaded_resolver(pki: &Pki, mutate: impl FnOnce(&mut InternalTlsConfig)) -> Ce
     resolver
 }
 
-// ---- Workstream A.1 — SNI selection ----------------------------------------
-
-/// A-1a: an exact SNI match selects that domain's certificate. The presented
-/// leaf is compared byte for byte against the on-disk certificate for
-/// `example.com`, so this distinguishes selection from fallback.
 #[test]
 fn exact_sni_match_selects_that_domain_certificate() {
     let pki = pki("sni-exact");
@@ -439,8 +406,6 @@ fn exact_sni_match_selects_that_domain_certificate() {
     );
 }
 
-/// A-1b: a name covered only by a wildcard certificate selects it. The resolver
-/// derives `*.example.com` from the SNI by discarding the leading label.
 #[test]
 fn unmatched_label_falls_back_to_the_wildcard_certificate() {
     let pki = pki("sni-wildcard");
@@ -468,9 +433,6 @@ fn unmatched_label_falls_back_to_the_wildcard_certificate() {
     );
 }
 
-/// A-1c: a name matching neither the map nor a wildcard falls back to the
-/// default certificate rather than failing the handshake. This is the
-/// behavior that lets a single listener serve unrelated names.
 #[test]
 fn unknown_sni_falls_back_to_the_default_certificate() {
     let pki = pki("sni-unknown");
@@ -498,13 +460,8 @@ fn unknown_sni_falls_back_to_the_default_certificate() {
     );
 }
 
-/// A-1d: with no certificate loaded at all there is nothing to fall back to,
-/// so the handshake fails. `build_server_config` still succeeds, because the
-/// resolver is installed as the cert resolver and only discovers the emptiness
-/// when a client actually offers an SNI.
 #[test]
 fn a_resolver_with_no_certificates_fails_the_handshake() {
-    // No `load_certificates()` call, and no `cert_path` at all.
     let resolver = CertResolver::new(InternalTlsConfig {
         enabled: true,
         prefer_post_quantum: false,
@@ -529,8 +486,6 @@ fn a_resolver_with_no_certificates_fails_the_handshake() {
         "the server must reject a handshake it has no certificate for"
     );
 }
-
-// ---- Workstream A.4 — ALPN -------------------------------------------------
 
 #[test]
 fn build_server_config_sets_requested_alpn_protocols() {
@@ -597,11 +552,6 @@ fn empty_alpn_offer_negotiates_nothing() {
     assert_eq!(handshake.alpn, None);
 }
 
-// ---- Workstream A.7 — protocol version policy ------------------------------
-
-/// A-7a: `tls_1_3_only = true` admits TLS 1.3 and refuses TLS 1.2. Asserted
-/// at the handshake rather than by field inspection, because `ServerConfig`
-/// does not expose its enabled version list.
 #[test]
 fn tls_1_3_only_admits_1_3_and_refuses_1_2() {
     let pki = pki("versions-13-only");
@@ -637,7 +587,6 @@ fn tls_1_3_only_admits_1_3_and_refuses_1_2() {
     );
 }
 
-/// A-7b: `enable_tls_12_fallback = true` admits both.
 #[test]
 fn tls_1_2_fallback_admits_both_versions() {
     let pki = pki("versions-fallback");
@@ -668,11 +617,6 @@ fn tls_1_2_fallback_admits_both_versions() {
     }
 }
 
-/// A-7c: with **neither** flag set, `build_server_config` takes its final
-/// `else` branch and admits both versions, logging a backward-compatibility
-/// warning. That branch is only reachable through explicit configuration,
-/// because `InternalTlsConfig::default()` sets `tls_1_3_only = true` (A-7e).
-/// The distinction matters: "neither flag" is not "the default".
 #[test]
 fn neither_version_flag_admits_both_versions() {
     let pki = pki("versions-backcompat");
@@ -699,10 +643,6 @@ fn neither_version_flag_admits_both_versions() {
     }
 }
 
-/// A-7e: the type's own default is TLS 1.3 only, with post-quantum preference
-/// on and OCSP stapling on. Pinned so that a change to `Default` — which every
-/// composition root inherits when it does not spell the field out — cannot
-/// quietly relax the version floor.
 #[test]
 fn the_internal_tls_config_default_is_tls_1_3_only() {
     let config = InternalTlsConfig::default();
@@ -717,14 +657,6 @@ fn the_internal_tls_config_default_is_tls_1_3_only() {
     );
 }
 
-/// A-7d (F-7): `prefer_post_quantum` is not a gate. It only emits a debug log
-/// and a counter; it does not select key-exchange groups. A client that offers
-/// *only* the hybrid group still completes a handshake against a server built
-/// with the flag off, because the compiled-in `prefer-post-quantum` rustls
-/// feature — not this setting — determines the group's availability.
-///
-/// A DNS-owned trait in Phase 134 must therefore not be described as
-/// "honouring a post-quantum preference": there is no preference to honour.
 #[test]
 fn prefer_post_quantum_does_not_gate_the_hybrid_key_exchange() {
     use rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768;
@@ -743,7 +675,6 @@ fn prefer_post_quantum_does_not_gate_the_hybrid_key_exchange() {
         ClientOptions {
             server_name: "example.com",
             versions: vec![&rustls::version::TLS13],
-            // `X25519MLKEM768` is already a `&'static dyn SupportedKxGroup`.
             kx_groups: Some(vec![X25519MLKEM768]),
             ..Default::default()
         },
@@ -759,11 +690,6 @@ fn prefer_post_quantum_does_not_gate_the_hybrid_key_exchange() {
         .unwrap_or_else(|e| panic!("server must accept the hybrid group: {e}"));
 }
 
-// ---- Workstream A.5 — mTLS failure paths -----------------------------------
-
-/// A-5a: client auth enabled with no `ca_cert_path` is a hard error, and the
-/// message is the provider's own. A DNS-owned trait must not swallow or
-/// restate it.
 #[test]
 fn client_auth_without_a_ca_path_is_a_hard_error_with_a_stable_message() {
     let pki = pki("mtls-no-ca");
@@ -771,8 +697,6 @@ fn client_auth_without_a_ca_path_is_a_hard_error_with_a_stable_message() {
         config.client_auth = InternalClientAuthConfig {
             enabled: true,
             ca_cert_path: None,
-            // Absent `require` means "refuse an anonymous client", which is
-            // what this test pins.
             require: true,
         };
     });
@@ -786,15 +710,6 @@ fn client_auth_without_a_ca_path_is_a_hard_error_with_a_stable_message() {
     );
 }
 
-/// A-5b (F-11): a CA file containing no certificates is a hard error, and the
-/// message comes from `load_ca_certs`, not from `build_server_config`.
-///
-/// That makes the `"No CA certificates found for client authentication"` branch
-/// in `build_server_config` **dead**: `load_ca_certs` returns
-/// `Err("No CA certificates found in file")` before it can return an empty
-/// `RootCertStore`, so the `if !ca_certs.is_empty()` guard is always true by
-/// the time it is reached. The message an operator actually sees is the
-/// `load_ca_certs` one, so that is what is pinned here.
 #[test]
 fn client_auth_with_an_empty_ca_file_is_a_hard_error() {
     let pki = pki("mtls-empty-ca");
@@ -815,8 +730,6 @@ fn client_auth_with_an_empty_ca_file_is_a_hard_error() {
     assert_eq!(error.to_string(), "No CA certificates found in file");
 }
 
-/// A-5b': a CA file that exists but is not a certificate fails the same way, so
-/// the empty-file message is not specific to emptiness.
 #[test]
 fn a_malformed_ca_file_is_rejected_before_the_verifier_is_built() {
     let pki = pki("mtls-malformed-ca");
@@ -835,13 +748,9 @@ fn a_malformed_ca_file_is_rejected_before_the_verifier_is_built() {
     let error = resolver
         .build_server_config(&[])
         .expect_err("a malformed CA file must fail");
-    // The PEM iterator yields no certificates, so this is the same path as the
-    // empty file.
     assert_eq!(error.to_string(), "No CA certificates found in file");
 }
 
-/// A-5b'': a `ca_cert_path` that does not exist is a distinct, more useful
-/// error, because it names the file that could not be opened.
 #[test]
 fn a_missing_ca_file_reports_the_io_failure() {
     let resolver = CertResolver::new(InternalTlsConfig {
@@ -866,9 +775,6 @@ fn a_missing_ca_file_reports_the_io_failure() {
     );
 }
 
-/// A-5c: with a valid CA the client verifier is actually installed — a client
-/// presenting no certificate is rejected, while one presenting a certificate
-/// signed by that CA is admitted.
 #[test]
 fn a_valid_ca_installs_a_working_client_verifier() {
     let pki = pki("mtls-valid-ca");
@@ -910,12 +816,6 @@ fn a_valid_ca_installs_a_working_client_verifier() {
         .unwrap_or_else(|e| panic!("a signed client certificate must be accepted: {e}"));
 }
 
-// ---- Workstream A.2 — reload semantics -------------------------------------
-
-/// A-2a: loading certificates emits exactly one reload event. The reload
-/// channel is the provider's own; nothing in the DNS crate subscribes to it
-/// (pinned by a repo guard), so the sender and receiver are both inside
-/// `synvoid-tls` / composition.
 #[test]
 fn loading_certificates_emits_one_reload_event() {
     let pki = pki("reload-success");
@@ -923,21 +823,16 @@ fn loading_certificates_emits_one_reload_event() {
     let mut events = resolver.reload_tx().subscribe();
 
     resolver.load_certificates().expect("load succeeds");
-    // The broadcast send happens inside `load_certificates`, so the event is
-    // already queued; `try_recv` avoids needing a runtime for these tests.
     events
         .try_recv()
         .expect("a reload event must be emitted on a successful load");
     assert!(events.try_recv().is_err(), "exactly one event per load");
 }
 
-/// A-2b: a failed load emits nothing, so a failed reload cannot be mistaken
-/// for a successful one. The message is the provider's own.
 #[test]
 fn a_failed_load_emits_no_reload_event() {
     let resolver = CertResolver::new(InternalTlsConfig {
         enabled: true,
-        // No certificate path at all.
         cert_path: None,
         key_path: None,
         prefer_post_quantum: false,
@@ -957,15 +852,6 @@ fn a_failed_load_emits_no_reload_event() {
     );
 }
 
-/// A-2c: a reload is visible through an **already-built** `ServerConfig`. The
-/// config holds `Arc<dyn ResolvesServerCert>` over a clone of the resolver, and
-/// the resolver's certificate map is interior-mutable, so replacing the on-disk
-/// material and reloading changes what a live listener serves without any
-/// rebuild.
-///
-/// This is the mechanism a DNS-owned trait in Phase 134 must preserve: whatever
-/// replaces `CertResolver` has to stay clone-cheap and keep that same
-/// indirection, or encrypted-transport reload stops working.
 #[test]
 fn a_reload_is_visible_through_an_already_built_server_config() {
     let pki = pki("reload-in-place");
@@ -994,8 +880,6 @@ fn a_reload_is_visible_through_an_already_built_server_config() {
         "precondition: the original default certificate is served"
     );
 
-    // Replace the on-disk default with a different certificate and key, then
-    // reload through the same resolver the live config is already using.
     let (replacement_pem, replacement_key) = self_signed(&["replacement.invalid"]);
     std::fs::write(pki.dir.join("default.pem"), &replacement_pem).expect("swap certificate");
     std::fs::write(pki.dir.join("default.key"), &replacement_key).expect("swap key");
@@ -1019,23 +903,8 @@ fn a_reload_is_visible_through_an_already_built_server_config() {
     );
 }
 
-// ---- Workstream A.3 — private-key ownership --------------------------------
-
-/// A-3: private-key material is read, validated, and loaded entirely inside
-/// `synvoid-tls`, and the only thing that crosses the boundary is
-/// `Arc<rustls::ServerConfig>`.
-///
-/// The seam is pinned here at the type level by writing out the exact
-/// signature. The source-level half of this invariant — that `synvoid-dns`
-/// never names `PrivateKeyDer`, `CertifiedKey`, or `load_private_key` — is
-/// gated in `tools/synvoid-repo-guards/tests/dns_dependency_edges.rs`
-/// (`dns_never_names_tls_private_key_material`), because a guard that reads a
-/// sibling crate's source belongs in the crate that knows about both, not in
-/// `synvoid-tls`'s test suite.
 #[test]
 fn the_provider_boundary_exposes_only_an_arc_server_config() {
-    /// The seam's exact shape, named so a signature change fails to compile
-    /// here rather than silently widening the boundary.
     type BuildServerConfig =
         fn(
             &CertResolver,
@@ -1046,10 +915,6 @@ fn the_provider_boundary_exposes_only_an_arc_server_config() {
     let _ = build;
 }
 
-// ---- Phase 08 M3 — per-site and per-listener handshake policy -------------
-
-/// Build a plan from borrowed fixtures, so each test reads as the shape of the
-/// configuration rather than as a pile of `to_string` calls.
 fn policy_plan(
     global: HandshakePolicy,
     listeners: Vec<(&str, HandshakePolicy)>,
@@ -1074,12 +939,10 @@ fn policy_plan(
     }
 }
 
-/// The pre-M3 policy: no client auth and the global version range.
 fn inherited() -> HandshakePolicy {
     HandshakePolicy::default()
 }
 
-/// Client auth that refuses an anonymous client.
 fn requiring_client_auth(ca: &Path) -> HandshakePolicy {
     HandshakePolicy {
         client_auth: ClientAuthPolicy {
@@ -1091,8 +954,6 @@ fn requiring_client_auth(ca: &Path) -> HandshakePolicy {
     }
 }
 
-/// Client auth that asks for a certificate and accepts none — the case that
-/// must apply `allow_unauthenticated()` rather than reuse the strict verifier.
 fn optional_client_auth(ca: &Path) -> HandshakePolicy {
     HandshakePolicy {
         client_auth: ClientAuthPolicy {
@@ -1104,9 +965,6 @@ fn optional_client_auth(ca: &Path) -> HandshakePolicy {
     }
 }
 
-/// M3-B: a site policy applies to that SNI and to nothing else. The two
-/// handshakes are what distinguish "scoped" from "global": an anonymous client
-/// is refused on `example.com` and admitted on every other name.
 #[test]
 fn site_client_auth_requires_a_certificate_for_that_sni_only() {
     let pki = pki("m3-site-client-auth");
@@ -1165,8 +1023,6 @@ fn site_client_auth_requires_a_certificate_for_that_sni_only() {
         .as_ref()
         .unwrap_or_else(|e| panic!("a certificate signed by the site CA must be accepted: {e}"));
 
-    // Every other name stays on the process default, which is the whole point:
-    // one site turning on mTLS must not force it on its neighbours.
     let other = tenants.select(None, Some("default.invalid"));
     assert!(
         !tenants.requires_client_auth(&other),
@@ -1184,8 +1040,6 @@ fn site_client_auth_requires_a_certificate_for_that_sni_only() {
     });
 }
 
-/// M3-C: the listener override wins over the site that owns the SNI, and
-/// `require = false` really is permissive on the wire.
 #[test]
 fn listener_client_auth_overrides_the_global_default() {
     let pki = pki("m3-listener-client-auth");
@@ -1206,8 +1060,6 @@ fn listener_client_auth_overrides_the_global_default() {
         "global, listener and site policies differ"
     );
 
-    // Listener first: "public" demands a certificate even though the site that
-    // owns example.com would accept an anonymous client.
     let on_listener = tenants.select(Some("public"), Some("example.com"));
     assert!(tenants.requires_client_auth(&on_listener));
     let anonymous = handshake(
@@ -1222,8 +1074,6 @@ fn listener_client_auth_overrides_the_global_default() {
         "the listener override must win over the site policy"
     );
 
-    // Without a listener override the site policy applies, and require = false
-    // must admit an anonymous client rather than fail the handshake later.
     let on_site = tenants.select(None, Some("example.com"));
     assert!(
         !tenants.requires_client_auth(&on_site),
@@ -1241,8 +1091,6 @@ fn listener_client_auth_overrides_the_global_default() {
         .as_ref()
         .unwrap_or_else(|e| panic!("require = false must accept an anonymous client: {e}"));
 
-    // A listener that declares neither keeps the global pointer, so nothing new
-    // is allocated for it.
     let global = tenants.global();
     let unconfigured = tenants.select(Some("internal"), Some("default.invalid"));
     assert!(
@@ -1251,8 +1099,6 @@ fn listener_client_auth_overrides_the_global_default() {
     );
 }
 
-/// M3-C: the version floor travels in the same per-target policy, so raising it
-/// for one site does not raise it for the process.
 #[test]
 fn a_site_tls_floor_applies_to_that_sni_only() {
     let pki = pki("m3-floor");
@@ -1297,8 +1143,6 @@ fn a_site_tls_floor_applies_to_that_sni_only() {
     );
 }
 
-/// M3-B: a CA that cannot be read is a startup failure that names both the owner
-/// and the path, never a silent downgrade to an open listener.
 #[test]
 fn missing_ca_file_fails_startup_for_the_named_site() {
     let pki = pki("m3-missing-ca");
@@ -1331,7 +1175,6 @@ fn missing_ca_file_fails_startup_for_the_named_site() {
         "the error must say the file could not be read: {error}"
     );
 
-    // A listener-owned policy is attributed to the listener, not to a site.
     let listener_plan = policy_plan(
         inherited(),
         vec![("edge", requiring_client_auth(&missing))],
@@ -1347,8 +1190,6 @@ fn missing_ca_file_fails_startup_for_the_named_site() {
     );
 }
 
-/// M3-C: when nothing overrides the default, the map holds exactly the config
-/// the deployment already had, so pre-M3 installs allocate nothing extra.
 #[test]
 fn a_deployment_without_overrides_keeps_one_server_config() {
     let pki = pki("m3-no-overrides");

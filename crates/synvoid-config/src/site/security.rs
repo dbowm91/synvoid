@@ -101,9 +101,8 @@ pub struct SiteSecurityHeadersConfig {
     pub cors: SiteCorsConfig,
     #[serde(default)]
     pub cookie: SiteCookieConfig,
-    /// Harden upstream `Set-Cookie` headers before they reach the client
-    /// (audit finding S6a). Off by default: rewriting a cookie can break a
-    /// legitimate cross-host `Domain` setup, so the operator opts in.
+    /// Harden upstream `Set-Cookie` headers before they reach the client.
+    /// Off by default because rewriting cookies can break cross-host domains.
     ///
     /// When on, `upstream_response_transform::rewrite_upstream_cookies` adds
     /// `Secure` (TLS requests only), `HttpOnly` and `SameSite=Lax` where
@@ -149,7 +148,7 @@ fn default_date_jitter() -> Option<u32> {
 }
 
 impl SiteSecurityHeadersConfig {
-    /// The single owner of the security-headers decision (audit finding S5).
+    /// Resolve this site's security-headers setting against the global value.
     ///
     /// A site that sets `enabled` explicitly wins in both directions: an
     /// unset value inherits `global_security_headers`. This replaces the old

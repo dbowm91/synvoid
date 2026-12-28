@@ -22,8 +22,7 @@ use crate::ml_dsa::MeshMlDsaSigner;
 use crate::organization::TierClaim;
 use crate::transports::MeshTransportType;
 
-// Phase 27: canonical wire constants owned by `synvoid-mesh-protocol`.
-// Re-exported here for `synvoid_mesh::protocol::*` compatibility.
+// Re-export canonical wire constants for `synvoid_mesh::protocol::*` compatibility.
 pub use synvoid_mesh_protocol::{
     is_compatible_message_version, COMPRESSION_THRESHOLD, MAX_REPLAY_CACHE_SIZE,
     MAX_WIRE_MESSAGE_SIZE, MESH_MESSAGE_VERSION, NONCE_SIZE, PRIORITY_TIER_ENTERPRISE,
@@ -132,7 +131,7 @@ impl MeshMessageSigner {
             Err(_) => return false,
         };
 
-        // Call the internal verify for the Ed25519 part (non-recursive)
+        // Non-recursive Ed25519-only check.
         if !self.verify_ed25519_internal(content, &hybrid.ed25519_signature, &pk_bytes) {
             return false;
         }
@@ -189,7 +188,7 @@ impl MeshMessageSigner {
             Err(_) => return false,
         };
 
-        // Ed25519 is fast enough to do inline
+        // Ed25519 verification is fast enough to stay inline.
         let ed25519_valid = self.verify(content, &hybrid.ed25519_signature, &pk_bytes);
 
         if !ed25519_valid {
@@ -258,10 +257,7 @@ impl MeshMessageSigner {
     }
 }
 
-// Phase 27: canonical replay protection owned by `synvoid-mesh-protocol`.
-// Re-exported here for `synvoid_mesh::protocol::*` compatibility. The local
-// clock behavior is preserved: `check_and_add` uses wall-clock time, matching
-// the pre-extraction `synvoid_utils::safe_unix_timestamp` semantics.
+// Re-export replay protection for `synvoid_mesh::protocol::*` compatibility.
 pub use synvoid_mesh_protocol::{ReplayProtection, ReplayResult};
 
 pub use protocol_types::{AuthChallenge, PendingAuthChallenge};
@@ -537,14 +533,14 @@ pub enum MeshMessage {
         signature: Vec<u8>,
         signer_public_key: Option<ArcStr>,
     },
-    /// Iteration 48: Blocklist offline-peer catchup request
+    /// Blocklist offline-peer catchup request
     BlocklistCatchupRequest {
         requesting_node: ArcStr,
         since_sequence: Option<u64>,
         since_timestamp: Option<u64>,
         max_events: u32,
     },
-    /// Iteration 48: Blocklist offline-peer catchup response
+    /// Blocklist offline-peer catchup response
     BlocklistCatchupResponse {
         events: Vec<crate::blocklist_event::BlocklistEventData>,
         history_complete: bool,
@@ -552,7 +548,7 @@ pub enum MeshMessage {
         latest_timestamp: Option<u64>,
         snapshot_required: bool,
     },
-    /// Iteration 56: Blocklist snapshot fallback request
+    /// Blocklist snapshot fallback request
     BlocklistSnapshotRequest {
         requesting_node: ArcStr,
         request_id: ArcStr,
@@ -563,7 +559,7 @@ pub enum MeshMessage {
         page_token: Option<ArcStr>,
         max_items: u32,
     },
-    /// Iteration 56: Blocklist snapshot fallback response
+    /// Blocklist snapshot fallback response
     BlocklistSnapshotResponse {
         request_id: ArcStr,
         source_node: ArcStr,
@@ -982,10 +978,8 @@ pub enum MeshMessage {
         /// `no_callback`).
         reason: ArcStr,
     },
-    /// Residual Phase 02: signed honeypot control from a registered global
-    /// node. Authorization and signature verification resolve the sender from
-    /// the authenticated peer registry; `source_role` and `signer_public_key`
-    /// are advisory wire metadata and are never trusted.
+    /// Authorization resolves the sender from the authenticated peer registry;
+    /// `source_role` and `signer_public_key` are advisory wire metadata.
     HoneypotControl {
         request_id: ArcStr,
         command: crate::honeypot_control::HoneypotControlCommand,
@@ -1578,11 +1572,7 @@ pub struct RateLimitOverride {
     pub burst_size: Option<u64>,
 }
 
-// Phase 27: stable wire enums owned by `synvoid-mesh-protocol` (value semantics).
-// Re-exported here for `synvoid_mesh::protocol::*` compatibility. Pure
-// constructors (`from_u8`/`as_u8`/`name`) live in the protocol crate;
-// proto conversions stay in `protocol_types.rs` (they involve local generated
-// types and remain allowed trait impls).
+// Re-export stable wire enums for `synvoid_mesh::protocol::*` compatibility.
 pub use synvoid_mesh_protocol::{
     AckStatus, AnnounceAction, GlobalNodeAction, HealthStatus, LookupType, MessageCategory,
     ThreatIndicator, ThreatSeverity, ThreatType, WasmModuleType,
@@ -1801,9 +1791,6 @@ pub struct MeshPeerInfo {
     pub dns_serving_healthy: bool,
 }
 
-// Phase 27: `AckStatus`/`WasmModuleType` owned by `synvoid-mesh-protocol`.
-// (Re-exported above; definitions removed to keep a single source of truth.)
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WasmModuleInfo {
     pub module_name: String,
@@ -1976,6 +1963,3 @@ mod protocol_proto_encode;
 mod protocol_types;
 
 pub use protocol_proto_decode::ProtocolError;
-
-// Phase 27: `MessageCategory` owned by `synvoid-mesh-protocol` (re-exported
-// above with the other wire enums). No local duplicate.

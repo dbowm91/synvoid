@@ -1,14 +1,7 @@
-//! Wire-encoding contract: every name the server writes must parse as a name.
-//!
-//! The assertions here are written from the client's point of view: they decode
-//! the bytes the server emitted (following compression pointers) instead of
-//! inspecting internal record state. That is what the previous suites did not
-//! do, which is how relative owners (`www`) and presentation-format names
-//! (`example.com` written as ASCII label bytes) reached the wire unnoticed.
-//!
-//! Cases 1–6 and 8 of the phase-01 contract live here; case 7
-//! (`build_question_section` is byte-identical to `wire::encode_owner`) is a
-//! unit test in `recursive.rs` because the function is private.
+//! Decode server responses from the client's perspective to verify owner names,
+//! compression pointers, and name-valued RDATA use valid DNS wire encoding.
+//! The private question-section encoder is covered by a unit test in
+//! `recursive.rs`.
 
 mod support;
 
@@ -152,8 +145,6 @@ fn first_authority_owner(resp: &[u8]) -> String {
     read_wire_name(resp, pos).expect("authority owner must decode as a wire name")
 }
 
-// ── Case 1: apex A answer owner is the origin ───────────────────────────────
-
 #[test]
 fn apex_a_answer_owner_is_the_origin() {
     let resp = query(ORIGIN, 1);
@@ -162,8 +153,6 @@ fn apex_a_answer_owner_is_the_origin() {
     assert_eq!(response_ancount(&resp), 1);
     assert_eq!(answer_owner(&resp, 0), ORIGIN);
 }
-
-// ── Case 2: subdomain A answer owner is the FQDN, not the relative name ─────
 
 #[test]
 fn subdomain_a_answer_owner_is_the_fqdn() {
@@ -178,8 +167,6 @@ fn subdomain_a_answer_owner_is_the_fqdn() {
     );
 }
 
-// ── Case 3: multi-label relative owner ──────────────────────────────────────
-
 #[test]
 fn multi_label_owner_is_the_fqdn() {
     let resp = query("a.b.example.com", 1);
@@ -187,8 +174,6 @@ fn multi_label_owner_is_the_fqdn() {
     assert_eq!(response_ancount(&resp), 1);
     assert_eq!(answer_owner(&resp, 0), "a.b.example.com");
 }
-
-// ── Case 4: CNAME target RDATA parses as a name ─────────────────────────────
 
 #[test]
 fn cname_target_rdata_parses_as_a_name() {
@@ -210,8 +195,6 @@ fn cname_target_rdata_parses_as_a_name() {
     assert_eq!(message.answers[0].name.to_string(), "alias.example.com.");
 }
 
-// ── Case 5: question echo preserves the client's mixed case (0x20 encoding) ─
-
 #[test]
 fn question_echo_preserves_the_clients_case() {
     let mixed = "WwW.ExAmPle.CoM";
@@ -228,8 +211,6 @@ fn question_echo_preserves_the_clients_case() {
         "the answer owner is a compression pointer into the echoed question"
     );
 }
-
-// ── Case 6: authoritative NXDOMAIN echoes the question with QDCOUNT 1 ───────
 
 #[test]
 fn nxdomain_echoes_the_question_with_qdcount_one() {
@@ -249,8 +230,6 @@ fn nxdomain_echoes_the_question_with_qdcount_one() {
         "the negative SOA owner is the zone apex"
     );
 }
-
-// ── Case 8: encode_owner is total, never silently lossy ─────────────────────
 
 #[test]
 fn encode_owner_rejects_a_label_over_63_octets() {
@@ -284,8 +263,6 @@ fn encode_owner_rejects_a_name_over_255_octets() {
         Err(NameError::NameTooLong { .. })
     ));
 
-    // The boundary itself is accepted: three 63-octet labels plus one 61-octet
-    // label encode to 3 * (1 + 63) + (1 + 61) + 1 (root) = 255 octets.
     let boundary = format!(
         "{}.{}.{}.{}",
         "a".repeat(63),

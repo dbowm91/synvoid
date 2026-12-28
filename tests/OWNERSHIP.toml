@@ -13,7 +13,7 @@ reason = "validates ABI memory boundary across workspace plugin boundary"
 name = "admin_plugin_boundary_guard"
 class = "static_policy"
 owners = ["synvoid-plugin-runtime", "synvoid-admin"]
-reason = "validates Phase 21 admin/plugin root-boundary closure (no duplicate runtime/DTOs, ledger agreement)"
+reason = "validates admin/plugin root-boundary closure (no duplicate runtime/DTOs, ledger agreement)"
 
 [[test]]
 name = "admin_mutation_blocklist"
@@ -43,13 +43,13 @@ reason = "validates frontend/backend API contract alignment (route paths, HTTP m
 name = "admin_stats_bridge"
 class = "composition"
 owners = ["synvoid-admin", "synvoid-metrics"]
-reason = "validates Phase 04 metrics publisher feed and request-log sink bridge into admin-visible stats"
+reason = "validates metrics publisher feed and request-log sink bridge into admin-visible stats"
 
 [[test]]
 name = "admin_smoke_flow"
 class = "qualification"
 owners = ["synvoid-admin", "admin-ui"]
-reason = "integrated smoke flow covering Phase 6 acceptance criteria (15-step auth/session lifecycle)"
+reason = "integrated smoke flow covering the 15-step auth/session lifecycle"
 
 [[test]]
 name = "admin_alerting_verification"
@@ -127,7 +127,7 @@ reason = "validates full-stack composition across all major subsystems"
 name = "jail_isolation_guard"
 class = "composition"
 owners = ["synvoid-ipc", "synvoid-jail-runtime", "synvoid-plugin-runtime", "synvoid-yara"]
-reason = "validates sandbox jail IPC composition across ipc protocol/supervision/binary resolution, jail-runtime child services/entry, parent policy routing, and engine execution (Phase 22 + Phase 29 package split)"
+reason = "validates sandbox jail IPC composition across ipc protocol/supervision/binary resolution, jail-runtime child services/entry, parent policy routing, and engine execution"
 
 [[test]]
 name = "lifecycle_task_guard"
@@ -187,7 +187,7 @@ reason = "validates root facade boundary against domain crate imports"
 name = "platform_canonicalization_guard"
 class = "static_policy"
 owners = []
-reason = "validates Phase 32 platform canonicalization (crate owns OS primitives, root stays a thin facade)"
+reason = "validates platform canonicalization (crate owns OS primitives, root stays a thin facade)"
 
 [[test]]
 name = "security_guard"
@@ -223,127 +223,127 @@ reason = "validates worker+mesh supervision control flow composition"
 name = "waf_ownership_guard"
 class = "static_policy"
 owners = ["synvoid-waf"]
-reason = "validates Phase 19 WAF ownership convergence (crate engine vs root composition)"
+reason = "validates WAF ownership convergence (crate engine vs root composition)"
 
 [[test]]
 name = "http_normalization_ownership_guard"
 class = "static_policy"
 owners = ["synvoid-http"]
-reason = "validates Phase 20 HTTP normalization ownership convergence (canonical framing/parser vs root composition) plus Phase 01 TLS request-flow convergence"
+reason = "validates HTTP normalization ownership convergence (canonical framing/parser vs root composition) plus TLS request-flow convergence"
 
 [[test]]
 name = "http_transport_neutrality_guard"
 class = "static_policy"
 owners = ["synvoid-http"]
-reason = "validates Phase 74 transport-neutral inbound boundary (no Hyper ingress types in canonical policy modules, no EggServe in synvoid-http)"
+reason = "validates transport-neutral inbound boundary (no Hyper ingress types in canonical policy modules, no EggServe in synvoid-http)"
 
 [[test]]
 name = "eggserve_h1_differential"
 class = "qualification"
 owners = ["synvoid-http"]
-reason = "validates Phase 75 Hyper H1 vs EggServe direct H1 differential parity through the shared neutral pipeline (status/headers/body/close, per-site metadata, WebSocket handshake)"
+reason = "validates Hyper H1 vs EggServe direct H1 differential parity through the shared neutral pipeline (status/headers/body/close, per-site metadata, WebSocket handshake)"
 
 [[test]]
 name = "eggserve_plaintext_adoption"
 class = "qualification"
 owners = ["synvoid-http"]
-reason = "validates Phase 76 plaintext adoption loopback (timeout/parser parity, streamed upstream, disconnect/shutdown resilience, tunneled WebSocket echo on both lanes)"
+reason = "validates plaintext adoption loopback (timeout/parser parity, streamed upstream, disconnect/shutdown resilience, tunneled WebSocket echo on both lanes)"
 
 [[test]]
 name = "eggserve_tls_h1_convergence"
 class = "qualification"
 owners = ["synvoid-http"]
-reason = "validates Phase 77 TLS-H1 convergence over real Rustls (ALPN split, encrypted corpus, H2 Hyper regression, WAF drop/shutdown)"
+reason = "validates TLS-H1 convergence over real Rustls (ALPN split, encrypted corpus, H2 Hyper regression, WAF drop/shutdown)"
 
 [[test]]
 name = "eggserve_h1_perf"
 class = "qualification"
 owners = ["synvoid-http"]
-reason = "manual-only Phase 78 Track G same-host performance comparison (all tests ignored; never a CI gate)"
+reason = "manual-only same-host performance comparison (all tests ignored; never a CI gate)"
 
 [[test]]
 name = "eggserve_h1_runtime_corrective"
 class = "qualification"
 owners = ["synvoid-http"]
-reason = "validates Phase 79 EggServe 0.3.1 H1 runtime corrective (shutdown drain, exact-body trailers, AppServer tunnel loopback, endpoint provenance on plaintext + TLS-H1)"
+reason = "validates EggServe H1 runtime corrective (shutdown drain, exact-body trailers, AppServer tunnel loopback, endpoint provenance on plaintext + TLS-H1)"
 
 [[test]]
 name = "http_tls_parity"
 class = "composition"
 owners = ["synvoid-http", "synvoid-proxy"]
-reason = "validates Phase 01 HTTP/HTTPS request-policy parity through canonical helpers (framing, trusted-proxy, internal endpoints, websocket, body policy, forwarded headers)"
+reason = "validates HTTP/HTTPS request-policy parity through canonical helpers (framing, trusted-proxy, internal endpoints, websocket, body policy, forwarded headers)"
 
 [[test]]
 name = "track3_invariant_closure"
 class = "composition"
 owners = ["synvoid-core", "synvoid-waf", "synvoid-proxy", "synvoid-http"]
-reason = "validates Phase 24 Track 3 enforcement invariant closure across canonical adapters"
+reason = "validates enforcement invariant closure across canonical adapters"
 
 [[test]]
 name = "http_differential_closure"
 class = "composition"
 owners = ["synvoid-http", "synvoid-waf", "synvoid-proxy"]
-reason = "validates Phase 24 HTTP differential/property closure (normalization, routing/WAF agreement, framing fail-closed)"
+reason = "validates HTTP differential/property closure (normalization, routing/WAF agreement, framing fail-closed)"
 
 [[test]]
 name = "track3_concurrency_closure"
 class = "composition"
 owners = ["synvoid-block-store", "synvoid-waf", "synvoid-ipc"]
-reason = "validates Phase 24 targeted concurrency invariants for rate limiting, block storage, and jail codec"
+reason = "validates targeted concurrency invariants for rate limiting, block storage, and jail codec"
 
 [[test]]
 name = "static_file_manager_ownership_guard"
 class = "static_policy"
 owners = ["synvoid-static-files"]
-reason = "validates Phase 02 static file-manager ownership convergence (canonical FileManager vs root facade, no no-op refresh)"
+reason = "validates static file-manager ownership convergence (canonical FileManager vs root facade, no no-op refresh)"
 
 [[test]]
 name = "dns_runtime_config_parity"
 class = "composition"
 owners = ["synvoid-dns", "synvoid-config"]
-reason = "validates the application-owned persisted-DNS-config -> runtime-DTO adapter and its exact effective runtime values (Phase 125 Workstream E)"
+reason = "validates the application-owned persisted-DNS-config -> runtime-DTO adapter and its exact effective runtime values"
 
 [[test]]
 name = "dns_zone_startup_activation"
 class = "composition"
 owners = ["synvoid-dns", "synvoid-config"]
-reason = "validates that a zone declared in persisted config is activated on a started DnsServer and answered authoritatively, and that an unactivatable zone fails closed (Phase 132)"
+reason = "validates that a zone declared in persisted config is activated on a started DnsServer and answered authoritatively, and that an unactivatable zone fails closed"
 
 [[test]]
 name = "dns_truthfulness_contract"
 class = "composition"
 owners = ["synvoid-dns", "synvoid-admin", "synvoid-config"]
-reason = "validates DNS health realization vs configuration (dns.capabilities realized/config_requested) plus TSIG-secret redaction on GET /config/dns and write-only PUT semantics; the admin half lives at root because the admin router assembles the response (Phase 08)"
+reason = "validates DNS health realization vs configuration (dns.capabilities realized/config_requested) plus TSIG-secret redaction on GET /config/dns and write-only PUT semantics; the admin half lives at root because the admin router assembles the response"
 
 [[test]]
 name = "facade_disposition_guard"
 class = "static_policy"
 owners = []
-reason = "validates Phase 03 facade disposition (removed paths stay removed, pure facades stay thin, adapters stay documented)"
+reason = "validates facade disposition (removed paths stay removed, pure facades stay thin, adapters stay documented)"
 
 [[test]]
 name = "http_h1_parser_parity"
 class = "composition"
 owners = ["synvoid-http", "synvoid-proxy"]
-reason = "validates Phase 70 plaintext H1 parser-control parity (header timeout, header count, parser buffer, upgrades) through the shared H1 policy helper plus TLS-H1/H2 call-site source guards; real TLS-stream evidence lives in http_h1_tls_transport"
+reason = "validates plaintext H1 parser-control parity (header timeout, header count, parser buffer, upgrades) through the shared H1 policy helper plus TLS-H1/H2 call-site source guards; real TLS-stream evidence lives in http_h1_tls_transport"
 
 [[test]]
 name = "http_h1_tls_transport"
 class = "composition"
 owners = ["synvoid-http", "synvoid-proxy"]
-reason = "validates Phase 72 real TLS-H1 transport evidence (rustls handshake, ALPN http/1.1, parser controls, upgrades) over a server TlsStream through the shared H1 policy helper"
+reason = "validates real TLS-H1 transport evidence (rustls handshake, ALPN http/1.1, parser controls, upgrades) over a server TlsStream through the shared H1 policy helper"
 
 [[test]]
 name = "http_config_runtime_semantics"
 class = "composition"
 owners = ["synvoid-config", "synvoid-http"]
-reason = "validates Phase 71 HttpConfig runtime-semantics truthfulness (ingress aggregate enforcement, field-disposition guard)"
+reason = "validates HttpConfig runtime-semantics truthfulness (ingress aggregate enforcement, field-disposition guard)"
 
 [[test]]
 name = "config_capability_preflight_guard"
 class = "static_policy"
 owners = ["synvoid-config"]
-reason = "validates Phase 41 fail-closed config capability preflight (new feature-gated fields must join matrix/preflight, checked derivations, mesh restart truthfulness)"
+reason = "validates fail-closed config capability preflight (new feature-gated fields must join matrix/preflight, checked derivations, mesh restart truthfulness)"
 
 [[test]]
 name = "eggbench_qualification_live_proof"
@@ -361,13 +361,13 @@ reason = "owner-side live Prometheus telemetry proof for the eggbench v2 telemet
 name = "unified_server_heartbeat_dispatch"
 class = "composition"
 owners = ["synvoid-ipc", "synvoid-metrics"]
-reason = "validates the M003 telemetry heartbeat-dispatch corrective composition chain: a real Message::UnifiedServerWorkerHeartbeat written on a real IpcStream through handle_worker_connection into ProcessManager's generation-aware snapshot and out through the synvoid.eggbench-telemetry.v2 bridge as Prometheus samples, plus per-worker identity/rate-limit classification, same-generation replacement, and unowned-worker refusal"
+reason = "validates the telemetry heartbeat-dispatch composition chain: a real Message::UnifiedServerWorkerHeartbeat written on a real IpcStream through handle_worker_connection into ProcessManager's generation-aware snapshot and out through the synvoid.eggbench-telemetry.v2 bridge as Prometheus samples, plus per-worker identity/rate-limit classification, same-generation replacement, and unowned-worker refusal"
 
 [[test]]
 name = "tcp_udp_service_test"
 class = "composition"
 owners = ["synvoid"]
-reason = "validates Phase 02 real TCP/UDP listener pools: bind lifecycle, protocol filter, idle timeout, UDP request/response flows, flow cap, rate limit and IPv6"
+reason = "validates real TCP/UDP listener pools: bind lifecycle, protocol filter, idle timeout, UDP request/response flows, flow cap, rate limit and IPv6"
 
 [[test]]
 name = "mesh_config_realization"

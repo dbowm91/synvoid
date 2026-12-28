@@ -85,12 +85,8 @@ where
     .await
 }
 
-/// Phase 51: internal decision core with only the data actually required.
-///
-/// The public wrapper above keeps its compatibility signature (owned
-/// query/header/body/user-agent snapshots) and delegates here. In-crate
-/// callers use this core directly so the request path never constructs the
-/// unused owned snapshots.
+/// Internal decision core for callers that already have the required request
+/// data. It avoids constructing unused owned snapshots.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn maybe_handle_buffered_request_waf_core<
     CheckFn,

@@ -668,18 +668,8 @@ impl MeshTopology {
         tracing::debug!("Restored peer state for {}", node_id);
     }
 
-    /// Verify that the current topology entry for a peer matches a snapshot
-    /// (Iteration 74, Phase 4).
-    ///
-    /// Used by rollback/recovery verification to prove exact logical restoration.
-    /// Compares all primary `PeerState` fields (excluding `connection_handle`,
-    /// which is non-restorable) and verifies `global_nodes` index membership
-    /// matches the snapshot's `is_global` flag.
-    ///
-    /// Secondary per-peer metrics (scores, failures, successes, latency history,
-    /// versions, route stability, bandwidth) are intentionally excluded — they
-    /// are operational metrics that naturally repopulate per the snapshot
-    /// boundary decision (Iteration 75, Phase 8).
+    /// Verify that a peer's restorable topology fields and global-node index
+    /// match a snapshot. Connection handles and secondary metrics are excluded.
     pub async fn topology_matches_snapshot(&self, snapshot: &StagedTopologySnapshot) -> bool {
         match self.get_peer(&snapshot.peer_state.node_id).await {
             None => false,
@@ -690,13 +680,18 @@ impl MeshTopology {
                     && current.status == snapshot.peer_state.status
                     && current.capabilities.can_route == snapshot.peer_state.capabilities.can_route
                     && current.capabilities.can_proxy == snapshot.peer_state.capabilities.can_proxy
-                    && current.capabilities.can_serve_dns == snapshot.peer_state.capabilities.can_serve_dns
+                    && current.capabilities.can_serve_dns
+                        == snapshot.peer_state.capabilities.can_serve_dns
                     && current.capabilities.is_global == snapshot.peer_state.capabilities.is_global
-                    && current.capabilities.waf_enabled == snapshot.peer_state.capabilities.waf_enabled
+                    && current.capabilities.waf_enabled
+                        == snapshot.peer_state.capabilities.waf_enabled
                     && current.capabilities.max_hops == snapshot.peer_state.capabilities.max_hops
-                    && current.capabilities.supported_services == snapshot.peer_state.capabilities.supported_services
-                    && current.capabilities.preferred_transport == snapshot.peer_state.capabilities.preferred_transport
-                    && current.capabilities.supported_protocols == snapshot.peer_state.capabilities.supported_protocols
+                    && current.capabilities.supported_services
+                        == snapshot.peer_state.capabilities.supported_services
+                    && current.capabilities.preferred_transport
+                        == snapshot.peer_state.capabilities.preferred_transport
+                    && current.capabilities.supported_protocols
+                        == snapshot.peer_state.capabilities.supported_protocols
                     && current.upstreams == snapshot.peer_state.upstreams
                     && current.latency_ms == snapshot.peer_state.latency_ms
                     && current.first_seen == snapshot.peer_state.first_seen
@@ -714,14 +709,17 @@ impl MeshTopology {
                     && current.wireguard_port == snapshot.peer_state.wireguard_port
                     && current.advertised_port == snapshot.peer_state.advertised_port
                     && current.previous_reputation == snapshot.peer_state.previous_reputation
-                    // Verify global_nodes secondary index matches primary is_global
-                    && self.global_nodes.read().await.contains(&snapshot.peer_state.node_id)
+                    && self
+                        .global_nodes
+                        .read()
+                        .await
+                        .contains(&snapshot.peer_state.node_id)
                         == snapshot.peer_state.is_global
             }
         }
     }
 
-    /// Check that a peer is absent from the topology (Iteration 74, Phase 4).
+    /// Check whether a peer is absent from the topology.
     pub async fn peer_absent(&self, node_id: &str) -> bool {
         self.get_peer(node_id).await.is_none()
     }

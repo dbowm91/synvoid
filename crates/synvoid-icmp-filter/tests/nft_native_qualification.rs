@@ -1,41 +1,13 @@
-//! Linux nftables privileged native qualification harness (Phase 91).
+//! Linux nftables privileged qualification harness.
 //!
-//! Preparation-phase harness for the Phase 88 native-proof trigger. It
-//! produces privileged evidence on a suitable host; its closure never claims
-//! qualification passed unless actually run there. The Phase 88 RETAIN
-//! decision is unchanged.
-//!
-//! Binding safety contract (all normative):
-//!
-//! 1. Never run destructive qualification in the initial/default host
-//!    network namespace. All firewall/packet operations happen inside two
-//!    disposable namespaces connected by a veth pair.
-//! 2. Privileged execution requires TWO explicit opt-ins: the
-//!    `--ignored` test selection AND `SYNVOID_ICMP_QUALIFY_NATIVE=1` in the
-//!    environment, plus detected privilege. Missing opt-in refuses.
-//! 3. Namespace/interface/table identifiers are collision-resistant
-//!    (`synvoid-q*` + run id) and validated (no separators, no `..`).
-//! 4. Every created resource is recorded in a cleanup ledger and removed on
-//!    success AND failure paths (explicit `finally` + `Drop` guard +
-//!    rerunnable `--cleanup`-equivalent helper).
-//! 5. The harness proves it operates in the intended namespace (netns inode
-//!    differs from the host) before touching nftables, and refuses otherwise.
-//! 6. No flush/inspection of unrelated host firewall tables: every nftables
-//!    command is scoped to an owned table inside the target namespace.
-//! 7. An unmet gate is "not qualified" (hard failure), never success.
-//! 8. Ordinary `cargo test` never invokes privileged operations: the native
-//!    matrix is `#[ignore]`d; pure support logic has non-ignored unit tests
-//!    below that run everywhere without privilege or mutation.
-//! 9. Every privileged run emits a bounded machine-readable evidence
-//!    artifact (no secrets, no environment dumps).
-//! 10. eBPF/PF/WFP/Windows-Firewall/BSD qualification is out of scope.
-//!
-//! Layout: `support` (pure, all platforms, non-ignored tests) + `native`
-//! (Linux-only privileged matrix, ignored, fail-closed without gates).
-
-// ===========================================================================
-// Pure support core (all platforms; zero privileged mutation)
-// ===========================================================================
+//! Native tests are ignored by default and require explicit environment opt-in
+//! plus detected privilege; ordinary tests never invoke privileged operations.
+//! All destructive work runs in disposable network namespaces and owned nft
+//! tables, with collision-resistant identifiers and cleanup on success/failure.
+//! The harness verifies the target namespace before mutation and refuses unmet
+//! gates rather than reporting success. Evidence is bounded and excludes secrets.
+//! Pure support tests run without privilege; native qualification runs only on
+//! Linux. Other backend families are outside this harness.
 
 pub mod support {
     use serde::{Deserialize, Serialize};
@@ -451,10 +423,6 @@ pub mod support {
     }
 }
 
-// ===========================================================================
-// Non-privileged deterministic tests (run everywhere in routine CI)
-// ===========================================================================
-
 #[cfg(test)]
 mod support_tests {
     use super::support::*;
@@ -581,7 +549,6 @@ mod support_tests {
                 "{bad:?} must be rejected"
             );
         }
-        // Veth names respect the 15-char ifname limit.
         let va = veth_name('a', &run).unwrap();
         assert!(va.len() <= 15);
     }
@@ -607,7 +574,6 @@ mod support_tests {
             .setup_commands
             .iter()
             .any(|c| c.contains(&"netns".to_string()) && c.contains(&"exec".to_string())));
-        // nftables readback constructor is namespace-scoped.
         let scoped = nft_list_table_args(&plan.namespace_a, &plan.table);
         assert_eq!(
             &scoped[0..3],
@@ -628,7 +594,6 @@ mod support_tests {
         ledger.record(CleanupOp::DeleteNetns {
             ns: "synvoid-qb-x".to_string(),
         });
-        // Reverse creation order.
         assert_eq!(
             ledger.drain(),
             vec![
@@ -696,7 +661,6 @@ mod support_tests {
         assert_eq!(plan.case_names.len(), 8);
         assert!(!plan.setup_commands.is_empty());
         assert!(!plan.cleanup_commands.is_empty());
-        // Table name is identifier-valid for the crate ownership path.
         assert!(synvoid_icmp_filter::config::is_valid_identifier(
             &plan.table
         ));
@@ -708,14 +672,12 @@ mod support_tests {
         let b = RunId::generate(1_700_000_000, 101, 1);
         assert_ne!(a.as_str(), b.as_str());
         assert_ne!(a.short_suffix(), b.short_suffix());
-        // Generated ids use the orchestrator charset ([A-Za-z0-9-], ≤40).
         for id in [&a, &b] {
             assert!(RunId::from_external(id.as_str()).is_some());
         }
         assert!(RunId::from_external("").is_none());
         assert!(RunId::from_external("../escape").is_none());
         assert!(RunId::from_external(&"x".repeat(41)).is_none());
-        // Namespace/table names derived from any generated id validate.
         assert!(namespace_name('a', &a).is_ok());
         assert!(veth_name('b', &b).is_ok());
         assert!(synvoid_icmp_filter::config::is_valid_identifier(
@@ -724,9 +686,7 @@ mod support_tests {
     }
 }
 
-// ===========================================================================
 // Privileged native matrix (Linux only; ignored; fail-closed without gates)
-// ===========================================================================
 
 #[cfg(target_os = "linux")]
 mod native {
@@ -931,7 +891,6 @@ mod native {
                 veth: veth_a.clone(),
             });
             ledger.record(CleanupOp::DeleteNetns { ns: ns_b.clone() });
-            // Secondary source address for exemption contrast.
             run_cmd(
                 &netns_exec_args(
                     &ns_b,
@@ -1182,7 +1141,6 @@ mod native {
         fn case_install_readback(&mut self) {
             use synvoid_icmp_filter::config::FilterType;
             let name = "install_and_owned_state_readback";
-            // Minimal policy: block v4 echo.
             let cfg = test_config(&self.topo.table, vec![(8, None, true)], vec![], None);
             assert_eq!(cfg.filter_type, FilterType::Nftables);
             let mut mgr = match self.manager_for(cfg) {
@@ -1234,7 +1192,6 @@ mod native {
 
         fn case_type_code(&mut self) {
             let name = "icmp_type_code_behavior";
-            // Block v4 echo (type 8); observe from the peer namespace.
             let cfg = test_config(&self.topo.table, vec![(8, None, true)], vec![], None);
             let mut mgr = match self.manager_for(cfg) {
                 Ok(m) => m,
@@ -1252,7 +1209,6 @@ mod native {
             let v6_blocked_probe = {
                 let cfg6 = test_config(&self.topo.table, vec![(8, None, true)], vec![], None);
                 let _ = cfg6;
-                // v6 echo exercised where the topology carries v6.
                 !ping_from(&self.topo.ns_b, "fd00:db8:91::1", 1, "6")
             };
             let _ = mgr.disable();
@@ -1286,9 +1242,6 @@ mod native {
                 self.record(CaseResult::fail(name, format!("enable: {e}")));
                 return;
             }
-            // Exempt traffic allowed: ping the target from the peer ns
-            // (source .2 is exempt). Non-exempt contrast uses the secondary
-            // address as source via ping -I.
             let exempt_ok = ping_from(&self.topo.ns_b, "10.201.0.1", 2, "4");
             let nonexempt_argv = netns_exec_args(
                 &self.topo.ns_b,
@@ -1347,17 +1300,10 @@ mod native {
                 }
                 std::thread::sleep(Duration::from_millis(300));
             }
-            // Burst above threshold: flood pings, count replies via -c
-            // exit status is all-or-nothing, so use flood count mode and
-            // look for any loss via summary output instead. Flood (`-f`)
-            // is required — not interval (`-i`): scheduling/interval
-            // clamping can keep an `-i` burst under the token-bucket rate
-            // (false 0% loss, as seen in Phase 95 runs `36334614281` /
-            // `36335116081` with 40 at `-i 0.01` vs 10/s burst 20), while
-            // flood sends back-to-back and reliably exceeds the limit.
-            // This strengthens the burst (faster, more packets), it does
-            // not weaken the case: below/recovery/burst-loss are still all
-            // required.
+            // Flood mode is required: interval scheduling can keep a burst
+            // below the token-bucket rate and produce false zero-loss results.
+            // Back-to-back flood sends exceed the limit reliably; below-limit,
+            // recovery, and burst-loss checks remain required.
             let burst_argv = netns_exec_args(
                 &self.topo.ns_b,
                 &["ping", "-f", "-c", "100", "-w", "10", "10.201.0.1"],
@@ -1366,7 +1312,6 @@ mod native {
             let burst_loss = burst_out
                 .map(|out| out.contains("loss") && !out.contains("0% packet loss"))
                 .unwrap_or(true);
-            // Recovery: wait for refill, then spaced pings succeed.
             std::thread::sleep(Duration::from_secs(3));
             let recovered = ping_from(&self.topo.ns_b, "10.201.0.1", 2, "4");
             let _ = mgr.disable();
@@ -1401,7 +1346,6 @@ mod native {
                 }
             };
             let blocked_a = !ping_from(&self.topo.ns_b, "10.201.0.1", 1, "4");
-            // Replace with generation B (allow echo).
             let cfg_b = test_config(&self.topo.table, vec![(8, None, false)], vec![], None);
             if let Err(e) = mgr.update_config(cfg_b) {
                 self.record(CaseResult::fail(name, format!("update to B: {e}")));
@@ -1448,8 +1392,6 @@ mod native {
                 self.record(CaseResult::fail(name, format!("enable: {e}")));
                 return;
             }
-            // Mutate owned state externally inside the disposable namespace:
-            // delete one owned chain (drift), then verify.
             let chains = run_cmd(
                 &nft_list_table_args(&self.topo.ns_a, &self.topo.table),
                 CMD_TIMEOUT,

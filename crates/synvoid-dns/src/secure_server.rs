@@ -20,31 +20,15 @@ pub const MAX_QUERY_SIZE: usize = 65535;
 /// without a server (tests, embedded use) is still bounded.
 pub const DEFAULT_MAX_ENCRYPTED_CONNECTIONS: usize = 1000;
 
-/// ALPN protocol identifiers a stream transport advertises, in preference
-/// order.
+/// ALPN protocol identifiers a stream transport advertises, in preference order.
 ///
-/// This is a **parameter** and not a constant here because DoT and DoH share
-/// this base and RFC-correct for only one of them. Phase 137:
-///
-/// - DoT advertises nothing. RFC 7858 defines no ALPN identifier for
-///   DNS-over-TLS, and mainstream DoT clients offer none. `dot` is
-///   IANA-registered, but advertising it would make rustls *require* a
-///   negotiated match and reject exactly those clients.
-/// - DoH advertises `h2`, because its handler is HTTP/2-only by construction.
-///
-/// Each transport declares its own value next to its protocol implementation
-/// (`dot::DOT_ALPN`, `doh::DOH_ALPN`). Nothing reads ALPN from the runtime
-/// configuration, because a served protocol constant is absent by design
-/// (`runtime_config.rs`, and the F-2 `PERSISTENCE` precedent in
-/// `architecture/dns_config_runtime_matrix.md`) — a knob here would recreate
-/// the inert-setting problem this campaign exists to close.
+/// Each transport supplies its protocol constant: DoT advertises none (RFC 7858),
+/// while DoH advertises `h2` because its handler is HTTP/2-only.
 pub type AlpnProtocols = &'static [&'static [u8]];
 
 /// Transport configuration consumed by the encrypted-DNS listeners.
 ///
-/// Phase 126: implementations are DNS-owned runtime types, not persisted
-/// schema types. The bind socket is already parsed and validated at
-/// conversion time, so `bind_address` returns a typed `SocketAddr`.
+/// Implementations use DNS-owned runtime types with parsed bind sockets.
 pub trait DnsServerConfig: Send + Sync + Clone + 'static {
     /// Parsed listener socket, or `None` when the transport is disabled.
     fn bind_address(&self) -> Option<SocketAddr>;
@@ -53,17 +37,9 @@ pub trait DnsServerConfig: Send + Sync + Clone + 'static {
 
 /// Attach ALPN to a provider-supplied server configuration.
 ///
-/// The provider returns an `Arc<ServerConfig>` shared behind its own `Arc`, and
-/// `rustls::ServerConfig` is `Clone`. That clone is **shallow**: the
-/// certificate resolver is itself `Arc`-backed, so a clone keeps certificate
-/// reload visible through the already-built config — the property
-/// `a_reload_is_visible_through_an_already_built_server_config` pins in
-/// `crates/synvoid-tls/tests/cert_resolver_provider_evidence.rs`. A
-/// configuration that is not ALPN-relevant is returned untouched, with no
-/// clone at all, so DoT's config is the provider's own object.
-///
-/// `doq.rs` performs the equivalent mutation for its `QuicServerConfig` and is
-/// deliberately not routed through here.
+/// The shallow clone retains the shared certificate resolver, so reloads remain visible.
+/// Configurations without ALPN changes are returned untouched; DoQ configures its
+/// `QuicServerConfig` separately.
 fn with_alpn(
     shared: Arc<rustls::ServerConfig>,
     alpn_protocols: &[&[u8]],
@@ -99,17 +75,8 @@ impl<C: DnsServerConfig> SecureDnsServerBase<C> {
 
     /// Build the stream-transport acceptor (DoT, DoH).
     ///
-    /// The two literals here are duplicated in `doq.rs::create_tls_config`,
-    /// which cannot share this base because QUIC needs a
-    /// `QuicServerConfig` rather than a `TlsAcceptor`. Keep the two in step;
-    /// the guard
-    /// `encrypted_transport_error_contract_is_duplicated_consistently` fails if
-    /// they drift.
-    ///
-    /// `alpn_protocols` is supplied by the caller rather than read from the
-    /// provider: see [`AlpnProtocols`]. The provider deliberately configures no
-    /// ALPN (Phase 134), because it must not decide which DNS protocol its
-    /// listener speaks.
+    /// The TLS error contract is mirrored in DoQ because QUIC uses a different config type.
+    /// The caller supplies ALPN so the provider does not choose the DNS protocol.
     pub fn create_tls_acceptor(&self, alpn_protocols: &[&[u8]]) -> Result<TlsAcceptor, String> {
         self.cert_resolver
             .as_ref()
@@ -200,10 +167,7 @@ impl<C: DnsServerConfig> SecureDnsServerBase<C> {
             + 'static,
         Fut: std::future::Future<Output = Result<(), String>> + Send,
     {
-        // Phase 03 (D33): the encrypted accept loop is capped exactly like
-        // plain TCP. The permit is acquired before the TLS handshake so an
-        // attacker cannot hold a handshake slot for every TCP connection the
-        // kernel will accept.
+        // Acquire before TLS so incomplete handshakes count against the connection cap.
         let max_connections = dns_server
             .read()
             .as_ref()
@@ -308,10 +272,7 @@ mod tests {
         Ok(())
     }
 
-    /// Phase 45 Workstream C: an occupied port must surface as a bind error
-    /// (not a hang or silent fallback), matching UDP/TCP fail-fast behavior.
-    /// Binding happens before TLS acceptor creation, so no certificates are
-    /// needed to exercise this path.
+    /// An occupied port surfaces as a bind error before TLS acceptor creation.
     #[tokio::test]
     async fn bind_collision_is_surfaced() {
         let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("occupy port");

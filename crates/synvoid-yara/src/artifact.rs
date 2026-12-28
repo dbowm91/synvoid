@@ -1,36 +1,17 @@
-//! Compiled-rule artifact binding (Phase 26 Part C, closed by Phase 36).
+//! Bind locally compiled YARA artifacts to their source and engine metadata.
 //!
-//! Trust model (Phase 36): signed/approved YARA **source text** is the
-//! canonical executable input for remotely distributed rules. Compilation
-//! occurs locally inside the YARA execution boundary (`synvoid-yara`).
-//!
-//! Mesh distributes signed canonical rule *text* plus digest/version. Wire
-//! `compiled_rules` fields are retained for protocol compatibility but
-//! production receive paths treat those bytes as opaque/non-executable
-//! metadata: they are never passed to `yara_x::Rules::deserialize`,
-//! directly or indirectly.
-//!
-//! This module therefore exposes only local-source helpers and metadata-only
-//! binding checks. There is deliberately no public constructor that turns an
-//! arbitrary `&[u8]` into executable rules: `from_bytes_with_binding` and
-//! `deserialize_verified` were removed in Phase 36 because a
-//! caller-supplied checksum is self-consistency, not trust proof.
+//! Signed, approved source text is the only executable input for distributed
+//! rules; workers compile it locally. Compiled wire bytes remain opaque
+//! metadata and are never deserialized into executable rules. This module
+//! exposes local-source helpers and metadata-only binding checks.
 
 use crate::engine::{compute_sha256, YaraError};
 
-/// yara-x line that produced the current engine. Bumped when `yara-x` is
-/// upgraded; locally compiled blobs carrying a different engine tag are
-/// rejected deterministically by [`CompiledArtifact::verify_binding`].
-/// Phase 01: `yara-x/1.23` from official crates.io yara-x 1.23.0 (the
-/// temporary compat fork was removed once it resolved Wasmtime 48.0.8).
-/// 1.15-tagged artifacts reject deterministically through the same binding
-/// check (see `old_engine_line_rejected_deterministically`).
+/// `yara-x` engine line used to compile the artifact. Artifacts from another
+/// line fail [`CompiledArtifact::verify_binding`].
 pub const YARA_ENGINE_VERSION: &str = "yara-x/1.23";
 
-/// Local serialization envelope version for [`CompiledArtifact`].
-/// Increment when the envelope layout/meaning changes; binding checks reject
-/// unknown versions deterministically. Phase 36: envelope layout unchanged
-/// from 1 (engine-only incompatibility), so this stays at 1.
+/// Local serialization envelope version. Binding checks reject unknown versions.
 pub const COMPILED_FORMAT_VERSION: u32 = 1;
 
 /// Maximum compiled-blob bytes accepted by [`CompiledArtifact::verify_binding`].
@@ -163,8 +144,7 @@ mod tests {
 
     #[test]
     fn foreign_engine_line_rejected_deterministically() {
-        // Phase 36 Part E: artifacts tagged with a different engine line
-        // fail deterministically (binding-only, never deserialized).
+        // A different engine line fails binding verification.
         let mut artifact = CompiledArtifact::compile("rule a { condition: false }").unwrap();
         artifact.engine_version = "yara-x/9.99".to_string();
         assert!(artifact.verify_binding().is_err());
@@ -172,10 +152,7 @@ mod tests {
 
     #[test]
     fn old_engine_line_rejected_deterministically() {
-        // Phase 40: pre-upgrade 1.15-tagged artifacts reject deterministically
-        // under the current engine tag (binding-only, never deserialized).
-        // Local compiled bytes are metadata; execution always recompiles
-        // approved source, so no migration path executes old blobs.
+        // Old compiled bytes remain metadata; execution recompiles approved source.
         let mut artifact = CompiledArtifact::compile("rule a { condition: false }").unwrap();
         artifact.engine_version = "yara-x/1.15".to_string();
         let err = artifact.verify_binding().expect_err("1.15 tag must reject");

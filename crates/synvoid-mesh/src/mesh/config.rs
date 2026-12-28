@@ -16,17 +16,10 @@ use crate::organization::ADMIN_ORG_ID;
 pub use crate::reputation::ReputationConfig;
 pub use crate::threat_intel::ThreatIntelligenceConfig;
 
-/// Configuration for stale authority artifact handling.
-///
-/// Defines fail-open/fail-closed behavior when Raft-derived authority
-/// artifacts (org keys, threat intel, revocations, global node auth)
-/// become stale relative to expected freshness windows.
-///
-/// The `canonical_snapshot_*` fields configure how the worker IPC handler
-/// classifies canonical snapshots received from the Supervisor. They convert
-/// into `CanonicalSnapshotFreshnessPolicy` via the `From` impl in `canonical.rs`.
-/// Invalid configurations (e.g. stale_grace < fresh_max_age) are normalized
-/// at conversion time.
+/// Configures freshness windows and stale-state behavior for Raft-derived
+/// authority artifacts. `canonical_snapshot_*` fields configure worker-side
+/// snapshot classification and convert to `CanonicalSnapshotFreshnessPolicy`;
+/// invalid thresholds are normalized during conversion.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AuthorityFreshnessConfig {
     /// Grace period for normal global policy updates before fail-closed.
@@ -236,7 +229,7 @@ fn default_require_explicit_fingerprint() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MeshPeerConfig {
     pub address: String,
-    /// Retained for config compatibility; never sent and no longer checked.
+    /// Retained for configuration compatibility; not sent or checked.
     #[serde(default)]
     pub auth_token: Option<String>,
 }
@@ -416,12 +409,8 @@ pub struct MeshConnectionConfig {
     /// Handlers exceeding this timeout are aborted during session drain.
     #[serde(default = "default_peer_message_timeout_secs")]
     pub peer_message_timeout_secs: u64,
-    /// Optional total stream lifetime timeout in seconds (Iteration 76,
-    /// Phase 20). When `0` (default), no total bound is applied — the
-    /// per-stream `peer_message_timeout_secs` continues to bound framing
-    /// reads, and explicit session cancellation bounds lifetime
-    /// otherwise. When non-zero, the entire stream handler is bounded by
-    /// this duration.
+    /// Optional total stream lifetime timeout in seconds. Zero disables the
+    /// total bound; otherwise the entire stream handler is bounded by it.
     #[serde(default)]
     pub peer_stream_total_timeout_secs: u64,
     /// Timeout for draining per-stream message handlers during session shutdown.
@@ -930,7 +919,7 @@ pub struct MeshConfig {
     cached_pow: Arc<RwLock<Option<(u64, std::time::Instant)>>>,
 }
 
-pub(crate) const POW_CACHE_TTL_SECS: u64 = 3600; // 1 hour
+pub(crate) const POW_CACHE_TTL_SECS: u64 = 3600;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OriginSigningKeyConfig {
@@ -1421,11 +1410,11 @@ fn default_mlkem_variant() -> MlKemVariant {
 }
 
 fn default_mlkem_rotation_interval() -> u64 {
-    2700 // 45 minutes
+    2700
 }
 
 fn default_mlkem_session_ttl() -> u64 {
-    3600 // 1 hour
+    3600
 }
 
 fn default_mlkem_max_sessions() -> usize {
@@ -2048,7 +2037,7 @@ mod tests {
     #[test]
     fn test_encrypted_key_format() {
         let config = NodeIdentityConfig::default();
-        let plaintext = b"12345678901234567890123456789012"; // 32 bytes
+        let plaintext = b"12345678901234567890123456789012";
         let passphrase = "test";
 
         let encrypted = config.encrypt_key(plaintext, Some(passphrase)).unwrap();
@@ -2076,7 +2065,6 @@ mod tests {
         assert_eq!(config.max_peer_http_body_bytes, 65536);
         assert_eq!(config.peer_http_body_total_timeout_secs, 60);
         assert_eq!(config.peer_http_backend_idle_timeout_secs, 30);
-        // max_peer_http_header_bytes must be >= 4 for read_http_request_head safety.
         assert!(
             config.max_peer_http_header_bytes >= 4,
             "max_peer_http_header_bytes must be >= 4, got {}",
@@ -2125,7 +2113,6 @@ mod tests {
 
     #[test]
     fn http_framing_config_zero_header_limit_serde() {
-        // Verify that zero is deserialized (runtime guard catches it).
         let json = r#"{"max_peer_http_header_bytes": 0}"#;
         let deserialized: MeshConnectionConfig =
             serde_json::from_str(json).expect("deserialize zero");

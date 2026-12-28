@@ -1,27 +1,9 @@
-// This is a thin compatibility shim re-exporting synvoid_http_client public API.
-// Canonical code lives in crates/synvoid-http-client (split modules post-iter6):
-// - tls.rs for TLS/webpki (UpstreamTlsConfig, build_tls_config, native/webpki/custom CA, HostnameSkippingVerifier)
-// - pool.rs for caching (UpstreamClientKey, moka caches, build_upstream/create_upstream_*)
-// - client.rs (aliases + create_*), unix.rs, request.rs, response.rs + erased_pool
-// Phase 34 moves (transport stays policy-free):
-// - site-config → TLS conversion lives in synvoid-upstream (`tls_adapter`)
-// - WAF-scanning bodies live in synvoid-http (`streaming_waf_body`)
-// Root retains quic_tunnel_dispatch (depends on root tunnel/quic + QUIC_TUNNEL_REGISTRY; not suitable for crate)
-// and streaming_waf_body (pure re-export shim, now pointing at synvoid-http).
-// No TLS implementation or typed-pool code remains in root.
-//
-// Phase 60: explicit re-export list (was `pub use synvoid_http_client::*`).
-// The frozen compatibility surface above stays byte-for-byte stable
-// (`architecture/eggfetch_0_2_compatibility_matrix.md` §4). The eggfetch
-// lane below is the production path: *crate* consumers import it from
-// `synvoid-http-client` directly, while *root* consumers (`src/admin`,
-// `src/waf`) go through this entitled facade — the root dependency ledger
-// (`architecture/root_dependency_ownership.md`) entitles only
-// `http, http_client, tls` to consume `synvoid-http-client` directly.
-// This module's disposition (`facade with local adapter`,
-// `architecture/facade_disposition_matrix.md`) already retains root-owned
-// adapters (precedent: `quic_tunnel_dispatch`); the operator lane handle
-// is another such adapter, not transport implementation.
+// Compatibility shim re-exporting the `synvoid_http_client` API; canonical
+// code lives in `crates/synvoid-http-client`. Explicit re-exports keep the
+// frozen compatibility surface stable
+// (`architecture/eggfetch_0_2_compatibility_matrix.md` §4). Root retains
+// `quic_tunnel_dispatch` and the operator eggfetch lane; domain converts live
+// in `synvoid-upstream` and `synvoid-http`.
 
 pub use synvoid_http_client::{
     create_http_client, create_http_client_with_config, create_simple_http_client,
@@ -46,13 +28,11 @@ pub mod streaming_waf_body;
 pub use quic_tunnel_dispatch::{is_quictunnel_url, send_request_via_quic_tunnel};
 pub use synvoid_http_client::eggfetch_transport::EggfetchUpstreamClient;
 
-/// Phase 60: operator-plane eggfetch lane handle.
+/// Operator-plane eggfetch lane handle.
 ///
 /// Alert webhooks and rule/IP/threat feeds fetch operator-configured URLs
-/// (frequently plaintext internal endpoints). Mirrors the retired
-/// `create_simple_http_client(30s)`: 5s connect, 100 idle/host, 30s pool
-/// idle, plaintext-allowed default. `cached` shares one underlying pool
-/// for this policy across all operator clients.
+/// (often plaintext internal endpoints): 5s connect, 100 idle/host, 30s pool
+/// idle, plaintext allowed. `cached` shares one underlying pool.
 pub fn operator_lane_client() -> EggfetchUpstreamClient {
     let plaintext_default = synvoid_http_client::UpstreamTlsConfig {
         allow_plaintext: true,

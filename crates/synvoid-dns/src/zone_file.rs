@@ -9,7 +9,7 @@ pub struct ZoneFileParser {
     /// The zone identity. `$ORIGIN` never changes this.
     zone_origin: String,
     /// Parse-scoped origin for relative owner and RDATA names. `$ORIGIN`
-    /// changes this for subsequent lines only (R4).
+    /// changes this for subsequent lines only.
     current_origin: String,
     default_ttl: u32,
     soa_serial: u32,
@@ -65,7 +65,6 @@ impl ZoneFileParser {
     }
 
     pub fn parse_content(&mut self, content: &str) -> Result<Zone, ZoneParseError> {
-        // Parse-scoped state starts fresh for every document: a previous
         // `$ORIGIN` must not leak into the next parse.
         self.current_origin = self.zone_origin.clone();
         self.soa_seen = false;
@@ -268,8 +267,7 @@ impl ZoneFileParser {
             "NSEC3" => RecordType::NSEC3,
             "NSEC3PARAM" => RecordType::NSEC3PARAM,
             _ => {
-                // R4: an unsupported type is rejected, never silently dropped
-                // and never parsed as a one-token RDATA.
+                // Reject unsupported types rather than dropping or misparsing them.
                 return Err(ZoneParseError::InvalidRecord(format!(
                     "unsupported record type '{record_type_str}' at '{owner}'"
                 )));
@@ -478,9 +476,8 @@ mail    IN      A       192.0.2.3
         assert_eq!(zone.origin, "example.com");
         assert_eq!(zone.serial, 2024030901);
 
-        // R4: owners are stored in the origin-relative spelling the query path
-        // looks up, and the file's SOA is the only SOA — the parser must not
-        // add a second, synthesized apex SOA.
+        // Owners use the query path's origin-relative spelling; keep only the
+        // file's SOA rather than synthesizing another apex record.
         let soa_key = ("@".to_string(), RecordType::SOA);
         assert_eq!(
             zone.records.get(&soa_key).map(|r| r.len()),

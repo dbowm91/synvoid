@@ -190,23 +190,14 @@ impl ErasedConnectionPool {
         self
     }
 
-    /// Checks out a connection from the pool or creates a new one.
+    /// Checks out a pooled connection or creates a new HTTP/1.1 connection.
     ///
-    /// # Error Paths
+    /// The connect timeout covers TCP connection establishment and handshake.
     ///
-    /// Returns an error in the following cases:
-    /// - `InvalidInput` (kind): The authority string in `PoolKey` is malformed (e.g., "not-a-valid-authority")
-    /// - `Other`: DNS resolution or TCP connection to the upstream failed
-    ///   (includes underlying OS error details)
-    /// - `TimedOut`: Connection handshake did not complete within `connect_timeout`
-    ///
-    /// # Checkout Flow
-    ///
-    /// 1. Attempt to pop an existing connected connection from the pool for the given `PoolKey`
-    /// 2. If no pooled connection available, parse authority to extract host/port
-    /// 3. Establish new TCP connection to the upstream
-    /// 4. Perform HTTP/1.1 handshake via `Http1PooledConnection::new()`
-    /// 5. Apply `connect_timeout` to the entire connection establishment
+    /// # Errors
+    /// Returns `InvalidInput` for a malformed authority, `Other` for DNS or
+    /// connection failures, and `TimedOut` when connection setup exceeds the
+    /// configured timeout.
     pub async fn checkout(&self, key: PoolKey) -> Result<Http1PooledConnection, std::io::Error> {
         let mut pool = self.inner.lock().await;
         if let Some(conns) = pool.get_mut(&key) {

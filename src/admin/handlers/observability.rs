@@ -32,8 +32,6 @@ pub struct FeatureProfileSummary {
     pub dns_enabled: bool,
 }
 
-/// GET /admin/observability/security-summary
-/// Returns a bounded summary of security-relevant observability state.
 pub async fn security_observability_summary(
     State(_state): State<Arc<AdminState>>,
 ) -> Json<SecurityObservabilitySummary> {
@@ -59,8 +57,6 @@ pub async fn security_observability_summary(
         },
     })
 }
-
-// ── Phase 9 Diagnostics Endpoints ────────────────────────────────────────────
 
 #[derive(Serialize)]
 pub struct RuntimeTasksDiagnostics {
@@ -99,8 +95,6 @@ pub struct SupervisorTaskStats {
     pub timed_out: u64,
 }
 
-/// GET /admin/observability/tasks
-/// Returns runtime task registry state across all owners.
 pub async fn runtime_tasks_diagnostics(
     State(_state): State<Arc<AdminState>>,
 ) -> Json<RuntimeTasksDiagnostics> {
@@ -148,8 +142,6 @@ pub struct BlocklistHealthDiagnostics {
     pub ordering_path_timestamp: u64,
 }
 
-/// GET /admin/observability/blocklist-health
-/// Returns blocklist convergence health counters.
 pub async fn blocklist_health_diagnostics(
     State(_state): State<Arc<AdminState>>,
 ) -> Json<BlocklistHealthDiagnostics> {
@@ -185,8 +177,6 @@ pub struct PluginInfo {
     pub avg_duration_ms: f64,
 }
 
-/// GET /admin/observability/plugins
-/// Returns plugin runtime state with per-plugin metrics.
 pub async fn plugin_diagnostics(State(state): State<Arc<AdminState>>) -> Json<PluginDiagnostics> {
     let plugins = if let Some(ref pm) = state.process.plugin_manager {
         let wasm_mgr = pm.wasm_manager();
@@ -224,8 +214,6 @@ pub struct FeaturesDiagnostics {
     pub icmp_filter_enabled: bool,
 }
 
-/// GET /admin/observability/features
-/// Returns active feature flags and compile-time profile.
 pub async fn features_diagnostics(
     State(_state): State<Arc<AdminState>>,
 ) -> Json<FeaturesDiagnostics> {
@@ -257,8 +245,6 @@ pub struct ThreatIntelDiagnostics {
     pub policy_shadow_not_configured: u64,
 }
 
-/// GET /admin/observability/threat-intel
-/// Returns threat-intel policy config and actionability summary.
 pub async fn threat_intel_diagnostics(
     State(_state): State<Arc<AdminState>>,
 ) -> Json<ThreatIntelDiagnostics> {

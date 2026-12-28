@@ -1,44 +1,30 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates Phase 32 platform canonicalization (crate owns OS
-//! primitives, root stays a thin facade)
+//! Rationale: the platform crate owns OS primitives; the root stays a thin facade.
 //!
-//! Guard test preventing `src/platform/` from regrowing duplicate generic
-//! implementations. Canonical platform traits/types/backends have one source
-//! owner under `crates/synvoid-platform`; the root module may only re-export
-//! them (module aliases and `pub use` of historical top-level names).
-//!
-//! Fails if any `.rs` file under `src/platform/`:
-//! - defines (not merely re-exports) a canonical platform item
-//!   (`Signal`, `ProcessControl`, `IpcTransport`, socket ownership wrappers,
-//!   service-control traits, OS backends, `Platform`/`PlatformError`, …), or
-//! - contains a non-`pub use` item (modules, structs, enums, traits, fns,
-//!   statics, impl blocks, macros, `extern` blocks).
-//!
-//! See `architecture/platform.md` §2 (disposition matrix) for ownership.
+//! Guard preventing `src/platform/` from regrowing duplicate implementations.
+//! Canonical traits, types, and backends live under `crates/synvoid-platform`;
+//! the root may only re-export them. Fails if a file defines a canonical item
+//! or contains any non-`pub use` item. See `architecture/platform.md` §2.
 
 use std::path::{Path, PathBuf};
 
 /// Canonical platform items owned by `synvoid-platform`. Redefining any of
 /// these under `src/platform/` recreates the duplicate-source hazard.
 const CANONICAL_ITEMS: &[&str] = &[
-    // Detection / errors / paths.
     "Platform",
     "PlatformError",
     "PlatformPaths",
     "SecureDir",
-    // IPC.
     "IpcTransport",
     "IpcListener",
     "IpcStream",
     "PlatformIpcListener",
     "PlatformIpcStream",
-    // Process / signals.
     "Signal",
     "ProcessControl",
     "SignalHandler",
     "PlatformProcessControl",
     "PlatformSignalHandler",
-    // Sockets.
     "SocketType",
     "SocketInfo",
     "OwnedTcpListener",
@@ -48,7 +34,6 @@ const CANONICAL_ITEMS: &[&str] = &[
     "SocketFDPassing",
     "PlatformSocketFDPassing",
     "PlatformSocketHandle",
-    // Sandbox.
     "SandboxError",
     "SandboxLevel",
     "SandboxCapabilities",
@@ -56,7 +41,6 @@ const CANONICAL_ITEMS: &[&str] = &[
     "SandboxPaths",
     "ProcessSandbox",
     "StubSandbox",
-    // Services.
     "ServiceState",
     "ServiceConfig",
     "ServiceControl",
@@ -242,11 +226,9 @@ fn platform_facade_contains_only_reexports() {
             {
                 continue;
             }
-            // `pub(crate) use` / `pub use` with visibility qualifier.
             if trimmed.starts_with("pub") && trimmed.contains(" use ") {
                 continue;
             }
-            // Closing braces and attributes on their own line are structural.
             if trimmed == "}" || trimmed == "};" {
                 continue;
             }

@@ -13,8 +13,6 @@ use synvoid_dns::dns64::{Dns64Config as RuntimeDns64Config, Dns64Translator};
 use synvoid_dns::edns::{filter_ecs, ClientSubnet, EcsFilterConfig, EdnsOptions};
 use synvoid_dns::server::RecordType;
 
-// ── Cache tests ──────────────────────────────────────────────────────
-
 /// Verifies `cache_size` is **weighted byte capacity**, not entry count.
 ///
 /// `DnsCache::new` passes `capacity` to moka's `.max_capacity(capacity as u64)`
@@ -35,7 +33,6 @@ fn test_cache_size_is_weighted_byte_capacity() {
         cache.insert(key, vec![0u8; 512], 300);
     }
 
-    // Force moka to process pending maintenance (evictions).
     cache.run_pending_tasks();
 
     // Moka's weigher enforces the weighted byte limit. With 512-byte entries
@@ -62,12 +59,6 @@ fn test_cache_size_is_weighted_byte_capacity() {
 /// the cache reports the expected serve-stale state.
 #[test]
 fn test_config_propagation_serve_stale_enabled() {
-    // Default config values (from synvoid_config dns_settings.rs):
-    //   cache_size: 100_000, cache_max_ttl: 3600, cache_min_ttl: 60
-    //   serve_stale.enabled: false, serve_stale.max_stale_secs: 86400
-    //
-    // When serve_stale is enabled in config, DnsServer::new passes:
-    //   DnsCache::with_serve_stale(100_000, 3600, 60, true, 86400, 100)
     let cache = DnsCache::with_serve_stale(100_000, 3600, 60, true, 86400, 100);
 
     assert!(
@@ -102,7 +93,6 @@ fn test_config_propagation_max_stale_secs() {
     let key = CacheKey::new("stale-config.example.com".to_string(), RecordType::A, None);
     let data = vec![0xc0, 0xa8, 0x01, 0x01];
 
-    // Insert with TTL=1 so it expires quickly
     cache.insert(key.clone(), data, 1);
     assert!(cache.get(&key).is_some(), "Fresh entry should hit");
 
@@ -124,7 +114,6 @@ fn test_config_propagation_max_stale_secs() {
 /// mechanism itself, not TTL clamping (covered by `test_cache_min_ttl_floor`).
 #[test]
 fn test_serve_stale_end_to_end_with_config_defaults() {
-    // max_ttl_secs=3600, min_ttl_secs=1 so record_ttl=1 stays at 1
     let cache = DnsCache::with_serve_stale(100_000, 3600, 1, true, 3, 100);
 
     let key = CacheKey::new(
@@ -249,8 +238,6 @@ fn test_cache_max_entry_size_rejects() {
     );
 }
 
-// ── DNS64 tests ──────────────────────────────────────────────────────
-
 #[test]
 fn test_dns64_disabled_no_synthesis() {
     let config = RuntimeDns64Config {
@@ -334,8 +321,6 @@ fn test_dns64_exclude_flag() {
         "exclude_aaaa_synthesis=true should prevent synthesis"
     );
 }
-
-// ── ECS filter tests ─────────────────────────────────────────────────
 
 #[test]
 fn test_ecs_filter_strips_option() {

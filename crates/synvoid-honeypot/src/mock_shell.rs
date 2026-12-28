@@ -10,23 +10,12 @@ pub const MAX_SHELL_TRANSCRIPT_BYTES: usize = 4_096;
 pub const MAX_SHELL_INPUT_LINE_BYTES: usize = 512;
 pub const MAX_MOCK_SESSIONS: usize = 4_096;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BoundedMockShell {
     authenticated: bool,
     username: Option<String>,
     commands_executed: usize,
     transcript_bytes: usize,
-}
-
-impl Default for BoundedMockShell {
-    fn default() -> Self {
-        Self {
-            authenticated: false,
-            username: None,
-            commands_executed: 0,
-            transcript_bytes: 0,
-        }
-    }
 }
 
 impl BoundedMockShell {
@@ -175,7 +164,7 @@ impl MockShellSessionStore {
                 map.remove(&old);
             }
         }
-        let session = map.entry(key).or_insert_with(BoundedMockShell::new);
+        let session = map.entry(key).or_default();
         f(session)
     }
 

@@ -28,8 +28,8 @@ fn origin_host(origin: &str) -> Option<&str> {
     Some(authority.split(':').next().unwrap_or(authority))
 }
 
-/// `*.suffix` matches exactly one label: `a.example.com` yes,
-/// `a.b.example.com` no (audit finding S2).
+/// `*.suffix` matches one label: `a.example.com` matches, but
+/// `a.b.example.com` does not.
 fn wildcard_suffix_matches(configured: &str, origin: &str) -> bool {
     let Some(suffix) = configured.strip_prefix("*.") else {
         return false;
@@ -51,8 +51,7 @@ fn wildcard_suffix_matches(configured: &str, origin: &str) -> bool {
     }
 }
 
-/// Decide the CORS grant for `request_origin` against the configured
-/// allowlist (audit finding S2).
+/// Decide whether `request_origin` matches the configured allowlist.
 pub fn cors_origin_decision<'req>(
     config: &SiteCorsConfig,
     request_origin: Option<&'req str>,
@@ -154,8 +153,8 @@ pub fn inject_cors_headers(
 ) -> http::response::Builder {
     let mut builder = builder;
 
-    // The response may depend on `Origin`, so a shared cache must key on it
-    // even when no grant is emitted (audit finding S2).
+    // The response may depend on `Origin`, so shared caches must vary on it
+    // even when no grant is emitted.
     builder = builder.header("Vary", "Origin");
 
     let granted = match cors_origin_decision(config, request_origin) {

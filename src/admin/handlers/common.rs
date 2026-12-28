@@ -1,13 +1,7 @@
-//! Admin handler shared DTOs (facade) plus Axum-transport helpers (root-owned).
+//! Admin handler shared DTOs (re-export facade) and root-only helpers.
 //!
-//! Phase 21: pagination/response DTOs (`PaginationQuery`, `PaginatedResponse`,
-//! `StatusResponse`, `PaginationLimits`, `ErrorPage`, auth principal types,
-//! `parse_ip`) are canonical in `synvoid_admin::handlers::common` and are
-//! re-exported here. This module retains only `require_role` (RBAC middleware
-//! foundation), `config_path`, and the `0o600` `write_config_file_secure`.
-//! Removed in Phase 21: `check_rate_limit`/`get_client_ip` (superseded by the
-//! tower rate-limit layer and `extract_client_ip_middleware`) and the
-//! duplicate `parse_ip` (canonical in the crate).
+//! Canonical DTOs live in `synvoid_admin::handlers::common`; this module
+//! re-exports them for root handler wiring.
 
 // NOTE: `handlers` is crate-private, so `pub use` here behaves like an import
 // for lint purposes; the allow keeps the full DTO facade (cf. `auth.rs`).
@@ -17,44 +11,6 @@ pub use synvoid_admin::handlers::common::{
     PaginationQuery, RequiredRole, StatusResponse, ERROR_PAGES, PAGINATION_LIMITS_DEFAULT,
     PAGINATION_LIMITS_LARGE, PAGINATION_LIMITS_SMALL,
 };
-
-use axum::{
-    extract::Request,
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
-
-/// Single-admin-token RBAC middleware foundation (see `RequiredRole`).
-///
-/// Not yet wired into the router; retained for the planned RBAC expansion
-/// alongside `AuthenticatedUser`, which the auth middleware already populates.
-#[allow(dead_code)]
-pub async fn require_role(
-    request: Request,
-    required_role: RequiredRole,
-    next: axum::middleware::Next,
-) -> Response {
-    let authenticated_user = request.extensions().get::<AuthenticatedUser>();
-
-    let user = match authenticated_user {
-        Some(user) => user,
-        None => {
-            tracing::warn!("RBAC: No authenticated user found in request");
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-    };
-
-    if required_role == RequiredRole::Admin && user.role != RequiredRole::Admin {
-        tracing::warn!(
-            "RBAC: User {} with role {:?} attempted to access Admin-only endpoint",
-            user.username,
-            user.role
-        );
-        return StatusCode::FORBIDDEN.into_response();
-    }
-
-    next.run(request).await
-}
 
 pub fn config_path(config_dir: &std::path::Path, site_id: &str) -> std::path::PathBuf {
     config_dir.join(format!("{}.toml", site_id.replace('.', "_")))
@@ -115,7 +71,7 @@ mod tests {
     #[test]
     fn test_common_dtos_resolve_to_crate_canonical_types() {
         // `StatusResponse`/`PaginationQuery` must be the crate types, not a
-        // root redefinition (Phase 21 facade check).
+        // root redefinition.
         fn assert_same<T>(_: &T, _: &synvoid_admin::handlers::common::StatusResponse) {}
         let ours = StatusResponse::success("ok");
         let canonical = synvoid_admin::handlers::common::StatusResponse::success("ok");

@@ -117,7 +117,7 @@ fn normalize_addr(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(normalize_ip(addr.ip()), addr.port())
 }
 
-/// Canonical `Host`/authority value (Phase 02).
+/// Canonical host and authority value.
 ///
 /// This is the single form that request framing, vhost routing and site
 /// validation agree on: a lowercase host with no port, no IPv6 brackets and
@@ -185,10 +185,9 @@ fn normalize_host(host: &str) -> Option<String> {
 
 /// Canonicalize a `Host` header value or an absolute-form authority.
 ///
-/// Applies the Phase 02 rules exactly once: strip `userinfo@`, strip IPv6
-/// brackets, strip a single trailing dot, ASCII-lowercase, then split and
-/// validate the port. The `www.` equivalence is **not** applied here — it is a
-/// key-building concern so the raw name stays available for logs.
+/// Strips userinfo, IPv6 brackets, and a trailing dot, then lowercases the host
+/// and validates the port. `www.` equivalence is applied during key building so
+/// the raw name remains available for logs.
 ///
 /// Returns `None` for values that cannot be canonicalized (unbalanced
 /// brackets, empty or non-numeric port, empty host). Request-path callers must
@@ -486,7 +485,7 @@ fn legacy_plans(
     Ok(plans)
 }
 
-/// Wildcard depth a canonical key promises (Phase 02, finding S6c).
+/// Wildcard depth promised by a canonical key.
 ///
 /// The reversed `matchit` table treated `*.example.com` and `.example.com` as
 /// the same pattern; they are not the same promise, so the kind is part of the
@@ -532,7 +531,7 @@ pub fn canonical_domain_key(raw: &str) -> Result<String, String> {
     Ok(canonical)
 }
 
-/// Canonical vhost keys one site claims (Phase 02 §B).
+/// Canonical virtual-host keys claimed by one site.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CanonicalDomainKeys {
     /// Exact keys, `www.`-expanded so apex and `www` stay equivalent.
@@ -605,13 +604,6 @@ fn canonical_site_keys(site: &SiteConfig) -> (Vec<String>, Vec<String>) {
     (keys.exact, wildcard)
 }
 
-/// Reject two sites that claim the same canonical vhost key on one listener.
-///
-/// Before Phase 02 the second `HashMap::insert` won silently, so an apex and a
-/// `www` site (or `example.com` and `example.com:8080` declared by different
-/// sites) left one of them unreachable, and `validate_site_membership` only
-/// rejected identical first domains. The check is per listener: two sites may
-/// still publish the same name on different listeners.
 /// Reject a declared domain that cannot become a routing key.
 ///
 /// Returns the operator-facing reason; the caller names the site.

@@ -91,11 +91,6 @@ pub fn is_private_ip(ip: &IpAddr) -> bool {
     synvoid_core::net::is_restricted_ip(ip)
 }
 
-#[allow(dead_code)]
-fn is_public_ip(s: &str) -> Option<bool> {
-    s.parse::<IpAddr>().ok().map(|ip| !is_private_ip(&ip))
-}
-
 pub fn build_headers_to_filter(
     global_headers: &[String],
     site_headers: &[String],

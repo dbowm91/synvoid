@@ -1,19 +1,8 @@
-//! Phase 48 campaign-status drift guard.
+//! Guard against drift in current security and publication status claims.
 //!
-//! Pins the Phase 41-47 corrective closeout so the planning surface cannot
-//! silently drift back to "active handoff" and so the stale eggfetch
-//! version claim cannot return to current-state docs.
-//!
-//! Scope is deliberately narrow:
-//! - status surfaces only (umbrella roadmap, Phase 41-48 plans,
-//!   `plans/roadmap.md`, closeout report + follow-up plan existence);
-//! - the known stale literal `eggfetch still 0.1.4` in current-state docs
-//!   only (`AGENTS.md`, `architecture/public_crate_release_readiness_phase47.md`,
-//!   `architecture/agent_knowledge_maintenance.md`).
-//!
-//! Historical records under `plans/` (Phase 34/35 matrices, dated decision
-//! text) and dated architecture decision records are explicitly out of
-//! scope: they are allowed to describe what was true at the time.
+//! This check is limited to current status documents and the known stale
+//! eggfetch version claim. Historical records and dated architecture decisions
+//! remain out of scope because they may accurately describe past states.
 
 use synvoid_repo_guards::workspace_root;
 

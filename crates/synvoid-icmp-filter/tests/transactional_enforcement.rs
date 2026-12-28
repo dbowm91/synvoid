@@ -1,4 +1,4 @@
-//! Phase 87 Workstream H: deterministic fake-backend failure tests.
+//! Deterministic fake-backend failure tests.
 //!
 //! A `FakeFilter` (`IcmpFilter` + injectable faults) drives the real
 //! `drive_update` flow without root or native firewalls. Each required
@@ -118,7 +118,6 @@ impl IcmpFilter for FakeFilter {
             .validate()
             .map_err(synvoid_icmp_filter::IcmpFilterError::Config)?;
         self.update_calls += 1;
-        // Swap-back discipline mirrors the real backends.
         let old = std::mem::replace(&mut self.config, config);
         if self.faults.contains(&Fault::ApplyMutating) {
             self.enabled = self.config.enabled;
@@ -307,7 +306,6 @@ fn disable_idempotent_via_ensure() {
     assert!(!filter.enabled);
 }
 
-// 7. Receipt generation/fingerprint matches the installed policy.
 #[test]
 fn receipt_matches_installed_generation() {
     let mut filter = FakeFilter::new();
@@ -387,9 +385,8 @@ fn repeated_enable_preserves_generation_and_receipt() {
     assert_eq!(driver.last_receipt, Some(first));
 }
 
-// ── Phase 90 Finding A: enable/disable share the verified lifecycle ──────
+// Enable and disable share the verified lifecycle.
 
-// 8. Enable advances verified lifecycle state (desired + receipt + Applied).
 #[test]
 fn enable_advances_verified_lifecycle() {
     let mut filter = FakeFilter::new();

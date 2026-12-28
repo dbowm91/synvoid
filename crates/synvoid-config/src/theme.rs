@@ -115,17 +115,11 @@ impl ThemeDefaults {
         self.colors = ThemePreset::from(preset).colors();
     }
 
-    /// Resolve the Halloy theme pair + scheme carried to the renderer.
+    /// Resolve the Halloy theme pair and scheme carried to the renderer.
     ///
-    /// Blog-style dual-scheme resolution (mirrors the
-    /// dark/light/scheme-with-config-fallback pattern): explicit new fields
-    /// always win. Only when all three are at their defaults and `preset`
-    /// names a legacy preset do both resolve to that preset's Halloy
-    /// equivalent with `scheme` following `mode` (`dark`/`light` forced,
-    /// `auto` following the system preference). Anything else — including
-    /// unknown theme names — resolves without error; the registry layer
-    /// falls back to the defaults at render time, so a typo never fails
-    /// the boot.
+    /// Explicit fields take precedence. If all are defaults, a recognized
+    /// legacy preset supplies both themes and `mode` determines the scheme.
+    /// Unknown names remain valid here and fall back in the registry.
     pub fn resolve_halloy_themes(&self) -> (String, String, ThemeScheme) {
         let scheme = ThemeScheme::from(self.scheme.as_str());
         // An explicit unstyled pick beats everything, including a fossil
@@ -194,10 +188,8 @@ fn default_panel_theme() -> String {
 }
 
 /// Maximum accepted theme-name length in bytes. This is a shallow
-/// well-formedness guard only, not an allowlist: Phase 01's registry
-/// (`selected_halloy_theme()`) owns strict name validation. Kept in sync
-/// with that layer's limit by convention; oversize names fall back to the
-/// per-field default instead of failing deserialization.
+/// well-formedness guard; the registry owns strict name validation. Oversize
+/// names fall back to the per-field default instead of failing deserialization.
 pub const MAX_THEME_NAME_BYTES: usize = 128;
 
 fn normalize_theme_name(raw: &str, fallback: &str) -> String {

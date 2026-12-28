@@ -1,16 +1,8 @@
 /*
- * Windows Firewall rule management via netsh
- *
- * INJECTION WARNING: This module shells out to `netsh` via std::process::Command.
- * The rule name and port arguments are constructed from format strings. The port
- * is a u16 (cannot contain injection characters). Rule names are constructed from
- * a fixed prefix ("SynVoid HTTP/3 QUIC Port " or "SynVoid HTTP Port ") plus a
- * u16 port number, so they are also safe. However, if this code is extended to
- * accept user-supplied strings for rule names or other netsh arguments, those
- * MUST be validated against shell injection (e.g., reject characters like '"', '&',
- * '|', ';', '`', '$', '(', ')', '<', '>').
- *
- * Required privilege: Administrator (netsh firewall commands require elevation).
+ * Windows Firewall rules use `netsh` through `Command`. Current rule names use
+ * fixed prefixes and a `u16` port; ports cannot carry injection characters.
+ * Validate any future user-supplied rule names or arguments against `netsh`
+ * argument injection. Administrator privileges are required.
  */
 
 use std::process::Command;

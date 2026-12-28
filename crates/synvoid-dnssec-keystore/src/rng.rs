@@ -1,4 +1,4 @@
-//! Crate-internal entropy helpers (Phase 30).
+//! Crate-internal entropy helpers.
 //!
 //! Key generation randomness must never silently fall back to a weak source:
 //! every helper returns a typed error and callers fail closed.

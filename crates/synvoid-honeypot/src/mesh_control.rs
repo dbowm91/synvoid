@@ -197,16 +197,13 @@ mod tests {
     fn test_enable_command() {
         let controller = make_controller();
 
-        // Initially enabled
         assert!(controller.is_enabled());
 
-        // Disable
         controller
             .handle_control_command(HoneypotControlCommand::Disable)
             .unwrap();
         assert!(!controller.is_enabled());
 
-        // Enable again
         controller
             .handle_control_command(HoneypotControlCommand::Enable)
             .unwrap();

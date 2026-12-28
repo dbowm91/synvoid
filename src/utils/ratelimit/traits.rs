@@ -1,11 +1,9 @@
 //! Compatibility re-export over the canonical [`synvoid_rate_limit`] crate.
 //!
-//! Phase 33 moved the neutral admission vocabulary (`RateLimitResult`,
-//! `IpRateLimiter`, `KeyedRateLimiter`, `RateLimitStats`,
-//! `RateLimitStatsProvider`) into `synvoid-rate-limit` so WAF and mesh share
-//! one definition. This module stays only so existing `crate::utils::ratelimit`
-//! paths keep compiling; new domain code must import `synvoid_rate_limit`
-//! directly.
+//! Neutral admission vocabulary (`RateLimitResult`, `IpRateLimiter`,
+//! `KeyedRateLimiter`, `RateLimitStats`, `RateLimitStatsProvider`) lives in
+//! `synvoid-rate-limit` so WAF and mesh share one definition. New domain code
+//! imports `synvoid_rate_limit` directly; this path stays for compatibility.
 
 pub use synvoid_rate_limit::{
     IpRateLimiter, KeyedRateLimiter, RateLimitResult, RateLimitStats, RateLimitStatsProvider,

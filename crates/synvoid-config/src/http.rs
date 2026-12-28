@@ -134,10 +134,8 @@ impl HttpConfig {
                 message: "max_headers must fit in a u32".to_string(),
             });
         }
-        // Phase 71: `max_request_size` is the Hyper H1 parser-buffer ceiling
-        // (`max_buf_size`), not a body limit. Hyper panics for values below
-        // its minimum (8192), so fail closed with a named error instead of a
-        // runtime panic. See `src/http/h1_policy.rs`.
+        // `max_request_size` sets Hyper's H1 parser-buffer ceiling, not a body
+        // limit. Reject values below Hyper's 8192-byte minimum to avoid a panic.
         if self.max_request_size < MIN_H1_PARSER_BUFFER_SIZE {
             return Err(ConfigValidationError {
                 field: "http.max_request_size".to_string(),
@@ -146,9 +144,8 @@ impl HttpConfig {
                 ),
             });
         }
-        // Phase 71: `max_header_size_ingress` is enforced as an aggregate
-        // post-parse request-header bound (431). Zero would reject every
-        // request; fail closed at load time with a named error.
+        // The aggregate post-parse header bound returns 431; zero would reject
+        // every request, so reject it at config load.
         if self.max_header_size_ingress == 0 {
             return Err(ConfigValidationError {
                 field: "http.max_header_size_ingress".to_string(),

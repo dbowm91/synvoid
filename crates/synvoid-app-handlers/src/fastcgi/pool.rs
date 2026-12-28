@@ -511,7 +511,6 @@ mod tests {
         let sock_a = tmp.path().join("a.sock");
         let sock_b = tmp.path().join("b.sock");
 
-        // Bind both sockets so they exist
         let _la = std::os::unix::net::UnixListener::bind(&sock_a).expect("failed to bind socket a");
         let _lb = std::os::unix::net::UnixListener::bind(&sock_b).expect("failed to bind socket b");
 

@@ -193,7 +193,6 @@ pub fn Observability() -> Html {
                 <crate::components::skeleton::LoadingPage />
             } else {
 
-            // ── Compile-time feature profile ──────────────────────────────
             <section class="bg-secondary rounded-lg border border-default p-4">
                 <div class="flex items-center gap-2 mb-3">
                     <h2 class="text-lg font-semibold">{ "Feature Profile" }</h2>
@@ -218,7 +217,7 @@ pub fn Observability() -> Html {
                 }
             </section>
 
-            // ── Security summary ──────────────────────────────────────────
+            // Security summary
             <section class="bg-secondary rounded-lg border border-default p-4">
                 <div class="flex items-center gap-2 mb-3">
                     <h2 class="text-lg font-semibold">{ "Security Summary" }</h2>
@@ -258,7 +257,6 @@ pub fn Observability() -> Html {
                 }
             </section>
 
-            // ── Task registry ─────────────────────────────────────────────
             <section class="bg-secondary rounded-lg border border-default p-4">
                 <div class="flex items-center gap-2 mb-3">
                     <h2 class="text-lg font-semibold">{ "Task Registry" }</h2>
@@ -304,7 +302,6 @@ pub fn Observability() -> Html {
                 }
             </section>
 
-            // ── Blocklist health ──────────────────────────────────────────
             <section class="bg-secondary rounded-lg border border-default p-4">
                 <div class="flex items-center gap-2 mb-3">
                     <h2 class="text-lg font-semibold">{ "Blocklist Health" }</h2>
@@ -334,7 +331,6 @@ pub fn Observability() -> Html {
                 }
             </section>
 
-            // ── Threat intel ──────────────────────────────────────────────
             <section class="bg-secondary rounded-lg border border-default p-4">
                 <div class="flex items-center gap-2 mb-3">
                     <h2 class="text-lg font-semibold">{ "Threat Intelligence" }</h2>
@@ -373,7 +369,6 @@ pub fn Observability() -> Html {
                 }
             </section>
 
-            // ── Plugins ───────────────────────────────────────────────────
             <section class="bg-secondary rounded-lg border border-default p-4">
                 <div class="flex items-center gap-2 mb-3">
                     <h2 class="text-lg font-semibold">{ "Plugin Runtime" }</h2>

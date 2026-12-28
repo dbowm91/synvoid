@@ -1,22 +1,10 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates Phase 03 compatibility-facade disposition (removed paths stay
-//! removed, retained pure facades stay thin, adapters stay documented)
+//! Removed facades must stay absent and recorded in the ownership ledger;
+//! retained pure facades stay re-export-only, and documented adapters remain
+//! listed in the facade matrix.
 //!
-//! Guard for `architecture/facade_disposition_matrix.md` (Phase 03).
-//! Static, fast, no codegen:
-//! - removed facades must not be redeclared in `src/lib.rs`, must not exist on disk,
-//!   and must be recorded as removed in the ledger + disposition matrix;
-//! - retained pure facades must stay thin (re-exports only, no local items);
-//! - documented adapters (`config`, `proxy`, `http_client`, `metrics`,
-//!   `honeypot_port`) are exempt
-//!   from thinness but must be documented in the matrix + ledger.
-//!
-//! NOTE (Phase 25): the pre-existing orphan `.rs` files that used to sit beside
-//! these facades (e.g. `src/process/ipc.rs`, sibling files under
-//! `src/honeypot_port/` / `src/serverless/`) were dead source — not reachable
-//! from `src/lib.rs` (no `mod` declaration, no `#[path]`, no `include!`) and
-//! therefore never compiled. Phase 25 deleted them and this guard now prohibits
-//! their return via `pure_facade_dirs_contain_no_orphan_sources` below.
+//! The orphan-source guard also rejects undeclared Rust files in pure-facade
+//! directories because they are not compiled through the crate root.
 
 use std::path::PathBuf;
 
@@ -24,8 +12,7 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Phase 03 `remove_now` set. Canonical replacements live in
-/// `architecture/facade_disposition_matrix.md` §4.
+/// Removed facades with canonical replacements in the facade matrix.
 const REMOVED_FACADES: &[&str] = &[
     "auth",
     "cgi",
@@ -221,7 +208,6 @@ fn retained_pure_facades_stay_thin() {
     let repo = workspace_root();
     let mut violations = Vec::new();
 
-    // Tokens that indicate substantive local implementation (word-boundary match).
     let forbidden = [
         "fn ", "struct ", "enum ", "trait ", "impl ", "type ", "const ", "static ",
     ];
@@ -243,7 +229,6 @@ fn retained_pure_facades_stay_thin() {
             ));
         }
         for (idx, line) in code_lines(&src).iter().enumerate() {
-            // Allow attributes, cfg gates, module plumbing, re-exports, braces.
             if line.starts_with('#')
                 || line.starts_with("pub use")
                 || line.starts_with("use ")
@@ -301,7 +286,6 @@ fn documented_adapters_stay_documented() {
                 "documented adapter `{adapter}` missing from src/lib.rs"
             ));
         }
-        // Documented in both the matrix and the ledger.
         if !matrix.contains(adapter) {
             violations.push(format!(
                 "adapter `{adapter}` missing from disposition matrix"
@@ -333,7 +317,6 @@ fn declared_children(src: &str) -> (Vec<String>, Vec<String>) {
     let mut mods = Vec::new();
     for line in src.lines() {
         let trimmed = line.trim();
-        // Strip a leading `pub(...)` qualifier if present.
         let rest = if let Some(after_pub) = trimmed.strip_prefix("pub") {
             let after_pub = after_pub.trim_start();
             if let Some(paren_end) = after_pub.strip_prefix('(').and_then(|s| s.find(')')) {
@@ -382,10 +365,8 @@ fn collect_rs_files_recursive(dir: &std::path::Path, out: &mut Vec<std::path::Pa
 
 #[test]
 fn pure_facade_dirs_contain_no_orphan_sources() {
-    // Phase 25: every `.rs` file under a pure-facade directory must be the entry
-    // `mod.rs` or a file reachable through `mod` declarations (including
-    // `#[path]` mappings). Undeclared files are never compiled; they rot, confuse
-    // audits, and must be deleted — not left beside the facade.
+    // Every source file must be reachable through a module declaration;
+    // undeclared files are not compiled and can silently diverge.
     let repo = workspace_root();
     let mut violations = Vec::new();
 

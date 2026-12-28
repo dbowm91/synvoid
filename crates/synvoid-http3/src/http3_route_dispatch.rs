@@ -15,9 +15,8 @@ use synvoid_waf::{ConnectionLimitError, ConnectionLimiter};
 use crate::http3_body::Http3RequestStream;
 use crate::http3_buffered_upstream_dispatch::handle_http3_buffered_upstream_pass;
 use crate::http3_streaming_upstream_dispatch::handle_http3_streaming_upstream_pass;
+use crate::BoxError;
 use synvoid_http::traffic_control::ConnectionTokenGuard;
-
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 async fn maybe_enforce_http3_site_connection_limits(
     connection_guard: Option<&ConnectionTokenGuard>,

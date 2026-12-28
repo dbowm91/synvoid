@@ -1,24 +1,13 @@
 //! Policy-gated jail call sites (parent side).
 //!
-//! [`JailClient`] routes WASM/YARA work through supervised jail handles
-//! according to [`synvoid_ipc::IsolationPolicy`]. Migration is incremental:
-//! production defaults to in-process execution and each call site opts into
-//! jail routing explicitly. The single decision point is
+//! [`JailClient`] routes WASM/YARA work through supervised jail handles per
+//! [`synvoid_ipc::IsolationPolicy`]; production defaults to in-process and each
+//! call site opts into jail routing. The decision point is
 //! [`synvoid_ipc::resolve_route`]; this module adds handle ownership.
 //!
-//! Header encoding (`headers_to_guest_json`) is canonically owned by
-//! `synvoid-jail-runtime` (Phase 29) and re-exported here for in-process
-//! comparison harnesses so both paths observe identical input.
-//!
-//! Binary resolution: production call sites should use
-//! [`JailClient::spawn_resolved`] (dedicated `synvoid-*-jail` binaries via
-//! exe-dir lookup, no CWD/PATH search). [`JailClient::spawn`] is retained for
-//! hermetic tests that pass an explicit program path.
-//!
-//! Fallback rule: [`synvoid_ipc::IsolationPolicy::Preferred`] with
-//! `fallback_in_process: true` is only safe where the call site documents the
-//! fallback (YARA detection scans, fail-open response transforms). Fail-closed
-//! request filtering must use `Required` or `Preferred { fallback: false }`.
+//! Production uses [`JailClient::spawn_resolved`] (dedicated `synvoid-*-jail`
+//! binaries via exe-dir lookup, never CWD/PATH); fallback is safe only where
+//! documented, else fail-closed callers use `Required` or `Preferred { fallback: false }`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -77,10 +66,10 @@ impl JailClient {
     }
 
     /// Spawn supervised jails via deterministic dedicated-binary resolution
-    /// (Phase 29 Part C): `synvoid-wasm-jail` / `synvoid-yara-jail` beside
-    /// the current executable when installed, otherwise the legacy compat
-    /// fallback. Never searches CWD, `PATH`, or writable plugin dirs.
-    /// Any spawn/handshake failure fails closed (no partial client).
+    /// (`synvoid-wasm-jail` / `synvoid-yara-jail` beside the current
+    /// executable when installed, otherwise legacy compat fallback). Never
+    /// searches CWD, `PATH`, or writable plugin dirs. Any spawn/handshake
+    /// failure fails closed (no partial client).
     pub fn spawn_resolved(
         wasm_policy: IsolationPolicy,
         yara_policy: IsolationPolicy,

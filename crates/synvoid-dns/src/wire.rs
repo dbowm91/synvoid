@@ -1,29 +1,3 @@
-// DNS Wire Format Module
-//
-// This module provides utilities for parsing and building DNS wire format messages.
-//
-// DESIGN DECISION
-// ===============
-// This module uses a hybrid approach:
-// 1. Parsing: Uses hickory_proto::op::Message for full message parsing
-// 2. Query name parsing: Custom implementation with compression support
-// 3. Response building: Custom implementation for performance and flexibility
-//
-// Rationale:
-// - Manual response building is well-tested, performant, and handles all edge cases
-// - Custom query name parsing provides better control over compression
-//
-// IMPROVEMENTS MADE
-// =================
-// - RFC 1035 compliant label validation (allows valid DNS characters per RFC)
-// - Proper name compression handling
-// - Efficient buffer management
-//
-// REFERENCES
-// ==========
-// - RFC 1035: Domain Names - Implementation and Specification
-// - Hickory DNS: https://github.com/hickory-dns/hickory-dns
-
 use hickory_proto::op::Message;
 
 /// Parse a DNS query name from wire format with compression support
@@ -189,10 +163,8 @@ pub fn build_response_header(
 ) -> Vec<u8> {
     let mut header = Vec::with_capacity(12);
 
-    // ID
     header.extend_from_slice(&id.to_be_bytes());
 
-    // Flags
     let mut flag_bits: u16 = 0;
     if flags.is_response {
         flag_bits |= 0x8000;
@@ -220,7 +192,6 @@ pub fn build_response_header(
 
     header.extend_from_slice(&flag_bits.to_be_bytes());
 
-    // Counts
     header.extend_from_slice(&qdcount.to_be_bytes());
     header.extend_from_slice(&ancount.to_be_bytes());
     header.extend_from_slice(&nscount.to_be_bytes());
@@ -286,7 +257,7 @@ pub fn question_section(query: &[u8]) -> Option<&[u8]> {
         pos = next;
     }
 
-    let end = pos.checked_add(4)?; // QTYPE + QCLASS
+    let end = pos.checked_add(4)?;
     if end > query.len() {
         return None;
     }
@@ -350,7 +321,6 @@ pub fn build_error_response(query: &[u8], rcode: u8) -> Option<Vec<u8>> {
 pub fn build_question(name: &str, qtype: u16, qclass: u16) -> Vec<u8> {
     let mut question = Vec::new();
 
-    // Name
     for label in name.split('.').filter(|s| !s.is_empty()) {
         if label.len() > 63 {
             continue;
@@ -360,7 +330,6 @@ pub fn build_question(name: &str, qtype: u16, qclass: u16) -> Vec<u8> {
     }
     question.push(0); // Root label
 
-    // QTYPE and QCLASS
     question.extend_from_slice(&qtype.to_be_bytes());
     question.extend_from_slice(&qclass.to_be_bytes());
 
@@ -379,12 +348,10 @@ pub fn build_simple_response(
 
     let mut response = build_response_header(id, flags, qdcount, ancount, 0, 0);
 
-    // Add question if present
     if !question.is_empty() {
         response.extend_from_slice(question);
     }
 
-    // Add answers
     for answer in answers {
         response.extend_from_slice(answer);
     }
@@ -498,54 +465,37 @@ impl<'a> OwnerName<'a> {
         let relative = self.relative.trim();
         let origin = normalize_origin(self.origin);
 
-        // 1. An explicit trailing dot marks an absolute name.
         if relative.len() > 1 && relative.ends_with('.') {
             return relative.trim_end_matches('.').to_string();
         }
 
-        // 2. The apex spellings resolve to the origin.
         if relative.is_empty() || relative == "@" || relative == "." {
             return origin;
         }
 
-        // 3. No origin: the name is already absolute (root zone).
         if origin.is_empty() {
             return relative.to_string();
         }
 
-        // 4. Already the origin.
         if relative.eq_ignore_ascii_case(&origin) {
             return origin;
         }
 
-        // 5. Already a fully qualified name inside the origin.
         if ends_with_origin(relative, &origin) {
             return relative.to_string();
         }
 
-        // 6. Relative to the origin.
         format!("{relative}.{origin}")
     }
 }
 
 /// Encode an owner name given its zone-relative spelling and the zone origin.
 ///
-/// Every owner written to the wire goes through this function, so a stored
-/// record name (`"@"`, `"www"`, `"a.b"`) can never reach the wire as a
-/// partial name. Rules, in order:
-///
-/// 1. a name with its own trailing dot is already absolute and is encoded as
-///    given;
-/// 2. `"@"`, `"."` or the empty string mean the origin;
-/// 3. an empty origin means the relative name is itself absolute (root zone);
-/// 4. a name already equal to the origin is the origin;
-/// 5. a name already inside the origin (`hash.example.com` with origin
-///    `example.com`) is absolute and is encoded as given — DNSSEC NSEC/NSEC3
-///    owners are generated in that form;
-/// 6. anything else is joined as `{relative}.{origin}`.
-///
-/// Labels are length-checked (1..=63), the total is checked (<= 255 octets),
-/// and empty interior labels are rejected rather than skipped.
+/// Owner names are normalized against the zone origin before encoding.
+/// Absolute names are preserved; `@`, `.`, and empty names map to the origin;
+/// relative names are joined to it. DNSSEC-generated names already inside the
+/// origin remain absolute. Labels and total wire length are bounded, and empty
+/// interior labels are rejected.
 pub fn encode_owner(relative: &str, origin: &str) -> Result<Vec<u8>, NameError> {
     OwnerName::new(relative, origin).wire()
 }
@@ -652,7 +602,7 @@ mod tests {
         let msg = vec![0x00, 0x00, 0x81, 0x83];
         let flags = get_message_flags(&msg).unwrap();
         assert!(flags.is_response);
-        assert_eq!(flags.response_code, 3); // NXDOMAIN
+        assert_eq!(flags.response_code, 3);
     }
 
     #[test]
@@ -697,7 +647,7 @@ mod tests {
         let msg = vec![0x00, 0x00, 0x81, 0x80];
         let flags = get_message_flags(&msg).unwrap();
         assert!(flags.is_response);
-        assert_eq!(flags.response_code, 0); // NoError
+        assert_eq!(flags.response_code, 0);
     }
 
     #[test]
@@ -705,7 +655,7 @@ mod tests {
         let msg = vec![0x00, 0x00, 0x81, 0x82];
         let flags = get_message_flags(&msg).unwrap();
         assert!(flags.is_response);
-        assert_eq!(flags.response_code, 2); // ServerFailure
+        assert_eq!(flags.response_code, 2);
     }
 
     #[test]
@@ -719,7 +669,7 @@ mod tests {
             recursion_available: true,
             authentic_data: false,
             checking_disabled: false,
-            response_code: 3, // NXDOMAIN
+            response_code: 3,
         };
 
         let header = build_response_header(0xABCD, flags, 1, 0, 0, 0);
@@ -746,7 +696,6 @@ mod tests {
 
     #[test]
     fn test_parse_query_name_invalid_too_long() {
-        // Name too long (>255 bytes total)
         let mut name_bytes = vec![];
         for _ in 0..128 {
             name_bytes.push(63); // max label length
@@ -769,8 +718,8 @@ mod tests {
 
     #[test]
     fn test_message_flags_truncated() {
-        // TC flag is bit 9 (0x0200), in big-endian that's [0x02, 0x00]
-        // Full flags: response=0, opcode=0, TC=1, RD=0 -> 0x0200
+        // TC is bit 9 (0x0200), big-endian [0x02, 0x00].
+        // Full flags: response=0, opcode=0, TC=1, RD=0.
         let msg = vec![0x00, 0x00, 0x02, 0x00];
         let flags = get_message_flags(&msg).unwrap();
         assert!(flags.truncated);
@@ -789,14 +738,12 @@ mod tests {
     fn test_build_question() {
         let question = build_question("example.com.", 1, 1); // A record, IN class
         assert!(question.len() > 2);
-        // Check that it ends with type A (0x0001) and class IN (0x0001)
         assert_eq!(question[question.len() - 4..], vec![0x00, 0x01, 0x00, 0x01]);
     }
 
     #[test]
     fn test_encode_name() {
         let encoded = encode_name("example.com").unwrap();
-        // Should be: 07 example 03 com 00
         assert_eq!(
             encoded,
             vec![0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00]
@@ -887,7 +834,7 @@ mod tests {
 
     #[test]
     fn test_encode_owner_rejects_oversized_name() {
-        // 4 * 63 + 1 + 4 labels = 260 octets encoded, over the 255 limit.
+        // 4 * (1 + 63) + 1 = 257 octets, over the 255 limit.
         let name = (0..4).map(|_| "a".repeat(63)).collect::<Vec<_>>().join(".");
         assert!(matches!(
             encode_owner(&name, ""),
@@ -908,7 +855,6 @@ mod tests {
             OwnerName::new("a.b.example.com", "example.com").fqdn(),
             "a.b.example.com."
         );
-        // The root zone.
         assert_eq!(OwnerName::new("@", "").fqdn(), ".");
     }
 
@@ -949,14 +895,13 @@ mod tests {
     fn test_build_simple_response() {
         let question = build_question("example.com.", 1, 1);
 
-        // Build a simple answer (just the name + type + class + ttl + rdlen)
         let answer = encode_name("example.com.").unwrap();
         let mut full_answer = answer.clone();
         full_answer.extend_from_slice(&1u16.to_be_bytes()); // Type A
         full_answer.extend_from_slice(&1u16.to_be_bytes()); // Class IN
-        full_answer.extend_from_slice(&3600u32.to_be_bytes()); // TTL
+        full_answer.extend_from_slice(&3600u32.to_be_bytes());
         full_answer.extend_from_slice(&4u16.to_be_bytes()); // RDATA length
-        full_answer.extend_from_slice(&[93, 184, 216, 34]); // IP
+        full_answer.extend_from_slice(&[93, 184, 216, 34]);
 
         let flags = MessageFlags {
             is_response: true,
@@ -972,7 +917,6 @@ mod tests {
 
         let response = build_simple_response(0x1234, flags, &question, &[full_answer]);
 
-        // Should have header (12) + question + answer
         assert!(response.len() >= 12);
     }
 }

@@ -325,16 +325,9 @@ fn parse_duration(duration: &str) -> u64 {
         .take_while(|c| c.is_ascii_digit())
         .collect();
 
-    // `duration` is a request-body field, so both the digit run and the
-    // multiplier are attacker-controlled. Two separate overflow hazards:
-    //
-    //  * a digit run longer than `u64::MAX` failed `.parse()`, and
-    //    `.unwrap_or(0)` turned it into **0 — a permanent ban**;
-    //  * every multiply below was unchecked: it panicked under `--profile ci`
-    //    (overflow-checks on) and silently wrapped in release, turning a
-    //    `w`-suffixed ban into a near-instant or near-infinite block.
-    //
-    // Saturate both, so the outcome is always the deliberate maximum.
+    // Request-controlled digits and multipliers can overflow. Parse failure
+    // must not turn into zero, and unchecked multiplication can panic in CI or
+    // wrap in release; saturate both to preserve the deliberate maximum.
     let num: u64 = if digits.is_empty() {
         0
     } else {

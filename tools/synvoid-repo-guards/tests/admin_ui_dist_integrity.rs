@@ -1,15 +1,7 @@
-//! Guards on the committed `admin-ui/dist` build artifact.
-//!
-//! `admin-ui/dist` is a committed build output that the server serves directly
-//! (`resolve_admin_ui_assets` in `src/admin/mod.rs`). Nothing in `cargo xtask
-//! verify` rebuilds it, so it can drift silently from `admin-ui/src` — and it
-//! did: the shipped WASM lagged the Rust sources by ~3 months while the
-//! stylesheet was regenerated separately, leaving a half-updated artifact.
-//!
-//! These guards cannot detect source drift on their own (that needs a real
-//! rebuild, which the `admin-ui-build` CI job performs). What they *can* catch
-//! cheaply, inside routine verification, is the internally inconsistent state
-//! a partial or interrupted rebuild leaves behind.
+//! Guards check that the committed `admin-ui/dist` artifact is internally
+//! consistent. The server serves this directory directly, and routine `cargo
+//! xtask verify` does not rebuild it; the separate admin UI build job checks
+//! source drift while these checks catch partial or interrupted output.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -114,7 +106,6 @@ fn admin_ui_dist_has_no_orphan_bundles() {
     let index = dist.join("index.html");
 
     if !index.exists() {
-        // Covered by admin_ui_dist_referenced_assets_exist.
         return;
     }
 
@@ -195,7 +186,6 @@ fn admin_ui_dist_has_no_inline_scripts() {
     let index = dist.join("index.html");
 
     if !index.exists() {
-        // Covered by admin_ui_dist_referenced_assets_exist.
         return;
     }
 
@@ -237,17 +227,9 @@ fn admin_ui_dist_has_no_inline_scripts() {
     );
 }
 
-/// Text token utilities must resolve to text variables, not surfaces.
-///
-/// `tailwind.config.js` maps one colour entry to `bg-`, `text-` and
-/// `border-` utilities from a single variable, so generated `text-primary`
-/// (and `hover:text-primary`) resolve to `var(--bg-primary)`: near-black in
-/// dark mode, off-white in light mode. `tailwind.css` re-points the text
-/// utilities at the dedicated text tokens; the hover correction needs
-/// doubled specificity because Tailwind sorts variant utilities after the
-/// custom block. Assert on the *winning* (last) declaration of each rule:
-/// a reordering that lets the surface colour win back paints invisible
-/// text on hover.
+/// Text utilities must resolve to text variables. The generated Tailwind
+/// rules use surface colors, so the custom declarations must win, including
+/// the higher-specificity hover correction.
 #[test]
 fn admin_ui_text_tokens_resolve_to_text_vars() {
     let root = workspace_root();

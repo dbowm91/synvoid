@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::sync::Arc;
 
 use hyper_util::rt::TokioIo;
@@ -8,9 +6,9 @@ use parking_lot::Mutex;
 use crate::worker::drain_state::WorkerDrainState;
 use synvoid_utils::RunningFlag;
 
-// Canonical protocol-sniff helpers (Phase 20): single implementation in
-// `synvoid_http::framing`, re-exported here for the accept loop. Behavior
-// tests live canonically in `crates/synvoid-http/src/framing.rs`.
+// Canonical protocol-sniff helpers: single implementation in
+// `synvoid_http::framing`, re-exported for the accept loop. Behavior tests
+// live in `crates/synvoid-http/src/framing.rs`.
 pub(super) use synvoid_http::framing::{is_tls_client_hello, is_valid_http_request_start};
 
 pub(super) struct ProtocolValidatingStream<S> {
@@ -95,10 +93,6 @@ impl HttpConnection {
             )))),
             drop_requested: RunningFlag::new(),
         }
-    }
-
-    pub(super) fn request_drop(&self) {
-        self.drop_requested.stop();
     }
 
     pub(super) fn should_drop(&self) -> bool {

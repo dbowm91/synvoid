@@ -1,10 +1,6 @@
-//! Per-tenant handshake policy (audit finding M3, designs B and C).
-//!
-//! A certificate resolver chooses *a certificate*; the client verifier and the
-//! protocol floor are fields of `rustls::ServerConfig`. Per-site client auth
-//! therefore requires selecting a `ServerConfig`, not a certificate, so this
-//! module builds one deduplicated `ServerConfig` per distinct policy and
-//! resolves the policy by listener, then by SNI, then the process default.
+//! Per-tenant handshake policy selects a `ServerConfig`, not only a
+//! certificate, because client verification and protocol limits are also
+//! configuration fields. Policies resolve by listener, then SNI, then default.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,8 +13,8 @@ use crate::cert_resolver::CertResolver;
 use crate::config::InternalClientAuthConfig;
 use crate::config::InternalTlsConfig;
 
-/// Distinct `ServerConfig` allocations built by the last startup, reported by
-/// `/health` as `tenancy.server_configs` (M3 design D).
+/// Distinct `ServerConfig` allocations built by the last startup and reported
+/// by `/health` as `tenancy.server_configs`.
 ///
 /// Report-only: it is set by [`TenantServerConfigs::build`] and never read on a
 /// request or handshake path.
@@ -141,20 +137,9 @@ pub fn canonical_sni(name: &str) -> String {
     name.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// The TLS facts a completed handshake actually negotiated (corrective phase
-/// 02, audit finding C2).
-///
-/// This is the single source for both transport views: the H1 lane renders it
-/// as `eggserve_primitives::TlsInfo` and the request path receives it as
-/// `synvoid_http::request_preparation::ConnectionTlsFacts`. Both previously
-/// asserted `server_name: None` / `client_authenticated: false` regardless of
-/// the session, which made a `require = true` site's protection invisible to
-/// the request layer.
-///
-/// Nothing here comes from configuration: `server_name` is the SNI the client
-/// actually sent (never the routed `Host`), and `client_authenticated` is true
-/// only when rustls retained a peer chain after verifying it against the
-/// client verifier of the `ServerConfig` that accepted the handshake.
+/// TLS facts observed after handshake completion. The client-supplied SNI is
+/// distinct from the routed `Host`; authentication is true only when rustls
+/// retained a peer chain verified by the selected `ServerConfig`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HandshakeFacts {
     /// Negotiated protocol version label, e.g. `TLSv1.3`.
@@ -283,7 +268,7 @@ impl TenantServerConfigs {
         })
     }
 
-    /// A map holding only the global config: the pre-M3 allocation.
+    /// A map containing only the global config.
     pub fn global_only(global: Arc<ServerConfig>) -> Self {
         let mut by_policy = HashMap::new();
         by_policy.insert(HandshakePolicy::default(), global.clone());

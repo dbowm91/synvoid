@@ -1,9 +1,4 @@
-//! Phase 04: subsystem assembly for `UnifiedServer::run()`.
-//!
-//! Root-private builders that keep the top-level `run()` orchestration at one
-//! abstraction level. Each helper returns a narrow typed bundle, not a
-//! bag-of-everything. Initialization order stays visible in `run()`; no new
-//! crates, no DI machinery, no public API broadening.
+//! Root-private helpers for assembling unified-server services.
 
 use std::sync::Arc;
 
@@ -56,10 +51,7 @@ pub(crate) fn assemble_plugin_runtime(main_config: &MainConfig) -> PluginRuntime
     };
     crate::plugin::set_global_unsafe_native_config(runtime_native_config);
 
-    // Phase 28: a config that enables native extensions cannot take effect in
-    // a binary built without the `unsafe-native-extensions` feature. Fail
-    // closed (nothing loads; every load reports `Unsupported`) and log an
-    // explicit error so the mismatch is operator-visible instead of silent.
+    // Fail closed when native extensions are configured but not compiled in.
     #[cfg(not(feature = "unsafe-native-extensions"))]
     if native_cfg.enabled {
         tracing::error!(
@@ -117,9 +109,7 @@ pub(crate) fn assemble_router(
     Router::new(main_config, sites).with_plugin_manager(plugin_manager)
 }
 
-/// Build the shared HTTP runtime context when both metrics and drain state
-/// are present. Returns `None` when either is absent (same semantics as the
-/// pre-Phase-04 inline block).
+/// Build the shared HTTP runtime context when metrics and drain state exist.
 pub(crate) fn assemble_http_runtime_context(
     waf: &WafHandle,
     router: &Arc<Router>,

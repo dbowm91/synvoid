@@ -207,7 +207,6 @@ impl MeshTransport {
                     let current_serial = zone.serial;
 
                     if client_serial == current_serial {
-                        // Client has latest
                         (
                             serde_json::json!({
                                 "status": "up_to_date",
@@ -219,7 +218,6 @@ impl MeshTransport {
                             client_serial,
                         )
                     } else if client_serial == 0 || client_serial > current_serial {
-                        // Client needs full transfer
                         let records: Vec<synvoid_dns::anycast_sync::SerializedRecord> = zone
                             .records
                             .iter()
@@ -256,13 +254,11 @@ impl MeshTransport {
                             current_serial
                         );
 
-                        // Try to get the client's version from history
                         let old_records = zone
                             .get_previous_version(client_serial)
                             .map(|old_version| old_version.records.clone());
 
                         if let Some(old_records) = old_records {
-                            // Compute IXFR: find additions and deletions
                             let mut changes = Vec::new();
 
                             let all_keys: std::collections::HashSet<_> =
@@ -282,7 +278,6 @@ impl MeshTransport {
                                                 .any(|(a, b)| a.value != b.value || a.ttl != b.ttl);
 
                                         if changed {
-                                            // Changed - treat as delete + add
                                             changes.push(synvoid_dns::anycast_sync::ZoneChange {
                                                 change_type: "delete".to_string(),
                                                 name: key.0.clone(),
@@ -316,7 +311,6 @@ impl MeshTransport {
                                         }
                                     }
                                     (Some(new), None) => {
-                                        // Added
                                         changes.push(synvoid_dns::anycast_sync::ZoneChange {
                                             change_type: "add".to_string(),
                                             name: key.0.clone(),
@@ -334,7 +328,6 @@ impl MeshTransport {
                                         });
                                     }
                                     (None, Some(old)) => {
-                                        // Deleted
                                         changes.push(synvoid_dns::anycast_sync::ZoneChange {
                                             change_type: "delete".to_string(),
                                             name: key.0.clone(),

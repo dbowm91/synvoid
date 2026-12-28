@@ -76,9 +76,8 @@ impl CertResolver {
             .load_private_key(key.clone_key())
             .map_err(|e| format!("Failed to load private key: {}", e))?;
 
-        // Audit finding S4: `ocsp_required` turns a staple that cannot be
-        // loaded into a startup failure instead of a silent unstapled
-        // handshake.
+        // Required OCSP stapling fails startup rather than allowing an
+        // unstapled handshake.
         let ocsp_response = if self.config.ocsp_stapling_enabled {
             match self.config.ocsp_response_path.as_deref() {
                 Some(ocsp_path) => match load_ocsp_response(ocsp_path) {
@@ -290,8 +289,7 @@ impl CertResolver {
         self.build_server_config_for(alpn, &policy)
     }
 
-    /// Build a `ServerConfig` for an explicit [`crate::tenant::HandshakePolicy`]
-    /// (M3 designs B and C).
+    /// Build a `ServerConfig` for an explicit [`crate::tenant::HandshakePolicy`].
     ///
     /// The certificate resolver is always `self`, so every policy in a
     /// [`crate::tenant::TenantServerConfigs`] shares one certificate store and
@@ -338,8 +336,7 @@ impl CertResolver {
             &[&TLS13, &TLS12]
         };
 
-        // Audit finding S6b: the TLS 1.2 allowlist is applied to the crypto
-        // provider only when TLS 1.2 is actually negotiable.
+        // Apply the TLS 1.2 allowlist only when TLS 1.2 is negotiable.
         let tls12_enabled = !(is_quic_h3 || effective_tls_1_3_only);
         let provider = std::sync::Arc::new(
             crypto_provider_with_allowlist(
@@ -350,7 +347,6 @@ impl CertResolver {
             .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?,
         );
 
-        // Configure client authentication (mTLS) if enabled
         if policy.client_auth.enabled {
             if let Some(ref ca_cert_path) = policy.client_auth.ca_cert_path {
                 let ca_certs = load_ca_certs(ca_cert_path)?;
@@ -587,8 +583,7 @@ pub fn watch_for_cert_changes(
     })
 }
 
-/// Resolve a rustls TLS 1.2 cipher-suite name to this build's implementation
-/// (audit finding S6b).
+/// Resolve a TLS 1.2 cipher-suite name to this build's implementation.
 ///
 /// CBC suites are nameable in configuration but are not compiled into the
 /// aws-lc-rs provider, so they resolve to `None`; callers warn rather than
@@ -610,8 +605,8 @@ fn tls12_suite(name: &str) -> Option<rustls::SupportedCipherSuite> {
     })
 }
 
-/// The TLS 1.2 suites to enforce; an empty `names` selects the config-crate
-/// AEAD defaults (audit finding S6b).
+/// TLS 1.2 suites to enforce; an empty `names` selects the config-crate
+/// AEAD defaults.
 pub fn tls12_cipher_allowlist(
     names: &[String],
 ) -> Result<Vec<rustls::SupportedCipherSuite>, String> {
@@ -654,8 +649,7 @@ pub fn tls12_cipher_allowlist(
     Ok(resolved)
 }
 
-/// Filter `base` so TLS 1.3 suites are untouched and the TLS 1.2 set is
-/// exactly `names` (audit finding S6b).
+/// Filter `base` to the requested TLS 1.2 suites without changing TLS 1.3.
 ///
 /// When TLS 1.2 is not negotiable the provider is returned unchanged, so the
 /// allowlist can never widen or narrow a TLS 1.3-only listener.

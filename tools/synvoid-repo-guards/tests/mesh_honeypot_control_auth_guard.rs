@@ -1,16 +1,11 @@
-//! Residual Phase 02/06 guard: mesh honeypot control authorization.
+//! Mesh honeypot control authorization boundary.
 //!
-//! A `HoneypotControl` message is attacker-controlled wire data. The receiver
-//! must resolve the sender's role and public key from the authenticated peer
-//! registry, require `MeshNodeRole::GLOBAL`, verify the signature over the
-//! canonical payload, check the timestamp window and request-id replay, and
-//! never authorize with the message's `signer_public_key`/`source_role`.
-//!
-//! The decision lives in `authorize_honeypot_control` (transport-free and
-//! unit-tested) and is applied by `MeshTransport::handle_honeypot_control`.
-//! Comments and string literals are stripped, so this guard only sees code;
-//! the module's own doc comment names the untrusted fields and must not trip
-//! the "not used" assertion.
+//! `HoneypotControl` is attacker-controlled wire data. Resolve the sender's role
+//! and key from the authenticated peer registry, require `GLOBAL`, verify the
+//! canonical signature, enforce timestamp and replay checks, and never trust the
+//! message's own role or key. The transport-free decision is applied by
+//! `MeshTransport::handle_honeypot_control`; comments and strings are stripped
+//! before scanning.
 
 mod support;
 

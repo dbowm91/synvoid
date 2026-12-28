@@ -69,7 +69,6 @@ fn capability_violation_does_not_disable_other_guards() {
     assert!(result.is_err());
     guard_a.disable_for_violation();
 
-    // Guard B is unaffected.
     assert!(guard_b.is_invocable());
     let result = guard_b.require_nowait(PluginCapability::RequestInspect);
     assert!(result.is_ok());
@@ -176,7 +175,6 @@ fn concurrency_exhaustion_does_not_block_other_plugins() {
     let permit_a = guard_a.concurrency.clone().try_acquire_owned();
     assert!(permit_a.is_ok());
 
-    // Guard A is at capacity.
     let second = guard_a.concurrency.clone().try_acquire_owned();
     assert!(second.is_err());
 
@@ -202,8 +200,6 @@ fn all_guards_share_no_state() {
         "disabling g1 must not affect g2 — each guard has independent state"
     );
 }
-
-// ─── Helper extension trait ──────────────────────────────────────────────────
 
 trait PluginInvocationGuardExt {
     fn require_nowait(

@@ -28,7 +28,7 @@ pub enum InsertError {
     PowVerificationFailed,
 }
 
-/// Error returned by `force_restore_contact` (Iteration 76, Part C).
+/// Error returned by `force_restore_contact`.
 ///
 /// Distinct from `InsertError` because the restore path has different
 /// failure semantics: it must not silently evict an unrelated contact
@@ -667,19 +667,10 @@ impl RoutingTable {
         self.buckets[bucket_index].get(node_id).cloned()
     }
 
-    /// Force-restore a contact during rollback/recovery.
-    ///
-    /// Unlike `try_insert`, this unconditionally replaces any existing contact
-    /// with the same node ID and does not apply PoW admission checks — the
-    /// contact was previously accepted state. **Does not** evict an
-    /// unrelated contact to make room for an absent target; the underlying
-    /// `KBucket::force_replace()` returns `BucketFullTargetAbsent` instead
-    /// (Iteration 76, Part C).
-    ///
-    /// Returns `Ok(())` on success. Errors:
-    /// - `InsertError::SameNodeId` if the contact is the local node.
-    /// - `ForceRestoreContactError::BucketFullTargetAbsent` if the target
-    ///   contact is not in the bucket and the bucket is full.
+    /// Force-restore a previously accepted contact without PoW checks. An
+    /// existing contact with the same node ID is replaced, but an absent target
+    /// never evicts an unrelated contact from a full bucket. Returns an error
+    /// for the local node or a full bucket without the target.
     pub fn force_restore_contact(
         &mut self,
         contact: PeerContact,
@@ -800,7 +791,6 @@ mod tests {
         let local = NodeId::from_node_id_string("local-node");
         let mut table = RoutingTable::new(local, "local-node".to_string());
 
-        // Insert contact A
         let mut contact_a = make_contact(0x01);
         contact_a.address = "10.0.0.1".to_string();
         contact_a.port = 8443;
@@ -809,12 +799,10 @@ mod tests {
         contact_a.latency_ms = Some(100);
         table.insert(contact_a.clone()).unwrap();
 
-        // Verify A is present
         let node_id = NodeId::from_node_id_string("node-0100");
         let stored = table.get_contact(&node_id).unwrap();
         assert_eq!(stored.address, "10.0.0.1");
 
-        // Mutate the contact in-place (simulating startup mutation)
         let bucket_idx = node_id.bucket_index(&local);
         let bucket = &mut table.buckets[bucket_idx];
         let existing = bucket.get_mut(&node_id).unwrap();
@@ -823,14 +811,11 @@ mod tests {
         existing.is_global = false;
         existing.latency_ms = Some(200);
 
-        // Verify B is present
         let stored = table.get_contact(&node_id).unwrap();
         assert_eq!(stored.address, "10.0.0.2");
 
-        // Force restore A
         table.force_restore_contact(contact_a.clone()).unwrap();
 
-        // Verify A is restored
         let stored = table.get_contact(&node_id).unwrap();
         assert_eq!(stored.address, "10.0.0.1");
         assert_eq!(stored.port, 8443);
@@ -844,13 +829,11 @@ mod tests {
         let local = NodeId::from_node_id_string("local-node");
         let mut table = RoutingTable::new(local, "local-node".to_string());
 
-        // Fill a bucket
         for i in 0..20u8 {
             table.insert(make_contact(i)).unwrap();
         }
         assert_eq!(table.total_peers(), 20);
 
-        // Mutate an existing contact in-place
         let node_id = make_contact(0x01).node_id;
         let bucket_idx = node_id.bucket_index(&local);
         let bucket = &mut table.buckets[bucket_idx];
@@ -873,7 +856,6 @@ mod tests {
         let peer = make_contact(0x01);
         table.insert(peer.clone()).unwrap();
 
-        // Prime the cache
         let target = NodeId::from_node_id_string("target");
         let _ = table.find_closest(&target, 5);
 
@@ -893,7 +875,6 @@ mod tests {
         let node_id = peer.node_id;
         table.insert(peer).unwrap();
 
-        // Add a pending ping
         table.pending_pings.insert(node_id, Instant::now());
 
         // Force restore should clear the pending ping
@@ -903,21 +884,8 @@ mod tests {
 
     #[test]
     fn test_force_restore_full_bucket_absent_target_returns_conflict() {
-        // Iteration 76, Phase 16: A full bucket with the target absent
-        // must return `BucketFullTargetAbsent` without evicting any
-        // unrelated contact. Residue remains unresolved.
-        //
-        // We directly fill a single bucket by mutating the routing
-        // table's `buckets` field. This bypasses the
-        // `insert()` admission checks (PoW, ping responsiveness) and
-        // deterministically produces a full bucket. The
-        // `force_restore_contact()` path is then exercised against
-        // this fixture.
-        //
-        // `bucket_index(self, local) = 255 - common_prefix_len`. So
-        // bucket 255 is for contacts whose high bits differ from the
-        // local node (common prefix = 0). With local = [0; 32], any
-        // contact whose first byte is non-zero lands in bucket 255.
+        // A full bucket with an absent target must fail without evicting
+        // existing contacts. Fill bucket 255 directly to bypass admission.
         let local = NodeId([0u8; 32]);
         let mut table = RoutingTable::new(local, "local-node".to_string());
 

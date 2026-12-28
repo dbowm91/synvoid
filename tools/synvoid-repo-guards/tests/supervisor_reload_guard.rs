@@ -69,9 +69,8 @@ fn reload_distribution_and_admin_messages_stay_truthful() {
         );
     }
 
-    // The gRPC control plane is a second reload entry point. It must use the
-    // same helper: the pre-corrective body called `reload_all()` (site files
-    // only) and returned a hardcoded success.
+    // The gRPC control plane is a second reload entry point and must use the
+    // same helper so it cannot drift to site-files-only reloads.
     match function_body(&api, "async fn reload_config(") {
         Some(body) => {
             if !body.contains("reload_supervisor_and_broadcast(") {

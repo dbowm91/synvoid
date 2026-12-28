@@ -148,7 +148,6 @@ mod tests {
             "Timer should not fire immediately after creation"
         );
 
-        // Timer with interval 0 fires immediately
         let entry2 = TimerEntry::new(0, "test2".to_string(), "topic".to_string());
         assert!(
             entry2.should_fire(),

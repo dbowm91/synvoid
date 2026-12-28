@@ -1,37 +1,9 @@
-// Submodule: Mesh + Threat Intelligence + YARA rules initialization.
+// Mesh, threat-intel, and YARA initialization for the unified worker.
 //
-// This is a behavior-preserving extraction of the original
-// `run_unified_server_worker` mesh block. The function returns a
-// `MeshInit` of optional resources so the orchestrator can wire them
-// into the rest of the worker.
-//
-// ## Canonical Reader Ownership (Iteration 28)
-//
-// Canonical trust state (Raft consensus, EdgeReplicaManager) is
-// owned by the Supervisor process. Workers receive a bounded
-// `CanonicalTrustSnapshot` via IPC. The snapshot itself implements
-// `CanonicalTrustReader` and is carried in `MeshInit` so the
-// composition root can use it to build the policy context.
-//
-// Task Ownership Inventory (Iteration 84 Part F, Iteration 85, Iteration 86 Part A, Iteration 87):
-//
-// Task                                     | Correct Owner              | Start Phase              | Stop Signal              | Join Path                      | Restart Generation
-// -----------------------------------------|----------------------------|--------------------------|--------------------------|--------------------------------|--------------------
-// topology maintenance loops               | MeshTaskGroup              | Phase 7 (pre-commit)     | mesh shutdown channel    | mesh task group                | per-generation
-// DHT routing maintenance loops            | MeshTaskGroup              | Phase 7 (pre-commit)     | mesh shutdown channel    | mesh task group                | per-generation
-// routing_manager.init()                   | MeshTransport              | Phase 5.5 (pre-commit)   | mesh shutdown            | mesh task group                | per-generation
-// DnsRegistry verification loops           | WorkerTaskRegistry         | after mesh startup       | registry shutdown        | registry join                  | per-generation
-// threat_intel.start_background_tasks()    | Threat intel               | transport init           | mesh shutdown            | mesh task group                | per-generation
-// YARA broadcast loop                      | WorkerTaskRegistry         | after mesh startup       | mpsc sender drop         | registry join                  | per-generation
-//
-// Iteration 87: DHT routing init is now handled by the mesh transport's
-// transactional startup (Phase 5.5), not by the worker. Support tasks
-// (DNS verification, YARA broadcast) are registered AFTER mesh startup
-// succeeds via register_mesh_generation_support(). Topology and DHT
-// maintenance are built by build_background_tasks() and registered with
-// MeshTaskGroup in Phase 7 (inside run_startup_phases). Components are
-// returned in MeshInit for the composition root (mod.rs Phase 8.5) to
-// extract and register in WorkerTaskRegistry after mesh startup succeeds.
+// Returns a `MeshInit` of optional resources wired by the orchestrator.
+// Canonical trust snapshots come from the Supervisor via IPC; background tasks
+// are registered with `WorkerTaskRegistry` by the composition root after mesh
+// startup succeeds.
 
 use std::sync::Arc;
 
@@ -47,22 +19,10 @@ use synvoid_config::ConfigManager;
 
 /// Bundled resources produced by the mesh initialization phase.
 ///
-/// # Canonical Reader Ownership (Iteration 28)
-///
-/// Workers receive a `CanonicalTrustSnapshot` from the Supervisor via IPC.
-/// The snapshot itself implements `CanonicalTrustReader` and can be used
-/// directly to build the threat-intel policy context. The ownership
-/// boundary is documented in `mod.rs`.
-///
-/// # Task Ownership (Iteration 84 Part F, Iteration 85, Iteration 86 Part A)
-///
-/// Background tasks (topology loops, DHT routing loops, DNS verification,
-/// YARA broadcast) are NOT spawned in this function. Instead, the components
-/// needed to spawn them are returned here so the composition root in `mod.rs`
-/// can extract them and register them in the `WorkerTaskRegistry` after mesh
-/// startup succeeds. Topology and DHT routing background tasks are built via
-/// `build_background_tasks()` and registered with `MeshTaskGroup` during
-/// transactional mesh startup (Phase 7).
+/// Workers receive a `CanonicalTrustSnapshot` from the Supervisor via IPC; the
+/// snapshot implements `CanonicalTrustReader` for the threat-intel policy context.
+/// Background tasks are not spawned here: the composition root registers them in
+/// the `WorkerTaskRegistry` after mesh startup succeeds.
 pub struct MeshInit {
     #[cfg(feature = "mesh")]
     pub transport_manager: Option<Arc<MeshTransportManager>>,
@@ -225,14 +185,9 @@ pub async fn init_mesh_and_threat_intel(
             return MeshInit::disabled();
         }
 
-        // Phase 3: Mesh Control Plane is relegated to the Supervisor process.
-        // Workers act as dumb data-planes and receive intelligence via IPC.
-        //
-        // Iteration 28-30: Canonical trust state (Raft consensus,
-        // EdgeReplicaManager) is owned by the Supervisor. During init,
-        // workers have no access to a SnapshotCanonicalTrustReader or
-        // EdgeReplicaManager — the snapshot arrives later via IPC
-        // (CanonicalTrustSnapshotUpdate) and is handled in lifecycle.rs.
+        // The Supervisor owns the mesh control plane and canonical trust state;
+        // workers receive intelligence via IPC. The canonical trust snapshot
+        // arrives later via `CanonicalTrustSnapshotUpdate`.
         let node_id = mesh_config.node_id();
         // The realized identity is derived from the signing key, not taken
         // from `[tunnel.mesh] node_id`. Peers must allowlist this exact value
@@ -248,7 +203,7 @@ pub async fn init_mesh_and_threat_intel(
         let topology = Arc::new(crate::mesh::topology::MeshTopology::new(
             mesh_config_arc.clone(),
         ));
-        // Iteration 85: Background tasks are NOT started here. The topology
+        // Background tasks are NOT started here. The topology
         // is returned in MeshInit so the composition root can start them
         // after mesh startup and register them in WorkerTaskRegistry.
 
@@ -261,7 +216,7 @@ pub async fn init_mesh_and_threat_intel(
             let manager = Arc::new(crate::mesh::dht::routing::DhtRoutingManager::new(
                 mesh_config_arc.clone(),
             ));
-            // Iteration 85: Background tasks are NOT started here. The manager
+            // Background tasks are NOT started here. The manager
             // is returned in MeshInit so the composition root can start them
             // after mesh startup and register them in WorkerTaskRegistry.
             Some(manager)
@@ -272,9 +227,8 @@ pub async fn init_mesh_and_threat_intel(
         let verification_pool =
             Arc::new(crate::mesh::crypto_verification::CryptoVerificationPool::default());
 
-        // Phase 139: `create_record_store` consumes the routing manager, but the
-        // DNS registry needs its own handle to that same instance, so clone the
-        // `Arc` before the move rather than building a second manager.
+        // `create_record_store` consumes the routing manager, but the DNS registry
+        // needs its own handle, so clone the `Arc` before the move.
         #[cfg(all(feature = "mesh", feature = "dns"))]
         let dns_routing_manager = routing_manager.clone();
 
@@ -365,12 +319,10 @@ pub async fn init_mesh_and_threat_intel(
             Some(Arc::new(signer_for_threat)),
         ));
 
-        // Iteration 84 Part F: Background task components are returned for
-        // the composition root to spawn and register in WorkerTaskRegistry.
-        // No bare tokio::spawn() calls remain in this function.
-        // Phase 139: the same `[geoip]`-derived capability Phase 138 wired into
-        // the DNS server. The mesh registry holds its own separate field and uses
-        // it to derive an edge's geo label, so both sides are built once here.
+        // Background task components are returned for the composition root to
+        // spawn and register; this function contains no bare `tokio::spawn()`.
+        // The mesh registry derives edge geo labels from its own capability,
+        // built once here from the same `[geoip]` configuration.
         #[cfg(all(feature = "mesh", feature = "dns"))]
         let country_lookup = {
             let config = shared_config.read().await;
@@ -429,10 +381,8 @@ pub async fn init_mesh_and_threat_intel(
                         ..Default::default()
                     };
 
-                    // Phase 139: the DHT advisory surface is injected rather
-                    // than hardcoded to `None` inside `with_config`, which is
-                    // what made every `if let Some(ref dht_store)` read in
-                    // `health`/`registration`/`verification` dead.
+                    // Inject the DHT advisory surface rather than hardcoding `None`,
+                    // which left every `if let Some(ref dht_store)` branch dead.
                     let registry = crate::dns::mesh_sync::MeshDnsRegistry::with_config(
                         mesh_config.node_id(),
                         false,
@@ -448,7 +398,7 @@ pub async fn init_mesh_and_threat_intel(
                         Some(lookup) => registry.with_country_lookup(lookup),
                         None => registry,
                     };
-                    // Iteration 84 Part F: Return registry for composition
+                    // Return registry for composition
                     // root to spawn and register in WorkerTaskRegistry.
                     dns_verification_registries.push((Arc::new(registry), false));
                 } else {
@@ -506,21 +456,13 @@ pub async fn init_mesh_and_threat_intel(
                                     None => registry,
                                 };
                                 let registry = Arc::new(registry);
-                                // Phase 139: previously never called, so
-                                // `sync_from_dht` never ran and `origin_nodes` was
-                                // only ever filled by live registrations.
+                                // Start periodic DHT sync so `origin_nodes` receives
+                                // DHT-derived entries as well as live ones.
                                 registry.start_periodic_dht_sync(dns_cfg.mesh.sync_interval_secs);
 
-                                // Phase 139: bind the *global* registry to the DNS
-                                // server so `resolve_from_mesh` can actually run.
-                                // The global registry is the correct one to bind:
-                                // `get_best_edge_for_client` selects among anycast
-                                // nodes from a DHT-wide view, which an edge node's
-                                // registry cannot have. The edge registry is not
-                                // bound — it has no DHT global resolver either
-                                // (`build_verification_loop` returns `None` without
-                                // `dns_resolver`), so it would contribute nothing
-                                // to the query path.
+                                // Bind the global registry so `resolve_from_mesh` can
+                                // answer from a DHT-wide view; an edge-local registry
+                                // has no resolver and would contribute nothing.
                                 if let Some(dns_server) = unified_server.get_dns_server() {
                                     if dns_server.set_mesh_registry(registry.clone()) {
                                         tracing::info!(
@@ -533,7 +475,7 @@ pub async fn init_mesh_and_threat_intel(
                                     );
                                 }
 
-                                // Iteration 84 Part F: Return registry for composition
+                                // Return registry for composition
                                 // root to spawn and register in WorkerTaskRegistry.
                                 dns_verification_registries.push((registry, true));
                             }
@@ -599,7 +541,7 @@ pub async fn init_mesh_and_threat_intel(
                 if let Some(quic_transport) = transport_manager.get_quic_transport() {
                     let mesh_transport = quic_transport.get_inner();
                     let broadcast_semaphore = Arc::new(tokio::sync::Semaphore::new(10));
-                    // Iteration 84 Part F: Return broadcast components for composition
+                    // Return broadcast components for composition
                     // root to spawn and register in WorkerTaskRegistry.
                     Some((mesh_broadcast_rx, mesh_transport, broadcast_semaphore))
                 } else {
@@ -643,7 +585,6 @@ pub async fn init_mesh_and_threat_intel(
             // ThreatIntelLookup adapter carried in RequestServices. The old
             // WAF singleton setter is intentionally left unwired.
 
-            // Register mesh DHT provider for WASM plugin runtime
             if let Some(record_store) = transport_manager.get_record_store() {
                 struct MeshDhtAdapter(Arc<crate::mesh::dht::RecordStoreManager>);
 
@@ -865,9 +806,6 @@ pub fn wire_port_honeypot_to_mesh(
         }
     }
 }
-
-#[allow(dead_code)]
-pub(crate) fn _phantom_config_manager(_: &ConfigManager) {}
 
 #[cfg(test)]
 mod tests {

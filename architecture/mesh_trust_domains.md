@@ -65,7 +65,6 @@ Classification uses the exact domain definitions from the plan (Phase 1):
 | crates/synvoid-mesh/src/mesh/transport_global.rs | transport | (none) | Global-node transport paths. |
 | crates/synvoid-mesh/src/mesh/transport_org.rs | transport | (none) | Org-scoped transport. |
 | crates/synvoid-mesh/src/mesh/transport_peer.rs | transport | identity | Per-peer session handshake and auth (transport owns I/O). |
-| crates/synvoid-mesh/src/mesh/transport_rate_limit.rs | transport | (none) | Transport-level rate limiting. |
 | crates/synvoid-mesh/src/mesh/transport_routing.rs | transport | (none) | Route query transport. |
 | crates/synvoid-mesh/src/mesh/transport_serverless.rs | transport | services | Serverless function transport wiring. |
 | crates/synvoid-mesh/src/mesh/transport_types.rs | transport | (none) | Transport type enums and hints. |

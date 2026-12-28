@@ -1,15 +1,9 @@
-//! DNS control-plane authorization tests (Milestone 3 Corrective Pass, Workstream 4).
-//!
-//! These tests verify end-to-end authorization behavior of the mutation and
-//! transfer paths. Each path MUST be deny-by-default; when configured
-//! (`enabled = true`) and authorized (allowlist + TSIG where required),
-//! the operation may proceed. Malformed control-plane messages must NOT
-//! mutate authoritative state and must return a deterministic response
-//! policy (NOTIMP / REFUSED / FORMERR).
-//!
-//! The tests exercise the public handler APIs (`DynamicUpdateHandler`,
-//! `NotifyHandler`, `ZoneTransfer`) directly — no live network sockets —
-//! so they are deterministic and run in the unit/integration test tier.
+//! DNS control-plane authorization tests for mutation and transfer paths.
+//! Operations are deny-by-default; authorized requests may proceed only when
+//! their configured allowlist and TSIG requirements are met. Malformed
+//! messages must not mutate authoritative state and return a deterministic
+//! NOTIMP, REFUSED, or FORMERR response. Public handlers are exercised without
+//! live sockets for deterministic coverage.
 
 mod support;
 
@@ -34,19 +28,18 @@ fn build_minimal_update_query(zone_name: &str) -> Vec<u8> {
 
 fn build_minimal_notify_query(zone_name: &str, serial: u32) -> Vec<u8> {
     let mut buf = Vec::new();
-    let flags: u16 = (4u16) << 11; // OPCODE=NOTIFY
+    let flags: u16 = (4u16) << 11;
     buf.extend_from_slice(&0x9Au16.to_be_bytes());
     buf.extend_from_slice(&flags.to_be_bytes());
-    buf.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
-    buf.extend_from_slice(&1u16.to_be_bytes()); // ANCOUNT=1
+    buf.extend_from_slice(&1u16.to_be_bytes());
+    buf.extend_from_slice(&1u16.to_be_bytes());
     buf.extend_from_slice(&0u16.to_be_bytes());
     buf.extend_from_slice(&0u16.to_be_bytes());
 
     buf.extend_from_slice(&encode_qname(zone_name));
-    buf.extend_from_slice(&6u16.to_be_bytes()); // QTYPE=SOA
-    buf.extend_from_slice(&1u16.to_be_bytes()); // QCLASS=IN
+    buf.extend_from_slice(&6u16.to_be_bytes());
+    buf.extend_from_slice(&1u16.to_be_bytes());
 
-    // AN section: SOA record (label-encoded wire form)
     buf.extend_from_slice(&encode_qname(zone_name));
     buf.extend_from_slice(&6u16.to_be_bytes());
     buf.extend_from_slice(&1u16.to_be_bytes());
@@ -87,13 +80,12 @@ fn build_minimal_ixfr_query(zone_name: &str, serial: u32) -> Vec<u8> {
     buf.extend_from_slice(&1u16.to_be_bytes());
     buf.extend_from_slice(&0u16.to_be_bytes());
     buf.extend_from_slice(&0u16.to_be_bytes());
-    buf.extend_from_slice(&1u16.to_be_bytes()); // ARCOUNT=1
+    buf.extend_from_slice(&1u16.to_be_bytes());
 
     buf.extend_from_slice(&encode_qname(zone_name));
     buf.extend_from_slice(&IXFR_QUERY_TYPE.to_be_bytes());
     buf.extend_from_slice(&1u16.to_be_bytes());
 
-    // Additional section SOA
     let origin_bytes = zone_name.trim_end_matches('.').as_bytes();
     buf.push(origin_bytes.len() as u8);
     buf.extend_from_slice(origin_bytes);
@@ -125,10 +117,6 @@ fn build_minimal_ixfr_query(zone_name: &str, serial: u32) -> Vec<u8> {
     buf[rdata_pos..rdata_pos + 2].copy_from_slice(&(rdata_len as u16).to_be_bytes());
     buf
 }
-
-// ──────────────────────────────────────────────────────────────────
-// UPDATE
-// ──────────────────────────────────────────────────────────────────
 
 /// UPDATE disabled by default: any UPDATE query must not change zone state
 /// and must not return a successful response code.
@@ -167,8 +155,6 @@ fn update_malformed_message_does_not_mutate_zone() {
         .expect("no TSIG required");
     let client: IpAddr = "10.0.0.1".parse().unwrap();
 
-    // A well-formed query header + question for a zone that doesn't exist.
-    // This is the realistic malformed case: a peer sends an UPDATE to a
     // non-existent zone. The handler must not panic and must not mutate state.
     let query = build_minimal_update_query("nonexistent.test");
     let result = handler.handle_update(&query, client);
@@ -189,7 +175,6 @@ fn update_malformed_message_does_not_mutate_zone() {
 #[test]
 fn update_enabled_invalid_zone_returns_error_rcode() {
     let zones = Arc::new(ShardedZoneStore::new());
-    // No zone inserted.
     let handler = DynamicUpdateHandler::new(zones.clone())
         .with_config(true, true, false)
         .expect("no TSIG required");
@@ -211,10 +196,6 @@ fn update_enabled_invalid_zone_returns_error_rcode() {
         );
     }
 }
-
-// ──────────────────────────────────────────────────────────────────
-// NOTIFY
-// ──────────────────────────────────────────────────────────────────
 
 /// NOTIFY disabled by default: a NOTIFY message must not mutate zone state.
 #[test]
@@ -261,10 +242,6 @@ fn notify_unknown_source_ignored() {
     );
 }
 
-// ──────────────────────────────────────────────────────────────────
-// AXFR / IXFR
-// ──────────────────────────────────────────────────────────────────
-
 /// AXFR denied by default: when `ZoneTransfer::new` is used (no axfr_enabled
 /// override), an AXFR request must not leak zone data.
 #[test]
@@ -283,10 +260,10 @@ fn axfr_denied_by_default_returns_no_zone_data() {
     let response = zone_transfer.handle_axfr_request(
         "example.test",
         client,
-        None,      // no TSIG record
-        0xCAFEu16, // message_id
+        None, // no TSIG record
+        0xCAFEu16,
         &build_minimal_axfr_query("example.test"),
-        true, // is_tcp
+        true,
     );
     assert!(
         response.is_err(),
@@ -340,13 +317,13 @@ fn transfer_disabled_when_axfr_enabled_false() {
         zones.clone(),
         TransferAcl::from_entries(&["10.0.0.1".to_string()]),
         None,
-        false, // allow_wildcard_transfer
-        false, // wildcard_transfer_requires_tsig
-        true,  // ixfr_enabled
-        true,  // ixfr_fallback_to_axfr
-        false, // require_tsig
-        false, // axfr_enabled = false
-        true,  // tcp_only
+        false,
+        false,
+        true,
+        true,
+        false,
+        false,
+        true,
     )
     .expect("no TSIG required");
     let client: IpAddr = "10.0.0.1".parse().unwrap();
@@ -364,9 +341,7 @@ fn transfer_disabled_when_axfr_enabled_false() {
     );
 }
 
-/// When AXFR is enabled and the client is allowed, the handler must produce
-/// a non-empty response that includes the zone's SOA record (bracketed transfer).
-/// `is_tcp=true` is the only allowed transport.
+/// An allowed TCP client receives an SOA-bracketed AXFR response.
 #[test]
 fn axfr_allowed_client_gets_soa_bracketed_transfer() {
     let zones = Arc::new(ShardedZoneStore::new());
@@ -375,13 +350,13 @@ fn axfr_allowed_client_gets_soa_bracketed_transfer() {
         zones.clone(),
         TransferAcl::from_entries(&["10.0.0.1".to_string()]),
         None,
-        false, // allow_wildcard_transfer
-        false, // wildcard_transfer_requires_tsig
-        true,  // ixfr_enabled
-        true,  // ixfr_fallback_to_axfr
-        false, // require_tsig
-        true,  // axfr_enabled
-        true,  // tcp_only
+        false,
+        false,
+        true,
+        true,
+        false,
+        true,
+        true,
     )
     .expect("no TSIG required");
     let client: IpAddr = "10.0.0.1".parse().unwrap();
@@ -392,15 +367,13 @@ fn axfr_allowed_client_gets_soa_bracketed_transfer() {
         None,
         0xCAFEu16,
         &build_minimal_axfr_query("example.test"),
-        true, // is_tcp
+        true,
     );
     let bytes = response.expect("AXFR must succeed for allowed client");
     assert!(
         !bytes.is_empty(),
         "AXFR response must contain zone data when allowed"
     );
-    // The combined response should contain multiple DNS messages (SOA + records + SOA).
-    // We at least verify it is non-empty and longer than a single header.
     assert!(
         bytes.len() > 12,
         "AXFR response must be longer than a single header, got {} bytes",

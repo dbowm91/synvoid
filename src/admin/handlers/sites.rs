@@ -297,9 +297,7 @@ pub async fn create_site(
         // cross-origin confirmation is awaited below.
         mesh_transport.publish_single_site_transform_config(&site_id, &site_config);
 
-        // The fanout is bounded (one stream round-trip per origin) and is
-        // awaited: a fire-and-forget task reported success the admin request
-        // had already returned, hiding origins that never applied the config.
+        // Await bounded fanout so the response reports every origin.
         let version = mesh_transport.next_site_config_version(&site_id_for_broadcast);
         let deliveries = mesh_transport
             .broadcast_site_config_to_origins(
@@ -443,12 +441,7 @@ pub async fn update_site(
 
     #[cfg(feature = "mesh")]
     if let Some(ref mesh_transport) = state.mesh.mesh_transport {
-        // Local serving picks up the new config immediately; only the
-        // cross-origin confirmation is awaited below.
         mesh_transport.publish_single_site_transform_config(&site_id, &config);
-
-        // Same bounded, awaited fanout as create: the admin status code is the
-        // delivery result, not the local send result.
         let version = mesh_transport.next_site_config_version(&site_id_for_broadcast);
         let deliveries = mesh_transport
             .broadcast_site_config_to_origins(

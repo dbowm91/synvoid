@@ -1,4 +1,4 @@
-//! Phase 49: wave-10 attack-detection benchmark truth.
+//! Attack-detection benchmarks use a real multi-thread Tokio runtime.
 //!
 //! The detector under test may spawn Tokio tasks, so every async case runs
 //! under a real multi-thread Tokio runtime constructed ONCE outside the timed

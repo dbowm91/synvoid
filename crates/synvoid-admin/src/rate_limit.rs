@@ -231,7 +231,6 @@ fn is_auth_bootstrap_request(request: &Request) -> bool {
 }
 
 fn extract_client_ip(request: &Request) -> String {
-    // Check for forwarded IP from admin middleware
     if let Some(ip) = request.extensions().get::<ClientIp>() {
         return ip.0.clone();
     }

@@ -48,9 +48,7 @@ pub async fn dispatch_to_upstream(
         params.forwarded_protocol,
     );
 
-    // Phase 60: eggfetch lane. `execute` streams the response like the
-    // legacy erased path did; ALPN negotiates the protocol (`is_http2`
-    // was pool-hint-only upstream).
+    // `execute` streams the response; ALPN negotiates the protocol.
     let uri: http::Uri = params
         .upstream_url
         .parse()

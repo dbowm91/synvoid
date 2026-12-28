@@ -1,11 +1,8 @@
 // Worker startup plan.
 //
-// Owns phases from worker identity through data-plane/service readiness
-// preparation and mesh supervision pipeline setup. Extracted from
-// run_unified_server_worker() in Iteration 93.
-//
-// This module MUST NOT contain `shutdown_and_join` or
-// `begin_coordinated_shutdown` — those belong to shutdown_executor.
+// Owns identity through data-plane/service readiness and mesh supervision
+// setup. Must not contain `shutdown_and_join` or `begin_coordinated_shutdown`;
+// those belong to `shutdown_executor`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -84,13 +81,11 @@ pub struct WorkerStartupArtifacts {
 pub async fn build_worker_startup(
     args: UnifiedServerWorkerArgs,
 ) -> Result<WorkerStartupArtifacts, BoxError> {
-    // ---- Phase 0: identity ----
     let worker_id_raw = args.worker_id;
     crate::process::set_current_worker_id(worker_id_raw);
     let worker_id = WorkerId(worker_id_raw);
     let mut legacy_handles = Vec::new();
 
-    // ---- Phase 1: runtime ----
     state::apply_cpu_affinity(args.cpu_affinity, worker_id);
 
     if let Some(ref level) = args.log_level {
@@ -109,15 +104,12 @@ pub async fn build_worker_startup(
     let ipc = state::setup_worker_ipc(&args.supervisor_socket, &worker_id).await?;
     let shared_config = state::setup_config(&args.config_path).await;
 
-    // ---- Phase 2: pre-bind port check ----
     state::validate_ports_or_skip_for_shared_port(&args, &shared_config).await?;
 
-    // ---- Phase 3: TLS passthrough validation ----
     passthrough_validation::validate_tls_passthrough_waf_policy(&shared_config)
         .await
         .map_err(|e| -> BoxError { e.into() })?;
 
-    // ---- Phase 4: bandwidth config ----
     let (
         bandwidth_data_dir,
         bandwidth_retention_days,
@@ -135,7 +127,6 @@ pub async fn build_worker_startup(
         bandwidth_reset_config,
     );
 
-    // ---- Phase 5: serverless + unified server ----
     let drain_state = Arc::new(WorkerDrainState::new());
     let metrics =
         WorkerMetrics::shared_with_bandwidth(bandwidth_retention_days, bandwidth_mesh_excluded);
@@ -147,19 +138,9 @@ pub async fn build_worker_startup(
         .await
         .unwrap_or_else(super::init_apps::build_default_serverless_manager);
 
-    // ---- Phase 4.5: worker-local block store ----
-    // `UnifiedServer::with_block_store` had no caller, so `get_block_store()`
-    // was always `None`. Mesh init then returned an empty `MeshInit` after
-    // logging "BlockStore not initialized, skipping threat intelligence
-    // setup", and `validate_mesh_runtime_inputs` refused to run the worker
-    // ("mesh supervision policy present but no transport") — so enabling mesh
-    // could never start. Blocklist IPC requests were dropped for the same
-    // reason.
-    //
-    // The worker keeps its own in-memory store: the Supervisor persists the
-    // authoritative copy and broadcasts events over IPC, and two processes
-    // opening the same `blocks.json` concurrently is exactly the hazard we do
-    // not want to introduce here.
+    // Keep a worker-local in-memory block store: the Supervisor persists the
+    // authoritative copy and broadcasts over IPC. Two processes opening the
+    // same `blocks.json` concurrently is a hazard avoided here.
     let blocklist_limits = {
         let config = shared_config.read().await;
         config.main.blocklist_limits.clone()
@@ -184,7 +165,6 @@ pub async fn build_worker_startup(
     .with_serverless_manager(serverless_manager.clone());
     let unified_server: SharedUnifiedServer = Arc::new(unified_server);
 
-    // ---- Phase 6: ACME + Granian ----
     super::init_apps::setup_acme(&unified_server, worker_id);
     legacy_handles.push(super::init_apps::spawn_granian_supervisors(
         worker_id,
@@ -193,7 +173,6 @@ pub async fn build_worker_startup(
     ));
     super::init_apps::wait_after_granian_spawn().await;
 
-    // ---- Phase 7: WAF ----
     super::init_waf::start_waf_background_tasks(&unified_server);
     let upload_health = super::init_waf::init_upload_validator(&shared_config).await?;
     unified_server.set_upload_health(Some(upload_health.clone()));
@@ -216,7 +195,6 @@ pub async fn build_worker_startup(
         ));
     }
 
-    // ---- Phase 8: mesh + threat intel ----
     let mesh_init = super::init_mesh::init_mesh_and_threat_intel(
         &shared_config,
         &args.config_path,
@@ -224,16 +202,13 @@ pub async fn build_worker_startup(
     )
     .await;
 
-    // ---- Phase 8.1: install the mesh egress handle ----
-    // `BackendType::Mesh` sites forward through this worker-local proxy. The
-    // worker exists before the mesh transport, so mesh init returns the handle
-    // and the server reads it from shared state for every listener.
+    // Install the mesh egress handle before spawning listeners; mesh init
+    // returns it and each `BackendType::Mesh` site forwards through it.
     #[cfg(feature = "mesh")]
     if let Some(proxy) = mesh_init.mesh_proxy.clone() {
         unified_server.set_mesh_proxy(proxy);
     }
 
-    // ---- Phase 8.5: validate support components against enabled state ----
     #[cfg(all(feature = "mesh", feature = "dns"))]
     {
         let config_guard = shared_config.read().await;
@@ -260,7 +235,6 @@ pub async fn build_worker_startup(
         }
     }
 
-    // ---- Phase 8.7: validate mesh runtime inputs before consumption ----
     #[cfg(feature = "mesh")]
     let mesh_policy = {
         let config_guard = shared_config.read().await;
@@ -288,21 +262,11 @@ pub async fn build_worker_startup(
         policy
     };
 
-    // ---- Phase 9: cross-wire serverless + port-honeypot to mesh ----
-    // Now handled by DataPlaneServicesBuilder below.
-
-    // ---- Phase 10: request blocklist from supervisor ----
     super::lifecycle::request_initial_blocklist(&ipc, worker_id, &unified_server).await;
 
-    // ---- Phase 11: build DataPlaneServices + Ready ----
-    // NOTE: `metrics` deliberately stays the Phase 5 instance. A process must
-    // hold exactly one `WorkerMetrics`: the request path records through the
-    // instance handed to the server above, and the heartbeat serializes
-    // `state.metrics`. Rebinding a second instance here (a leftover of the
-    // Iteration 93 decomposition) made every request-derived field of the
-    // `synvoid.eggbench-telemetry.v2` payload — total_requests, blocked,
-    // proxied, body_buffering_bytes_total, offload_* — permanently zero,
-    // because the heartbeat read an instance no request had ever touched.
+    // `metrics` deliberately stays the single `WorkerMetrics` instance handed
+    // to the server above; the heartbeat serializes `state.metrics`. Rebinding a
+    // second instance zeros every request-derived telemetry field.
     let _running = RunningFlag::new();
     if let Some(handle) = state::start_shared_connection_heartbeat(worker_id_raw, _running.clone())
     {
@@ -368,7 +332,6 @@ pub async fn build_worker_startup(
         let _ = mesh_init;
     }
 
-    // ---- Phase 11.5: extract mesh support tasks ----
     #[cfg(feature = "mesh")]
     let support_tasks = super::MeshSupportTasks {
         #[cfg(all(feature = "mesh", feature = "dns"))]
@@ -381,9 +344,8 @@ pub async fn build_worker_startup(
 
     let data_plane = builder.build_and_cross_wire(&unified_server);
 
-    // Phase 19: `WafCore::set_request_services` is a deprecated no-op.
-    // Request services are threaded through dispatch call sites instead of
-    // being installed on the WAF handle, so there is nothing to install here.
+    // `WafCore::set_request_services` is a deprecated no-op; request services
+    // are threaded through dispatch call sites instead.
 
     let data_plane = std::sync::Arc::new(data_plane);
 
@@ -417,7 +379,6 @@ pub async fn build_worker_startup(
         )),
     };
 
-    // ---- Phase 11.5: send ready message ----
     #[cfg(feature = "mesh")]
     let ready_deferred = state.mesh_policy.as_ref().is_some_and(|p| p.required)
         && state.data_plane.mesh_transport_manager.is_some();
@@ -439,13 +400,12 @@ pub async fn build_worker_startup(
         WorkerReadinessPlan::SendImmediately
     };
 
-    // ---- Phase 12: subscribe to exit notifications BEFORE spawning tasks ----
+    // Subscribe to exit notifications before spawning tasks.
     let exit_rx = {
         let registry = state.task_registry.lock().await;
         registry.subscribe_exits()
     };
 
-    // ---- Phase 13: spawn lifecycle tasks via registry ----
     let lifecycle_rx = {
         let mut registry = state.task_registry.lock().await;
         super::lifecycle::spawn_heartbeat_task(state.clone(), &mut registry);
@@ -459,7 +419,6 @@ pub async fn build_worker_startup(
         lifecycle_rx
     };
 
-    // ---- Phase 14: register server run task under registry ownership ----
     {
         let mut registry = state.task_registry.lock().await;
         let server_clone = unified_server.clone();
@@ -471,7 +430,6 @@ pub async fn build_worker_startup(
         });
     }
 
-    // ---- Phase 14.5: mesh supervision pipeline (delegated) ----
     #[cfg(feature = "mesh")]
     let mesh_startup = {
         let mesh_transport = state

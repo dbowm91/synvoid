@@ -32,8 +32,6 @@ thiserror = "2"
 tracing = "0.1"
 
 [dev-dependencies]
-# Phase 133 Workstream A: the evidence suite needs real certificate material to
-# exercise SNI selection and handshake-level version policy. `rcgen` is already
-# a workspace dependency (via synvoid-tunnel / synvoid-mesh / instant-acme), so
-# this adds no new supply-chain surface.
+# Evidence suite needs real certificate material for SNI selection and
+# handshake-level version policy; rcgen is already a workspace dependency.
 rcgen = "0.13"

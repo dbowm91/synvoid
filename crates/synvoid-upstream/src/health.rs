@@ -51,9 +51,7 @@ impl Default for HealthCheckConfig {
 impl HealthChecker {
     pub fn new(config: HealthCheckConfig) -> Self {
         let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-        // Phase 60: eggfetch lane. Mirrors `create_http_client_with_config`
-        // (connect = timeout_secs, 10 idle/host, 30s idle, `https_or_http`
-        // default TLS — health checks hit plaintext backends).
+        // Allow plaintext health checks, with connect timeout and bounded idle pool.
         let client = EggfetchUpstreamClient::build(
             Duration::from_secs(config.timeout_secs),
             10,
@@ -210,9 +208,7 @@ impl HealthChecker {
             _ => unreachable!(),
         };
 
-        // Phase 60: eggfetch lane. Same contract as the legacy helper:
-        // time-to-headers timeout, buffered body, anyhow errors; health
-        // classification (2xx–3xx) unchanged.
+        // Use a time-to-headers timeout and classify 2xx–3xx as healthy.
         match client
             .send_buffered(
                 method,

@@ -100,9 +100,7 @@ impl DomainRegistrationRejection {
 
 /// A refused DHT domain registration, retained for telemetry.
 ///
-/// R2 default-deny: a signed registration for an unauthorized domain is still
-/// visible to an operator (so a misconfigured allowlist is diagnosable), but it
-/// is never inserted into the served maps.
+/// Unauthorized registrations remain visible to operators but are never served.
 #[derive(Clone, Debug)]
 pub struct UntrustedDomainRegistration {
     pub domain: String,

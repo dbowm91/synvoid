@@ -1,23 +1,12 @@
 //! Composition-owned adapters implementing the DNS country-lookup capability
-//! over the concrete `synvoid-geoip` provider (Phase 135).
+//! over `synvoid-geoip`.
 //!
-//! `synvoid-dns` declares `CountryLookup` and knows nothing about GeoIP
-//! databases. This module is where the two meet, and it is the only place in
-//! the tree that maps the provider's result type into the DNS-owned one.
-//!
-//! ## The mapping is deliberately narrow
-//!
-//! `CountryLookup::asn` returns `Option<u32>`, not the provider's `AsnInfo`,
-//! because the firewall compares the number and never reads the organization
-//! string. Carrying `AsnInfo` across would put a provider type in the request
-//! path for no reader.
-//!
-//! The adapter does **not** reproduce the provider's second country lookup.
-//! `GeoIpManager::get_country_info` applies `?` to both `lookup_country` and
-//! `lookup_country_info`, and both decode the identical `country.iso_code` path
-//! (Phase 133 F-9), so the second traversal cannot change the answer. Calling
-//! the provider as-is is therefore the cheapest correct choice, and the
-//! redundant traversal stays the provider's business.
+//! `synvoid-dns` declares `CountryLookup` and knows nothing about GeoIP; this
+//! is the only place mapping the provider result into the DNS-owned type.
+//! `CountryLookup::asn` returns `Option<u32>` because the firewall compares
+//! the number and never reads the organization string. The adapter does not
+//! repeat the provider's second country lookup: both traversals decode the
+//! same ISO code, so calling the provider as-is is the cheapest correct choice.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -42,11 +31,9 @@ impl GeoIpCountryLookup {
 
     /// Whether a database is actually loaded.
     ///
-    /// Exposed because "a provider exists" and "a provider can answer" are
-    /// different states, and an operator debugging a fail-closed geo rule needs
-    /// to tell them apart. Phase 133 F-2 showed the firewall cannot report this
-    /// on its own, because the capability's `None` deliberately means "no answer
-    /// for this address".
+    /// "A provider exists" and "a provider can answer" are different states;
+    /// operators debugging a fail-closed geo rule need to tell them apart, and
+    /// the capability's `None` only means "no answer for this address".
     pub fn database_loaded(&self) -> bool {
         self.manager.status().database_loaded
     }
@@ -69,10 +56,9 @@ impl CountryLookup for GeoIpCountryLookup {
 
 /// Wrap a provider handle for the DNS geo rules and mesh steering.
 ///
-/// A `None` manager stays `None`: Phase 135 F-2 made a geo rule fail closed when
-/// it cannot be evaluated, so a *disabled* GeoIP section must not be turned into
-/// a provider that appears present but cannot answer — that would silently
-/// convert a fail-closed block into an evaluated "no match" and allow traffic.
+/// A `None` manager stays `None`: a geo rule fails closed when it cannot be
+/// evaluated, so a disabled GeoIP section must not become a present-but-silent
+/// provider that turns a fail-closed block into an allow.
 pub fn as_country_lookup(
     manager: Option<Arc<synvoid_geoip::GeoIpManager>>,
 ) -> Option<Arc<dyn CountryLookup>> {
@@ -81,32 +67,14 @@ pub fn as_country_lookup(
 
 /// Build the DNS country-lookup capability from persisted configuration.
 ///
-/// Phase 138. Returns `None` when `[geoip]` is disabled, which is the normal
-/// case and must stay distinguishable from "enabled but cannot answer" — a
-/// *disabled* provider and a *database-less* one are different states, and
-/// Phase 135 F-2 made that distinction load-bearing for fail-closed geo rules.
+/// Returns `None` when `[geoip]` is disabled. That is distinct from "enabled
+/// but cannot answer", which is load-bearing for fail-closed geo rules.
 ///
-/// ## What this does not do
-///
-/// It does **not** refuse to start when `[geoip]` is enabled but no database is
-/// usable, and it does not warn. Two reasons, both evidence-based:
-///
-/// 1. `GeoIpManager::new` returns `Option` and **never reports a load failure** —
-///    an unparseable database yields a manager with no reader and a `warn!`
-///    only (`crates/synvoid-geoip/src/manager.rs:48-58`), and
-///    `GeoIpLookup::new` returns `Ok(reader: None)` for a non-existent path
-///    (`crates/synvoid-geoip/src/lookup.rs:19-22`). Composition therefore cannot
-///    tell "no path configured" from "path typo" from "corrupt database", so a
-///    refusal would have to reject all three.
-/// 2. A refusal would be **unobservable and harmful today**: no DNS firewall
-///    rule can be declared at all, because `DnsFirewallConfig` has no `rules`
-///    field and every `add_rule` call site is a hardcoded `Subnet`/`Block` rule
-///    inside `DnsServer::new`. Refusing startup for a section nothing reads
-///    would break a currently-harmless configuration for no benefit.
-///
-/// `database_loaded()` exists so an operator can tell the two states apart, and
-/// so whoever adds the firewall-rule config path inherits a capability that can
-/// be interrogated rather than guessed at.
+/// It does not refuse startup when `[geoip]` is enabled but no database is
+/// usable: `GeoIpManager::new` never reports a load failure, so composition
+/// cannot tell "no path" from "typo" from "corrupt", and `DnsFirewallConfig`
+/// currently has no declarable rules. `database_loaded()` lets an operator
+/// tell the states apart.
 pub fn country_lookup_from_config(
     config: &synvoid_config::geoip::GeoIpConfig,
     site_configs: &[synvoid_config::site::SiteGeoipConfig],
@@ -163,7 +131,6 @@ mod tests {
 
     /// A disabled GeoIP section must not produce a capability, because a
     /// fail-closed geo rule and a provider that answers "no" are opposite
-    /// behaviors.
     #[test]
     fn a_disabled_section_yields_no_capability() {
         let config = GeoIpConfig {
@@ -175,8 +142,6 @@ mod tests {
     }
 
     /// The wrapper must pass the provider's `None` through rather than
-    /// manufacturing an empty result, so the firewall can tell "no answer" from
-    /// "no country".
     #[test]
     fn a_provider_without_a_database_answers_none() {
         let lookup = as_country_lookup(Some(manager_without_database())).expect("wrapped");
@@ -184,7 +149,6 @@ mod tests {
         assert!(lookup.asn(ip()).is_none());
     }
 
-    /// The adapter surfaces the loaded-database state, which is the only way an
     /// operator can distinguish "no provider" from "provider that cannot answer".
     #[test]
     fn the_adapter_reports_whether_a_database_is_loaded() {
@@ -194,13 +158,8 @@ mod tests {
         assert!(Arc::ptr_eq(adapter.manager(), &manager));
     }
 
-    // ---- Phase 138: construction from persisted configuration --------------
-
-    /// A disabled section must produce no capability. This is the whole basis of
-    /// the Phase 135 F-2 fail-closed posture: a *disabled* provider and a
-    /// *provider that answers "no"* are opposite behaviors, and manufacturing the
-    /// latter from a disabled section would convert a fail-closed block into a
-    /// silent allow.
+    /// A disabled section must produce no capability: a disabled provider and
+    /// would turn a fail-closed block into a silent allow.
     #[test]
     fn a_disabled_section_yields_no_capability_from_the_config_path() {
         let config = GeoIpConfig {
@@ -215,9 +174,6 @@ mod tests {
         );
     }
 
-    /// An enabled section with no database constructs a provider. It answers
-    /// `None` rather than erroring, which is why Phase 138 chose a loud warning
-    /// over a startup refusal — see the function's doc comment.
     #[test]
     fn an_enabled_section_without_a_database_still_constructs_a_provider() {
         let config = GeoIpConfig {
@@ -231,19 +187,13 @@ mod tests {
         let lookup =
             country_lookup_from_config(&config, &[]).expect("an enabled section constructs");
 
-        // Present but unable to answer. This is the state a naive wiring turns
-        // into a silent allow, so it is pinned explicitly.
         assert!(
             lookup.country_info(ip()).is_none(),
             "a database-less provider must answer `None`, never a country"
         );
     }
 
-    /// A path that does not exist is indistinguishable from no path, because
-    /// `GeoIpLookup::new` returns `Ok(reader: None)` for a missing file. This
-    /// test records that limitation rather than asserting a distinction the
     /// provider cannot make — it is the reason the phase warns instead of
-    /// refusing to start.
     #[test]
     fn a_typo_in_the_database_path_is_indistinguishable_from_no_path() {
         let typo = GeoIpConfig {
@@ -264,6 +214,5 @@ mod tests {
         assert!(from_typo.country_info(ip()).is_none());
         assert!(from_absent.country_info(ip()).is_none());
         // Both are "present but cannot answer". A future fix that separates these
-        // two states would legitimately change this test.
     }
 }

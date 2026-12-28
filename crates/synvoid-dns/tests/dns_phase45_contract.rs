@@ -1,5 +1,4 @@
-//! Phase 45 contract tests: persistent DNS-over-TCP and encrypted-transport
-//! config fidelity.
+//! Contract tests: persistent DNS-over-TCP and encrypted-transport config fidelity.
 //!
 //! - A single TCP connection serves multiple sequential queries (RFC 7766
 //!   connection reuse, no pipelining/reordering).
@@ -17,8 +16,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 fn build_a_query(id: u16, name: &str) -> Vec<u8> {
     let mut q = Vec::new();
     q.extend_from_slice(&id.to_be_bytes());
-    q.extend_from_slice(&[0x01, 0x00]); // RD=1
-    q.extend_from_slice(&[0x00, 0x01]); // QDCOUNT=1
+    q.extend_from_slice(&[0x01, 0x00]);
+    q.extend_from_slice(&[0x00, 0x01]);
     q.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
     for label in name.split('.').filter(|s| !s.is_empty()) {
         q.push(label.len() as u8);

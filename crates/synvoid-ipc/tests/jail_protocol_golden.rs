@@ -1,4 +1,4 @@
-//! Phase 29 Part A: frozen Phase 22 protocol golden tests.
+//! Golden tests pin the jail protocol wire contract.
 //!
 //! Any wire-semantic change requires an explicit `JAIL_PROTOCOL_VERSION` bump
 //! and an update to this file (plus `architecture/sandbox_jail_protocol.md`).
@@ -205,7 +205,6 @@ fn golden_timeout_crash_restart_bounds() {
     assert_eq!(JAIL_RESTART_MAX_BACKOFF_MS, 5000);
     let config = JailHandleConfig::default();
     assert_eq!(config.max_restarts, JAIL_MAX_RESTARTS);
-    // Backoff grows exponentially and caps.
     let mut tracker = RestartTracker::new(5, 100, 500);
     assert_eq!(
         tracker.record_failure().unwrap(),
@@ -223,7 +222,6 @@ fn golden_timeout_crash_restart_bounds() {
         tracker.record_failure().unwrap(),
         std::time::Duration::from_millis(500)
     );
-    // Error vocabulary is fixed width for metrics.
     assert_eq!(JailErrorCode::ALL.len(), 14);
 }
 

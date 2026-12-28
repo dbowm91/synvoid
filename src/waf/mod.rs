@@ -1,17 +1,13 @@
 //! Root WAF application composition over the canonical `synvoid-waf` engine.
 //!
-//! Ownership: `synvoid-waf` owns reusable request-policy evaluation and detector
-//! state (attack detection, bots, endpoints, flood, rate-limit sliding windows,
-//! traffic buckets/`ConnectionLimiter`, probe/violation trackers, enforcement
-//! adapters, narrow traits). This module owns construction/wiring of
-//! runtime-specific services and compatibility adapters (`WafCore`/`AppWaf`).
-//! See `architecture/waf_ownership_convergence.md`. Request-path code must
-//! consume narrow traits (`WafProcessor`, `WafAccess`, `BlockListStore`),
-//! never concrete composition types.
+//! `synvoid-waf` owns request-policy evaluation and detector state (attack
+//! detection, bots, endpoints, flood, rate limit, traffic buckets, trackers,
+//! narrow traits); this module owns runtime wiring and compatibility adapters
+//! (`WafCore`/`AppWaf`). Request-path code consumes narrow traits
+//! (`WafProcessor`, `WafAccess`, `BlockListStore`), never concrete types.
 //!
-//! Block-store enforcement lives in the worker admission boundary, not in WAF
-//! mutation shims. Timed blocks go through `block_ip_with_provenance` with a
-//! `BlockProvenanceKind` on the control-plane path.
+//! Block-store enforcement lives at the worker admission boundary, not in
+//! WAF mutation shims; timed blocks use `block_ip_with_provenance`.
 
 use std::collections::HashSet;
 use std::net::IpAddr;
@@ -55,7 +51,6 @@ pub mod yara_snapshot;
 
 pub mod adapter;
 
-// Re-exports from extracted synvoid-waf crate
 pub use synvoid_waf::bot;
 pub use synvoid_waf::request_sanitization;
 
@@ -93,7 +88,6 @@ pub use flood::{FloodConfig, FloodDecision, FloodProtector};
 pub use ratelimit::{AcceptGlobalRateAction, RateLimitResult, RateLimiterManager};
 
 #[cfg(feature = "mesh")]
-// YaraRulesManager is actually in mesh module
 pub use crate::mesh::yara_rules::YaraRulesManager;
 
 pub use synvoid_waf::primitives::{TestModeConfig, WafConfig, WafDecision};
@@ -204,10 +198,8 @@ fn record_enforcement_outcome(candidate: &synvoid_core::enforcement::Enforcement
 
 /// Rate-limit policy as carried by [`WafCoreConfig`].
 ///
-/// NOTE: a second, structurally identical type lives at
-/// `src/waf/ratelimit.rs` for the limiter's own use. Both are kept because they
-/// are converted explicitly at the assembly boundary; unifying them is tracked
-/// as a finding in the phase closeout rather than changed here.
+/// A structurally identical type lives at `src/waf/ratelimit.rs`; the two are
+/// converted explicitly at the assembly boundary.
 #[derive(Clone)]
 pub struct RateLimitConfigStore {
     pub ip: crate::config::defaults::IpRateLimitConfig,
@@ -265,18 +257,6 @@ pub struct WafCoreConfig {
     pub error_page_theme: crate::theme::ThemeConfig,
 }
 
-/// Root-owned WAF application composition over the canonical `synvoid-waf`
-/// domain engine.
-///
-/// After Phase 19 this type is deliberately composition, not the canonical
-/// policy engine: reusable detector/policy state lives in `synvoid-waf` (bot,
-/// endpoints, attack detection, flood, sliding windows, traffic buckets,
-/// probe/violation trackers, enforcement adapters); this struct wires those
-/// together with runtime services (rate-limiter manager, challenge/auth
-/// managers, threat-level, feeds, GeoIP, tarpit, traffic shaper, ASN tracker,
-/// upload validator, `RequestServices`). Field classification lives in
-/// `architecture/waf_ownership_convergence.md`. Request-path code must consume
-/// narrow traits (`WafProcessor`, `WafAccess`), never this concrete type.
 /// Upper bound on per-site detector variants. Each entry owns compiled
 /// Aho-Corasick/regex structures, so this is a memory-budget boundary, not a
 /// tuning knob. Least-recently-used variants are evicted.
@@ -540,6 +520,11 @@ pub fn waf_policy_parts_from(
     }
 }
 
+/// Root-owned WAF composition over the canonical `synvoid-waf` domain engine.
+/// Reusable detector state lives in the crate; this struct wires runtime
+/// services (rate limiter, auth, threat level, feeds, GeoIP, tarpit, ASN
+/// tracker, `RequestServices`). Request-path code consumes narrow traits
+/// (`WafProcessor`, `WafAccess`), never this concrete type.
 pub struct WafCore {
     pub rate_limiter: RateLimiterManager,
     pub bot_detector: BotDetector,
@@ -844,20 +829,14 @@ impl WafCore {
 
     pub fn verify_trust_token(&self, client_ip: IpAddr, token: &str) -> bool {
         let expected = self.generate_trust_token(client_ip);
-        // M-06: Trust tokens are always 64 hex chars (32-byte HMAC hex). The
-        // previous dummy-allocation path added a distinct timing branch for
-        // length mismatches. `ct_eq` on slices of different length returns 0
-        // without an allocation; the length (64) is public and fixed, so a
-        // single constant-time compare is sufficient.
+        // Trust tokens are fixed 64-char hex (32-byte HMAC); the length is
+        // public, so comparing slices directly stays constant-time.
         subtle::ConstantTimeEq::ct_eq(expected.as_bytes(), token.as_bytes()).unwrap_u8() == 1
     }
 
-    /// Phase 04 orchestration: `WafCore::new` wires narrow staged bundles in
-    /// dependency order (rate limiter → threat → feeds → traffic → detectors
-    /// → whitelist/auth/trust-key). Each stage lives in `assembly`; this
-    /// constructor stays at one abstraction level and changes no behavior.
     /// Build a WAF core from configuration with a freshly constructed rate
-    /// limiter.
+    /// limiter, wiring narrow staged bundles in dependency order (rate limiter
+    /// → threat → feeds → traffic → detectors → whitelist/auth/trust-key).
     pub fn new(config: WafCoreConfig) -> Self {
         let rate_config = config.rate_config.clone();
         let memory_config = config.memory_config.clone();
@@ -899,10 +878,8 @@ impl WafCore {
 
         // Stage 1 (rate limiter) is supplied by the caller.
 
-        // Stage 2: threat-level + violation escalation.
         let threat_bundle = assembly::assemble_threat_services(&threat_level_config, &data_dir);
 
-        // Stage 3: threat/rule-feed integration trackers.
         let feed_bundle = assembly::assemble_feed_trackers(
             ip_feed_config,
             probe_config,
@@ -911,7 +888,6 @@ impl WafCore {
             &data_dir,
         );
 
-        // Stage 4: rate/traffic controls + ASN tracker.
         let traffic_bundle = assembly::assemble_traffic_controls(
             &traffic_shaping_config,
             &bandwidth_config,
@@ -920,7 +896,6 @@ impl WafCore {
             &geoip_identity,
         );
 
-        // Stage 5: detector/policy setup (bot, endpoints, challenge, attack).
         let attack_detection_snapshot = attack_detection_config.clone();
         let detectors = assembly::assemble_detectors(
             &bot_config,
@@ -931,7 +906,6 @@ impl WafCore {
             challenge_config,
         );
 
-        // Stage 6: render/backends (tarpit, whitelist, auth, trust key).
         let tarpit_defaults = tarpit_defaults.unwrap_or_default();
         let tarpit_generator = Arc::new(crate::tarpit::MarkovChain::new());
         let whitelist_set = assembly::assemble_whitelist(whitelist);
@@ -966,31 +940,21 @@ impl WafCore {
             test_mode,
             honeypot_ban_duration_secs: 86400,
             request_services: ArcSwapOption::new(None),
-            flood_protector: None, // Initialized separately usually
+            flood_protector: None,
             trust_token_key,
         }
     }
 
     /// Full request enforcement pipeline.
     ///
-    /// Policy is produced in explicit stages and composed with the canonical
-    /// reducer (`synvoid_core::enforcement`), so precedence is data + tests
-    /// rather than incidental call order. See
-    /// `architecture/enforcement_decision_contract.md`.
+    /// Policy stages compose with the canonical reducer
+    /// (`synvoid_core::enforcement`), so precedence is data and tests, not call
+    /// order; see `architecture/enforcement_decision_contract.md`.
     ///
-    /// Stages:
-    ///
-    /// 1. cheap local policy checks (rate limit, endpoint policy). Block-store
-    ///    admission is checked at the worker composition root before this
-    ///    pipeline runs, never here.
-    /// 2. challenge/bot/rate/flood candidates (honeypot, bot, flood).
-    /// 3. expensive attack/body inspection — skipped when stages 1–2 already
-    ///    selected `Drop` or `Block`, which attack inspection (Block-class
-    ///    only) cannot outrank. Documented resource-protection short-circuit:
-    ///    the interim winner's provenance is retained.
-    /// 4. deterministic reduction of all claimed candidates.
-    /// 5. response rendering/dispatch from the winner's directive at the HTTP
-    ///    dispatch layer.
+    /// Stages: cheap local checks (rate limit, endpoint), challenge/bot/rate/flood
+    /// candidates, attack/body inspection (skipped when `Drop`/`Block` already
+    /// won), then deterministic reduction. Block-store admission happens at the
+    /// worker composition root; response rendering is in HTTP dispatch.
     pub async fn check_request_full(
         &self,
         site_id: Option<&str>,
@@ -1012,12 +976,10 @@ impl WafCore {
 
         let mut best: Option<StagedOutcome> = None;
 
-        // Stage 1: cheap local policy checks.
         best = fold_outcome(best, self.check_rate_limits(ip, site_id).await);
         best = fold_outcome(best, self.check_endpoint_block(path, method));
         best = fold_outcome(best, self.check_asn(ip));
 
-        // Stage 2: challenge/bot/rate/flood candidates.
         best = fold_outcome(best, self.check_honeypot(ip, path, method, ua));
         // A solved challenge is durable proof for this client, so consult the
         // verification cookie once (a single Cookie parse covers both the PoW
@@ -1039,7 +1001,6 @@ impl WafCore {
         best = fold_outcome(best, bot_outcome);
         best = fold_outcome(best, self.check_flood(ip));
 
-        // Stage 3: expensive attack inspection (skipped on interim Drop/Block).
         let interim_is_denied = matches!(
             best,
             Some(ref outcome)
@@ -1073,8 +1034,6 @@ impl WafCore {
             }
         }
 
-        // Stage 5: deterministic reduction already folded above; observe.
-        // Stage 6 (rendering) happens at the dispatch layer.
         match best {
             None => WafDecision::Pass,
             Some(outcome) => {
@@ -1115,8 +1074,8 @@ impl WafCore {
         if !tracker.config().enabled {
             "disabled"
         } else if !tracker.has_provider() || !tracker.provider_can_answer() {
-            // A configured database that did not load is `no_geoip` per D-R5,
-            // not `active`: thresholds cannot fire and lookups fail open.
+            // A configured database that failed to load is `no_geoip`, not
+            // `active`: thresholds cannot fire and lookups fail open, while
             // `asn_provider_database` still names the configured path.
             "no_geoip"
         } else {
@@ -1320,12 +1279,9 @@ impl WafCore {
             return None;
         }
 
-        // Phase 03 (W5c): there is no `body_size:` interception here any more.
-        // The request-body cap has exactly one owner — the pipeline
-        // (`collect_and_scan_request_body`), which renders the 413 and owns the
-        // counter — and `AttackDetector::detect` no longer synthesises a
-        // `body_size` result, so a "too large" body can never be counted as an
-        // attack by a second code path.
+        // The request-body cap has exactly one owner: `collect_and_scan_request_body`
+        // renders the 413 and owns the counter. `AttackDetector::detect` does
+        // not synthesize `body_size`, so a too-large body cannot be counted twice.
         if policy.is_log() {
             tracing::warn!(
                 ip = %ip,
@@ -1431,13 +1387,9 @@ impl WafCore {
                 tl.record_attack();
             }
 
-            if let Some(decision) = self.maybe_escalate_and_block(
-                ip,
-                "honeypot_hit",
-                4, // Critical threat level for honeypot hits
-                403,
-                "Access Denied",
-            ) {
+            if let Some(decision) =
+                self.maybe_escalate_and_block(ip, "honeypot_hit", 4, 403, "Access Denied")
+            {
                 return Some(StagedOutcome::new(
                     decision,
                     EnforcementCandidate::new(
@@ -1638,12 +1590,10 @@ impl WafCore {
         let context =
             BotRequestContext::new(Some(client_ip), method, path).with_site(site_bot_config);
 
-        // Use full fingerprinting check (JA3 is None here, JA4 is passed)
         let bot_result = self
             .bot_detector
             .check_with_context(user_agent, &context, None, ja4_hash);
 
-        // Canonical candidate is single-sourced from the detector mapping.
         let candidate = bot_candidate(&bot_result);
 
         match bot_result {
@@ -1690,10 +1640,9 @@ impl WafCore {
                 )
             }
             BotDetectionResult::Allowed { reason } => {
-                // Suspicious if it's a known automated tool but not explicitly blocked
-                // ASCII-case-insensitive: `to_lowercase` allocates for every
-                // allowed bot and Unicode case folding is not what a UA match
-                // means here (Phase 07, O10).
+                // Suspicious if it's a known automated tool but not explicitly
+                // blocked. ASCII-only lowercase matches UA semantics without
+                // per-request allocation.
                 let is_automated = user_agent.is_some_and(|ua| {
                     ua_contains_ignore_ascii_case(ua, "curl")
                         || ua_contains_ignore_ascii_case(ua, "postman")
@@ -1701,10 +1650,9 @@ impl WafCore {
                         || ua_contains_ignore_ascii_case(ua, "go-http-client")
                 });
 
-                // Finding B1: the UA claims an allowlisted crawler identity
-                // that its address does not prove. That claim earns exactly
-                // what a declared automation UA earns, which is the only
-                // enforcement Phase 01 left available for a spoof.
+                // The UA claims an allowlisted crawler identity its address
+                // does not prove; that claim earns what a declared automation
+                // UA earns.
                 let identity_unproven = reason == UNVERIFIED_CRAWLER_REASON;
 
                 let challenge_priority =
@@ -1850,8 +1798,8 @@ impl WafCore {
         }
     }
 
-    /// Deprecated no-op placeholder (Phase 19): suspicious-word recording is not
-    /// wired in this composition. No production call site may rely on it.
+    /// Deprecated no-op placeholder: suspicious-word recording is not wired in
+    /// this composition. No production call site may rely on it.
     pub fn record_suspicious_words(
         &self,
         _ip: IpAddr,
@@ -1859,14 +1807,11 @@ impl WafCore {
         _query: Option<&str>,
         _ua: Option<&str>,
     ) {
-        // Placeholder
     }
 
-    /// Deprecated no-op placeholder (Phase 19): WAF composition owns no
-    /// background tasks. No production call site may rely on it.
-    pub fn start_background_tasks(&self) {
-        // Placeholder
-    }
+    /// Deprecated no-op placeholder: WAF composition owns no background tasks.
+    /// No production call site may rely on it.
+    pub fn start_background_tasks(&self) {}
 
     pub fn get_upload_validator(&self) -> Option<Arc<synvoid_upload::UploadValidator>> {
         get_upload_validator()
@@ -1953,12 +1898,9 @@ impl WafCore {
         Ok(())
     }
 
-    /// Deprecated no-op placeholder (Phase 19): request services are threaded
-    /// through dispatch call sites instead. No production call site may rely
-    /// on it.
-    pub fn set_request_services(&self, _services: Arc<RequestServices>) {
-        // Placeholder
-    }
+    /// Deprecated no-op placeholder: request services are threaded through
+    /// dispatch call sites. No production call site may rely on it.
+    pub fn set_request_services(&self, _services: Arc<RequestServices>) {}
 }
 
 impl synvoid_http::request_parse::EarlyWafHooks for WafCore {
@@ -2266,14 +2208,10 @@ pub fn set_upload_validator(validator: Arc<synvoid_upload::UploadValidator>) {
 }
 
 #[cfg(feature = "mesh")]
-pub fn set_threat_intel(_intel: Arc<dyn crate::worker::context::ThreatIntelLookup>) {
-    // Relegated to Control Plane (Supervisor)
-}
+pub fn set_threat_intel(_intel: Arc<dyn crate::worker::context::ThreatIntelLookup>) {}
 
 #[cfg(not(feature = "mesh"))]
-pub fn set_threat_intel(_intel: Arc<()>) {
-    // Relegated to Control Plane (Supervisor)
-}
+pub fn set_threat_intel(_intel: Arc<()>) {}
 
 /// Worker-local mesh YARA snapshot, created on first use.
 #[cfg(feature = "mesh")]
@@ -2451,20 +2389,12 @@ mod enforcement_pipeline_tests {
         let selection = core.bot_challenge_selection(None);
         assert!(matches!(selection, ChallengeSelection::Only(_)));
 
-        // The shipped scraper list tarpits `curl` before the automation
-        // challenge can fire; this site disables that class so the assertion
-        // is about the challenge, not about the tarpit that would otherwise
-        // win. A verified cookie must never suppress a tarpit or a block.
         let site = crate::config::site::SiteBotConfig {
             block_scrapers: Some(false),
             block_ai_crawlers: Some(true),
             ..crate::config::site::SiteBotConfig::default()
         };
 
-        // The default detector classifies `curl` as a bot and as a scraper
-        // before the automation-challenge branch can run, so this asserts the
-        // reachable contract: a verification cookie never downgrades a Block
-        // or a Tarpit, and the Suppress class issues nothing at all.
         for verified in [false, true] {
             let (outcome, _) = core.check_bot_protection(
                 TEST_IP,
@@ -2495,8 +2425,6 @@ mod enforcement_pipeline_tests {
             assert!(matches!(decision.decision, WafDecision::Tarpit(_)));
         }
 
-        // A solved CSS challenge is durable proof, and it is what the bot
-        // stage consults before issuing another challenge.
         let cookie = format!(
             "{}={}",
             core.challenge_manager.css_verified_cookie_name(),
@@ -2574,10 +2502,6 @@ mod enforcement_pipeline_tests {
     #[tokio::test]
     async fn exempt_path_does_not_bypass_ai_blocking() {
         let mut core = test_waf_core(permissive_ip_rate());
-        // isbot is a heuristic that answers 403 for every declared automation
-        // token (`curl`, `postman`, `python-requests`, `go-http-client`), and it
-        // runs before the challenge branch. Turn it off so this test exercises
-        // the exemption contract for the Challenge class itself.
         core.bot_detector = BotDetector::new(
             BotDefaults::default().known_bots_allow,
             BotDefaults::default().ai_crawlers_block,
@@ -2597,7 +2521,6 @@ mod enforcement_pipeline_tests {
         let selection = core.bot_challenge_selection(Some(&site));
         assert!(matches!(selection, ChallengeSelection::Only(_)));
 
-        // Challenge class: an automation UA on a declared exempt path is left alone.
         let (outcome, _) = core.check_bot_protection(
             TEST_IP,
             "GET",
@@ -2610,9 +2533,6 @@ mod enforcement_pipeline_tests {
         );
         assert!(outcome.is_none(), "an exempt path must not be challenged");
 
-        // Control: the same request on a path that is not exempt is still
-        // challenged, so the assertion above proves the exemption and not a
-        // dead branch.
         let (outcome, _) = core.check_bot_protection(
             TEST_IP,
             "GET",
@@ -2631,7 +2551,6 @@ mod enforcement_pipeline_tests {
             "a non-exempt path must still challenge an automation UA"
         );
 
-        // Tarpit class: the same exemption suppresses the tarpit.
         let (outcome, _) = core.check_bot_protection(
             TEST_IP,
             "GET",
@@ -2644,7 +2563,6 @@ mod enforcement_pipeline_tests {
         );
         assert!(outcome.is_none(), "an exempt path must not be tarpitted");
 
-        // Method exemption reaches the same classes.
         let (outcome, _) = core.check_bot_protection(
             TEST_IP,
             "OPTIONS",
@@ -2657,7 +2575,6 @@ mod enforcement_pipeline_tests {
         );
         assert!(outcome.is_none(), "an exempt method must not be tarpitted");
 
-        // Exemption is a path-segment boundary, not a prefix.
         let (outcome, _) = core.check_bot_protection(
             TEST_IP,
             "GET",
@@ -2676,7 +2593,6 @@ mod enforcement_pipeline_tests {
             "/healthz is not the declared /health path"
         );
 
-        // Block class: an exemption never discharges the AI crawler block.
         let (outcome, _) = core.check_bot_protection(
             TEST_IP,
             "GET",
@@ -2724,8 +2640,6 @@ mod enforcement_pipeline_tests {
 
         assert!(core.check_asn(TEST_IP).is_none());
         assert!(core.check_asn(TEST_IP).is_none());
-        // Inspect the exact staged candidate before `check_request_full` reduces
-        // and returns it; a final Drop short-circuits attack inspection.
         let outcome = core.check_asn(TEST_IP).expect("threshold breach blocks");
         assert_eq!(outcome.candidate.class, EnforcementClass::Drop);
         assert_eq!(outcome.candidate.source.as_str(), "asn_policy");
@@ -2825,10 +2739,6 @@ mod enforcement_pipeline_tests {
         tracker.prime_asn_for_test(TEST_IP, 64513);
         let mut core = test_waf_core(permissive_ip_rate());
         core.asn_tracker = Some(tracker);
-        // Two requests only increment the request window; the third breaches.
-        // A request must carry a User-Agent: a missing one is tarpitted once
-        // crawler verification is enforced (Phase 05), and this test is about
-        // the ASN stage reaching attack inspection.
         for request in 0..2 {
             let decision = core
                 .check_request_full(
@@ -2851,10 +2761,6 @@ mod enforcement_pipeline_tests {
                 "request {request} must be allowed, got {decision:?}"
             );
         }
-        // Positive control: an allowed request does reach attack inspection.
-        // Without this the `== 0` assertion below would also pass if attack
-        // inspection were skipped for some unrelated reason, proving nothing
-        // about the ASN stage.
         assert!(
             ATTACK_INSPECTION_RECORDS.with(std::cell::Cell::get) > 0,
             "attack inspection must run on allowed requests for the skip assertion to mean anything"
@@ -2916,10 +2822,6 @@ mod enforcement_pipeline_tests {
 
     #[tokio::test]
     async fn allowlisted_bot_ua_with_url_passes_attack_stage() {
-        // Every preview crawler ships a documentation URL in its UA; the
-        // open-redirect detector mines it and blocks. An explicitly
-        // allowlisted client must not be mined for redirect targets in its
-        // self-identification string.
         let mut core = test_waf_core(permissive_ip_rate());
         core.bot_detector = BotDetector::new(
             vec!["facebookexternalhit".to_string()],
@@ -2951,8 +2853,6 @@ mod enforcement_pipeline_tests {
 
     #[tokio::test]
     async fn non_allowlisted_ua_with_url_still_blocks() {
-        // Same URL-bearing UA shape without an allowlist entry must still
-        // block: path/query/body scanning is untouched by the exemption.
         let core = test_waf_core(permissive_ip_rate());
         let ua = "Mozilla/5.0 (compatible; EvilClient/1.0; +http://evil.example/)";
         let decision = core
@@ -2988,8 +2888,6 @@ mod enforcement_pipeline_tests {
                 e::EnforcementReason::RateLimited,
             ),
         );
-        // StagedOutcome is not Clone; rebuild the allow-side as None (no
-        // claim), which is how the pipeline represents allow.
         let won = fold_outcome(Some(terminal), None).expect("terminal must survive");
         assert!(matches!(won.decision, WafDecision::Block(429, _)));
         assert_eq!(won.candidate.class, e::EnforcementClass::Block);
@@ -3008,8 +2906,6 @@ mod enforcement_pipeline_tests {
                 ),
             )
         };
-        // Stall vs Block: Block must win regardless of fold order. Rebuild
-        // (StagedOutcome is not Clone) for the reversed fold.
         let fwd = fold_outcome(
             Some(mk(e::EnforcementClass::Stall)),
             Some(mk(e::EnforcementClass::Block)),
@@ -3030,9 +2926,6 @@ mod enforcement_pipeline_tests {
 
     #[tokio::test]
     async fn flood_drop_outranks_rate_limit_block() {
-        // B1: rate-limit Block (429) and flood-blackhole Drop claimed
-        // together must reduce to Drop. Legacy call order returned the rate
-        // block because it ran first.
         let core = test_waf_core(IpRateLimitConfig {
             per_second: 1,
             per_minute: 10,
@@ -3048,7 +2941,6 @@ mod enforcement_pipeline_tests {
         ));
         core.set_flood_protector(protector.clone());
 
-        // First request: rate limiter allows (primes the per-second window).
         let first = core
             .check_request_full(
                 None,
@@ -3067,8 +2959,6 @@ mod enforcement_pipeline_tests {
             .await;
         assert!(matches!(first, WafDecision::Pass));
 
-        // Enter flood blackhole: the next request is both rate-limited and
-        // flood-blackholed.
         protector.enter_blackhole();
         let second = core
             .check_request_full(
@@ -3094,9 +2984,6 @@ mod enforcement_pipeline_tests {
 
     #[tokio::test]
     async fn attack_block_outranks_honeypot_stall() {
-        // B2: a honeypot hit (Stall) carrying an attack payload (Block) must
-        // reduce to Block. Legacy call order returned Stall because the
-        // honeypot check ran before attack detection.
         let mut core = test_waf_core(permissive_ip_rate());
         core.sensitive_endpoint_manager =
             SensitiveEndpointManager::new(vec!["/secret-honeypot".to_string()]);
@@ -3125,9 +3012,6 @@ mod enforcement_pipeline_tests {
 
     #[tokio::test]
     async fn blocked_endpoint_with_attack_payload_keeps_endpoint_block() {
-        // Preserved behavior + documented stage-4 skip: an endpoint Block
-        // decided in stages 1–3 is final; expensive attack inspection is
-        // skipped and the endpoint directive (not "Attack Detected") renders.
         let core = test_waf_core(permissive_ip_rate());
         let decision = core
             .check_request_full(
@@ -3312,8 +3196,6 @@ mod enforcement_pipeline_tests {
 
     #[tokio::test]
     async fn site_paranoia_variant_is_site_scoped() {
-        // "http://" keeps the request on the detector path (fast-path prefilter);
-        // the SQLi `0x` token is a level-3-only pattern.
         let mut global = AttackDetectionConfig::default();
         global.open_redirect.enabled = false;
         global.rfi.enabled = false;
@@ -3364,8 +3246,6 @@ mod enforcement_pipeline_tests {
 
     #[tokio::test]
     async fn site_custom_patterns_are_site_scoped() {
-        // The fast-path prefilter needs a token it recognises; the custom
-        // pattern itself remains site-only.
         let mut global = AttackDetectionConfig::default();
         global.open_redirect.enabled = false;
         global.rfi.enabled = false;
@@ -3597,8 +3477,7 @@ mod enforcement_pipeline_tests {
 
 #[cfg(test)]
 mod reload_tests {
-    //! Phase 01 (finding F1): a configuration reload must change the policy the
-    //! serving WAF enforces, and must never clear enforcement state.
+    //! and must never clear enforcement state.
     use super::*;
     use crate::waf::ratelimit::RateLimitResult;
     use std::net::Ipv4Addr;
@@ -3629,8 +3508,6 @@ mod reload_tests {
         .await
     }
 
-    /// The finding itself: a policy edit plus a reload changes the decision the
-    /// serving core makes, with no restart.
     #[tokio::test]
     async fn reload_applies_a_blocked_endpoint_without_restart() {
         let mut main = crate::config::MainConfig::default_config();
@@ -3658,7 +3535,6 @@ mod reload_tests {
         );
     }
 
-    /// A widened limit applies immediately after a reload.
     #[tokio::test]
     async fn reload_applies_a_new_rate_limit_value() {
         let mut main = crate::config::MainConfig::default_config();
@@ -3701,8 +3577,6 @@ mod reload_tests {
         );
     }
 
-    /// D1: a reload carries enforcement state, so it cannot be used to clear an
-    /// active limit.
     #[tokio::test]
     async fn reload_preserves_spent_rate_limit_counters() {
         let mut main = crate::config::MainConfig::default_config();
@@ -3733,10 +3607,6 @@ mod reload_tests {
         );
     }
 
-    /// Generation is the operator-visible proof that a reload rebuilt policy.
-    ///
-    /// `tokio::test` because constructing a `RateLimiterManager` starts its
-    /// cleanup task, which requires a reactor.
     #[tokio::test]
     async fn generation_advances_once_per_rebuild() {
         let main = crate::config::MainConfig::default_config();
@@ -3747,9 +3617,6 @@ mod reload_tests {
         assert_eq!(handle.generation(), 2);
     }
 
-    /// Mutation guard for the reload path: if the rebuild+store is removed, the
-    /// served core is the same `Arc` and the generation does not move, so this
-    /// fails. A repo-level guard belongs to Phase 08.
     #[tokio::test]
     async fn reload_publishes_a_new_core() {
         let main = crate::config::MainConfig::default_config();
@@ -3804,8 +3671,6 @@ mod reload_tests {
         let previous_config = previous.challenge_manager.config().clone();
 
         // A reload of a file that enables PoW must not silently switch the
-        // challenge machinery on: startup owns that decision, and a reload has
-        // to look like a restart with the same file.
         main.defaults.pow_challenge.enabled = true;
         main.defaults.bot.js_difficulty = 7;
         let rebuilt = WafCore::rebuild(waf_policy_parts_from(&main, None, None), &previous).core;
@@ -3826,13 +3691,6 @@ mod reload_tests {
         );
     }
 
-    // -----------------------------------------------------------------------
-    // R2/R6: the reload input is the file the operator edited, and the outcome
-    // can express failure. Every test below drives the real
-    // `crate::server::reload_waf_policy`, so removing the disk read, the
-    // failure return, the listener diff or the report propagation fails it.
-    // -----------------------------------------------------------------------
-
     fn write_main_toml(dir: &std::path::Path, main: &crate::config::MainConfig) {
         let content = toml::to_string_pretty(main).expect("main config serialises to TOML");
         std::fs::write(dir.join("main.toml"), content).expect("write main.toml");
@@ -3847,10 +3705,7 @@ mod reload_tests {
         )))
     }
 
-    /// A runtime-mesh worker refuses the reload: the outcome is typed, the
     /// generation does not move, and nothing is rebuilt. Compiled only in a
-    /// mesh build (the field does not exist otherwise), but the decision is
-    /// runtime, not `cfg`-driven, so the same function runs in every profile.
     #[cfg(feature = "mesh")]
     #[tokio::test]
     async fn reload_refuses_with_a_typed_outcome_when_mesh_is_enabled() {
@@ -4018,16 +3873,6 @@ mod reload_tests {
 
     #[tokio::test]
     async fn reload_detector_failure_is_reported() {
-        // An empty literal pattern matches every request; a detector built
-        // from it would deny all traffic. The rebuild must report the refusal
-        // rather than install it and log.
-        //
-        // The pattern is placed in the *policy*, not in the process-global
-        // rule feed: the feed is one static shared by every test in this
-        // binary, so a parallel test that reloads rules can replace it between
-        // the write and the assertion (this test failed exactly that way
-        // before). A policy-provided pattern exercises the same
-        // `first_unusable_pattern` guard in `reload_attack_detector`.
         let dir = tempfile::TempDir::new().unwrap();
         let main = crate::config::MainConfig::default_config();
         write_main_toml(dir.path(), &main);
@@ -4047,11 +3892,6 @@ mod reload_tests {
             "the error must name the cause, got: {error}"
         );
     }
-
-    // -----------------------------------------------------------------------
-    // R8: the ASN provider is projected from `[geoip]`, and a reload carries
-    // per-ASN windows only while the provider source is unchanged.
-    // -----------------------------------------------------------------------
 
     fn geoip_enabled_main(database: Option<&std::path::Path>) -> crate::config::MainConfig {
         let mut main = crate::config::MainConfig::default_config();
@@ -4115,8 +3955,6 @@ mod reload_tests {
     async fn configured_but_unloadable_geoip_reports_no_geoip() {
         let dir = tempfile::TempDir::new().unwrap();
         let database = dir.path().join("asn.mmdb");
-        // Not a MaxMind database: the geoip crate logs and falls back to an
-        // empty reader, so the provider exists but can never resolve an ASN.
         std::fs::write(&database, b"database-bytes").unwrap();
         let main = geoip_enabled_main(Some(&database));
 
@@ -4210,9 +4048,6 @@ mod reload_tests {
             .expect("configured tracker")
             .clone();
 
-        // A different configured source is a different provider identity even
-        // when neither file parses: the tracker must be rebuilt so windows
-        // from the old source cannot leak into the new one.
         std::fs::write(&second, b"database-bytes").unwrap();
         main.geoip.database_path = Some(second.to_string_lossy().into_owned());
         let rebuilt = WafCore::rebuild(waf_policy_parts_from(&main, None, None), &previous).core;

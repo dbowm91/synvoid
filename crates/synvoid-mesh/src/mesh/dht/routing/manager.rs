@@ -116,8 +116,7 @@ impl DhtRoutingManager {
     }
 
     /// Clear the routing table, returning it to the uninitialized state.
-    /// Used during startup rollback when the table was newly created during
-    /// a failed startup attempt (Iteration 87, Phase 4).
+    /// Used to undo routing initialization during startup rollback.
     pub async fn clear_routing_table(&self) {
         let mut rt = self.routing_table.write().await;
         *rt = None;
@@ -377,9 +376,8 @@ impl DhtRoutingManager {
         );
     }
 
-    /// Checked variant of `add_peer` for startup paths. Returns an error if
-    /// the routing table has not been initialized, preventing silent no-ops
-    /// during bootstrap (Iteration 87, Phase 5).
+    /// Checked variant of `add_peer` that errors if the routing table is
+    /// uninitialized.
     #[allow(clippy::too_many_arguments)]
     pub async fn add_peer_checked(
         &self,
@@ -500,7 +498,7 @@ impl DhtRoutingManager {
         })
     }
 
-    /// Verify that the current routing entry matches a snapshot (Iteration 74, Phase 11).
+    /// Verify that the current routing entry matches a snapshot.
     ///
     /// Used by rollback/recovery verification to prove exact logical restoration.
     pub async fn peer_matches_snapshot(&self, snapshot: &DhtPeerSnapshot) -> bool {
@@ -539,7 +537,7 @@ impl DhtRoutingManager {
             }
     }
 
-    /// Check that a peer is absent from the DHT routing table (Iteration 74, Phase 4).
+    /// Check whether a peer is absent from the DHT routing table.
     pub async fn peer_absent(&self, peer_node_id: &str) -> bool {
         let rt = self.routing_table.read().await;
         let table = match rt.as_ref() {

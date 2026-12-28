@@ -573,7 +573,6 @@ pub(crate) async fn handle_connection(
     let mut total_bytes_received: usize = 0;
     let mut total_bytes_sent: usize = 0;
 
-    // Phase 1: Initial read with connection timeout
     let mut buf = [0u8; 4096];
     let initial_timeout = Duration::from_millis(config.connection_timeout_ms);
 
@@ -609,7 +608,6 @@ pub(crate) async fn handle_connection(
         payload_truncated = true;
     }
 
-    // Protocol detection
     let detection = detector.detect(&payload);
     let (protocol, service) = detection
         .as_ref()
@@ -721,7 +719,6 @@ pub(crate) async fn handle_connection(
             banner
         };
 
-        // Send banner + response_for_payload
         if let Some(ref banner_data) = effective_banner {
             let mut write_buf = banner_data.banner.clone();
 
@@ -742,7 +739,7 @@ pub(crate) async fn handle_connection(
     if close_after_response {
         let _ = time::timeout(write_timeout, stream.shutdown()).await;
     } else {
-        // Phase 2: Subsequent reads with read timeout; optional mock-protocol turns.
+        // Read subsequent mock-protocol turns with a per-read timeout.
         let read_timeout = Duration::from_millis(config.read_timeout_ms);
         let mut turns = 0usize;
         loop {
@@ -752,7 +749,7 @@ pub(crate) async fn handle_connection(
             }
 
             match time::timeout(read_timeout, stream.read(&mut buf)).await {
-                Ok(Ok(0)) => break, // EOF
+                Ok(Ok(0)) => break,
                 Ok(Ok(n)) => {
                     total_bytes_received += n;
                     let remaining = max_payload.saturating_sub(payload.len());

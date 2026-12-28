@@ -238,17 +238,11 @@ impl RequestSmugglingDetector {
         None
     }
 
-    /// Detect duplicated, empty or malformed HTTP/2 pseudo-headers.
+    /// Detect duplicated, empty, or malformed HTTP/2 pseudo-headers.
     ///
-    /// No caller in this workspace can supply raw pseudo-headers today: hyper
-    /// parses and validates the H2 frame layer before the WAF sees a
-    /// `http::HeaderMap`, so `:method`/`:path`/`:authority` are already
-    /// normalized away. `check_http2_smuggling(headers, None, body)` is therefore
-    /// the only reachable form, and this function is dormant until a
-    /// lower-level H2 inspection path exists (a separate project, recorded as
-    /// a non-goal in `plans/waf_security_audit_phase_04_detection_truthfulness.md`).
-    /// When such a path lands it calls `check_http2_smuggling` with `Some(...)` and
-    /// nothing else changes.
+    /// Hyper validates H2 frames before the WAF receives a `HeaderMap`, so raw
+    /// pseudo-headers are unavailable to current callers. This helper remains
+    /// dormant until a lower-level inspection path can provide them.
     fn check_pseudo_header_manipulation(
         &self,
         pseudo_headers: &[(&str, &str)],

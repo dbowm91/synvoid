@@ -552,41 +552,26 @@ impl fmt::Display for DnssecState {
     }
 }
 
-/// Phase 30: zone key handles are opaque [`SealedSigningKey`] references.
-/// Cloning a `Zone` clones the `Arc` handles, never raw private bytes; the
-/// query path signs via `handle.sign(canonical)` and builds DNSKEY/DS via
-/// public metadata. Private bytes are not accessible from this module.
+/// Opaque signing-key handles; cloning shares them without exposing private bytes.
 #[derive(Debug, Clone)]
 pub struct Zone {
     pub origin: String,
     pub records: RecordMap,
     pub serial: u32,
-    /// Key handles are **reload-only** (phase 05 R4): they are assigned by
-    /// `initialize_dnssec` from the keystore's active keys and never mutated
-    /// by a runtime rotation task. Rotating keys is a manual runbook
-    /// operation followed by a restart, so the served DNSKEY and the
-    /// validating key cannot drift apart.
+    /// Active key handles assigned by `initialize_dnssec`; rotation requires restart.
     pub ksk_key: Option<Arc<super::dnssec::ZoneSigningKey>>,
     pub zsk_key: Option<Arc<super::dnssec::ZoneSigningKey>>,
     pub dnskey_ttl: Option<u32>,
     pub nsec3_enabled: bool,
     pub nsec_enabled: bool,
     pub nsec3param: Option<super::dnssec::Nsec3Config>,
-    /// Canonical owner index plus NSEC/NSEC3 chains (phase 05).
-    ///
-    /// An `Arc` so a `Zone` clone — and therefore a served-zone snapshot —
-    /// clones one pointer, not the chains. Rebuilt only by
-    /// [`Zone::rebuild_denial`], which [`Zone::commit_records`] calls.
+    /// Shared canonical owner index and NSEC/NSEC3 chains, rebuilt on record commits.
     pub(crate) denial: Arc<super::denial::ZoneDenial>,
     pub history: Vec<ZoneHistory>,
     pub health: ZoneHealth,
 }
 
-/// A previous zone version, kept for IXFR.
-///
-/// `records` is an `Arc` so cloning a `Zone` (the query path used to clone the
-/// whole zone) clones one pointer per history entry instead of a full record
-/// map — up to 200 of them (D18, phase 09 R3).
+/// A prior zone version retained for IXFR; record maps are shared by `Arc`.
 #[derive(Clone, Debug)]
 pub struct ZoneHistory {
     pub serial: u32,
@@ -632,11 +617,7 @@ impl Zone {
         &self.denial
     }
 
-    /// Rebuild the canonical owner index and the NSEC/NSEC3 chains.
-    ///
-    /// This is the **only** function that constructs a [`ZoneDenial`]; it is
-    /// called by [`Zone::commit_records`], the single writer for zone state
-    /// (phase 09 R2), so no mutation path can publish a stale chain.
+    /// Rebuild the canonical owner index and denial chains from zone records.
     pub fn rebuild_denial(&mut self) {
         self.denial = Arc::new(super::denial::ZoneDenial::build(
             &self.origin,
@@ -646,32 +627,10 @@ impl Zone {
         ));
     }
 
-    /// The single writer for zone state (phase 09 R2).
+    /// Normalize and commit records, rebuild denial data, and apply the serial policy.
     ///
-    /// Installs `records` as the zone's data after:
-    ///
-    /// 1. normalizing every owner to the origin-relative spelling the query
-    ///    path looks up (`"@"`, `"www"`, `"a.b"`): an in-zone FQDN is reduced
-    ///    to its relative form, a relative key (which may contain dots) is
-    ///    kept, and an absolute name outside the zone is rejected;
-    /// 2. deduplicating `(owner, type, rdata)` and giving every RRset one TTL
-    ///    (the smallest configured, RFC 2181 §5.2);
-    /// 3. rebuilding the canonical owner index and denial chains
-    ///    ([`Zone::rebuild_denial`]);
-    /// 4. applying `policy`: keep the serial, adopt the SOA serial, or bump
-    ///    it and journal the previous record map for IXFR.
-    ///
-    /// On a normalization error the zone is left **unchanged**: the new map is
-    /// built completely before it is installed. Every production mutation path
-    /// goes through here — config load (`load_zones_inner`), store reload
-    /// (`load_zones_from_store`), atomic reload
-    /// (`replace_zone_with_validation`), `add_record`, the dynamic-update
-    /// commit, mesh apply and `ShardedZoneStore::insert`.
-    ///
-    /// The response cache is not reachable from a `Zone` (a zone is also used
-    /// by cache-less callers such as the IXFR handler and tests), so every
-    /// server-side writer pairs this call with
-    /// [`DnsServer::invalidate_zone_cache`] immediately afterwards.
+    /// Invalid input leaves the zone unchanged. Server-side writers must also
+    /// invalidate the response cache after committing.
     pub fn commit_records(
         &mut self,
         records: RecordMap,
@@ -726,12 +685,7 @@ impl Zone {
         Ok(self.serial)
     }
 
-    /// Deduplicate an RRset and give it one TTL.
-    ///
-    /// Duplicate `(value, priority)` pairs are the same RDATA (the plan's
-    /// `(owner, type, rdata)` key); the first occurrence wins and every member
-    /// is served with the RRset's smallest TTL so no answer outlives its
-    /// shortest-configured member.
+    /// Deduplicate RRsets and apply the smallest member TTL to every record.
     fn normalize_rrset(rrset: &mut Vec<DnsZoneRecord>) {
         if rrset.is_empty() {
             return;
@@ -781,24 +735,8 @@ impl Zone {
         self.sync_soa_serial(serial);
     }
 
-    /// Normalize a zone-record name to the **origin-relative** form the
-    /// authoritative query path looks records up by.
-    ///
-    /// The query path strips the zone origin off the qname and looks the
-    /// remainder up, mapping the apex to `"@"`. A record must be stored the
-    /// same way or it is unreachable — the zone would answer an authoritative
-    /// NXDOMAIN for a name it contains.
-    ///
-    /// The operator-facing spelling is the natural FQDN, so it is accepted and
-    /// normalized here. The rule follows the zone-file convention:
-    ///
-    /// - `"@"` is the apex;
-    /// - a name containing a `.` is an FQDN: it must be inside the zone, and is
-    ///   reduced to its relative form;
-    /// - a name without a `.` is already origin-relative and is kept as-is.
-    ///
-    /// A name that is an FQDN outside the zone is rejected rather than stored
-    /// under a key nothing will ever query.
+    /// Normalize operator input to the origin-relative key used by authoritative
+    /// lookup. `@` denotes the apex; out-of-zone FQDNs are rejected.
     pub fn normalize_record_name(origin: &str, name: &str) -> Result<String, String> {
         let origin = origin.trim().trim_end_matches('.').to_lowercase();
         let name = name.trim().trim_end_matches('.').to_lowercase();
@@ -889,8 +827,7 @@ impl Zone {
 
         let history_entry = ZoneHistory {
             serial: old_serial,
-            // One pointer per history entry: a `Zone` clone (the old per-query
-            // clone path, D18) must not copy the record map per version.
+            // One pointer per history entry: sharing the record map avoids a full copy per query.
             records: Arc::new(self.records.clone()),
             timestamp: unix_timestamp_secs(),
         };
@@ -1080,21 +1017,11 @@ impl Zone {
         Ok(())
     }
 
-    /// Single, unified pre-publish gate that every production code path MUST pass
-    /// before a zone becomes `Active` (or replaces an existing active zone).
+    /// Single pre-publish gate every production path MUST pass before a zone becomes `Active`.
     ///
-    /// Enforces:
-    /// - Exactly one apex SOA (RFC 1035 §3.3.13).
-    /// - Origin normalization (RFC 1035 §3.1 — trailing dot, lowercase).
-    /// - Owner name label length and interior label constraints.
-    /// - Records within the zone apex tree.
-    /// - No unsupported NULL records.
-    /// - TTL bounds (1..=2147483647).
-    /// - MX/SRV priority within u16::MAX.
-    /// - SOA field parsing.
-    /// - A/AAAA address parse validity.
-    /// - CNAME exclusivity.
-    /// - NS/MX/SRV/CNAME target name syntax.
+    /// Enforces: one apex SOA (RFC 1035 §3.3.13), normalized origin, label and owner syntax,
+    /// in-zone records, no NULL records, TTL/MX/SRV bounds, SOA and A/AAAA parsing, CNAME
+    /// exclusivity, and NS/MX/SRV/CNAME target syntax.
     pub fn validate_zone_for_activation(&self) -> Result<(), ZoneValidationError> {
         let normalized = Self::normalize_origin(&self.origin);
         if normalized.is_empty() {
@@ -1358,32 +1285,25 @@ mod zone_tests {
         assert!(!Zone::serial_is_more_recent(0xFFFFFFFF, 1));
     }
 
-    // ── Zone lifecycle state tests ──
-
     #[test]
     fn test_zone_lifecycle_valid_transitions() {
         let mut zone = Zone::new("test.com".to_string());
         assert_eq!(zone.state(), ZoneState::Loading);
 
-        // Loading -> Active
         assert!(zone.set_state(ZoneState::Active).is_ok());
         assert_eq!(zone.state(), ZoneState::Active);
         assert!(zone.is_serving());
 
-        // Active -> Reloading
         assert!(zone.set_state(ZoneState::Reloading).is_ok());
         assert_eq!(zone.state(), ZoneState::Reloading);
         assert!(!zone.is_serving());
 
-        // Reloading -> Active
         assert!(zone.set_state(ZoneState::Active).is_ok());
         assert!(zone.is_serving());
 
-        // Active -> Disabled
         assert!(zone.set_state(ZoneState::Disabled).is_ok());
         assert!(!zone.is_serving());
 
-        // Disabled -> Active
         assert!(zone.set_state(ZoneState::Active).is_ok());
         assert!(zone.is_serving());
 
@@ -1420,7 +1340,6 @@ mod zone_tests {
         zone.set_state(ZoneState::Active).unwrap();
         zone.set_state(ZoneState::Deleting).unwrap();
 
-        // Deleting -> Loading (re-add)
         assert!(zone.set_state(ZoneState::Loading).is_ok());
         assert!(zone.set_state(ZoneState::Active).is_ok());
     }
@@ -1431,11 +1350,8 @@ mod zone_tests {
         zone.set_state(ZoneState::Active).unwrap();
         zone.set_state(ZoneState::Disabled).unwrap();
 
-        // Disabled -> Deleting
         assert!(zone.set_state(ZoneState::Deleting).is_ok());
     }
-
-    // ── Zone health metadata tests ──
 
     #[test]
     fn test_zone_health_mark_active() {
@@ -1479,8 +1395,6 @@ mod zone_tests {
         assert!(zone.health().last_error.is_none());
         assert_eq!(zone.health().dnssec_state, DnssecState::Unsigned);
     }
-
-    // ── SOA validation tests ──
 
     #[test]
     fn test_validate_single_soa_passes() {
@@ -1552,8 +1466,6 @@ mod zone_tests {
         assert_eq!(zone.count_apex_soa(), 1);
     }
 
-    // ── Origin normalization tests ──
-
     #[test]
     fn test_normalize_origin_trailing_dot() {
         assert_eq!(Zone::normalize_origin("example.com."), "example.com");
@@ -1570,8 +1482,6 @@ mod zone_tests {
     fn test_normalize_origin_combined() {
         assert_eq!(Zone::normalize_origin("EXAMPLE.COM."), "example.com");
     }
-
-    // ── Zone activation validation tests (WS2) ──
 
     fn activation_zone_with_soa() -> Zone {
         let mut zone = Zone::new("example.com".to_string());
@@ -1946,10 +1856,7 @@ struct DnsHandlerState {
     query_coalescer: Option<Arc<super::query_coalesce::QueryCoalescer>>,
     acme_dns_challenges: LateBinding<Arc<dyn AcmeTxtChallenges>>,
     cookie_server: Option<Arc<crate::cookie::DnsCookieServer>>,
-    /// Mesh registry, propagated into the query path (Phase 139). This was
-    /// hardcoded `None` in both the UDP and TCP `QueryContext` builds, so a
-    /// bound registry could never be observed on the plain transports even
-    /// once composition could attach one.
+    /// Mesh registry available to query resolution, if bound.
     #[cfg(feature = "mesh")]
     mesh_registry: LateBinding<Arc<crate::mesh_sync::MeshDnsRegistry>>,
 }
@@ -1983,20 +1890,11 @@ pub struct QueryContext<'a> {
     pub mesh_registry: Option<&'a Arc<crate::mesh_sync::MeshDnsRegistry>>,
 }
 
-/// A set-once, read-many capability slot (Phase 139).
+/// A set-once, read-many capability slot shared by cloned servers.
 ///
-/// Composition constructs `DnsServer` before the mesh registry and the ACME
-/// manager exist, so neither capability can be supplied through
-/// `DnsServer::new`. Both are bound afterwards, through
-/// [`DnsServer::set_acme_dns_challenges`] and [`DnsServer::set_mesh_registry`].
-///
-/// `OnceLock` rather than a lock-guarded cell: `QueryContext<'_>` borrows from
-/// `self` and cannot hand out a guard bounded by a lock, whereas a
-/// `OnceLock::get` reference is tied only to the `&self` borrow the context
-/// already holds. The cell is `Arc`-shared, so a binding made through any
-/// `DnsServer` clone is visible to the `Arc<DnsServer>` composition holds — a
-/// `DnsServer` is shared as an `Arc` and cloned into startup tasks, and a
-/// binding that only reached the clone would be invisible to the request path.
+/// `OnceLock` returns references tied to `&self`, matching `QueryContext`'s
+/// borrow instead of exposing a lock guard. The shared `Arc` keeps late bindings
+/// visible to request tasks.
 pub struct LateBinding<T> {
     cell: Arc<OnceLock<T>>,
 }
@@ -2039,13 +1937,11 @@ impl<T> Clone for LateBinding<T> {
 }
 
 pub struct DnsServer {
-    /// Canonical authoritative + encrypted-transport runtime values.
-    /// Phase 126 cutover: this replaces the persisted `DnsConfig`.
+    /// Canonical authoritative and encrypted-transport runtime values.
     authoritative: Arc<super::runtime_config::AuthoritativeRuntimeConfig>,
-    /// Recursive resolver runtime (Phase 127 cutover).
+    /// Recursive resolver runtime configuration.
     recursive: Arc<super::runtime_config::RecursiveRuntimeConfig>,
-    /// Global DNSSEC policy and HSM wiring (Phase 128 cutover). Distinct from
-    /// the `dnssec` key manager field above.
+    /// Global DNSSEC policy and HSM wiring, distinct from the key manager.
     dnssec_runtime: Arc<super::runtime_config::DnssecRuntimeConfig>,
     zones: Arc<ShardedZoneStore>,
     zone_trie: Arc<RwLock<super::zone_trie::ZoneTrie>>,
@@ -2078,7 +1974,7 @@ pub struct DnsServer {
     anycast_manager: Option<Arc<super::anycast::AnycastSocketManager>>,
     recursive_server: Option<Arc<super::recursive::RecursiveDnsServer>>,
     dns64_translator: Option<super::dns64::Dns64Translator>,
-    /// ACME DNS-01 challenge capability, bound late (Phase 139).
+    /// ACME DNS-01 challenge capability, bound after construction.
     /// See [`LateBinding`].
     pub(crate) acme_dns_challenges: LateBinding<Arc<dyn AcmeTxtChallenges>>,
     cookie_server: Option<Arc<crate::cookie::DnsCookieServer>>,
@@ -2087,7 +1983,7 @@ pub struct DnsServer {
     /// startup, and shutdown. Exposed via `health_checker()` for operators
     /// and admin endpoints.
     pub health: Arc<crate::health::DnsHealthChecker>,
-    /// Mesh DNS registry, bound late (Phase 139). See [`LateBinding`].
+    /// Mesh DNS registry, bound after construction. See [`LateBinding`].
     #[cfg(feature = "mesh")]
     mesh_registry: LateBinding<Arc<crate::mesh_sync::MeshDnsRegistry>>,
 }
@@ -2174,11 +2070,8 @@ mod btree_tests {
 }
 
 impl DnsServer {
-    /// Canonical constructor (Phases 125-128 cutover).
-    ///
-    /// Takes DNS-owned runtime values only — never a persistence DTO. The
-    /// single persisted-config conversion path is
-    /// `src/server/dns_runtime_config.rs`.
+    /// Construct the server from DNS-owned runtime values. Persisted config is
+    /// converted in the application composition layer.
     pub fn new(
         runtime: super::runtime_config::DnsRuntimeConfig,
         cert_resolver: Option<Arc<dyn SecureTransportConfig>>,
@@ -2224,7 +2117,6 @@ impl DnsServer {
             None
         };
 
-        // DNSSEC key custody and HSM establishment.
         let (dnssec_key_manager, signer_name) = if dnssec.enabled {
             let key_path = dnssec.key_path.clone();
             let mut manager = DnsSecKeyManager::new(key_path.clone());
@@ -2257,9 +2149,7 @@ impl DnsServer {
             (None, None)
         };
 
-        // Phase 30: HSM establishment is fail-closed. A PKCS#11 failure
-        // never falls back to software keys; zones requiring HSM must
-        // refuse signed answers (callers check `is_available()`).
+        // HSM setup fails closed; signed answers requiring it must not fall back to software keys.
         let hsm_manager = if dnssec.enabled || dnssec.hsm.enabled {
             let hsm = super::hsm::HsmManager::new();
             let ks_config = super::hsm::keystore_config_from_runtime(&dnssec.hsm);
@@ -2285,11 +2175,7 @@ impl DnsServer {
 
         let rrl_enabled = authoritative.rrl.enabled;
 
-        // Phase 138: injected by composition rather than hardcoded. This is
-        // the handle the mesh geo-derivation path reads
-        // (`server/query.rs::resolve_from_mesh`); the firewall gets the same
-        // handle below, so "the server can answer" and "the firewall can answer"
-        // cannot drift apart.
+        // Share the same country lookup with query resolution and firewall evaluation.
         let geoip_lookup = country_lookup;
 
         let query_validator = DnsQueryValidator::from_config(
@@ -2436,12 +2322,7 @@ impl DnsServer {
         self.health.clone()
     }
 
-    /// Initialize health state. Called once at the end of `DnsServer::new()`.
-    ///
-    /// This function records **configuration intent** only. Realized
-    /// capability flags are set by the code that actually builds the handler,
-    /// binds the listener, or loads the key: setting them here from config is
-    /// exactly the D34 failure this contract exists to prevent.
+    /// Initialize configured health state; realized capabilities are set by runtime startup.
     fn init_health_state(&self) {
         // Cache state: if cache_enabled is false, the cache is not created
         // and the server cannot serve cached responses.

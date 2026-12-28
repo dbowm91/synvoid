@@ -1,8 +1,7 @@
 //! Two sites declaring one `[logging] path` are rejected at load, naming both
-//! site ids (corrective phase 04, decision D-C4 = A). Two writers on one file
-//! interleave lines and overwrite each other's rotated segments, and per-site
-//! validation cannot see the collision because it is a property of the
-//! assembled table.
+//! site ids. Two writers on one file interleave lines and overwrite each
+//! other's rotated segments, and per-site validation cannot see the collision
+//! because it is a property of the assembled table.
 
 use std::collections::HashMap;
 use std::path::Path;

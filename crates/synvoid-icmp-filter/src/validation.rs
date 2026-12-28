@@ -1,4 +1,4 @@
-//! RFC-aware ICMP policy validation (Phase 85, Workstream E).
+//! RFC-aware ICMP policy validation.
 //!
 //! Informed by RFC 4890 (ICMPv6 firewalling) and RFC 8201 (path MTU
 //! discovery). Validation never rewrites user rules; it returns structured
@@ -49,24 +49,8 @@ pub struct ValidationOverride {
 
 /// Validate a policy without mutating it.
 ///
-/// `strict` upgrades critical PMTUD/ND hazards from warning to error.
-/// The default SynVoid migration path uses non-strict (preserve behavior,
-/// surface diagnostics); operators who want a hard gate opt into strict.
-///
-/// ```
-/// use synvoid_icmp_filter::policy::{IcmpPolicy, IcmpRule, IcmpSelector, IcmpV6Type, IcmpVerdict};
-/// use synvoid_icmp_filter::validation::{
-///     validate_policy, ValidationOverride, ValidationRole,
-/// };
-///
-/// let mut policy = IcmpPolicy::default();
-/// policy.rules.push(IcmpRule::new(
-///     IcmpSelector::V6 { icmp_type: IcmpV6Type::PacketTooBig, code: None },
-///     IcmpVerdict::Block,
-/// ));
-/// let findings = validate_policy(&policy, ValidationRole::Host, false, ValidationOverride::default());
-/// assert!(findings.iter().any(|f| f.code == "icmpv6_ptb_blocked"));
-/// ```
+/// `strict` upgrades critical PMTUD/ND hazards from warnings to errors.
+/// Non-strict mode preserves behavior while surfacing diagnostics.
 pub fn validate_policy(
     policy: &IcmpPolicy,
     role: ValidationRole,

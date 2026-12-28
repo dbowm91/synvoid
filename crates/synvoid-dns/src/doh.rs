@@ -21,17 +21,7 @@ use crate::server::DnsServer;
 
 pub const DOH_MAX_QUERY_SIZE: usize = MAX_QUERY_SIZE;
 
-/// ALPN identifiers DoH advertises: `h2` (RFC 9113 §3.1 / RFC 8484 §4.1).
-///
-/// `h2` and **not** `http/1.1`, because this path is HTTP/2-only by
-/// construction: `handle_connection` builds a
-/// `hyper::server::conn::http2::Builder` and there is no `http1` import on it.
-/// Advertising `http/1.1` would be a protocol lie the handler cannot honour,
-/// and would let a client negotiate a version that then fails.
-///
-/// Phase 137. Before this phase DoH advertised nothing, so a client that
-/// requires ALPN negotiation — which is common for DoH, since the DoH profile is
-/// defined over HTTP/2 — could not use the listener.
+/// DoH advertises only `h2` (RFC 9113 §3.1 and RFC 8484 §4.1), matching its HTTP/2-only handler.
 pub const DOH_ALPN: AlpnProtocols = &[b"h2"];
 
 impl DnsServerConfig for DohRuntimeConfig {
@@ -251,14 +241,7 @@ impl DohServer {
         };
         let ctx = server.query_context();
 
-        // Admission mapping for DoH (RFC 8484 §4.2.1):
-        //
-        // - `Allow`  → the DNS response, carried as HTTP 200.
-        // - `Reply`  → the same: a DNS-level error is still a valid DoH
-        //              response body, so it is HTTP 200, not an HTTP error.
-        // - `Drop`   → there is no DNS response to send (a `QR=1` packet or a
-        //              header too short to echo), so the HTTP layer carries
-        //              the refusal: 400 Bad Request.
+        // RFC 8484: DNS replies, including DNS errors, use HTTP 200; dropped messages use HTTP 400.
         let response = match crate::server::admit(
             &dns_query,
             client_ip,

@@ -54,7 +54,6 @@ pub async fn setup_worker_ipc(
     supervisor_socket: &std::path::Path,
     worker_id: &WorkerId,
 ) -> Result<Arc<TokioMutex<AsyncIpcStream>>, Box<dyn std::error::Error + Send + Sync>> {
-    // Read IPC session key from environment (passed via temp file by supervisor)
     let signer = if let Ok(key_file) = std::env::var("SYNVOID_IPC_KEY_FILE") {
         crate::process::ipc_signed::read_ipc_key_file(&key_file)
     } else if let Ok(key_hex) = std::env::var("SYNVOID_IPC_KEY") {
@@ -153,7 +152,6 @@ pub async fn extract_bandwidth_config(
 }
 
 pub fn apply_cpu_affinity(cpu_affinity: Option<usize>, worker_id: WorkerId) {
-    // Apply CPU affinity if specified
     if let Some(core) = cpu_affinity {
         #[cfg(target_os = "linux")]
         {
@@ -333,7 +331,7 @@ pub struct UnifiedServerWorkerState {
     /// `None` when mesh is disabled (no transport, no policy).
     #[cfg(feature = "mesh")]
     pub mesh_policy: Option<MeshSupervisionPolicy>,
-    /// Task registry for structured concurrency (Iteration 62).
+    /// Task registry for structured concurrency.
     pub task_registry: Arc<tokio::sync::Mutex<crate::worker::task_registry::WorkerTaskRegistry>>,
 }
 

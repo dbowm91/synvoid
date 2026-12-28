@@ -1,24 +1,10 @@
-//! Admin route-contract regression test (Phase 05).
+//! Mechanical frontend/backend contract guard: every admin UI endpoint maps to a
+//! registered backend route with the expected method and feature profile.
 //!
-//! Mechanical frontend/backend contract guard: every endpoint consumed by the
-//! admin UI must map to a registered backend route with the expected method,
-//! under the appropriate feature profile.
-//!
-//! Test principle: a registered route returns any status OTHER than 404.
-//! Unregistered routes return 404. Protected routes return 401 without auth,
-//! which still proves registration.
-//!
-//! Canonical sources of truth:
-//! - backend route families: `src/admin/routes.rs`
-//!   (composition in `src/admin/mod.rs`)
-//! - canonical WebSocket paths: `src/admin/ws/mod.rs`
-//!   (`WS_METRICS_PATH` / `WS_LOGS_PATH`)
-//! - frontend client: `admin-ui/src/services/api.rs` (`ApiService`)
-//! - capability gating: `/api/system/capabilities` + sidebar visibility
-//!
-//! Rejection criteria enforced here: no second hand-maintained giant route
-//! list without mechanical comparison — every entry below is checked against
-//! the real Axum router via `oneshot`, so drift fails the test.
+//! Any status other than 404 proves registration; protected routes return 401
+//! without auth. Canonical route and WebSocket paths are defined under
+//! `src/admin`, and the frontend contract is in `admin-ui/src/services/api.rs`.
+//! Every listed path is checked against the real Axum router via `oneshot`.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -921,11 +907,8 @@ async fn admin_route_contract_wrong_method_is_405_not_404() {
     );
 }
 
-/// Phase 90 Finding B guard: the ICMP status handler must derive operator
-/// state from the verified enforcement report, never from the compatibility
-/// `FilterStatus` view. Regression: `get_status` must consume `report()` +
-/// `verify_live()` (bounded read-only verification) and must not call
-/// `filter.status()` as its authority or fabricate packet counters.
+/// ICMP status must use the verified enforcement report, not the compatibility
+/// `FilterStatus` view or fabricated packet counters.
 #[test]
 fn icmp_status_handler_uses_verified_report_authority() {
     let source = std::fs::read_to_string(
@@ -935,7 +918,6 @@ fn icmp_status_handler_uses_verified_report_authority() {
     let marker = "pub async fn get_status";
     let start = source.find(marker).expect("get_status handler");
     let tail = &source[start..];
-    // Bound the block at the next handler (get_config).
     let end = tail["pub async fn get_status".len()..]
         .find("pub async fn ")
         .map(|i| i + "pub async fn get_status".len())
@@ -963,9 +945,8 @@ fn icmp_status_handler_uses_verified_report_authority() {
     );
 }
 
-/// Phase 90 Finding E guard: the ICMP admin UI models filtering/enforcement
-/// semantics, never ping-health probe concepts, and consumes the
-/// object-shaped backends response.
+/// The ICMP UI models filtering and enforcement, not ping health, and consumes
+/// the object-shaped backend response.
 #[test]
 fn icmp_admin_ui_models_filtering_domain() {
     let source = std::fs::read_to_string(
@@ -1141,7 +1122,6 @@ async fn admin_route_contract_tcp_udp_listener_inventory_is_read_only() {
         req
     };
 
-    // The list comes from live pools; none are started in this router test.
     let list = authed(
         Request::builder()
             .method("GET")
@@ -1163,7 +1143,6 @@ async fn admin_route_contract_tcp_udp_listener_inventory_is_read_only() {
         "no runtime listener may be reported before a pool binds"
     );
 
-    // The protocol catalog is the configured global source of truth.
     let protocols = authed(
         Request::builder()
             .method("GET")

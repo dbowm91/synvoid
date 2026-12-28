@@ -6,10 +6,6 @@
 use std::path::PathBuf;
 use synvoid_repo_guards::{workspace_root, Violations};
 
-// ---------------------------------------------------------------------------
-// docs_path_reference_guard
-// ---------------------------------------------------------------------------
-
 fn collect_markdown_files(root: &std::path::Path, out: &mut Vec<PathBuf>) {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
@@ -155,9 +151,7 @@ fn all_markdown_links_resolve_to_existing_files() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // unsafe_native_sandbox_language_guard
-// ---------------------------------------------------------------------------
 
 /// Forbidden misleading phrases about native plugin sandboxing.
 const FORBIDDEN_SANDBOX_PHRASES: &[(&str, &str)] = &[
@@ -230,7 +224,6 @@ fn no_misleading_sandbox_language() {
     let root = workspace_root();
     let mut md_files: Vec<PathBuf> = Vec::new();
 
-    // Scan specific documentation directories (matching original guard scope)
     for dir in &["architecture", "docs", ".opencode/skills"] {
         collect_markdown_files(&root.join(dir), &mut md_files);
     }

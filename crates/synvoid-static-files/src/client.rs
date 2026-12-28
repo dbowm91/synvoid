@@ -21,9 +21,7 @@ use synvoid_ipc::cpu_task_pool::{
 use synvoid_ipc::ipc_transport::IpcEndpoint;
 use synvoid_ipc::{IpcStream, Message};
 
-// Phase 03: the async CPU task pool moved to `synvoid-ipc` so the upload YARA
-// lane and this crate share one implementation. These re-exports keep the
-// historical public names stable for existing callers.
+// Preserve the public aliases while sharing the pool implementation in `synvoid-ipc`.
 pub use synvoid_ipc::cpu_task_pool::record_cpu_offload_fallback;
 pub use synvoid_ipc::cpu_task_pool::{
     get_global_cpu_offload_stats as get_global_async_cpu_offload_stats,
@@ -1101,10 +1099,7 @@ impl YaraScanClient {
         self
     }
 
-    /// Scan bounded bytes with the CPU worker's loaded rule set.
-    ///
-    /// Phase 03: returns full match metadata (the jail `YaraMatchDto` shape),
-    /// not rule names, so callers cannot observe which lane ran the scan.
+    /// Scan bounded bytes and return the shared match metadata shape.
     pub async fn scan_bytes(
         &self,
         site_id: &str,

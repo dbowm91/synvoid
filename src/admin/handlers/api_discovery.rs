@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use super::common::OptionalAuth;
 use axum::{http::StatusCode, Json};
 use serde::Serialize;
@@ -723,6 +725,14 @@ fn get_api_endpoints() -> Vec<ApiCategory> {
     categories
 }
 
+static API_DISCOVERY: LazyLock<ApiDiscoveryResponse> = LazyLock::new(|| ApiDiscoveryResponse {
+    name: "SynVoid Admin API".to_string(),
+    version: "1.0.0".to_string(),
+    openapi_url: "/api/openapi.json".to_string(),
+    docs_url: "/api/docs".to_string(),
+    categories: get_api_endpoints(),
+});
+
 #[utoipa::path(
     get,
     path = "/api",
@@ -734,14 +744,6 @@ fn get_api_endpoints() -> Vec<ApiCategory> {
 )]
 pub async fn get_api_discovery(
     _auth: OptionalAuth,
-) -> Result<Json<ApiDiscoveryResponse>, StatusCode> {
-    let categories = get_api_endpoints();
-
-    Ok(Json(ApiDiscoveryResponse {
-        name: "SynVoid Admin API".to_string(),
-        version: "1.0.0".to_string(),
-        openapi_url: "/api/openapi.json".to_string(),
-        docs_url: "/api/docs".to_string(),
-        categories,
-    }))
+) -> Result<Json<&'static ApiDiscoveryResponse>, StatusCode> {
+    Ok(Json(&API_DISCOVERY))
 }

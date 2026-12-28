@@ -48,7 +48,7 @@ synvoid/
 ├── rules/                  # YARA rules (default.yar)
 ├── benches/ benchmarks/    # Criterion hot-path benches (16 files) + historical results
 ├── architecture/           # This documentation tree (224 docs)
-├── .opencode/skills/       # Per-subsystem skill guides (48)
+├── .opencode/skills/       # Agent and subsystem skill guides (51)
 ├── docs/                   # User/operator docs, testing contracts, releasing
 ├── plans/                  # Implementation tracking artifacts
 └── scripts/                # CI/build/dns helper scripts
@@ -398,4 +398,4 @@ Start here, then descend into a discrete review track. For the review workflow i
 | Quickstart verification | [`quickstart_verification_findings.md`](./quickstart_verification_findings.md) (2026-10-06 empirical audit of the documented quickstart; 3 confirmed defects, incl. omitted `[defaults.ratelimit.ip]` → 100% HTTP 429) |
 | Historical / closure reports (never cite as current behavior) | [`phase_1_5_verification_report.md`](./phase_1_5_verification_report.md) · [`phase_8_verification_report.md`](./phase_8_verification_report.md) · [`phase_9_observability_report.md`](./phase_9_observability_report.md) · [`phase_11_ci_verification_report.md`](./phase_11_ci_verification_report.md) · [`phase_14_fuzz_execution_report.md`](./phase_14_fuzz_execution_report.md) · [`track3_performance_report.md`](./track3_performance_report.md) + [`track3_post_closure_corrective_report.md`](./track3_post_closure_corrective_report.md) (superseded by perf closeouts) · [`track4_dependency_security_closeout.md`](./track4_dependency_security_closeout.md) + [`track4_post_closure_corrective_report.md`](./track4_post_closure_corrective_report.md) · [`crate_granularity_audit.md`](./crate_granularity_audit.md) (superseded by `crate_boundary_reuse_closeout.md`; fuzz count 20→21 stale) · [`root_module_burndown_report.md`](./root_module_burndown_report.md) (superseded by ledger) · [`crate_boundary_reuse_closeout.md`](./crate_boundary_reuse_closeout.md) · [`release_hardening_report.md`](./release_hardening_report.md) · [`final_verification_cleanup_report.md`](./final_verification_cleanup_report.md) · [`runtime_operations_drill_report.md`](./runtime_operations_drill_report.md) (run log for `runtime_operations_drill.md`) · [`unified_server_lifecycle_closure_report.md`](./unified_server_lifecycle_closure_report.md) |
 
-External: [`AGENTS.md`](../AGENTS.md) (agent guide) · [`.opencode/skills/`](../.opencode/skills/) (50 subsystem guides) · [`docs/releasing.md`](../docs/releasing.md) · [`SECURITY.md`](../SECURITY.md)
+External: [`AGENTS.md`](../AGENTS.md) (agent guide) · [`.opencode/skills/`](../.opencode/skills/) (51 guides) · [`architecture/code_style.md`](./code_style.md) (binding code/comment house style) · [`docs/releasing.md`](../docs/releasing.md) · [`SECURITY.md`](../SECURITY.md)

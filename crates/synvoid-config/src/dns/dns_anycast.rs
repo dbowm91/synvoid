@@ -81,13 +81,9 @@ impl DnsAnycastConfig {
             return Ok(());
         }
 
-        // Phase 45 fail-closed contract: anycast requires mesh integration
-        // that is not wired (DnsServer::start errors without the mesh
-        // feature). Reject activation at validation time so the failure
-        // surfaces with a typed config path instead of at listener startup.
-        // When mesh-based anycast sync lands, re-introduce the structural
-        // checks (non-empty bind_addresses, health_check_interval_secs > 0,
-        // capacity > 0) ahead of this rejection.
+        // Anycast requires mesh integration; reject it here when the runtime
+        // cannot activate it, so operators get a typed config error instead of
+        // a later listener-startup failure.
         Err(unsupported(
             "dns.anycast.enabled",
             "anycast requires mesh integration that is not wired. Keep disabled \

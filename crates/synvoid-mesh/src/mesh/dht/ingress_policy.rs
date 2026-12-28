@@ -1,20 +1,9 @@
-//! DHT ingress policy context.
+//! DHT ingress policy context for canonical authority checks.
 //!
-//! Provides a small injectable handle that carries an optional `CanonicalTrustReader`
-//! into remote DHT record ingress paths. When disabled (no reader), legacy behavior
-//! is preserved. When configured, the gate delegates to the existing key-policy
-//! adapter (`validate_dht_key_authority_for_ingress`) and produces explicit
-//! accept/reject/defer outcomes for canonical-required keys.
-//!
-//! This is the dependency-injection seam for DHT ingress without globals or
-//! deep construction of canonical state. The context is attached to
-//! `DhtRecordIngressContext` at creation time for remote signed-record paths
-//! (Push, Announce). The central `store_record_from_ingress` entry honors
-//! it for remote (!local-origin) Push/Announce writes only. Sync/replay/local/
-//! quorum/Raft apply paths remain outside this gate.
-//!
-//! Non-goals: service consumer migration, full AdvisoryRecordSource seam,
-//! broad record propagation changes, requiring live Raft in tests.
+//! Remote signed-record Push and Announce writes can use an optional
+//! `CanonicalTrustReader` to accept, reject, or defer canonical-required keys.
+//! Disabled contexts preserve existing behavior; other ingress paths are
+//! outside this gate.
 
 use std::sync::Arc;
 
@@ -236,7 +225,6 @@ mod tests {
     fn configured_context_accepts_advisory_key() {
         let reader = Arc::new(make_base_reader(CanonicalFreshness::Live));
         let ctx = DhtIngressPolicyContext::with_canonical_reader(reader);
-        // node_info is advisory (SignedByRecordOwner or SoftLocal path in policy).
         let key = DhtKey::from_str("node_info:foo");
         let out = check_dht_ingress_authority(&ctx, &key, Some("any"), None);
         assert_eq!(out, DhtIngressGateOutcome::Accepted);
@@ -246,7 +234,6 @@ mod tests {
     fn configured_context_accepts_canonical_required_key_with_authorized_signer() {
         let reader = Arc::new(make_base_reader(CanonicalFreshness::Live));
         let ctx = DhtIngressPolicyContext::with_canonical_reader(reader);
-        // GlobalNodeProof is RaftOrQuorumGlobal; signer "pk:global1" is authorized in base reader.
         let key = DhtKey::GlobalNodeProof {
             node_id: "n1".into(),
         };
@@ -321,7 +308,6 @@ mod tests {
 
     #[test]
     fn threat_intel_canonical_accept_reject_defer_still_maps_correctly() {
-        // Accept when present
         let mut base = make_base_reader(CanonicalFreshness::Live);
         base.threat_intel_ids.insert("intel-1".into());
         let ctx = DhtIngressPolicyContext::with_canonical_reader(Arc::new(base));

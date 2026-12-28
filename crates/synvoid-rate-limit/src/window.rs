@@ -1,22 +1,6 @@
-//! Monotonic sliding-window counter primitive.
-//!
-//! [`AtomicSlidingWindow`] is a lock-free bucketed event counter. Callers pass
-//! an explicit millisecond tick, so window behavior is fully deterministic in
-//! tests. Production callers derive the tick from [`WindowClock`] (monotonic)
-//! or from their own monotonic baseline.
-//!
-//! Rotation contract:
-//!
-//! - exactly one concurrent caller wins rotation per bucket advance
-//!   (compare-exchange on the last-rotated marker);
-//! - the winner clears at most `bucket_count` stale buckets, addressed as
-//!   `(last_rotate + 1 + i) % bucket_count` with wrapping arithmetic;
-//! - the running sum is decremented with saturating subtraction, so
-//!   concurrent rotation can never underflow it;
-//! - a time jump larger than the whole window clears every bucket;
-//! - degenerate configuration is clamped (`bucket_count >= 1`,
-//!   `bucket_duration_ms >= 1`, saturating duration multiplication) instead of
-//!   panicking on the request path.
+//! Lock-free bucketed event counter with explicit monotonic millisecond ticks.
+//! Concurrent rotation clears stale buckets with saturating accounting; large
+//! jumps clear the full window, and degenerate settings are clamped.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -231,7 +215,6 @@ mod tests {
 
     #[test]
     fn window_expires_after_full_duration() {
-        // 1s window / 10 buckets = 100ms per bucket.
         let window = AtomicSlidingWindow::new(1, 10);
         for _ in 0..3 {
             window.increment_at(100);
@@ -259,8 +242,6 @@ mod tests {
 
     #[test]
     fn rotation_clears_only_advancing_buckets_small_current() {
-        // Regression: with current_bucket < bucket_count the cleared set is
-        // (last_rotate+1..=current) mod bucket_count.
         let window = AtomicSlidingWindow::new(60, 60);
         window.buckets[2].store(10, Ordering::Relaxed);
         window.buckets[22].store(7, Ordering::Relaxed);

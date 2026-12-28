@@ -1,16 +1,6 @@
-//! Phase 133 Workstream B — GeoIP **provider** evidence.
-//!
-//! The plan requires proving what `GeoIpManager` actually returns to its
-//! callers, not what its type signature suggests. This suite uses a real
-//! MaxMind database image built by [`support::mmdb`] so that covered,
-//! uncovered, and partially-populated addresses are genuinely distinct —
-//! without it, "no database" and "database with no record" collapse into the
-//! same uninformative `None`.
-//!
-//! Scope note: the consumer side of the seam (what `synvoid-dns` does with the
-//! answer) lives in `crates/synvoid-dns/tests/geoip_rule_evidence.rs`. The
-//! positive-match matrix is pinned here because that is where a real database
-//! exists; see the Phase 133 closeout finding F-4.
+//! Provider evidence tests use a small real MaxMind database fixture to
+//! distinguish uncovered addresses from missing databases and partial records.
+//! Consumer-side firewall behavior is tested in `synvoid-dns`.
 
 mod support;
 
@@ -93,9 +83,6 @@ fn manager_with_database(path: &std::path::Path) -> Arc<GeoIpManager> {
         enabled: true,
         database_path: Some(path.to_string_lossy().into_owned()),
         update_enabled: false,
-        // See F-1: a non-empty `edition_ids` with no download credentials
-        // panics inside `GeoIpUpdater::new`. These suites are about the lookup
-        // surface, so they configure no auto-update editions at all.
         edition_ids: Vec::new(),
         ..Default::default()
     };
@@ -106,9 +93,7 @@ fn ip(v: Ipv4Addr) -> IpAddr {
     IpAddr::V4(v)
 }
 
-// ---- Workstream B.1 — missing database -------------------------------------
-
-/// B-1a: `enabled = false` yields no manager at all, so every DNS-side
+/// Disabled configuration yields no manager, so DNS-side optional providers
 /// `Option<Arc<GeoIpManager>>` site becomes `None`. This is the shape the
 /// consumer has to tolerate.
 #[test]
@@ -123,10 +108,8 @@ fn disabled_config_yields_no_manager() {
     );
 }
 
-/// B-1b: enabled with no `database_path` produces a provider whose lookups all
-/// answer `None`. A provider that exists but cannot answer is materially
-/// different from no provider, and `GeoIpManager::status()` is the only place
-/// that difference is visible.
+/// Enabled configuration without a database path produces a provider whose
+/// lookups return `None`; status distinguishes it from a disabled provider.
 #[test]
 fn enabled_config_without_database_path_answers_none() {
     let config = GeoIpConfig {
@@ -149,7 +132,7 @@ fn enabled_config_without_database_path_answers_none() {
     );
 }
 
-/// B-1c: a `database_path` pointing at a nonexistent file is treated as
+/// A nonexistent database path is treated as
 /// "no database", not as a startup error. `GeoIpLookup::new` returns
 /// `Ok { reader: None }` for a missing path, so a typo in the path silently
 /// disables every geo control.
@@ -163,9 +146,7 @@ fn missing_database_file_is_treated_as_absent_not_as_an_error() {
     assert!(manager.get_country_info(ip(US_NET)).is_none());
 }
 
-// ---- Workstream B.2 — known and unknown locations --------------------------
-
-/// B-2a: a covered address yields every field the DNS firewall reads.
+/// A covered address yields every field the DNS firewall reads.
 #[test]
 fn covered_address_resolves_every_field_the_firewall_reads() {
     let path = write_fixture("full");
@@ -189,7 +170,7 @@ fn covered_address_resolves_every_field_the_firewall_reads() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// B-2b: an address outside every inserted network resolves to nothing, and
+/// An address outside every inserted network resolves to nothing, and
 /// does so through the same `None` as a missing database. Callers therefore
 /// cannot distinguish "unknown location" from "no provider configured".
 #[test]
@@ -206,7 +187,7 @@ fn uncovered_address_resolves_nothing() {
         .is_none());
 }
 
-/// B-2c: a record that carries only a country still answers `get_country_info`,
+/// A country-only record answers `get_country_info`,
 /// with `subdivision` and `city` absent. This is the shape a
 /// GeoLite2-Country database produces, so region- and city-scoped DNS
 /// firewall rules are unmatchable against one.
@@ -232,7 +213,7 @@ fn country_only_record_omits_subdivision_and_city() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// B-2d: an IPv6 client against an IPv4-only database resolves to nothing.
+/// An IPv6 client against an IPv4-only database resolves to nothing.
 /// `Reader::lookup` rejects IPv6 on an `ip_version = 4` database, so every
 /// IPv6 client silently fails every GeoLocation rule.
 #[test]
@@ -247,18 +228,8 @@ fn ipv6_client_against_an_ipv4_only_database_resolves_nothing() {
     let _ = std::fs::remove_file(&path);
 }
 
-// ---- Finding F-9: the two country lookups cannot disagree -------------------
-
-/// F-9: `GeoIpManager::get_country_info` applies `?` to both
-/// `lookup_country` and `lookup_country_info`, which reads as if a partial hit
-/// could yield `None`. It cannot. Both decode the *same* path,
-/// `country.iso_code`, and `lookup_country_info` substitutes `name = code`
-/// when `country.names` is absent.
-///
-/// A record with an `iso_code` and no `names` map therefore answers, which
-/// makes the second lookup a redundant database traversal on every request
-/// rather than a correctness guard. Recorded here because Phase 135 replaces
-/// this method and should not inherit a guard that cannot fire.
+/// A record with an `iso_code` and no `names` map answers with the code as
+/// its name; the second lookup cannot produce a partial miss.
 #[test]
 fn a_bare_iso_code_record_answers_with_the_code_as_its_name() {
     let path = write_fixture("bare-iso");
@@ -292,10 +263,7 @@ fn a_bare_iso_code_record_answers_with_the_code_as_its_name() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// F-10: the firewall reads only `AsnInfo::asn` and discards
-/// `AsnInfo::organization`. The inversion trait therefore needs an
-/// `Option<u32>`, not the provider's struct — a narrower seam than Phase 130
-/// assumed, and one that cannot leak provider types into `synvoid-dns`.
+/// The firewall needs only `AsnInfo::asn`, not the provider's full struct.
 #[test]
 fn the_asn_seam_only_needs_the_asn_number() {
     let pki = std::env::temp_dir().join("synvoid-phase133-asn-shape.mmdb");
@@ -305,31 +273,19 @@ fn the_asn_seam_only_needs_the_asn_number() {
     let info = manager
         .get_asn_info(ip(Ipv4Addr::new(8, 8, 8, 8)))
         .expect("the US record carries an ASN");
-    // The firewall's use is `asn_info.asn != asn`; `organization` is unused.
     assert_eq!(info.asn, 15169);
     let _ = std::fs::remove_file(&pki);
 }
 
-// ---- Finding F-1: provider construction is total ---------------------------
-
-/// F-1 (fixed in Phase 135): `GeoIpUpdater::new` used to `.unwrap()` the
-/// `DownloadSource::from_config(config)` result, which is `None` unless
-/// `update_url` or (`account_id` **and** `license_key`) is set. So
-/// `[geoip] enabled = true` with no download credentials aborted the process
-/// during provider construction — even with `update_enabled = false`.
-///
-/// This test was originally a `#[should_panic]` pin of that crash, written so
-/// the fix would fail loudly rather than pass silently. It is now inverted: it
-/// asserts the provider is **constructed** and that it simply has no download
-/// editions, because a `None` source means there is nothing to download.
+/// Provider construction succeeds without download credentials and creates
+/// no editions when there is no download source.
 #[test]
 fn enabled_config_without_download_credentials_constructs_a_provider() {
     let config = GeoIpConfig {
         enabled: true,
         database_path: None,
         update_enabled: false,
-        // Default `edition_ids` is non-empty, which is what used to enter the
-        // panicking branch.
+        // Keep the default edition list to verify source-less setup.
         ..Default::default()
     };
     assert!(
@@ -352,7 +308,7 @@ fn enabled_config_without_download_credentials_constructs_a_provider() {
     );
 }
 
-/// F-1 regression guard: the same holds when auto-update is explicitly
+/// The same holds when auto-update is explicitly
 /// requested, which is the combination most likely to be assumed safe. A
 /// provider with no source and no editions must still construct.
 #[test]
@@ -368,7 +324,7 @@ fn enabled_config_requesting_auto_update_without_credentials_also_constructs() {
     assert!(manager.updater().editions().is_empty());
 }
 
-/// F-1 does not regress the case that *does* have a source: a presigned URL
+/// A configured source still produces editions; a presigned URL
 /// must still produce one edition per configured edition id.
 #[test]
 fn a_configured_download_source_still_builds_editions() {
@@ -394,9 +350,7 @@ fn a_configured_download_source_still_builds_editions() {
     );
 }
 
-// ---- Workstream B.3 — privacy / logging -------------------------------------
-
-/// B-3: the lookup path never logs the queried address. `get_country_info` and
+/// The lookup path never logs the queried address. `get_country_info` and
 /// `get_asn_info` are called per request from the DNS query path, so any
 /// logging added here would turn a country lookup into a client-IP disclosure
 /// channel.

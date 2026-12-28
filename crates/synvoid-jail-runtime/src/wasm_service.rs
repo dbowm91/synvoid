@@ -1,20 +1,7 @@
-//! WASM jail execution service (child side).
-//!
-//! Canonical owner (Phase 29): `synvoid-jail-runtime`. The root
-//! `src/sandbox/wasm_service.rs` is a pure re-export facade.
-//!
-//! Implements [`synvoid_jail_protocol::JailHandler`] for [`synvoid_jail_protocol::JailKind::Wasm`]
-//! by loading parent-approved modules with [`WasmRuntime`] and invoking their
-//! `handle_request` export with bounded input.
-//!
-//! Trust model: the parent validated plugin identity, signatures, manifests,
-//! and capability policy before sending the load. The jail independently
-//! verifies the content digest (constant-time), enforces runtime limits
-//! (fuel, memory, timeout, epoch backstop), and — crucially — never grants
-//! ambient authority: capabilities are rebuilt from the narrow
-//! [`synvoid_jail_protocol::JailHookCapabilities`] in the load request, so filesystem,
-//! network, mesh, admin, persistence, and metrics authority cannot be granted
-//! inside the jail regardless of the parent-side manifest.
+//! Child-side WASM jail service. The parent validates plugin identity and
+//! policy; the jail verifies the content digest in constant time and enforces
+//! runtime limits. Capabilities are rebuilt from the bounded load request, so
+//! the jail receives no ambient filesystem, network, mesh, or admin authority.
 
 use std::collections::HashMap;
 use std::sync::Arc;

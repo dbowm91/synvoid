@@ -49,11 +49,9 @@ fn admin_block_applied_returns_mutated_true() {
         "block_ip_with_provenance should return true for new block"
     );
 
-    // Verify the block exists
     let entry = store.is_blocked(&"203.0.113.10".parse().unwrap(), "global");
     assert!(entry.is_some(), "block should exist after apply");
 
-    // Verify typed result semantics
     let mutation_result = AdminMutationResult::applied(
         BlockMutationTarget {
             kind: "ip".to_string(),
@@ -70,11 +68,9 @@ fn admin_block_applied_returns_mutated_true() {
 fn admin_unblock_absent_returns_noop_already_absent() {
     let store = make_store();
 
-    // Try to unblock an IP that was never blocked
     let removed = store.unblock_ip(&"203.0.113.10".parse().unwrap(), "global");
     assert!(!removed, "unblock_ip should return false for absent IP");
 
-    // Verify typed result semantics — unblock of already-absent target
     let mutation_result = AdminMutationResult {
         status: AdminMutationStatus::NoOpAlreadyAbsent,
         target: BlockMutationTarget {
@@ -99,7 +95,6 @@ fn admin_unblock_absent_returns_noop_already_absent() {
 fn duplicate_block_event_returns_duplicate_ignored() {
     let store = make_store();
 
-    // Block an IP
     let first = store.block_ip_with_provenance(
         "203.0.113.10".parse().unwrap(),
         "first block",
@@ -110,7 +105,6 @@ fn duplicate_block_event_returns_duplicate_ignored() {
     assert!(first);
 
     // Block the same IP again — BlockStore updates the entry (returns true).
-    // The typed result classification is done at the handler level, not the store level.
     let second = store.block_ip_with_provenance(
         "203.0.113.10".parse().unwrap(),
         "second block",
@@ -118,17 +112,14 @@ fn duplicate_block_event_returns_duplicate_ignored() {
         "global",
         test_provenance(),
     );
-    // Store still accepts the update (LWW overwrite).
     assert!(
         second,
         "block_ip_with_provenance returns true even for re-block"
     );
 
-    // Verify the block still exists
     let entry = store.is_blocked(&"203.0.113.10".parse().unwrap(), "global");
     assert!(entry.is_some(), "block should still exist");
 
-    // The handler would classify a true duplicate as DuplicateIgnored.
     let mutation_result = AdminMutationResult::duplicate(
         BlockMutationTarget {
             kind: "ip".to_string(),
@@ -146,7 +137,6 @@ fn duplicate_block_event_returns_duplicate_ignored() {
 
 #[test]
 fn stale_unblock_returns_stale_ignored() {
-    // Verify the StaleIgnored status is properly typed
     let mutation_result = AdminMutationResult::<BlockMutationTarget>::stale(
         BlockMutationTarget {
             kind: "ip".to_string(),
@@ -205,7 +195,6 @@ fn audit_event_emitted_for_block() {
         event_id: Some("evt-123".into()),
     };
 
-    // Verify audit event structure
     assert_eq!(event.audit_id, "test-audit-block-1");
     assert_eq!(event.action, "block_ip");
     assert_eq!(event.mutation_status, AdminMutationStatus::Applied);
@@ -216,7 +205,6 @@ fn audit_event_emitted_for_block() {
     assert!(event.requested_state.is_some());
     assert!(event.resulting_state.is_some());
 
-    // Verify serializable
     let json = serde_json::to_string(&event).unwrap();
     assert!(json.contains("block_ip"));
     assert!(json.contains("203.0.113.10"));
@@ -268,7 +256,6 @@ fn mutation_result_serializes_to_json() {
     assert!(json.contains("\"event_id\":\"evt-123\""));
     assert!(json.contains("\"audit_id\":\"aud-456\""));
 
-    // Verify deserialization
     let back: AdminMutationResult<BlockMutationTarget> = serde_json::from_str(&json).unwrap();
     assert_eq!(back.status, AdminMutationStatus::Applied);
     assert!(back.local_store_mutated);
@@ -310,6 +297,5 @@ fn no_op_audit_sink_discards_events() {
         propagation_status: PropagationStatus::NotApplicable,
         event_id: None,
     };
-    // Should not panic
     sink.record(event);
 }

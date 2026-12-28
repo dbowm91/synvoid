@@ -163,13 +163,9 @@ pub struct AttackDetectionConfig {
     pub max_headers: usize,
     /// Standalone/test body-inspection cap — **not** the request-body limit.
     ///
-    /// Phase 03 (W5c): the pipeline (`collect_and_scan_request_body`) is the
-    /// single owner of the "too large" answer and the only producer of a 413.
-    /// `AttackDetector::detect` no longer reports `body_size`, so this field
-    /// only bounds the standalone seams (`check_body_fragments`,
-    /// `check_body_only_via_normalized`) and gives tests a knob. Production
-    /// startup sets it to `None`; the streaming scanner takes its limit as an
-    /// explicit argument instead of reading this field.
+    /// The request pipeline owns its body limit and 413 response. This field
+    /// bounds standalone detector calls and tests; production sets it to `None`.
+    /// Streaming scans receive their limit explicitly.
     #[serde(default = "default_max_body_size")]
     pub max_request_body_size: Option<usize>,
     #[serde(default)]
@@ -221,13 +217,9 @@ fn default_max_headers() -> usize {
 }
 
 fn default_max_body_size() -> Option<usize> {
-    // A standalone detector keeps its historical 10 MiB inspection cap for the
-    // standalone seams and tests. The application WAF overrides this with
-    // `None` because the request pipeline owns the body policy
-    // (`[http] max_streaming_body_size` plus an optional
-    // `[site.proxy] max_request_body_size`) and is the only producer of a 413;
-    // the streaming scanner receives the resolved cap explicitly
-    // (`max_body_scan_bytes`).
+    // Standalone detectors default to a 10 MiB cap. Application WAF sets
+    // `None`; its pipeline owns body policy and passes streaming limits
+    // explicitly.
     Some(10485760)
 }
 
@@ -387,25 +379,14 @@ impl AttackDetectionResult {
     }
 }
 
-/// Attack classification categories returned by the detection engine.
+/// Attack category returned by the detection engine.
 ///
-/// # Category Contract
-///
-/// The WAF uses an **outcome-first** contract: the public guarantee is that a
-/// malicious request is detected and enforcement (block/challenge/stall) is
-/// applied. The specific `AttackType` category is diagnostic and may vary when
-/// payloads match multiple detector signatures.
-///
-/// When a payload matches multiple detectors (e.g., an open redirect that also
-/// contains XSS), the detector priority ordering determines which category is
-/// reported. Priority: Xxe(1) > XPathInjection(2) > LdapInjection(3) >
-/// Sqli(4) > Xss(5) > PathTraversal(6) > CmdInjection(7) > Ssti(8) >
-/// Rfi(9) > Ssrf(10) > OpenRedirect(11) > RequestSmuggling(12) >
-/// Jwt(13) > Other(14).
-///
-/// Tests should assert the enforcement outcome (block/challenge/allow) and
-/// that the category is non-benign, without requiring an exact category match
-/// for payloads that legitimately cross detector boundaries.
+/// Enforcement is outcome-first; category is diagnostic and may vary when a
+/// payload matches multiple detectors. Tests should assert enforcement and a
+/// non-benign category rather than pinning an exact category for overlapping
+/// signatures. Priority order is Xxe, XPath, LDAP, SQLi, XSS, path traversal,
+/// command injection, SSTI, RFI, SSRF, open redirect, request smuggling, JWT,
+/// then other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AttackType {
     Sqli,

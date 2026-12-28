@@ -666,7 +666,6 @@ mod tests {
         let _ = responder.respond(b"root", &context);
         let _ = responder.respond(b"password123", &context);
 
-        // Now send command
         let response = responder.respond(b"whoami", &context);
 
         // After login, should get a prompt

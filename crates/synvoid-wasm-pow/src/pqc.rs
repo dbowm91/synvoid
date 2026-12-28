@@ -1,66 +1,20 @@
-//! Post-Quantum Cryptography abstraction layer
+//! Final FIPS 203 ML-KEM-768 using RustCrypto `ml-kem`, interoperable with the
+//! server's `aws-lc-rs` backend. The client sends an 1184-byte public key and
+//! receives a 1088-byte ciphertext; both sides derive the 32-byte secret.
 //!
-//! Final FIPS 203 ML-KEM-768 via RustCrypto `ml-kem` (Phase 44).
-//!
-//! ## Protocol compatibility (Workstream A)
-//!
-//! The WASM PoW consumer exchanges only ephemeral challenge state:
-//!
-//! - encapsulation (public) key: 1184 bytes, base64 `URL_SAFE_NO_PAD` in
-//!   `KeyExchangeRequest.client_ml_kem_pubkey`, sent to `/mesh/key-request`;
-//! - ciphertext: 1088 bytes, base64 in `KeyExchangeResponse.server_ml_kem_ciphertext`,
-//!   returned by the server;
-//! - shared secret: 32 bytes, never transmitted — both sides derive it locally
-//!   and combine it with the X25519 secret via `combine_wasm_secrets`;
-//! - decapsulation (secret) key: 64-byte seed, **client-local only**, never sent
-//!   over the wire and never persisted.
-//!
-//! Sessions are single-use: a fresh keypair is generated per `init_key_exchange`
-//! call, used once, and dropped. No key material is written to disk, localStorage,
-//! or the DHT, and no upgrade compatibility is required — an in-flight session
-//! from an older release fails closed to X25519-only (the existing fallback in
-//! `lib.rs`) rather than producing a mismatched hybrid secret.
-//!
-//! ## Backend provenance (Workstream D)
-//!
-//! Previous backend `pqc_kyber_edit 0.7.2` was a renamed fork of draft Kyber.
-//! Despite matching wire sizes (1184/2400/1088), draft Kyber is NOT
-//! byte-compatible with final FIPS 203 ML-KEM: cross-implementation tests
-//! (draft encap → final decap and final encap → draft decap) produce mismatched
-//! shared secrets via implicit rejection. The server already speaks final ML-KEM
-//! through `aws-lc-rs` (`pqc` crate), so the old client was silently falling back
-//! to X25519-only. This module now uses maintained final ML-KEM (`ml-kem` 0.3,
-//! RustCrypto), verified bidirectionally interoperable with `aws-lc-rs`
-//! ML_KEM_768 (see spike evidence in Phase 44 handoff).
-//!
-//! ## Secret handling (Workstream E)
-//!
-//! The WASM API must return owned bytes to JavaScript (`generate_ml_kem_keypair`
-//! → `PqcKeyPair`, `ml_kem_decapsulate` → `Vec<u8>`), so JS-visible secrets
-//! cannot enjoy Rust drop-zeroization: WASM linear memory is readable from JS
-//! and `JsValue` copies outlive Rust owners. Exposure lifetime is kept minimal
-//! (one session, no persistence) and this is documented for auditors.
-//!
-//! Inside Rust:
-//!
-//! - decapsulation keys are `ml_kem::DecapsulationKey` (zeroizes on drop via the
-//!   `zeroize` feature);
-//! - the 64-byte seed buffer is `Zeroizing<[u8; 64]>` so stack copies are wiped;
-//! - errors report only expected/got sizes, never key material;
-//! - `PqcKeyPair`/`PqcEncapsulationResult` intentionally do NOT implement `Debug`
-//!   so secrets cannot leak through `{:?}` logging.
+//! Each exchange uses a fresh keypair, and secret material is never persisted.
+//! JavaScript-visible WASM memory cannot be drop-zeroized, so exposure lasts
+//! only for one session. Rust decapsulation keys and seed buffers are zeroized;
+//! errors and debug output do not expose key material.
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-// Trait imports for `ml-kem` operations.
 use ml_kem::{Decapsulate, Encapsulate, KeyExport};
 
 /// Final ML-KEM-768 wire sizes (FIPS 203).
 pub const PUBLIC_KEY_SIZE: usize = 1184;
 /// 64-byte seed (`d || z`), the preferred `ml-kem` private-key encoding.
-/// Changed from 2400-byte expanded draft-Kyber secrets in Phase 44; the secret
-/// never crosses the wire so no server change was needed.
 pub const SECRET_KEY_SIZE: usize = 64;
 pub const CIPHERTEXT_SIZE: usize = 1088;
 pub const SHARED_SECRET_SIZE: usize = 32;

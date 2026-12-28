@@ -1,11 +1,11 @@
-//! ICMP admin contract (Phase 90: operator enforcement truth).
+//! ICMP admin contract.
 //!
 //! Operator-visible status is derived from the verified enforcement report
 //! (`EnforcementReport` + `verify_live()`), never from a compatibility
-//! `enabled` boolean. Requested backend and selected backend are distinct
-//! facts. Unsupported packet counters are absent (`null`), never fabricated
-//! as zero. `GET /icmp/status` performs bounded read-only verification and
-//! never mutates firewall policy.
+//! `enabled` boolean. Requested and selected backend are distinct facts.
+//! Unsupported packet counters are absent (`null`), never fabricated as zero.
+//! `GET /icmp/status` performs bounded read-only verification and never
+//! mutates firewall policy.
 
 use super::super::state::AdminState;
 use axum::{extract::State, http::StatusCode, Json};
@@ -17,12 +17,6 @@ use synvoid_core::admin_mutation::{AdminMutationResult, AdminMutationStatus, Pro
 use utoipa::ToSchema;
 
 use super::common::OptionalAuth;
-
-/// Canonical enforcement states exposed on the wire. `not_configured` is
-/// the operator-facing alias for "no ICMP subsystem configured".
-fn enforcement_state_str(state: &str) -> &str {
-    state
-}
 
 /// Map the crate lifecycle state to its wire string.
 #[cfg(feature = "icmp-filter")]
@@ -73,8 +67,8 @@ pub struct IcmpStatusResponse {
     /// `selected_backend`.
     pub backend: Option<String>,
     /// Always `None`: no backend currently supplies evidence-backed packet
-    /// counters, and zero is a real measurement — never a honest
-    /// representation of "unsupported". (Phase 90 Finding C.)
+    /// counters, and zero is a real measurement — never an honest
+    /// representation of "unsupported".
     pub stats: Option<IcmpStats>,
     /// Whether the ICMP subsystem is configured in this build.
     pub configured: bool,
@@ -196,11 +190,9 @@ pub async fn get_status(
 
         #[allow(clippy::needless_return)]
         return Ok(Json(IcmpStatusResponse {
-            // Compat aliases, documented as desired/verified (not proof).
             enabled: desired_enabled,
             status: enforcement.clone(),
             backend: selected.clone(),
-            // Truthful absence: no backend supplies packet counters.
             stats: None,
             configured: true,
             desired_enabled,
@@ -218,7 +210,6 @@ pub async fn get_status(
     #[cfg(not(feature = "icmp-filter"))]
     {
         let _ = state;
-        let _ = enforcement_state_str("not_configured");
         Ok(Json(IcmpStatusResponse {
             enabled: false,
             status: "not_configured".to_string(),
@@ -289,8 +280,8 @@ pub async fn update_config(
     #[cfg(feature = "icmp-filter")]
     {
         // Admin wire shape is the application config DTO. Parse it directly;
-        // model-to-model conversion below is exhaustive and typed (Phase 85:
-        // no serde_json::Value bridge between the two IcmpFilterConfig types).
+        // conversion to the enforcement model is exhaustive and typed, with no
+        // `serde_json::Value` bridge between the two types.
         let app_config: synvoid_config::icmp_filter::IcmpFilterConfig =
             match serde_json::from_value(req.config) {
                 Ok(c) => c,
@@ -338,8 +329,6 @@ pub async fn update_config(
                 }
             };
 
-        // Surface RFC-aware diagnostics without rewriting user rules.
-        // Non-strict preserves existing behavior while making hazards visible.
         {
             let findings = crate::icmp_filter::validate_policy(
                 &policy,
@@ -353,7 +342,6 @@ pub async fn update_config(
             let _ = backend;
         }
 
-        // Build the enforcement DTO explicitly field-by-field (no JSON).
         let enforcement_config = {
             use crate::icmp_filter as icmp;
             let exempt_ips = policy.exempt_ips.clone();
@@ -441,8 +429,8 @@ pub async fn update_config(
 
         // Transactional driver: install + verify before persistence. A
         // disabled/Absent success returns no apply receipt; the previous
-        // receipt remains historical in status and is not presented as the
-        // outcome of this mutation (Phase 92).
+        // receipt remains historical in status, not the outcome of this
+        // mutation.
         let verified: Option<IcmpApplyReceipt> = {
             let mut filter = icmp_filter.write().await;
             match filter.update_config(enforcement_config) {
@@ -467,8 +455,8 @@ pub async fn update_config(
 
         {
             // Persist the validated application DTO directly. The enforcement
-            // DTO was already derived from it field-by-field above; no
-            // model-to-model JSON conversion remains (Phase 85).
+            // DTO was derived from it field-by-field above; no model-to-model
+            // JSON conversion remains.
             let mut config = state.process.config.write().await;
             config.main.icmp_filter = app_config;
         }
@@ -535,8 +523,6 @@ pub async fn enable(
             }));
         };
 
-        // Verified lifecycle: Applied is returned only when installation
-        // plus live verification succeeds (Phase 90 Finding F).
         let receipt: IcmpApplyReceipt = {
             let mut filter = icmp_filter.write().await;
             match filter.enable() {
@@ -644,9 +630,6 @@ pub async fn disable(
             }));
         };
 
-        // Verified lifecycle: Applied is returned only when owned
-        // enforcement is verified absent. Unknown/Drifted dispositions are
-        // Failed with the state preserved for diagnostics (Phase 90).
         {
             let mut filter = icmp_filter.write().await;
             if let Err(e) = filter.disable() {
@@ -730,9 +713,6 @@ pub async fn list_backends(
 ) -> Result<Json<IcmpBackendsResponse>, StatusCode> {
     #[cfg(feature = "icmp-filter")]
     {
-        // Probe truth (Phase 90 Finding D): compiled/usable/reason per
-        // relevant backend, even when unusable. `available` stays as a
-        // compatibility alias for `usable`.
         let backend_list: Vec<IcmpBackend> = crate::icmp_filter::probe_backend_inventory()
             .into_iter()
             .map(|e| IcmpBackend {
@@ -814,7 +794,6 @@ mod dto_tests {
         assert_eq!(json["desired_fingerprint_hex"], "0123456789abcdef");
         assert_eq!(json["last_receipt"]["generation"], 3);
         assert_eq!(json["last_receipt"]["fingerprint_hex"], "0123456789abcdef");
-        // No raw u64 fingerprint on the wire (JS precision).
         assert!(json.get("desired_fingerprint").is_none());
         assert!(json["last_receipt"].get("fingerprint").is_none());
     }
@@ -831,7 +810,6 @@ mod dto_tests {
         assert_eq!(json["status"], "absent");
         assert_eq!(json["enforcement"], "absent");
         assert!(json["stats"].is_null());
-        // Receipt retained as history across disable.
         assert_eq!(json["last_receipt"]["generation"], 3);
     }
 
@@ -903,14 +881,11 @@ mod dto_tests {
             .unwrap()
             .contains("icmp-ebpf"));
         assert_eq!(json["current_backend"], "Nftables");
-        // Object shape (not a raw array) with selected backend.
         assert!(json.get("current_backend").is_some());
     }
 
     #[test]
     fn stats_unavailable_is_null_not_zero() {
-        // A zero-filled stats object would claim a real measurement of
-        // nothing-blocked. The contract is null (typed-unavailable).
         let r = applied_response();
         let json = serde_json::to_value(&r).unwrap();
         assert!(

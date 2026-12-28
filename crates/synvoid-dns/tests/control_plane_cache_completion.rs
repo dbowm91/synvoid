@@ -10,6 +10,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use support::query::{build_axfr_query, build_notify_query, build_update_add_record};
+use support::response::parse_message_answer_types as parse_answer_types;
 use support::zone::{zone_with_records, zone_with_soa};
 use synvoid_dns::cache::{CacheKey, CacheNamespace, DnsCache, InvalidationReason, TransportClass};
 use synvoid_dns::notify::{NotifyConfig, NotifyHandler};
@@ -17,66 +18,14 @@ use synvoid_dns::server::{RecordType, ShardedZoneStore};
 use synvoid_dns::transfer::{TransferAcl, ZoneTransfer};
 use synvoid_dns::update::DynamicUpdateHandler;
 
-#[allow(dead_code)]
-struct ParsedRecord {
-    record_type: u16,
-}
-
-fn skip_name(buf: &[u8], pos: &mut usize) {
-    while *pos < buf.len() {
-        let b = buf[*pos];
-        if b == 0 {
-            *pos += 1;
-            return;
-        }
-        if b & 0xC0 == 0xC0 {
-            *pos += 2;
-            return;
-        }
-        *pos += 1 + b as usize;
-    }
-}
-
-fn parse_answer_types(messages: &[Vec<u8>]) -> Vec<u16> {
-    let mut types = Vec::new();
-    for buf in messages {
-        if buf.len() < 12 {
-            continue;
-        }
-        let qd = u16::from_be_bytes([buf[4], buf[5]]);
-        let an = u16::from_be_bytes([buf[6], buf[7]]);
-        let mut pos = 12;
-        for _ in 0..qd {
-            skip_name(buf, &mut pos);
-            pos += 4;
-        }
-        for _ in 0..an {
-            skip_name(buf, &mut pos);
-            if pos + 10 > buf.len() {
-                break;
-            }
-            let rtype = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
-            pos += 8;
-            let rdlen = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
-            pos += 2 + rdlen;
-            types.push(rtype);
-        }
-    }
-    types
-}
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 1: Cache key dimensions
-// ══════════════════════════════════════════════════════════════════════
-
 /// Different transport classes produce different cache keys.
 #[test]
 fn cache_key_transport_class_isolation() {
     let cache = DnsCache::new(1000, 300, 1);
     let key_udp = CacheKey {
         qname: "test.local".to_string(),
-        qtype: 1,  // A
-        qclass: 1, // IN
+        qtype: 1,
+        qclass: 1,
         dnssec_ok: false,
         client_subnet: None,
         transport_class: TransportClass::Udp512,
@@ -84,8 +33,8 @@ fn cache_key_transport_class_isolation() {
     };
     let key_tcp = CacheKey {
         qname: "test.local".to_string(),
-        qtype: 1,  // A
-        qclass: 1, // IN
+        qtype: 1,
+        qclass: 1,
         dnssec_ok: false,
         client_subnet: None,
         transport_class: TransportClass::Tcp,
@@ -106,8 +55,8 @@ fn cache_key_namespace_isolation() {
     let cache = DnsCache::new(1000, 300, 1);
     let key_normal = CacheKey {
         qname: "test.local".to_string(),
-        qtype: 1,  // A
-        qclass: 1, // IN
+        qtype: 1,
+        qclass: 1,
         dnssec_ok: false,
         client_subnet: None,
         transport_class: TransportClass::Udp512,
@@ -115,8 +64,8 @@ fn cache_key_namespace_isolation() {
     };
     let key_mesh = CacheKey {
         qname: "test.local".to_string(),
-        qtype: 1,  // A
-        qclass: 1, // IN
+        qtype: 1,
+        qclass: 1,
         dnssec_ok: false,
         client_subnet: None,
         transport_class: TransportClass::Udp512,
@@ -130,10 +79,6 @@ fn cache_key_namespace_isolation() {
         "mesh namespace must be separate"
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 2: UPDATE invalidates cache after success
-// ══════════════════════════════════════════════════════════════════════
 
 /// UPDATE add → cache invalidated for the zone.
 #[test]
@@ -157,10 +102,6 @@ fn update_invalidates_zone_cache() {
         "UPDATE must invalidate zone cache"
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 3: NOTIFY invalidates cache after receipt
-// ══════════════════════════════════════════════════════════════════════
 
 /// NOTIFY → cache invalidated for the zone.
 #[test]
@@ -188,17 +129,12 @@ fn notify_invalidates_zone_cache() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 4: AXFR reads from zone store, not cache
-// ══════════════════════════════════════════════════════════════════════
-
 /// AXFR returns zone data even if cache is empty.
 #[test]
 fn axfr_reads_from_zone_store() {
     let zones = Arc::new(ShardedZoneStore::new());
     zones.insert("test.local".to_string(), zone_with_records("test.local", 1));
     let _cache = Arc::new(DnsCache::new(1000, 300, 1));
-    // Cache is empty — AXFR must still work
     let transfer = ZoneTransfer::with_security_config(
         zones,
         TransferAcl::from_entries(&["10.0.0.1".to_string()]),
@@ -228,10 +164,6 @@ fn axfr_reads_from_zone_store() {
     assert!(types.contains(&6), "must contain SOA");
     assert!(types.contains(&1), "must contain A");
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 5: AXFR bypasses coalescing
-// ══════════════════════════════════════════════════════════════════════
 
 /// Concurrent AXFR requests are independent (not coalesced).
 #[test]
@@ -274,17 +206,12 @@ fn axfr_concurrent_requests_independent() {
         )
         .unwrap();
 
-    // Both must return complete zone data independently
     assert!(!msgs1.is_empty());
     assert!(!msgs2.is_empty());
     let types1 = parse_answer_types(&msgs1);
     let types2 = parse_answer_types(&msgs2);
     assert_eq!(types1, types2, "concurrent AXFR must return same data");
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 6: Zone invalidation reason labels
-// ══════════════════════════════════════════════════════════════════════
 
 /// Each invalidation reason has a distinct display string.
 #[test]
@@ -305,10 +232,6 @@ fn invalidation_reason_labels_distinct() {
         labels
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 7: Cache invalidation by zone name
-// ══════════════════════════════════════════════════════════════════════
 
 /// Zone-scoped invalidation removes only that zone's entries.
 #[test]

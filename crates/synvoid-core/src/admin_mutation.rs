@@ -311,7 +311,7 @@ impl<T> AdminMutationResult<T> {
         }
     }
 
-    /// Create a canonical-commit result (Phase 23).
+    /// Create a canonical-commit result.
     ///
     /// Use only when a Raft commit is proven (term/index known) for a
     /// canonical consensus-backed namespace. Never use for best-effort
@@ -328,7 +328,7 @@ impl<T> AdminMutationResult<T> {
         }
     }
 
-    /// Create a quorum-unavailable result (Phase 23).
+    /// Create a quorum-unavailable result.
     ///
     /// Use when a canonical write fails for lack of Raft quorum. The result
     /// never reports success and never marks the local store mutated.
@@ -549,7 +549,6 @@ mod tests {
         assert_eq!(result.status, AdminMutationStatus::Failed);
         assert_eq!(result.propagation, PropagationStatus::QuorumUnavailable);
         assert!(!result.local_store_mutated);
-        // Serializes with stable snake_case names.
         let json = serde_json::to_string(&result.propagation).expect("serialize");
         assert_eq!(json, "\"quorum_unavailable\"");
     }

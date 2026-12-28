@@ -1,4 +1,4 @@
-# Golden fixture: legacy/default application config shape (Phase 85).
+# Golden fixture: legacy/default application config shape.
 # - PascalCase enums (pre-canonicalization spelling; lowercase aliases accepted)
 # - hyphen table default `synvoid-icmp`
 # - no icmpv6 list (legacy configs omit it; adapter maps to zero v6 rules)

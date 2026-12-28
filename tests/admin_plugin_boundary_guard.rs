@@ -1,12 +1,7 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates Phase 21 admin/plugin root-boundary closure
-//!
-//! Guards the Phase 21 ownership audit (`architecture/admin_root_ownership.md`):
-//! - root `plugin` must not duplicate crate-owned runtime/manifest/trust types;
-//! - `synvoid-plugin-runtime` must not import the root `synvoid` facade;
-//! - root admin `common` must re-export crate DTOs instead of redefining them;
-//! - the root module ledger, burn-down report, and final surface audit must
-//!   agree on the remaining `split_required` set.
+//! Verifies ownership boundaries between root admin/plugin composition and their
+//! canonical crates: plugin runtime types remain crate-owned, admin DTOs are
+//! re-exported, and the runtime crate does not depend on the root facade.
 
 use std::path::PathBuf;
 
@@ -128,8 +123,7 @@ fn root_plugin_defines_no_runtime_types() {
 }
 
 /// `synvoid-plugin-runtime` must not import the root `synvoid::` facade.
-/// (Scoped counterpart of `root_facade_boundary_guard` for the Phase 21
-/// crate-purity invariant.)
+/// The runtime crate must remain independent of the root facade.
 #[test]
 fn plugin_runtime_crate_does_not_import_root() {
     let repo = repo_root();
@@ -224,8 +218,7 @@ fn split_required_modules(text: &str) -> Vec<String> {
     modules
 }
 
-/// Ledger, burn-down report, and final surface audit must agree on the
-/// remaining `split_required` set (Phase 21 Part G reconciliation).
+/// Ownership records must agree on the remaining `split_required` modules.
 #[test]
 fn ledger_burndown_surface_audit_agree_on_split_required() {
     let repo = repo_root();

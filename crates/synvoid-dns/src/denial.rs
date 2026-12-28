@@ -1,37 +1,12 @@
-//! Denial of existence, derived from the zone instead of synthesized per query.
+//! Signed zones build NSEC/NSEC3 denial chains from a canonical owner index;
+//! queries select proofs from that index rather than synthesizing records.
 //!
-//! Phase 05 (D5, D6, D38, L5): a signed zone's NSEC/NSEC3 records are a
-//! property of the zone. This module builds them once, from a canonical owner
-//! index, and the query path only **selects** the proof that covers the
-//! question — it never assembles a record at query time.
+//! Names follow RFC 4034 §6.1 canonical order. NSEC bitmaps reflect served
+//! RRsets, with DS only at delegations. NSEC3 excludes glue, represents empty
+//! non-terminals, and applies Opt-Out to insecure delegations (RFC 5155 §7.1).
 //!
-//! The index is ordered by RFC 4034 §6.1: names are compared label by label
-//! starting at the root, ASCII case-folded, so `example.com` sorts before
-//! `a.example.com` (an ancestor before its descendants) and `*.example.com`
-//! sorts where the `*` label places it — not by `String` ordering (L5).
-//!
-//! Two chains are kept:
-//!
-//! - **NSEC**: one record per owner, in canonical order, `next` wrapping to
-//!   the apex. The bitmap is derived from the RRsets present at the owner plus
-//!   `NSEC` and `RRSIG`; `DS` is kept only at a delegation (NS present, no
-//!   SOA), because a DS bit at any other name, or an absent DS bit at a
-//!   delegation, would assert something the zone does not contain.
-//! - **NSEC3**: hashed owner names in hash order (RFC 5155 §7.1). Empty
-//!   non-terminals get a record with an empty bitmap; a name below a
-//!   delegation (glue) is not authoritative and gets none; with Opt-Out an
-//!   insecure delegation is omitted and the covering record carries the flag.
-//!   The `next` field is the next hash **bytes**, not a re-hash (D38).
-//!
-//! `Zone` stores the index behind an [`Arc`], and the served zone itself is an
-//! `Arc<Zone>` in `ShardedZoneStore` (phase 09 R3): a query clones one pointer
-//! and reads the same index every other query reads.
-//!
-//! [`Zone::rebuild_denial`](crate::server::Zone::rebuild_denial) is called by
-//! [`Zone::commit_records`](crate::server::Zone::commit_records), the single
-//! writer for zone state (phase 09 R2). Load, reload, `add_record`, the update
-//! commit, mesh apply and `ShardedZoneStore::insert`/`update_zone` all go
-//! through that writer, so no path can publish a stale chain.
+//! The index is shared with the served zone. [`Zone::commit_records`](crate::server::Zone::commit_records)
+//! rebuilds it whenever zone records change, preventing stale denial chains.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -124,7 +99,6 @@ impl ZoneDenial {
     ) -> Self {
         let origin = normalize_origin(origin);
 
-        // Owner -> the RR types that actually exist there.
         let mut owner_types: BTreeMap<String, BTreeSet<u16>> = BTreeMap::new();
         for ((name, record_type), values) in records {
             if values.is_empty() {
@@ -318,9 +292,7 @@ impl ZoneDenial {
                 let encloser = self.closest_encloser(&qname)?;
                 let wildcard = format!("*.{encloser}");
                 if self.exists(&wildcard) {
-                    // The wildcard should have matched; this zone cannot prove
-                    // that the name does not exist. Phase 09 implements the
-                    // wildcard answer that belongs here.
+                    // A wildcard match cannot produce an NXDOMAIN proof.
                     return None;
                 }
                 if let Some(wildcard_cover) = self.nsec_covering(&wildcard) {
@@ -375,7 +347,7 @@ impl ZoneDenial {
                 ];
                 let wildcard = format!("*.{encloser}");
                 if chain.hash_of(&wildcard).is_some() {
-                    // The wildcard should have matched (phase 09).
+                    // A wildcard match cannot produce an NXDOMAIN proof.
                     return None;
                 }
                 let wildcard_cover = chain.covering_hash(&chain.hash_bytes(&wildcard)?)?;

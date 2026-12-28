@@ -857,7 +857,6 @@ pub struct DeriveSigningKeyResponse {
     pub message: String,
 }
 
-// ── HTTP listeners (`/api/http/listeners`) ──────────────────────────────
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct HttpListener {
     pub id: String,
@@ -878,7 +877,7 @@ pub struct HttpListenerList {
     pub listeners: Vec<HttpListener>,
 }
 
-// ── TCP/UDP listeners (`/api/tcp-udp/*`) ────────────────────────────────
+// TCP/UDP listeners (`/api/tcp udp/ `)
 // Mirrors `src/admin/handlers/tcp_udp.rs`. Note `protocol` is the site's TCP
 // port *name* (the map key in `SiteTcpConfig::ports`), not a transport
 // discriminator — the handler only surfaces TCP ports.
@@ -1070,8 +1069,8 @@ mod theme_dual_scheme_tests {
         })
     }
 
-    /// Pins the Phase 04 wire shape: `GET /api/theme` carries the dual-scheme
-    /// fields plus the `default` alias followed by the Halloy catalog.
+    /// Pins the `GET /api/theme` wire shape: dual-scheme fields and the
+    /// `default` alias precede the Halloy catalog.
     #[test]
     fn phase04_response_parses_with_dual_scheme_fields() {
         let payload = serde_json::json!({

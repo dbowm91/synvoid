@@ -114,7 +114,6 @@ pub fn realtime_header(props: &RealtimeHeaderProps) -> Html {
                     }
                     let reqs: Vec<f64> = data.iter().map(|m| m.requests_per_second).collect();
                     let blocked: Vec<f64> = data.iter().map(|m| m.blocked_per_second).collect();
-                    // Take last 10 for sparkline
                     let req_tail: Vec<f64> = reqs.iter().rev().take(10).rev().cloned().collect();
                     let block_tail: Vec<f64> =
                         blocked.iter().rev().take(10).rev().cloned().collect();
@@ -126,7 +125,6 @@ pub fn realtime_header(props: &RealtimeHeaderProps) -> Html {
         });
     }
 
-    // Update sparklines from real-time samples (appends to historical data)
     {
         let ws_state = ws_state.clone();
         let set_current_metrics = current_metrics.clone();

@@ -1,9 +1,4 @@
-//! Phase 04: protocol-listener task assembly for `UnifiedServer::run()`.
-//!
-//! Each `spawn_*` helper registers one subsystem family with
-//! `UnifiedServerRuntimeHandles`. The top-level `run()` keeps the visible
-//! order: HTTP → HTTPS → HTTP/3 → TCP/UDP pools → DNS → ACME → shutdown/drain.
-//! No new crates, no hidden second composition root.
+//! Register protocol listener and maintenance tasks with the unified server.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -215,8 +210,6 @@ pub(crate) async fn spawn_admin_service(
     // keep-alive connections accepted before this point.
     let _ = state.request_log_sink.set(admin_state.clone());
 
-    // `/health` reports what the upload validator realized. Startup now fails
-    // when it cannot be built, so the handle is normally present.
     if let Some(upload_health) = server.get_upload_health() {
         admin_state.set_upload_health(upload_health);
     }
@@ -224,9 +217,7 @@ pub(crate) async fn spawn_admin_service(
         admin_state.set_honeypot_runtime(honeypot_runtime);
     }
 
-    // R3: `/health` reports what the DNS runtime realized. The DNS server owns
-    // the live checker; hand the same handle to the admin state so the two
-    // cannot drift apart.
+    // Share the DNS server's live checker with admin health reporting.
     #[cfg(feature = "dns")]
     if let Some(dns_server) = server.get_dns_server() {
         admin_state.set_dns_health(dns_server.health_checker());
@@ -247,11 +238,8 @@ pub(crate) async fn spawn_admin_service(
         "admin",
         RuntimeHandleClass::ProtocolListener,
         async move {
-            // `into_make_service_with_connect_info` is load-bearing: the
-            // admin rate limiter and audit log key by client IP from the
-            // `ConnectInfo` extension. Plain `axum::serve` never populates
-            // it, which collapsed every client into a single global
-            // "unknown" bucket (60/min shared across all operators/tabs).
+            // Rate limiting and audit records require the client's `ConnectInfo`;
+            // plain `axum::serve` leaves every request in one unknown-IP bucket.
             axum::serve(
                 listener,
                 router.into_make_service_with_connect_info::<SocketAddr>(),

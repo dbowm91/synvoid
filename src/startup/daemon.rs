@@ -21,13 +21,9 @@ pub fn setup_signal_handlers(master_state: MasterState, process_manager: Arc<Pro
         }
     });
 
-    // Unix-specific signal handler for graceful shutdown.
-    //
-    // Signal handling notes:
-    // - This handles SIGTERM (not SIGINT/Ctrl+C which is handled separately above)
-    // - On Unix, SIGTERM is the standard signal for graceful shutdown request
-    // - On Windows, we rely solely on Ctrl+C (handled by ctrl_c() above)
-    // - The SIGTERM handler triggers the same graceful shutdown flow as Ctrl+C
+    // Unix-specific SIGTERM handler for graceful shutdown; triggers the same
+    // flow as Ctrl+C. SIGINT is handled separately above, and Windows relies
+    // solely on `ctrl_c()`.
     #[cfg(unix)]
     {
         let state = master_state.clone();

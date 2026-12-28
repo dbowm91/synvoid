@@ -6,10 +6,9 @@ use synvoid_waf::request_sanitization::RequestSanitizer;
 
 /// Early request hooks owned by the WAF composition root.
 ///
-/// Post-Phase 19 this trait carries only the trust-token check. The former
-/// always-`Pass` `check_early` stage was removed: block-store admission lives
-/// in the worker composition root and every request proceeds directly to full
-/// preparation. See `architecture/waf_ownership_convergence.md`.
+/// Provides the trust-token check. Block-store admission belongs to worker
+/// composition; requests proceed to full preparation.
+/// See `architecture/waf_ownership_convergence.md`.
 pub trait EarlyWafHooks {
     fn verify_trust_token(&self, client_ip: IpAddr, token: &str) -> bool;
 }
@@ -29,7 +28,7 @@ const INTERNAL_HEALTH_PATH: &str = "/__internal__/health";
 const INTERNAL_READY_PATH: &str = "/__internal__/ready";
 const HTTP01_CHALLENGE_PREFIX: &str = "/.well-known/synvoid-challenge/";
 
-/// Request metadata extracted exactly once per request (Phase 02).
+/// Request metadata extracted once per request.
 ///
 /// `host` is the canonical host (lowercase, no port, no IPv6 brackets, no
 /// trailing dot), so routing never re-reads the raw header and never has to
@@ -150,10 +149,7 @@ pub fn should_skip_waf_from_trust_cookie<W: EarlyWafHooks>(
     false
 }
 
-/// Post-Phase 19 the always-`Pass` early stage is gone: every request proceeds
-/// directly to full preparation. This helper is retained only so existing
-/// import paths keep compiling; it always reports `Pass` and must not gain
-/// new callers.
+/// Compatibility helper that always reports `Pass`; do not add callers.
 pub fn early_waf_decision<W: EarlyWafHooks>(
     _waf: &W,
     _client_ip: IpAddr,

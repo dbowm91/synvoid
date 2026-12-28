@@ -27,8 +27,7 @@ pub trait BlockListStore: Send + Sync + 'static {
     /// The concrete store cannot record [`BlockProvenance`], so the
     /// provenance is degraded to [`BlockProvenanceKind::LegacyUnknown`]
     /// semantics. Implementors with provenance-aware stores must override
-    /// this method; the fallback emits a warning so provenance loss is
-    /// visible in logs (see M-01).
+    /// this method; the fallback warns when provenance is lost.
     fn block_ip_with_provenance(
         &self,
         ip: IpAddr,

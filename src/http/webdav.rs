@@ -1,15 +1,3 @@
-//! WebDAV support for SynVoid
-//!
-//! This module implements WebDAV (Web-based Distributed Authoring and Versioning) protocol
-//! support using Axum. WebDAV extends HTTP with methods for collaborative file management.
-//!
-//! Supported methods:
-//! - PROPFIND: List properties of a resource (directory listing)
-//! - MKCOL: Create a collection (directory)
-//! - MOVE: Move a resource
-//! - COPY: Copy a resource
-//! - GET, PUT, DELETE: Standard HTTP file operations
-
 use axum::{
     extract::{Path as AxumPath, State},
     http::{HeaderMap, StatusCode},
@@ -24,14 +12,11 @@ use crate::admin::verify_admin_token_async;
 use crate::config::ConfigManager;
 use synvoid_static_files::file_manager::FileManager;
 
-/// WebDAV configuration
+/// WebDAV server configuration.
 #[derive(Debug, Clone)]
 pub struct WebDavConfig {
-    /// Enable WebDAV support
     pub enabled: bool,
-    /// Root path for WebDAV operations
     pub root_path: String,
-    /// Require authentication for WebDAV operations
     pub require_auth: bool,
 }
 
@@ -45,7 +30,6 @@ impl Default for WebDavConfig {
     }
 }
 
-/// State for WebDAV handler
 #[derive(Clone)]
 struct WebDavState {
     // SAFETY_REASON: Debugging - stored for introspection
@@ -56,7 +40,6 @@ struct WebDavState {
     webdav_config: WebDavConfig,
 }
 
-/// Verify authentication from request headers
 async fn require_auth(state: &WebDavState, headers: &HeaderMap) -> Result<(), StatusCode> {
     if !state.webdav_config.require_auth {
         return Ok(());
@@ -77,7 +60,6 @@ async fn require_auth(state: &WebDavState, headers: &HeaderMap) -> Result<(), St
     Ok(())
 }
 
-/// Normalize path to ensure it starts with /
 fn normalize_path(path: &str) -> String {
     if path.is_empty() {
         return "/".to_string();
@@ -88,7 +70,6 @@ fn normalize_path(path: &str) -> String {
     path.to_string()
 }
 
-/// Extract destination header for MOVE/COPY operations
 fn get_destination_header(headers: &HeaderMap) -> Result<String, StatusCode> {
     headers
         .get("Destination")
@@ -100,7 +81,6 @@ fn get_destination_header(headers: &HeaderMap) -> Result<String, StatusCode> {
         .map(|s| s.to_string())
 }
 
-/// Extract Depth header (default is infinity for WebDAV)
 fn get_depth_header(headers: &HeaderMap) -> String {
     headers
         .get("Depth")
@@ -109,7 +89,6 @@ fn get_depth_header(headers: &HeaderMap) -> String {
         .to_string()
 }
 
-/// Check if Overwrite header is set to T
 fn get_overwrite_header(headers: &HeaderMap) -> bool {
     headers
         .get("Overwrite")
@@ -118,11 +97,6 @@ fn get_overwrite_header(headers: &HeaderMap) -> bool {
         .unwrap_or(true)
 }
 
-// ============================================================================
-// PROPFIND Handler - List directory properties
-// ============================================================================
-
-/// Handle PROPFIND requests - list properties of a resource
 async fn propfind_handler(
     state: &WebDavState,
     path: &str,
@@ -135,7 +109,6 @@ async fn propfind_handler(
 
     tracing::debug!("WebDAV PROPFIND: path={}, depth={}", path, depth);
 
-    // Get directory listing
     let listing = state
         .file_manager
         .list_directory(&path)
@@ -147,7 +120,6 @@ async fn propfind_handler(
             status
         })?;
 
-    // Generate WebDAV XML response
     let xml = generate_propfind_response(&path, &listing);
 
     Response::builder()
@@ -158,7 +130,6 @@ async fn propfind_handler(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-/// Generate PROPFIND XML response
 fn generate_propfind_response(
     path: &str,
     listing: &synvoid_static_files::file_manager::DirectoryListing,
@@ -167,7 +138,6 @@ fn generate_propfind_response(
     xml.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     xml.push_str(r#"<D:multistatus xmlns:D="DAV:">"#);
 
-    // Response for the requested resource itself
     xml.push_str(&format!(
         r#"<D:response><D:href>{}</D:href><D:propstat><D:prop>
         <D:displayname>{}</D:displayname>
@@ -179,7 +149,6 @@ fn generate_propfind_response(
         escape_xml(path.trim_end_matches('/'))
     ));
 
-    // Responses for each entry in the directory
     for entry in &listing.entries {
         let href = &entry.path;
         let display_name = &entry.name;
@@ -228,7 +197,6 @@ fn generate_propfind_response(
     xml
 }
 
-/// Escape special XML characters
 fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -237,11 +205,6 @@ fn escape_xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-// ============================================================================
-// MKCOL Handler - Create collection (directory)
-// ============================================================================
-
-/// Handle MKCOL requests - create a new collection (directory)
 async fn mkcol_handler(
     state: &WebDavState,
     path: &str,
@@ -254,23 +217,19 @@ async fn mkcol_handler(
 
     tracing::debug!("WebDAV MKCOL: path={}", path);
 
-    // MKCOL does not accept a request body
     if !body.is_empty() {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
-    // Check if path already exists
     let listing = state.file_manager.list_directory(&path).await;
     if listing.is_ok() {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
 
-    // Try to read file at path - if it succeeds, path exists as a file
     if state.file_manager.read_file(&path).await.is_ok() {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
 
-    // Create the directory
     state
         .file_manager
         .create_directory(&path)
@@ -289,11 +248,6 @@ async fn mkcol_handler(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-// ============================================================================
-// MOVE Handler - Move/rename a resource
-// ============================================================================
-
-/// Handle MOVE requests - move a resource to a new location
 async fn move_handler(
     state: &WebDavState,
     path: &str,
@@ -312,9 +266,7 @@ async fn move_handler(
         overwrite
     );
 
-    // Parse destination to get just the path
     let dest_path = if destination.starts_with("http://") || destination.starts_with("https://") {
-        // Full URL - extract path
         url::Url::parse(&destination)
             .map(|u| u.path().to_string())
             .unwrap_or_else(|_| destination.clone())
@@ -324,7 +276,6 @@ async fn move_handler(
 
     let dest_path = normalize_path(&dest_path);
 
-    // Check if destination exists
     let dest_exists = state.file_manager.list_directory(&dest_path).await.is_ok()
         || state.file_manager.read_file(&dest_path).await.is_ok();
 
@@ -332,7 +283,6 @@ async fn move_handler(
         return Err(StatusCode::PRECONDITION_FAILED);
     }
 
-    // Delete destination if it exists and overwrite is true
     if dest_exists && overwrite {
         state.file_manager.delete(&dest_path).await.map_err(|e| {
             let status =
@@ -342,7 +292,6 @@ async fn move_handler(
         })?;
     }
 
-    // Perform the rename/move
     state
         .file_manager
         .rename(&source, &dest_path)
@@ -368,11 +317,6 @@ async fn move_handler(
     }
 }
 
-// ============================================================================
-// COPY Handler - Copy a resource
-// ============================================================================
-
-/// Handle COPY requests - copy a resource to a new location
 async fn copy_handler(
     state: &WebDavState,
     path: &str,
@@ -391,7 +335,6 @@ async fn copy_handler(
         overwrite
     );
 
-    // Parse destination to get just the path
     let dest_path = if destination.starts_with("http://") || destination.starts_with("https://") {
         url::Url::parse(&destination)
             .map(|u| u.path().to_string())
@@ -402,7 +345,6 @@ async fn copy_handler(
 
     let dest_path = normalize_path(&dest_path);
 
-    // Check if source exists
     let source_is_dir = state.file_manager.list_directory(&source).await.is_ok();
     let source_is_file = state.file_manager.read_file(&source).await.is_ok();
 
@@ -410,7 +352,6 @@ async fn copy_handler(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    // Check if destination exists
     let dest_exists = state.file_manager.list_directory(&dest_path).await.is_ok()
         || state.file_manager.read_file(&dest_path).await.is_ok();
 
@@ -418,7 +359,6 @@ async fn copy_handler(
         return Err(StatusCode::PRECONDITION_FAILED);
     }
 
-    // Delete destination if it exists and overwrite is true
     if dest_exists && overwrite {
         state.file_manager.delete(&dest_path).await.map_err(|e| {
             let status =
@@ -429,10 +369,8 @@ async fn copy_handler(
     }
 
     if source_is_dir {
-        // Copy directory recursively using a stack-based approach
         copy_directory_recursive(state, &source, &dest_path).await?;
     } else {
-        // Copy file
         let data = state.file_manager.read_file(&source).await.map_err(|e| {
             let status =
                 StatusCode::from_u16(e.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -466,17 +404,14 @@ async fn copy_handler(
     }
 }
 
-/// Recursively copy a directory using a stack-based approach
 async fn copy_directory_recursive(
     state: &WebDavState,
     source: &str,
     dest: &str,
 ) -> Result<(), StatusCode> {
-    // Use a stack for iterative traversal instead of recursion
     let mut stack: Vec<(String, String)> = vec![(source.to_string(), dest.to_string())];
 
     while let Some((src_path, dest_path)) = stack.pop() {
-        // Create destination directory
         state
             .file_manager
             .create_directory(&dest_path)
@@ -488,7 +423,6 @@ async fn copy_directory_recursive(
                 status
             })?;
 
-        // List source directory
         let listing = state
             .file_manager
             .list_directory(&src_path)
@@ -500,7 +434,6 @@ async fn copy_directory_recursive(
                 status
             })?;
 
-        // Add subdirectories and files to the stack
         for entry in listing.entries {
             let new_src_path = entry.path.clone();
             let new_dest_path = if dest_path.ends_with('/') {
@@ -510,10 +443,8 @@ async fn copy_directory_recursive(
             };
 
             if entry.is_directory {
-                // Add directory to stack to process later
                 stack.push((new_src_path, new_dest_path));
             } else {
-                // Copy file directly
                 let data = state
                     .file_manager
                     .read_file(&new_src_path)
@@ -542,11 +473,6 @@ async fn copy_directory_recursive(
     Ok(())
 }
 
-// ============================================================================
-// Standard HTTP Handlers (GET, PUT, DELETE)
-// ============================================================================
-
-/// Handle GET requests - retrieve a file
 async fn get_handler(
     state: &WebDavState,
     path: &str,
@@ -558,9 +484,7 @@ async fn get_handler(
 
     tracing::debug!("WebDAV GET: path={}", path);
 
-    // Check if it's a directory
     if state.file_manager.list_directory(&path).await.is_ok() {
-        // Return PROPFIND-like response for directories
         let listing = state
             .file_manager
             .list_directory(&path)
@@ -580,7 +504,6 @@ async fn get_handler(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    // It's a file
     let data = state.file_manager.read_file(&path).await.map_err(|e| {
         let status =
             StatusCode::from_u16(e.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -605,7 +528,6 @@ async fn get_handler(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-/// Handle PUT requests - create or update a file
 async fn put_handler(
     state: &WebDavState,
     path: &str,
@@ -618,7 +540,6 @@ async fn put_handler(
 
     tracing::debug!("WebDAV PUT: path={}, size={}", path, body.len());
 
-    // Check if it's a directory
     if state.file_manager.list_directory(&path).await.is_ok() {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
@@ -640,7 +561,6 @@ async fn put_handler(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-/// Handle DELETE requests - delete a file or directory
 async fn delete_handler(
     state: &WebDavState,
     path: &str,
@@ -665,7 +585,6 @@ async fn delete_handler(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-/// Handle OPTIONS requests - return WebDAV support information
 async fn options_handler(_state: &WebDavState) -> Response {
     Response::builder()
         .status(StatusCode::OK)
@@ -684,12 +603,6 @@ async fn options_handler(_state: &WebDavState) -> Response {
         })
 }
 
-// ============================================================================
-// Router Creation
-// ============================================================================
-
-// SAFETY_REASON: Future use - WebDAV router creation
-#[allow(dead_code)]
 pub fn create_webdav_router(
     config: Arc<TokioRwLock<ConfigManager>>,
     file_manager: Arc<FileManager>,
@@ -704,13 +617,11 @@ pub fn create_webdav_router(
     };
 
     Router::new()
-        // Use any() to catch all methods and dispatch in the handler
         .route("/", any(webdav_handler))
         .route("/*path", any(webdav_handler))
         .with_state(Arc::new(state))
 }
 
-/// Combined WebDAV handler that dispatches based on HTTP method
 async fn webdav_handler(
     State(state): State<Arc<WebDavState>>,
     AxumPath(path): AxumPath<String>,
@@ -720,7 +631,6 @@ async fn webdav_handler(
     let method = req.method().clone();
     let state = state.as_ref();
 
-    // Dispatch based on method
     match method.as_str() {
         "GET" | "HEAD" => get_handler(state, &path, &headers).await,
         "PUT" => {

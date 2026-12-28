@@ -1,18 +1,11 @@
-//! Per-site HTTP Basic authentication (Phase 43, Workstream C).
+//! Per-site HTTP Basic authentication.
 //!
 //! CPU-hard bcrypt verification runs behind [`PasswordCrypto`] (bounded
-//! `spawn_blocking`), never directly on a Tokio core thread. The API is
-//! async on purpose: no `block_in_place` is hidden inside a sync wrapper.
-//!
-//! Semantics preserved (fail-closed):
-//! - malformed/missing Basic header → [`BasicAuthResult::Unauthorized`] (or
-//!   `CredentialsRequired` when no header is present at all);
-//! - unknown user and wrong password both execute exactly one bounded bcrypt
-//!   (dummy hash for unknown users), so account existence does not leak
-//!   through large timing differences;
-//! - crypto overload authenticates nobody and surfaces as
-//!   [`BasicAuthResult::BackendBusy`] so HTTP policy can map it to 503
-//!   (distinct from 401) without revealing usernames.
+//! `spawn_blocking`), never directly on a Tokio core thread; the API is async
+//! on purpose. Fail-closed: malformed/missing headers are Unauthorized (or
+//! `CredentialsRequired`); unknown users and wrong passwords each run one
+//! bounded bcrypt (dummy hash for unknown users); overload returns
+//! `BackendBusy` so HTTP maps it to 503 without revealing usernames.
 
 use base64::Engine;
 use parking_lot::RwLock;

@@ -1,8 +1,8 @@
-//! Phase 29 Part F: packaged child-binary round trips.
+//! Packaged child-binary round trips.
 //!
 //! Spawns the real `synvoid-wasm-jail` / `synvoid-yara-jail` binaries (not
 //! in-process handlers) and completes load/invoke/scan/unload round trips
-//! over the Phase 22 framed protocol. Uses the test-only
+//! over the framed protocol. Uses the test-only
 //! `SYNVOID_JAIL_PERMIT_NO_SANDBOX=1` hatch so hermetic CI hosts without a
 //! strict backend still exercise framing, digests, limits, and supervision
 //! for real. Production spawn paths never set the hatch.

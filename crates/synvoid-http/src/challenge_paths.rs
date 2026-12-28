@@ -20,11 +20,9 @@ use crate::response_helpers::{format_http_only_cookie, format_secure_http_only_c
 
 /// Narrow capability consumed by challenge-path dispatch.
 ///
-/// Post-Phase 19 this trait carries only challenge rendering/verification.
-/// Timed IP blocks are worker admission / control-plane authority
-/// (`block_ip_with_provenance`); honeypot/CSS-trap hits deny the immediate
-/// request here without pretending to write block history. See
-/// `architecture/waf_ownership_convergence.md`.
+/// This trait provides challenge rendering and verification. Timed IP blocks
+/// belong to worker admission; honeypot and CSS-trap hits deny only the
+/// immediate request here. See `architecture/waf_ownership_convergence.md`.
 pub trait ChallengePathWaf {
     fn generate_challenge_page(
         &self,
@@ -129,8 +127,8 @@ where
     if path.starts_with(HONEYPOT_PREFIX) {
         counter!("synvoid.honeypot.hit").increment(1);
         tracing::info!("HTTP honeypot accessed: {} by {}", path, client_ip);
-        // Phase 19: timed blocks are worker admission / control-plane authority,
-        // not WAF convenience writes. Deny the immediate request here.
+        // Timed blocks belong to worker admission; deny this request without
+        // writing block history.
         on_log(408, true);
         return Some(build_response_with_alt_svc(
             408,
@@ -265,9 +263,8 @@ where
 
         if res == AssetRequestResult::InvalidAsset {
             tracing::warn!("Bot detected via CSS aspect-ratio trap: IP {}", client_ip);
-            // Phase 19: no WAF block-store write here; the trap denies via the
-            // redirect/drop action below while timed blocks stay with worker
-            // admission / control-plane authority.
+            // Deny through the redirect/drop action; timed blocks belong to
+            // worker admission.
         }
 
         match action {

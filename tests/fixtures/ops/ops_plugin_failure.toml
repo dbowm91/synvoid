@@ -1,5 +1,5 @@
 # TEST FIXTURE - NOT FOR PRODUCTION
-# Plugin failure test configuration for Phase 16 runtime operations drill
+# Plugin failure test configuration for runtime operations test
 # References a nonexistent plugin to test failure isolation
 
 [server]

@@ -11,7 +11,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use sha2::Sha256;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
+#[cfg(test)]
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 pub use synvoid_block_store::{BlockProvenance, BlockProvenanceKind, BlocklistEvent};
 use synvoid_core::admin_mutation::{
@@ -20,22 +22,22 @@ use synvoid_core::admin_mutation::{
 };
 use utoipa::ToSchema;
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn mesh_id_ban_sentinel_ip() -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn mesh_id_ban_reason(mesh_id: &str, reason: &str) -> String {
     format!("mesh_id_ban:{mesh_id}:{reason}")
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn is_mesh_id_ban_reason(reason: &str, mesh_id: &str) -> bool {
     reason.starts_with(&format!("mesh_id_ban:{mesh_id}:"))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn extract_mesh_id_from_ban_reason(reason: &str) -> Option<String> {
     let prefix = "mesh_id_ban:";
     if let Some(rest) = reason.strip_prefix(prefix) {
@@ -526,7 +528,7 @@ pub async fn ban_ip(
 
                 threat_intel.announce_local_block(ip, reason.clone(), duration, site_scope.clone());
 
-                // Iteration 50: Broadcast block event to workers so they preserve original provenance
+                // Broadcast block event to workers so they preserve original provenance
                 if let Some(ref pm) = state.process.process_manager {
                     let event_json = serde_json::to_string(&event).unwrap_or_default();
                     let pm = pm.clone();
@@ -665,7 +667,7 @@ pub async fn ban_mesh_id(
                 };
                 state.audit.log_audit_event(&audit_event);
 
-                // Iteration 50: Broadcast block event to workers so they preserve original provenance
+                // Broadcast block event to workers so they preserve original provenance
                 if let Some(ref pm) = state.process.process_manager {
                     let event_json = serde_json::to_string(&event).unwrap_or_default();
                     let pm = pm.clone();

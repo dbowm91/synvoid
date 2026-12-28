@@ -1,17 +1,6 @@
-//! Typed supervisor-control command outcomes and adapter.
+//! Typed outcomes and errors for supervisor-control commands.
 //!
-//! This module owns the boundary between CLI command execution and
-//! supervisor IPC handlers. It converts typed supervisor-control commands
-//! into existing handler calls and returns structured outcomes rather than
-//! ad-hoc strings or generic errors.
-//!
-//! ## Boundary Model
-//!
-//! ```text
-//! SupervisorControlCommand -> execute_supervisor_control_command()
-//!     -> Result<SupervisorControlOutcome, SupervisorControlError>
-//!     -> exit code
-//! ```
+//! The adapter maps IPC handler results to structured CLI outcomes and errors.
 
 use super::plan::SupervisorControlCommand;
 
@@ -128,25 +117,7 @@ impl SupervisorControlOutcome {
     }
 }
 
-/// Typed error from a failed supervisor-control command.
-///
-/// Each variant classifies the failure mode so the CLI execution layer
-/// can produce meaningful messages and consistent exit codes.
-///
-/// ## Exit Code Mapping
-///
-/// All variants currently return exit code 1 for backwards compatibility.
-/// Future iterations may introduce variant-specific exit codes after a
-/// compatibility review:
-///
-/// ```text
-/// ConnectionUnavailable | Timeout         => 2
-/// Authentication                          => 3
-/// UnsupportedFeature                     => 4
-/// Protocol | InvalidResponse             => 5
-/// Io                                      => 6
-/// RequestRejected | Unknown              => 1
-/// ```
+/// Typed errors returned by supervisor-control commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SupervisorControlError {
     /// Could not connect to the supervisor process (e.g., no socket,
@@ -270,19 +241,7 @@ fn classify_control_error_message(msg: String) -> SupervisorControlError {
     SupervisorControlError::RequestRejected(msg)
 }
 
-/// Execute a supervisor-control command and return a typed outcome.
-///
-/// This adapter function dispatches to existing handler functions and
-/// wraps their results in structured types. Handlers that print internally
-/// will continue to do so; the outcome indicates successful completion.
-///
-/// # Arguments
-///
-/// * `command` - A typed supervisor-control command from the planning layer.
-///
-/// # Returns
-///
-/// A typed outcome on success, or a typed error on failure.
+/// Execute a supervisor-control command and return its typed outcome or error.
 pub fn execute_supervisor_control_command(
     command: SupervisorControlCommand,
 ) -> Result<SupervisorControlOutcome, SupervisorControlError> {

@@ -1,4 +1,4 @@
-//! Phase 125 Workstream D — absent-by-design contract for the DNS runtime DTO.
+//! Absent-by-design contract for the DNS runtime DTO.
 //!
 //! The DNS runtime vocabulary must not expose *active settings* for persisted
 //! features that are unsupported, deferred, or unwired. These tests pin that
@@ -37,19 +37,17 @@ fn assert_no_runtime_field(forbidden: &[&str]) {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Unsupported / deferred features must have no active runtime setting
-// ---------------------------------------------------------------------------
 
 #[test]
 fn rpz_has_no_runtime_setting() {
-    // dns.rpz.* is fail-closed in `DnsConfig::validate()` (Phase 45).
+    // dns.rpz.* is fail-closed in `DnsConfig::validate()`.
     assert_no_runtime_field(&["rpz:"]);
 }
 
 #[test]
 fn prefetch_has_no_runtime_setting() {
-    // dns.prefetch.* is fail-closed in `DnsConfig::validate()` (Phase 45).
+    // dns.prefetch.* is fail-closed in `DnsConfig::validate()`.
     assert_no_runtime_field(&["prefetch:"]);
 }
 
@@ -62,13 +60,13 @@ fn custom_trust_anchor_lifecycle_has_no_runtime_setting() {
 
 #[test]
 fn edns_padding_has_no_runtime_setting() {
-    // dns.settings.padding.* is fail-closed (Phase 45).
+    // dns.settings.padding.* is fail-closed.
     assert_no_runtime_field(&["padding:"]);
 }
 
 #[test]
 fn qname_privacy_has_no_runtime_setting() {
-    // dns.settings.qname_privacy.* is fail-closed (Phase 45).
+    // dns.settings.qname_privacy.* is fail-closed.
     assert_no_runtime_field(&["qname_privacy:"]);
 }
 
@@ -109,9 +107,7 @@ fn unsupported_transfer_update_notify_settings_have_no_runtime_setting() {
     assert_no_runtime_field(&["update_operator:", "notify_allowlist:", "axfr_requestors:"]);
 }
 
-// ---------------------------------------------------------------------------
 // Composition/provider-owned material must not enter the runtime DTO
-// ---------------------------------------------------------------------------
 
 #[test]
 fn certificate_material_is_not_in_the_runtime_dto() {
@@ -142,9 +138,7 @@ fn dns64_prefix_is_parsed_not_a_string() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Absent-by-design invariants on the runtime values themselves
-// ---------------------------------------------------------------------------
 
 #[test]
 fn disabled_encrypted_transports_carry_no_bind_address() {

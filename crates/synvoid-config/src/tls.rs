@@ -4,10 +4,8 @@ use utoipa::ToSchema;
 
 use super::validation::ConfigValidationError;
 
-/// TLS 1.2 cipher suites enforced by default when
-/// [`TlsConfig::enable_tls_12_fallback`] is on and [`TlsConfig::tls12_ciphers`]
-/// is empty (audit finding S6b). Ephemeral ECDHE for forward secrecy, AEAD
-/// only: no CBC, no static RSA key exchange.
+/// TLS 1.2 suites used when fallback is enabled and no allowlist is configured.
+/// They use ephemeral ECDHE and AEAD, with no CBC or static RSA key exchange.
 pub const DEFAULT_TLS12_CIPHER_SUITES: &[&str] = &[
     "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
     "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
@@ -53,22 +51,11 @@ pub struct TlsConfig {
     pub key_path: Option<String>,
     #[serde(default)]
     pub watch_dir: Option<String>,
-    /// **Telemetry only — this setting selects nothing.**
+    /// Telemetry only; this setting does not select post-quantum key exchange.
     ///
-    /// It does not enable or disable post-quantum TLS key exchange. Availability
-    /// comes from the compiled-in rustls `prefer-post-quantum` cargo feature,
-    /// which `synvoid-tls` always enables — *not* from this key, and *not* from
-    /// the root `post-quantum` marker feature, which only wires outbound
-    /// http-client and admin egress. There is no configuration file value that
-    /// turns hybrid key exchange off.
-    ///
-    /// The default is `true`, so existing configuration parses unchanged; the
-    /// value is read only to emit a debug log and a counter. Do not document
-    /// this as a switch, and do not add a `validate()` rejection for it: it
-    /// defaults to `true`, so rejecting it would break every default config.
-    ///
-    /// Phase 140 recorded and documented the gap between the name and the
-    /// behaviour (`architecture/dns_provider_inversion_phase140_closeout.md`).
+    /// Hybrid key exchange comes from the compiled-in rustls feature, not this
+    /// field. The default is `true`; the value is read only for a debug log and
+    /// counter and must not be rejected by validation.
     #[serde(default = "default_prefer_post_quantum")]
     pub prefer_post_quantum: bool,
     #[serde(default = "default_tls_1_3_only")]
@@ -86,7 +73,7 @@ pub struct TlsConfig {
     pub ocsp_stapling_enabled: bool,
     #[serde(default)]
     pub ocsp_response_path: Option<String>,
-    /// Require a loaded OCSP staple (audit finding S4).
+    /// Require a loaded OCSP staple.
     ///
     /// With `ocsp_stapling_enabled = true` and no loadable
     /// `ocsp_response_path`, startup fails instead of silently serving an
@@ -178,9 +165,8 @@ impl TlsConfig {
                 }
             }
         }
-        // Audit finding S6b: the TLS 1.2 allowlist is validated even when TLS
-        // is disabled, because `configtest` must reject a typo without a live
-        // listener. Names are resolved to rustls suites by `synvoid-tls`.
+        // Validate cipher names even when TLS is disabled, so configtest
+        // rejects typos without requiring a live listener.
         for raw_name in &self.tls12_ciphers {
             let name = raw_name.trim();
             if name.is_empty() {
@@ -214,8 +200,7 @@ impl TlsConfig {
             );
         }
 
-        // Audit finding S4: `ocsp_required` turns a silent unstapled handshake
-        // into a startup failure.
+        // Fail startup rather than silently serving an unstapled handshake.
         if self.ocsp_required {
             if !self.ocsp_stapling_enabled {
                 return Err(ConfigValidationError {
@@ -338,8 +323,7 @@ pub enum AcmeChallengeType {
     Dns01,
 }
 
-/// Minimum TLS protocol version carried by a per-site or per-listener policy
-/// (audit finding M3, design C).
+/// Minimum TLS protocol version in a per-site or per-listener policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, JsonSchema, ToSchema)]
 pub enum TlsMinVersion {
     /// TLS 1.2 floor — the same range `enable_tls_12_fallback` selects.

@@ -1,28 +1,21 @@
 //! Plugin application lifecycle composition (root-owned).
 //!
-//! Phase 21: the unified [`PluginManager`] and [`PluginManagerLifecycle`]
-//! are canonical in `synvoid_plugin_runtime::plugin_manager`. This module is
-//! a compatibility facade re-exporting them together with the shared WASM
-//! plugin types. Reusable runtime behavior — manifest/capability validation,
-//! trust-tier and signature decisions, WASM execution policy,
-//! timeout/resource-limit policy, quarantine and failure accounting — lives
-//! only in `synvoid-plugin-runtime` and must not gain a second copy here.
+//! [`PluginManager`] and [`PluginManagerLifecycle`] are canonical in
+//! `synvoid_plugin_runtime::plugin_manager`; this module re-exports them with
+//! shared WASM plugin types. Reusable runtime behavior lives only in
+//! `synvoid-plugin-runtime`, never a second copy here.
 //!
-//! Root retains application composition only: loading plugins from
-//! application configuration, mesh-aware module resolution (below),
-//! attaching the runtime to worker state, and supervisor task ownership via
-//! `crate::server::plugin_runtime::PluginRuntimeOwner` (which owns the
-//! hot-reload watcher; never `std::mem::forget`).
+//! Root retains composition only: loading plugins from config, mesh-aware
+//! module resolution, attaching runtime to worker state, and supervisor task
+//! ownership via `PluginRuntimeOwner` (owns hot-reload; never `std::mem::forget`).
 
 pub mod unsafe_native_loader;
 
-/// Narrow native-extension backend wiring (Phase 28).
+/// Narrow native-extension backend wiring.
 ///
-/// Available only with the `unsafe-native-extensions` feature. The root
-/// composition may inject a backend via `PluginManager::with_native_backend`;
-/// request-path code stays on the narrow trait and never sees loader handles.
-/// Re-exported from the canonical `synvoid-native-extension` crate directly
-/// so the capability owner is explicit at the composition root.
+/// Available only with `unsafe-native-extensions`. Root composition may inject
+/// a backend via `PluginManager::with_native_backend`; request-path code stays
+/// on the narrow trait and never sees loader handles.
 #[cfg(feature = "unsafe-native-extensions")]
 pub use synvoid_native_extension::{
     InProcessNativeBackend, NativeExtensionBackend, NativeExtensionHandle,
@@ -60,15 +53,9 @@ pub fn resolve_mesh_plugin_bytes(name: &str) -> Option<Vec<u8>> {
 
 /// Load a WASM plugin, preferring mesh-distributed bytes when available.
 ///
-/// This replaces the former mesh-gated `PluginManager::load_wasm_plugin`
-/// inherent method that was removed with the root duplicate manager. The
-/// no-mesh build uses `PluginManager::load_wasm_plugin` directly.
-///
-/// Manifest authority is inherited from
-/// `PluginManager::load_wasm_plugin_from_bytes`, which enforces
-/// `prepare_plugin_load` policy and uses `PreparedPluginLoad::effective_limits`.
-/// Root owns only mesh byte resolution here; manifest/capability validation
-/// stays in `synvoid-plugin-runtime` and must not gain a second copy.
+/// Manifest authority stays in `PluginManager::load_wasm_plugin_from_bytes`
+/// (`prepare_plugin_load` policy and `PreparedPluginLoad::effective_limits`);
+/// root owns only mesh byte resolution here.
 #[cfg(feature = "mesh")]
 pub fn load_wasm_plugin_with_mesh_fallback(
     manager: &PluginManager,

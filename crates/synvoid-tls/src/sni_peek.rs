@@ -10,13 +10,11 @@ pub fn extract_sni(data: &[u8]) -> Result<Option<String>, SniError> {
         return Err(SniError::TooShort);
     }
 
-    // TLS record layer: ContentType (1) + Version (2) + Length (2)
     let content_type = data[0];
     if content_type != 0x16 {
         return Err(SniError::NotHandshake(content_type));
     }
 
-    // TLS version (record layer)
     let _record_version = u16::from_be_bytes([data[1], data[2]]);
     let record_len = u16::from_be_bytes([data[3], data[4]]) as usize;
 
@@ -34,7 +32,6 @@ fn parse_client_hello_sni(data: &[u8]) -> Result<Option<String>, SniError> {
         return Err(SniError::TooShort);
     }
 
-    // Handshake message: type (1) + length (3)
     let msg_type = data[0];
     if msg_type != 0x01 {
         return Err(SniError::NotClientHello(msg_type));
@@ -47,14 +44,12 @@ fn parse_client_hello_sni(data: &[u8]) -> Result<Option<String>, SniError> {
 
     let hello = &data[4..4 + msg_len];
 
-    // ClientHello: version (2) + random (32) + session_id
     if hello.len() < 34 {
         return Err(SniError::TooShort);
     }
 
     let mut pos = 34; // skip version (2) + random (32)
 
-    // Session ID
     if pos >= hello.len() {
         return Err(SniError::TooShort);
     }
@@ -65,7 +60,6 @@ fn parse_client_hello_sni(data: &[u8]) -> Result<Option<String>, SniError> {
         return Err(SniError::TooShort);
     }
 
-    // Cipher suites
     let cipher_suites_len = ((hello[pos] as usize) << 8) | (hello[pos + 1] as usize);
     pos += 2 + cipher_suites_len;
 
@@ -73,16 +67,13 @@ fn parse_client_hello_sni(data: &[u8]) -> Result<Option<String>, SniError> {
         return Err(SniError::TooShort);
     }
 
-    // Compression methods
     let compression_len = hello[pos] as usize;
     pos += 1 + compression_len;
 
     if pos + 2 > hello.len() {
-        // No extensions — ClientHello without SNI
         return Ok(None);
     }
 
-    // Extensions
     let extensions_len = ((hello[pos] as usize) << 8) | (hello[pos + 1] as usize);
     pos += 2;
 
@@ -108,7 +99,6 @@ fn parse_sni_extension(data: &[u8]) -> Result<Option<String>, SniError> {
         }
 
         if ext_type == 0x0000 {
-            // SNI extension
             return parse_sni_list(&data[pos..pos + ext_len]);
         }
 
@@ -140,7 +130,6 @@ fn parse_sni_list(data: &[u8]) -> Result<Option<String>, SniError> {
         }
 
         if name_type == 0x00 {
-            // host_name type
             let name_bytes = &data[pos..pos + name_len];
             let hostname =
                 std::str::from_utf8(name_bytes).map_err(|_| SniError::InvalidHostname)?;
@@ -180,7 +169,6 @@ pub struct ClientHelloInfo {
 pub fn compute_ja4(data: &[u8]) -> Option<String> {
     let info = parse_client_hello_info(data).ok()??;
 
-    // TLS version
     let tls_version = match info.tls_version {
         0x0304 => "13",
         0x0303 => "12",
@@ -193,13 +181,10 @@ pub fn compute_ja4(data: &[u8]) -> Option<String> {
         }
     };
 
-    // Cipher count (2-digit zero-padded)
     let cipher_count = info.cipher_suites.len().min(99);
 
-    // SNI flag
     let sni_flag = if info.has_sni { "d" } else { "i" };
 
-    // First ALPN (first 2 characters)
     let first_alpn = info
         .alpn_values
         .first()
@@ -211,7 +196,6 @@ pub fn compute_ja4(data: &[u8]) -> Option<String> {
         first_alpn
     };
 
-    // Cipher hash: SHA256 of comma-separated sorted cipher suites (excluding GREASE)
     let mut ciphers: Vec<u16> = info
         .cipher_suites
         .into_iter()
@@ -225,7 +209,6 @@ pub fn compute_ja4(data: &[u8]) -> Option<String> {
         .join(",");
     let cipher_hash = sha256_hex_first12(&cipher_str);
 
-    // Extension hash: SHA256 of comma-separated sorted extension types (excluding GREASE)
     let mut exts: Vec<u16> = info
         .extensions
         .into_iter()
@@ -296,7 +279,6 @@ fn parse_client_hello_info(data: &[u8]) -> Result<Option<ClientHelloInfo>, SniEr
     let tls_version = u16::from_be_bytes([hello[0], hello[1]]);
     let mut pos = 34; // skip version (2) + random (32)
 
-    // Session ID
     if pos >= hello.len() {
         return Err(SniError::TooShort);
     }
@@ -307,7 +289,6 @@ fn parse_client_hello_info(data: &[u8]) -> Result<Option<ClientHelloInfo>, SniEr
         return Err(SniError::TooShort);
     }
 
-    // Cipher suites
     let cipher_suites_len = ((hello[pos] as usize) << 8) | (hello[pos + 1] as usize);
     pos += 2;
     let mut cipher_suites = Vec::new();
@@ -323,7 +304,6 @@ fn parse_client_hello_info(data: &[u8]) -> Result<Option<ClientHelloInfo>, SniEr
         return Err(SniError::TooShort);
     }
 
-    // Compression methods
     let compression_len = hello[pos] as usize;
     pos += 1 + compression_len;
 
@@ -337,7 +317,6 @@ fn parse_client_hello_info(data: &[u8]) -> Result<Option<ClientHelloInfo>, SniEr
         }));
     }
 
-    // Extensions
     let extensions_len = ((hello[pos] as usize) << 8) | (hello[pos + 1] as usize);
     pos += 2;
 
@@ -375,10 +354,8 @@ fn parse_extensions_for_ja4(data: &[u8]) -> Result<(Vec<u16>, Vec<String>, bool)
         ext_types.push(ext_type);
 
         if ext_type == 0x0000 {
-            // SNI
             has_sni = true;
         } else if ext_type == 0x0010 {
-            // ALPN
             if let Ok(alpns) = parse_alpn_extension(&data[pos..pos + ext_len]) {
                 alpn_values = alpns;
             }
@@ -424,7 +401,6 @@ fn parse_alpn_extension(data: &[u8]) -> Result<Vec<String>, SniError> {
 pub async fn peek_sni(stream: &mut tokio::net::TcpStream) -> Result<SniPeekResult, SniError> {
     use tokio::io::AsyncReadExt;
 
-    // Read the TLS record header + a chunk of the ClientHello
     let mut buf = vec![0u8; 4096];
     let n = stream
         .read(&mut buf)
@@ -480,8 +456,6 @@ mod tests {
 
     #[test]
     fn test_extract_sni_from_real_client_hello() {
-        // Minimal valid ClientHello with SNI "example.com"
-        // This is a crafted minimal TLS ClientHello
         let hello = build_test_client_hello("example.com");
         let result = extract_sni(&hello).unwrap();
         assert_eq!(result, Some("example.com".to_string()));
@@ -501,53 +475,41 @@ mod tests {
     }
 
     fn build_test_client_hello(hostname: &str) -> Vec<u8> {
-        // Build a minimal ClientHello with SNI
         let mut hello = Vec::new();
 
-        // Handshake header: type = ClientHello (0x01), placeholder for length
         hello.push(0x01);
         let len_pos = hello.len();
         hello.extend_from_slice(&[0, 0, 0]); // 3-byte length placeholder
 
-        // Client version TLS 1.2 (for compatibility)
         hello.extend_from_slice(&[0x03, 0x03]);
 
-        // Random (32 bytes)
         hello.extend_from_slice(&[0u8; 32]);
 
-        // Session ID (empty)
         hello.push(0);
 
-        // Cipher suites: TLS_AES_128_GCM_SHA256 (0x13, 0x01)
         hello.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]);
 
-        // Compression methods: null
         hello.push(0x01);
         hello.push(0x00);
 
-        // Extensions
         let ext_start = hello.len();
         hello.extend_from_slice(&[0x00, 0x00]); // placeholder for extensions length
 
-        // SNI extension (type 0x0000)
         let sni_data = build_sni_extension(hostname);
         hello.extend_from_slice(&sni_data);
 
-        // Fill in extensions length
         let ext_len: u16 = (hello.len() - ext_start - 2)
             .try_into()
             .expect("ClientHello extensions too large");
         hello[ext_start..ext_start + 2].copy_from_slice(&ext_len.to_be_bytes());
 
-        // Fill in handshake message length
         let msg_len = hello.len() - 4;
         hello[len_pos] = (msg_len >> 16) as u8;
         hello[len_pos + 1] = ((msg_len >> 8) & 0xFF) as u8;
         hello[len_pos + 2] = (msg_len & 0xFF) as u8;
 
-        // Wrap in TLS record layer
         let mut record = Vec::new();
-        record.push(0x16); // Handshake
+        record.push(0x16);
         record.extend_from_slice(&[0x03, 0x01]); // TLS 1.0 record version
         let record_len: u16 = hello
             .len()
@@ -561,18 +523,15 @@ mod tests {
 
     fn build_sni_extension(hostname: &str) -> Vec<u8> {
         let mut ext = Vec::new();
-        ext.extend_from_slice(&[0x00, 0x00]); // type = SNI
+        ext.extend_from_slice(&[0x00, 0x00]);
 
-        // Extension data length placeholder
         let len_pos = ext.len();
         ext.extend_from_slice(&[0x00, 0x00]);
 
-        // ServerNameList length placeholder
         let list_pos = ext.len();
         ext.extend_from_slice(&[0x00, 0x00]);
 
-        // ServerName entry: type = host_name (0), name
-        ext.push(0x00); // type
+        ext.push(0x00);
         let name_bytes = hostname.as_bytes();
         let name_len: u16 = name_bytes.len().try_into().unwrap_or(65535);
         let name_bytes = if name_bytes.len() > 65535 {
@@ -583,12 +542,10 @@ mod tests {
         ext.extend_from_slice(&name_len.to_be_bytes());
         ext.extend_from_slice(name_bytes);
 
-        // Fill in ServerNameList length
         let list_len = ext.len() - list_pos - 2;
         ext[list_pos] = (list_len >> 8) as u8;
         ext[list_pos + 1] = (list_len & 0xFF) as u8;
 
-        // Fill in extension data length
         let ext_data_len = ext.len() - len_pos - 2;
         ext[len_pos] = (ext_data_len >> 8) as u8;
         ext[len_pos + 1] = (ext_data_len & 0xFF) as u8;

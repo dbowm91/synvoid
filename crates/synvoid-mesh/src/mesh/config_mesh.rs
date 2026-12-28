@@ -30,7 +30,6 @@ impl MeshConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        // Validate genesis key configuration
         if let Some(ref genesis) = self.genesis_key {
             if genesis.is_first_node && !self.role.is_global() {
                 return Err(
@@ -465,15 +464,9 @@ impl MeshConfig {
 
     /// Derive a peer's role from the local allowlist, never from its own claim.
     ///
-    /// Every `local_upstreams[*].peered_wafs` entry that names `node_id` with
-    /// `allowed = true` is a grant. An ungranted peer is an `EDGE`: joining as
-    /// an edge is always permitted (subject to PoW and the service allowlist),
-    /// while a privileged role needs a grant that names it.
-    ///
-    /// Errors when the allowlist grants the node conflicting roles, or when
-    /// `claimed_role` is not the granted role. Both are authentication
-    /// failures: the caller logs the error, which names both roles, and closes
-    /// the session.
+    /// Each allowed `peered_wafs` entry is a role grant. Unlisted peers default
+    /// to `EDGE`; conflicting grants or a mismatched claim are authentication
+    /// failures and close the session.
     pub fn resolve_peer_role(
         &self,
         node_id: &str,

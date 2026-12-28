@@ -1,14 +1,7 @@
-//! Static guards for workflow security and ownership manifest.
-//!
-//! Ensures workflow files use pinned action versions and the ownership
-//! manifest is valid. CI-policy guards (cache-key naming, setup-rust
-//! action presence, etc.) were removed in Phase 3.
+//! Static guards require pinned workflow actions and a valid root-test
+//! ownership manifest.
 
 use synvoid_repo_guards::workspace_root;
-
-// ---------------------------------------------------------------------------
-// pinned_action_versions_guard
-// ---------------------------------------------------------------------------
 
 /// Workflow action references that must be pinned to a version tag or SHA.
 /// `uses:` lines ending with `@main`, `@master`, or a bare branch ref
@@ -71,10 +64,6 @@ fn pinned_action_versions_guard() {
         violations.join("\n")
     );
 }
-
-// ---------------------------------------------------------------------------
-// ownership_manifest_guard
-// ---------------------------------------------------------------------------
 
 #[test]
 fn ownership_manifest_guard() {

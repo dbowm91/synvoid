@@ -1,17 +1,10 @@
-//! Residual Phase 06 guard: the upload path programs against the executor
-//! trait, never a concrete `YaraScanner`.
+//! The upload path programs against `dyn YaraExecutor`, never a concrete scanner.
 //!
-//! Phase 03/05 made the execution mode a real seam: `dyn YaraExecutor` is the
-//! scan path, `YaraExecutionMode` is what `/health` reports, and the lane's
-//! `max_scan_input_bytes` is what the auto-window policy consults. A concrete
-//! `YaraScanner` construction in the production upload path would bypass all
-//! three.
-//!
-//! The documented in-process compatibility constructor is `with_yara`, which
-//! *accepts* a pre-built scanner and wraps it in `YaraScannerExecutor`; it
-//! constructs nothing here. Static source loading (`YaraScanner::load_source_text`)
-//! is allowed because it only reads text so every lane gets identical source
-//! and digest.
+//! Execution mode is reported by `/health`, and lane input limits drive
+//! auto-window policy; direct scanner construction would bypass those seams.
+//! The compatibility constructor `with_yara` accepts a prebuilt scanner, while
+//! `load_source_text` is allowed because each lane receives the same source and
+//! digest.
 
 mod support;
 

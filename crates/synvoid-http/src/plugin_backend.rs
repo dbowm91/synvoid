@@ -1,9 +1,7 @@
 //! Adapter impls binding the canonical plugin manager to the HTTP narrow traits.
 //!
-//! Phase 21: these impls lived on the root-crate duplicate `PluginManager` in
-//! `src/plugin/mod.rs`. The manager is now canonical in
-//! `synvoid-plugin-runtime`; the impls live here because this crate owns the
-//! traits (orphan rule), keeping request-path code on narrow traits.
+//! The manager is owned by `synvoid-plugin-runtime`; these adapters live here
+//! because this crate owns the narrow HTTP traits.
 
 use std::collections::HashMap;
 use std::sync::Arc;

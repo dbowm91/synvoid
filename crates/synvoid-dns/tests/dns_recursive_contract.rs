@@ -1,6 +1,6 @@
-//! Phase 06 recursive-semantics contract.
+//! Recursive-semantics contract.
 //!
-//! Every case here pins one of R1-R7: an upstream failure is not an absence of
+//! Every case here pins one of these behaviors: an upstream failure is not an absence of
 //! records, stale data is only a fallback, the cache key is honest, the
 //! firewall and limits are enforced, and an upstream port is honoured.
 //!
@@ -31,10 +31,6 @@ use synvoid_dns::wire::{
 };
 
 mod support;
-
-// ══════════════════════════════════════════════════════════════════════
-// Stub resolver
-// ══════════════════════════════════════════════════════════════════════
 
 /// What the stub answers for one qtype.
 #[derive(Debug, Clone)]
@@ -206,10 +202,6 @@ impl DnsResolver for StubResolver {
     }
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Server harness
-// ══════════════════════════════════════════════════════════════════════
-
 struct Harness {
     server: Arc<RecursiveDnsServer>,
     addr: SocketAddr,
@@ -248,8 +240,6 @@ impl Harness {
         let stub = StubResolver::new();
         let addr = SocketAddr::from(([127, 0, 0, 1], free_udp_tcp_port()));
         config.bind_address = addr;
-        // A test that provokes failures must not trip the breaker and turn the
-        // next assertion into a CircuitBreakerOpen.
         config.circuit_breaker.failure_threshold = u32::MAX;
 
         let server = Arc::new(RecursiveDnsServer::with_resolver(
@@ -294,13 +284,9 @@ fn blocked_by_qname(name: &str) -> Arc<parking_lot::RwLock<DnsFirewall>> {
     Arc::new(parking_lot::RwLock::new(firewall))
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Wire helpers
-// ══════════════════════════════════════════════════════════════════════
-
 /// A recursive query with explicit RD/CD and an optional DO bit.
 fn query(id: u16, qname: &str, qtype: u16, cd: bool, do_bit: bool) -> Vec<u8> {
-    let mut flags: u16 = 0x0100; // RD
+    let mut flags: u16 = 0x0100;
     if cd {
         flags |= 0x0010;
     }
@@ -308,16 +294,15 @@ fn query(id: u16, qname: &str, qtype: u16, cd: bool, do_bit: bool) -> Vec<u8> {
     let mut query = Vec::new();
     query.extend_from_slice(&id.to_be_bytes());
     query.extend_from_slice(&flags.to_be_bytes());
-    query.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-    query.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-    query.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-    query.extend_from_slice(&u16::from(do_bit).to_be_bytes()); // ARCOUNT
+    query.extend_from_slice(&1u16.to_be_bytes());
+    query.extend_from_slice(&0u16.to_be_bytes());
+    query.extend_from_slice(&0u16.to_be_bytes());
+    query.extend_from_slice(&u16::from(do_bit).to_be_bytes());
     query.extend_from_slice(&encode_name(qname).expect("valid query name"));
     query.extend_from_slice(&qtype.to_be_bytes());
-    query.extend_from_slice(&1u16.to_be_bytes()); // IN
+    query.extend_from_slice(&1u16.to_be_bytes());
 
     if do_bit {
-        // OPT: root owner, type 41, class 4096, TTL 0, DO set, no options.
         query.push(0);
         query.extend_from_slice(&41u16.to_be_bytes());
         query.extend_from_slice(&4096u16.to_be_bytes());
@@ -395,8 +380,6 @@ async fn udp_query(addr: SocketAddr, query: &[u8]) -> Vec<u8> {
 async fn tcp_query(addr: SocketAddr, query: &[u8]) -> Vec<u8> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    // `start()` binds the TCP listener from a spawned task, so the connect is
-    // retried rather than raced.
     let mut stream = None;
     for _ in 0..40 {
         if let Ok(connected) = tokio::net::TcpStream::connect(addr).await {
@@ -429,10 +412,6 @@ async fn tcp_query(addr: SocketAddr, query: &[u8]) -> Vec<u8> {
 fn cache_key(qname: &str, qtype: u16, cd: bool, do_bit: bool) -> RecursiveCacheKey {
     RecursiveCacheKey::with_flags(qname.as_bytes(), qtype, None, do_bit, cd)
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// 1. Upstream failure is SERVFAIL, never a cached NODATA
-// ══════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 async fn upstream_timeout_is_servfail_and_is_not_cached() {
@@ -484,10 +463,6 @@ async fn upstream_refusal_is_servfail_not_nodata() {
     assert!(harness.cache().is_empty());
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 2. NXDOMAIN keeps its rcode and its SOA-derived TTL
-// ══════════════════════════════════════════════════════════════════════
-
 #[tokio::test]
 async fn upstream_nxdomain_is_rcode_3_cached_with_the_soa_ttl() {
     let harness = Harness::start().await;
@@ -511,8 +486,6 @@ async fn upstream_nxdomain_is_rcode_3_cached_with_the_soa_ttl() {
         other => panic!("expected a fresh NXDOMAIN entry, got {other:?}"),
     }
 
-    // The entry is reused: the stub has no answer any more, so only the cache
-    // can produce the second NXDOMAIN.
     harness.stub.clear();
     let cached = udp_query(harness.addr, &query(0x2002, "nxd.test.", 1, false, false)).await;
     assert_eq!(
@@ -526,10 +499,6 @@ async fn upstream_nxdomain_is_rcode_3_cached_with_the_soa_ttl() {
         "the cached NXDOMAIN must not be re-fetched"
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// 3. Empty NOERROR is NODATA with the SOA TTL
-// ══════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 async fn empty_noerror_is_nodata_with_the_soa_ttl() {
@@ -565,10 +534,6 @@ async fn empty_noerror_is_nodata_with_the_soa_ttl() {
     assert_eq!(harness.stub.calls(), vec![1], "NODATA is cached");
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 4. Stale is a fallback with TTL 30, and it stops at stale_ttl
-// ══════════════════════════════════════════════════════════════════════
-
 fn insert_expiring_entry(harness: &Harness, qname: &str, ttl: u32) {
     harness.cache().insert_positive(
         cache_key(qname, 1, false, false),
@@ -602,8 +567,6 @@ async fn expired_entry_plus_upstream_failure_is_stale_with_ttl_30() {
         "the stale metric must record the fallback"
     );
 
-    // The refresh is scheduled; give it a moment to record that it ran without
-    // changing the answer the client already received.
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
@@ -655,10 +618,6 @@ async fn entry_beyond_the_stale_window_is_servfail() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 5. TTL 0 is not cacheable
-// ══════════════════════════════════════════════════════════════════════
-
 #[tokio::test]
 async fn ttl_zero_answers_are_served_but_not_cached() {
     let harness = Harness::start().await;
@@ -681,10 +640,6 @@ async fn ttl_zero_answers_are_served_but_not_cached() {
         "a TTL-0 answer must be fetched again"
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// 6. One cache key: CD, case, and the DO bit
-// ══════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 async fn cd_and_non_cd_queries_do_not_share_a_validation_state() {
@@ -748,11 +703,6 @@ async fn mixed_case_qnames_share_one_cache_entry() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 7. Coalesced waiters keep their own ID and question
-// ══════════════════════════════════════════════════════════════════════
-
-/// A printable label for a coalescer result (the type has no `Debug`).
 fn coalesce_kind(result: &Option<CoalesceResult>) -> &'static str {
     match result {
         Some(CoalesceResult::Response(_)) => "Response",
@@ -792,7 +742,6 @@ async fn coalesced_waiters_each_receive_their_own_message_id() {
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // The owner's response body: the query with QR set and one A record.
     let mut shared = owner_query.clone();
     shared[2] |= 0x80;
     shared[6..8].copy_from_slice(&1u16.to_be_bytes());
@@ -833,8 +782,6 @@ async fn coalescer_never_delivers_a_different_question() {
     let key = QueryKey::from_query(&owner_query, None, None).expect("key");
     let _owner = coalescer.get_or_wait(key.clone()).await;
 
-    // A waiter whose key claims one question but whose bytes ask another: the
-    // delivery check must reject it rather than hand over a mismatched packet.
     let mismatched = query(0x2222, "other.test.", 1, false, false);
     let waiter = {
         let coalescer = coalescer.clone();
@@ -855,10 +802,6 @@ async fn coalescer_never_delivers_a_different_question() {
         coalesce_kind(&result)
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// 8. Firewall parity on the recursive UDP and TCP paths
-// ══════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 async fn firewall_blocked_qname_is_refused_on_udp_and_tcp() {
@@ -908,10 +851,6 @@ async fn firewall_does_not_block_an_unlisted_qname() {
     assert_eq!(ancount(&response), 1);
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 9. A custom upstream is queried on its configured port
-// ══════════════════════════════════════════════════════════════════════
-
 /// A minimal UDP name server that answers every A query with 203.0.113.53.
 async fn spawn_stub_upstream() -> (u16, tokio::task::JoinHandle<()>) {
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
@@ -940,17 +879,17 @@ fn answer_with_a(query: &[u8], address: [u8; 4]) -> Vec<u8> {
     let question = synvoid_dns::wire::question_section(query).expect("query has a question");
     let mut response = Vec::with_capacity(12 + question.len() + 16);
 
-    response.extend_from_slice(&query[0..2]); // ID
-    response.extend_from_slice(&0x8180u16.to_be_bytes()); // QR, RD, RA, NOERROR
-    response.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-    response.extend_from_slice(&1u16.to_be_bytes()); // ANCOUNT
-    response.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-    response.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+    response.extend_from_slice(&query[0..2]);
+    response.extend_from_slice(&0x8180u16.to_be_bytes());
+    response.extend_from_slice(&1u16.to_be_bytes());
+    response.extend_from_slice(&1u16.to_be_bytes());
+    response.extend_from_slice(&0u16.to_be_bytes());
+    response.extend_from_slice(&0u16.to_be_bytes());
     response.extend_from_slice(question);
 
-    response.extend_from_slice(&[0xC0, 0x0C]); // owner: pointer to the question
-    response.extend_from_slice(&1u16.to_be_bytes()); // A
-    response.extend_from_slice(&1u16.to_be_bytes()); // IN
+    response.extend_from_slice(&[0xC0, 0x0C]);
+    response.extend_from_slice(&1u16.to_be_bytes());
+    response.extend_from_slice(&1u16.to_be_bytes());
     response.extend_from_slice(&60u32.to_be_bytes());
     response.extend_from_slice(&4u16.to_be_bytes());
     response.extend_from_slice(&address);
@@ -968,8 +907,6 @@ async fn custom_upstream_port_is_honoured() {
             ip: IpAddr::from([127, 0, 0, 1]),
             port: upstream_port,
         }]);
-    // 0x20 case randomization changes the question case upstream, which the
-    // stub does not follow; it is unrelated to port plumbing.
     config.qname_minimization = false;
     config.query_timeout = Duration::from_secs(2);
 
@@ -991,10 +928,6 @@ async fn custom_upstream_port_is_honoured() {
         "the answer came from the stub listener on its own port, not port 53"
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// 10. Upstream lists are explicit
-// ══════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
 async fn empty_custom_upstream_list_fails_startup() {
@@ -1045,10 +978,6 @@ async fn empty_global_node_list_fails_startup() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 11. A and AAAA are separate lookups
-// ══════════════════════════════════════════════════════════════════════
-
 #[tokio::test]
 async fn aaaa_returns_aaaa_records_not_a_cached_nodata() {
     let harness = Harness::start().await;
@@ -1083,10 +1012,6 @@ async fn aaaa_returns_aaaa_records_not_a_cached_nodata() {
         "A and AAAA are looked up separately"
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// 12. Configured limits are enforced
-// ══════════════════════════════════════════════════════════════════════
 
 fn cname_answer(count: usize) -> UpstreamRrset {
     UpstreamRrset {
@@ -1127,10 +1052,6 @@ async fn max_cname_depth_is_enforced() {
     assert_eq!(ancount(&allowed), 2);
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 12b. Per-client semaphore exhaustion is REFUSED, never silence
-// ══════════════════════════════════════════════════════════════════════
-
 #[tokio::test]
 async fn per_client_semaphore_exhaustion_is_refused() {
     let mut config = recursive_runtime();
@@ -1138,7 +1059,6 @@ async fn per_client_semaphore_exhaustion_is_refused() {
 
     let harness = Harness::with(config, None).await;
     harness.stub.answer(1, a_answer([192, 0, 2, 90], 300));
-    // Hold the single per-client slot for longer than the 1 s acquire timeout.
     harness.stub.slow(Duration::from_millis(1600));
 
     let in_flight = {
@@ -1147,7 +1067,6 @@ async fn per_client_semaphore_exhaustion_is_refused() {
             async move { udp_query(addr, &query(0xE001, "slow.test.", 1, false, false)).await },
         )
     };
-    // Let the first query take the only slot.
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let refused = udp_query(harness.addr, &query(0xE002, "slow.test.", 1, false, false)).await;
@@ -1165,15 +1084,10 @@ async fn per_client_semaphore_exhaustion_is_refused() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 13. Unsupported types are NOTIMP, not an empty NOERROR
-// ══════════════════════════════════════════════════════════════════════
-
 #[tokio::test]
 async fn unsupported_qtype_is_notimp() {
     let harness = Harness::start().await;
 
-    // HTTPS (65) has no recursive lookup.
     let response = udp_query(
         harness.addr,
         &query(0xC001, "https.test.", 65, false, false),
@@ -1194,7 +1108,6 @@ async fn unsupported_qtype_is_notimp() {
 async fn non_in_qclass_is_notimp() {
     let harness = Harness::start().await;
 
-    // QCLASS 3 (CHAOS) must not read or write an IN cache entry.
     let mut chaos = query(0xC201, "version.test.", 16, false, false);
     let class_offset = chaos.len() - 2;
     chaos[class_offset..].copy_from_slice(&3u16.to_be_bytes());
@@ -1210,7 +1123,6 @@ async fn non_in_qclass_is_notimp() {
 #[tokio::test]
 async fn any_query_is_answered_from_the_cache_only() {
     let harness = Harness::start().await;
-    // The cache holds an A entry for this name, but no ANY entry exists.
     harness.stub.answer(1, a_answer([192, 0, 2, 80], 300));
     let _ = udp_query(harness.addr, &query(0xC101, "any.test.", 1, false, false)).await;
 
@@ -1227,10 +1139,6 @@ async fn any_query_is_answered_from_the_cache_only() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 14. Trust anchors are static (decision T5)
-// ══════════════════════════════════════════════════════════════════════
-
 #[test]
 fn static_trust_anchor_file_is_the_only_anchor_source() {
     use std::io::Write;
@@ -1238,8 +1146,6 @@ fn static_trust_anchor_file_is_the_only_anchor_source() {
     let directory = tempfile::TempDir::new().expect("temp dir");
     let anchors = directory.path().join("trusted-key.key");
     let mut file = std::fs::File::create(&anchors).expect("create anchor file");
-    // One record per line: hickory's zone-file reader does not fold the
-    // parenthesised multi-line form.
     file.write_all(
         br#"; root KSK
 . 86400 IN DNSKEY 257 3 8 AwEAAaz/tAm8yTn4Mfeh5eyI96WSVexTBAvkMgJzkKTOiW1vkIbzxeF3+/4RgWOq7HrxRixHlFlExOLAJr5emLvN7SWXgnLh4+B5xQlNVz8Og8kvArMtNROxVQuCaSnIDdD5LKyWbRd2n9WGe2R8PzgCmr3EgVLrjyBxWezF0jLHwVN8efS3rCj/EWgvIWgb9tarpVUDK/b58Da+sqqls3eNbuv7pr+eoZG+SrDK6nWeL3c6H5Apxz7LjVc1uTIdsIXxuOLYA4/ilBmSVIzuDWfdRUfhHdY6+cn8HFRm+2hM8AnXGXws9555KrUB5qihylGa8subX2Nn6UwNR1AkUTV74bU=

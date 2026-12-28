@@ -18,9 +18,7 @@ use crate::config::AiBudgetConfig;
 use crate::responses::{HoneypotContext, HoneypotResponder, HoneypotResponse, ResponseType};
 use async_trait::async_trait;
 
-// ---------------------------------------------------------------------------
 // Template-only responder — deterministic, no external calls
-// ---------------------------------------------------------------------------
 
 /// Deterministic template responder. Produces protocol-appropriate banner bytes
 /// without any external calls, AI providers, or unbounded generation.
@@ -127,9 +125,7 @@ impl HoneypotResponder for TemplateResponder {
     }
 }
 
-// ---------------------------------------------------------------------------
 // AI-backed honeypot responder — fully async, budget-enforced
-// ---------------------------------------------------------------------------
 
 pub struct AiHoneypotResponder {
     name: String,
@@ -327,7 +323,6 @@ impl HoneypotResponder for AiHoneypotResponder {
     }
 
     async fn respond_async(&self, payload: &[u8], context: &HoneypotContext) -> HoneypotResponse {
-        // Turn budget check
         if !self.turn_counter.try_increment() {
             metrics::counter!("honeypot_ai_turns_exceeded").increment(1);
             return HoneypotResponse::with_options(

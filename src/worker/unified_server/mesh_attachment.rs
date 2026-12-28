@@ -1,10 +1,7 @@
-// Worker-side mesh attachment orchestration.
+// Worker-side mesh attachment orchestration: supervision pipeline creation,
+// required/optional startup, and support-task registration.
 //
-// Owns mesh supervision pipeline creation, required/optional startup behavior,
-// and support-task registration after mesh transport startup succeeds.
-//
-// This module does not implement mesh transport internals and does not perform
-// ordered worker shutdown.
+// Does not implement mesh transport internals or ordered worker shutdown.
 
 #[cfg(feature = "mesh")]
 use std::sync::Arc;
@@ -37,8 +34,6 @@ pub struct WorkerMeshAttachmentInput<'a> {
     pub support_tasks: Option<super::MeshSupportTasks>,
     pub readiness: &'a WorkerReadinessPlan,
 }
-
-// ── Internal helpers ────────────────────────────────────────────────────────
 
 #[cfg(feature = "mesh")]
 struct MeshPipelineRuntime {
@@ -80,8 +75,6 @@ struct OptionalMeshStartOutput {
     startup_failure: Option<crate::worker::task_registry::WorkerShutdownCause>,
     active_mesh_support: Option<MeshGenerationSupport>,
 }
-
-// ── Phase 1: Pipeline creation ─────────────────────────────────────────────
 
 /// Start the optional (policy-not-required) mesh path.
 ///
@@ -186,8 +179,6 @@ async fn create_mesh_pipeline(
     })
 }
 
-// ── Phase 2: Ready sending helper ──────────────────────────────────────────
-
 #[cfg(feature = "mesh")]
 async fn send_ready_if_deferred(
     state: &UnifiedServerWorkerState,
@@ -204,7 +195,7 @@ async fn send_ready_if_deferred(
     Ok(())
 }
 
-// ── Phase 3: Required mesh startup ─────────────────────────────────────────
+// Required mesh startup
 
 #[cfg(feature = "mesh")]
 async fn start_required_mesh(
@@ -280,7 +271,7 @@ async fn start_required_mesh(
     }
 }
 
-// ── Phase 4: Optional support registration spawning ────────────────────────
+// Optional support registration spawning
 
 #[cfg(feature = "mesh")]
 fn spawn_optional_support_registration(
@@ -306,7 +297,7 @@ fn spawn_optional_support_registration(
     helper_rx
 }
 
-// ── Phase 5: Optional mesh startup task spawning ───────────────────────────
+// Optional mesh startup task spawning
 
 #[cfg(feature = "mesh")]
 fn spawn_optional_mesh_startup(
@@ -386,7 +377,7 @@ fn spawn_optional_mesh_startup(
     });
 }
 
-// ── Phase 6: Optional startup race loop ────────────────────────────────────
+// Optional startup race loop
 
 #[cfg(feature = "mesh")]
 async fn await_optional_mesh_startup(
@@ -511,7 +502,7 @@ async fn await_optional_mesh_startup(
     )
 }
 
-// ── Public entry point ─────────────────────────────────────────────────────
+// Public entry point
 
 #[cfg(feature = "mesh")]
 pub async fn attach_mesh(

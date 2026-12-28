@@ -1,7 +1,6 @@
 // Supervisor shutdown notification mapping.
 //
 // Maps WorkerShutdownCause to supervisor IPC messages and exit codes.
-// Extracted from run_unified_server_worker() in Iteration 93.
 
 use synvoid_ipc::WorkerId;
 

@@ -1068,7 +1068,7 @@ impl GranianSupervisor {
             format!("http://{}:{}{}", host, port, path)
         };
 
-        // Phase 60: eggfetch lane. Mirrors `create_http_client_with_config`
+        // Mirrors `create_http_client_with_config`
         // (30s connect, 10 idle/host, 60s idle, `https_or_http` default TLS —
         // app-server helpers target plaintext loopback/UDS-adjacent URLs).
         let lane = synvoid_http_client::eggfetch_transport::EggfetchUpstreamClient::build(

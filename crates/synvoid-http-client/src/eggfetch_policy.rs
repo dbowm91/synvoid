@@ -1,27 +1,11 @@
-//! Private eggfetch TLS policy translator (Phase 58 qualification).
+//! Translates [`UpstreamTlsConfig`] into eggfetch's TLS policy without adding
+//! a second public TLS configuration type.
 //!
-//! Translates SynVoid's neutral [`UpstreamTlsConfig`] into eggfetch
-//! [`eggfetch_core::TlsConfig`] without introducing a second public TLS
-//! configuration type. This module is deliberately `pub(crate)`: Phase 58
-//! adds no new public contract; Phase 59 promotes this translator to
-//! production-quality private code behind the internal transport lane.
-//!
-//! Policy invariants (must hold in both lanes):
-//!
-//! - normal verification stays normal verification;
-//! - custom CA **augments** the native/WebPKI base store (matches the legacy
-//!   [`crate::tls::build_tls_config`] additive behavior), never replaces it;
-//! - `server_name` / SNI override travels per-request via
-//!   [`eggfetch_core::TransportHints::sni_hostname`], never baked into the
-//!   shared [`eggfetch_core::TlsConfig`];
-//! - `skip_verify = true` disables **hostname matching only**; chain and
-//!   signature verification stay enabled. This is never equivalent to
-//!   `danger_accept_invalid_certs(true)`;
-//! - `skip_verify_reason` stays SynVoid-side audit/logging state;
-//! - `allow_plaintext` stays a routing/policy gate outside TLS config;
-//! - every TLS-enabled client receives an explicit aws-lc
-//!   [`rustls::crypto::CryptoProvider`]; eggfetch's process-provider
-//!   fallback is never relied upon.
+//! Both transport lanes preserve these invariants:
+//! - Normal chain and signature verification stays enabled; custom roots augment the base store.
+//! - `skip_verify` disables hostname matching only, never certificate validation.
+//! - SNI is request-scoped; plaintext allowance remains a routing policy.
+//! - The audit reason stays SynVoid-side, and TLS clients receive explicit aws-lc.
 
 use std::sync::Arc;
 
@@ -29,17 +13,10 @@ use anyhow::{Context, Result};
 
 use crate::tls::UpstreamTlsConfig;
 
-/// Centralized Rustls crypto-provider authority for egress transport.
+/// Shares the explicit aws-lc-rs provider between transport lanes without
+/// installing it as a process-global default.
 ///
-/// Both the legacy Hyper lane ([`crate::tls::build_tls_config`]) and the
-/// eggfetch qualification lane consume this helper so provider selection
-/// cannot diverge between lanes. The provider is explicit aws-lc-rs; it is
-/// never installed as the process-global default here (callers that need a
-/// process default for legacy `ClientConfig::builder()` paths own that
-/// decision separately).
-///
-/// Cheap to clone/share (`Arc`); provider identity is stable per process so
-/// it never fragments connection-pool identity.
+/// Its identity is stable per process, so sharing it does not fragment pools.
 pub(crate) fn eggfetch_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     static PROVIDER_LOGGED: std::sync::Once = std::sync::Once::new();
     PROVIDER_LOGGED.call_once(|| {
@@ -85,13 +62,9 @@ pub(crate) fn upstream_tls_to_eggfetch(
         builder = builder.verify_hostname(false);
     }
 
-    // `server_name` (SNI override) is intentionally NOT baked into the shared
-    // TlsConfig. It travels per-request via `TransportHints::sni_hostname`
-    // (see `crate::eggfetch_transport`), so one cached client never crosses
-    // incompatible SNI policy. SNI itself stays enabled here.
-    //
-    // `allow_plaintext` is a routing/policy gate owned above transport and
-    // must not become a TLS toggle hidden inside eggfetch.
+    // SNI travels per request rather than in shared TLS config, so cached
+    // clients cannot cross SNI policy. Plaintext remains a routing gate above
+    // transport, not a TLS toggle.
 
     Ok(builder.build())
 }

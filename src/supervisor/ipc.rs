@@ -6,23 +6,10 @@ use synvoid_ipc::{ErrorCode, ErrorSeverity, Message, ProcessManager, WorkerId};
 
 use crate::supervisor::state::SupervisorState;
 
-/// Origin identity of a single worker -> supervisor IPC message.
+/// Identity used for per-worker IPC rate limiting and peer-PID binding.
 ///
-/// The supervisor applies two security/control decisions on this
-/// classification before it ever routes the message:
-///
-/// 1. per-worker IPC rate limiting (`IpcRateLimiter::check_worker`) instead
-///    of the shared global bucket;
-/// 2. peer-PID binding verification on an established worker connection —
-///    a startup message binds `worker_id -> socket peer PID`, and every
-///    later message from that worker must come from the same PID.
-///
-/// A worker -> supervisor message that is absent from this table falls back
-/// to `worker_id = None`, which silently degrades both decisions to the
-/// global/unverified path. `UnifiedServerWorkerHeartbeat` used to be absent
-/// for exactly that reason, so worker-backed telemetry never reached the
-/// v2 bridge. This type is the single production classifier; tests call it
-/// instead of re-implementing a parallel match.
+/// A worker message missing from the classifier would fall back to the global
+/// rate-limit bucket and bypass connection-identity verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct WorkerMessageIdentity {
     /// Worker ID this message claims, when the variant carries one.
@@ -1166,7 +1153,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_error_severity_ordering() {
-        // Verify severity levels can be compared
         assert_ne!(ErrorSeverity::Warning, ErrorSeverity::Error);
         assert_ne!(ErrorSeverity::Error, ErrorSeverity::Critical);
         assert_ne!(ErrorSeverity::Warning, ErrorSeverity::Critical);

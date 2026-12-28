@@ -1,15 +1,6 @@
-//! DHT key authority policy — the boundary between advisory DHT records and
-//! canonical trust decisions.
-//!
-//! **This module is a policy boundary, not canonical storage.** Advisory DHT
-//! records do not become trusted because they are signed. `CanonicalTrustReader`
-//! is used only for canonical trust answers (what Raft/consensus says is
-//! trusted), not for advisory mechanics (what has been advertised).
-//!
-//! The `classify_key_authority_with_canonical_reader` function is the
-//! reader-backed entry point. It preserves existing advisory classification
-//! while making canonical trust questions explicit. `Unknown` canonical
-//! answers are never silently treated as trust.
+//! DHT key authority policy composes advisory record classification with
+//! canonical trust answers. A signature alone does not make an advisory record
+//! trusted, and unknown canonical state is never treated as trust.
 
 use super::keys::{DhtKey, DhtKey::*};
 use crate::mesh::canonical::{
@@ -289,36 +280,9 @@ pub fn is_remote_write_denied(key: &DhtKey) -> bool {
     !DhtKeyPolicyTable::policy_for_key(key).remote_writes_allowed
 }
 
-/// Classify the authority requirement for a DHT key using a canonical trust
-/// reader for trust questions.
-///
-/// This is the **reader-backed policy entry point**. It preserves the existing
-/// advisory classification from `DhtKeyPolicyTable` while making canonical
-/// trust questions explicit and testable.
-///
-/// # Domain Distinction
-///
-/// - **DHT key policy** answers "what authority class does this key belong to?"
-///   (advisory mechanics: TTL, namespace, local write policy, routing hints).
-/// - **`CanonicalTrustReader`** answers "what does Raft/consensus say is trusted?"
-///   (canonical authority: global node authorization, revocation, org key trust,
-///   threat intel).
-/// - **This function** composes both into an actionable decision.
-///
-/// # Invariants
-///
-/// - Advisory DHT records do not become trusted because they are signed.
-/// - `Unknown` canonical answers are never silently treated as trust.
-/// - Revocation is checked before global authorization (revoked wins).
-/// - Pure advisory keys never touch the canonical reader.
-///
-/// # Arguments
-///
-/// * `policy` - Static key policy table (advisory mechanics).
-/// * `reader` - Canonical trust reader for Raft/consensus trust answers.
-/// * `key` - The DHT key being classified.
-/// * `signer_node_id` - The node that signed the record (if available).
-/// * `authority_hint` - Optional pre-resolved authority class override.
+/// Classify a DHT key using advisory policy and canonical trust answers.
+/// Revocation takes precedence over global authorization; unknown canonical
+/// state defers rather than being treated as trusted.
 pub fn classify_key_authority_with_canonical_reader(
     _policy: &DhtKeyPolicyTable,
     reader: &dyn CanonicalTrustReader,
@@ -369,7 +333,6 @@ fn classify_global_required_authority(
     signer_node_id: Option<&str>,
     key: &DhtKey,
 ) -> DhtKeyAuthorityDecision {
-    // Check revocation first — revoked wins over authorization.
     if let Some(node_id) = signer_node_id {
         match reader.node_revocation_status(node_id) {
             CanonicalTrustDecision::NotTrusted {
@@ -399,7 +362,6 @@ fn classify_global_required_authority(
         }
     }
 
-    // Determine the node to check for global authorization.
     let check_node = signer_node_id.or_else(|| extract_node_id_from_key(key));
 
     if let Some(node_id) = check_node {
@@ -831,8 +793,6 @@ mod tests {
         assert!(policy.remote_writes_allowed);
     }
 
-    // --- classify_key_authority_with_canonical_reader tests (Iteration 11) ---
-
     use crate::mesh::canonical::{CanonicalFreshness, StaticCanonicalTrustReader};
 
     fn make_reader(freshness: CanonicalFreshness) -> StaticCanonicalTrustReader {
@@ -865,7 +825,6 @@ mod tests {
 
     #[test]
     fn test_global_authorized_signer_accepted() {
-        // GlobalNodeProof with authorized signer returns AcceptCanonical.
         let mut reader = make_reader(CanonicalFreshness::Live);
         reader.authorized_global_nodes.insert("pk:global1".into());
         let d = classify_key_authority_with_canonical_reader(
@@ -1068,7 +1027,7 @@ mod tests {
         assert_eq!(d, DhtKeyAuthorityDecision::AcceptAdvisory);
     }
 
-    // --- CanonicalUnavailable defer branch tests (Iteration 12) ---
+    // CanonicalUnavailable defer branch tests
 
     /// Custom mock reader that returns CanonicalUnavailable from node_revocation_status().
     struct UnavailableRevocationReader {
@@ -1264,8 +1223,6 @@ mod tests {
         .is_some());
         assert!(extract_node_id_from_key(&Upstream("u1".into())).is_none());
     }
-
-    // --- validate_dht_key_authority_for_ingress adapter tests (Iteration 12) ---
 
     #[test]
     fn test_adapter_advisory_key_accepted() {

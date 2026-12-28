@@ -2,7 +2,7 @@
 #
 # Primary DNS server that serves zone transfers to secondary servers.
 #
-# Support status: DEFERRED — NOT supported (Phase 45 fail-closed contract).
+# Support status: DEFERRED — NOT supported (fail-closed contract).
 # The values below show the INTENDED future shape, but validation REJECTS
 # activation today: DnsServer answers AXFR/IXFR/UPDATE/NOTIFY with NOTIMP
 # unconditionally, and `DnsConfig::validate()` returns an error for

@@ -1,23 +1,10 @@
-//! Portable guarantee-contract conformance suite (Phase 82 Workstream J,
-//! Phase 89 corrective).
+//! Portable conformance suite for sandbox guarantee semantics.
 //!
-//! Table-driven policy/guarantee semantics independent of any one OS.
-//! Uses fake (manually built) reports for deterministic semantic tests;
-//! native child tests prove actual enforcement per backend.
-//!
-//! Covers:
-//! - required unsupported => error;
-//! - required degraded => error;
-//! - optional unsupported => success + report;
-//! - report cannot say enforced when backend returns partial;
-//! - policy composition is explicit (Phase 89: unsafe `intersect()` removed;
-//!   required guarantees are never silently dropped by composition);
-//! - no legacy adapter can turn a failed required guarantee into Basic/off;
-//! - entered token lifetime is retained (structural: no Clone, move keeps
-//!   the report; dropping an irreversible witness removes nothing silently);
-//! - thread-scope mismatch fails (AllThreads on thread-scoped backends);
-//! - preopened/inherited resources representable without SynVoid types;
-//! - child-denied vs descendants-confined are distinct guarantees.
+//! Fake reports cover required/optional outcomes, partial enforcement, and
+//! composition without silent narrowing or downgrade. Native child tests verify
+//! backend behavior. The suite also checks witness lifetime, thread scope,
+//! preopened resources, and the distinction between child denial and descendant
+//! confinement.
 
 use synvoid_platform::sandbox::{
     jail_guarantee_request, legacy_strict_satisfied_by, mechanism_plan_for_request,
@@ -145,13 +132,8 @@ fn enforced_report_cannot_hide_partial_backend_result() {
 
 #[test]
 fn policy_composition_is_explicit_no_silent_narrowing() {
-    // Phase 89 Finding C: the unsafe `SandboxRequest::intersect()` API was
-    // removed. It intersected required sets (silently dropping disjoint
-    // requirements) while copying path/resource authority from only one
-    // operand — neither a security intersection nor a guaranteed tightening.
-    // Request construction stays explicit: combining two policies means
-    // stating the union of required guarantees at the call site, never
-    // calling a helper that can make a required guarantee disappear.
+    // Combining policies requires an explicit union of guarantees; no helper
+    // may silently narrow required guarantees or copy authority from one side.
     let a = SandboxRequest::new()
         .require(Guarantee::FilesystemReadAllowlist)
         .require(Guarantee::NetworkDenied)
@@ -177,7 +159,7 @@ fn policy_composition_is_explicit_no_silent_narrowing() {
 
 #[test]
 fn mechanism_plan_selects_only_requested_seccomp_categories() {
-    // Phase 89 Finding B: seccomp categories are guarantee-selected.
+    // Seccomp categories are selected by requested guarantees.
     let empty = SandboxRequest::new().require(Guarantee::FilesystemReadAllowlist);
     let plan = mechanism_plan_for_request(&empty);
     assert!(
@@ -226,8 +208,7 @@ fn mechanism_plan_selects_only_requested_seccomp_categories() {
 
 #[test]
 fn jail_request_contains_network_child_exec_boundary() {
-    // Phase 89 Finding D: the jail request is authoritative for its
-    // no-network / no-child / no-exec boundary.
+    // The jail request is authoritative for no-network, no-child, and no-exec.
     let jail = jail_guarantee_request();
     for g in [
         Guarantee::AmbientFilesystemDenied,
@@ -247,8 +228,6 @@ fn jail_request_contains_network_child_exec_boundary() {
 
 #[test]
 fn prepared_plan_carries_mechanism_selection() {
-    // Phase 89 Finding E: preparation is side-effect free and carries the
-    // selected mechanism plan into `enter`.
     let req = SandboxRequest::new()
         .require(Guarantee::FilesystemReadAllowlist)
         .require(Guarantee::NetworkDenied);
@@ -262,17 +241,13 @@ fn prepared_plan_carries_mechanism_selection() {
 
 #[test]
 fn landlock_apply_does_not_install_jail_seccomp() {
-    // Phase 89 Finding B regression: the generic Landlock filesystem backend
-    // must not install the jail-specific seccomp filter. Syscall-filter
-    // confinement comes only through the guarantee-selected plan in
-    // `PreparedSandbox::enter`. Scoped to the Landlock `apply` block so
-    // guarantee-path seccomp calls elsewhere do not trip the guard.
+    // Landlock filesystem apply must not install the jail-specific filter.
+    // Syscall confinement comes only from the selected plan in `enter`; scope
+    // this check to Landlock apply so legitimate plan calls remain allowed.
     let source = include_str!("../src/sandbox.rs");
     let marker = "impl SandboxBackend for LandlockSandbox";
     let start = source.find(marker).expect("landlock backend impl");
     let tail = &source[start..];
-    // The Landlock impl block ends at the seccomp module doc that follows
-    // it (`/// Phase 83 Workstream B` introduces `pub mod seccomp`).
     let end = tail
         .find("pub mod seccomp")
         .expect("seccomp module boundary");

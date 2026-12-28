@@ -1,21 +1,5 @@
-//! Phase 23 distributed-state partition/rejoin contract tests.
-//!
-//! Deterministic in-process coverage for
-//! `architecture/distributed_state_contract.md` §8. No external cluster,
-//! no networking: all scenarios use static readers, freshness classification,
-//! edge-replica snapshots, and policy composition helpers.
-//!
-//! Scenarios:
-//! - quorum available → commit + derived replicas update
-//! - quorum lost → typed fail-closed (`QuorumUnavailable`, never success)
-//! - reads during partition follow freshness policy
-//! - heal → converge without accepting stale divergent writes
-//! - duplicate/replayed events do not reapply
-//! - source-sequence gaps use snapshot/fallback behavior
-//! - stale canonical snapshot classified, cannot authorize new trust
-//! - expired advisory records do not resurrect after rejoin
-//! - remote advisory remains policy-gated
-//! - unblock/revocation ordering preserved (revoked wins)
+//! Deterministic in-process tests for partition, rejoin, freshness, replay,
+//! and fail-closed distributed-state behavior. No external cluster or network.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,8 +19,6 @@ use synvoid_mesh::threat_intel::{
     ThreatIntelDeferredMode,
 };
 use synvoid_mesh::threat_intel_policy::{evaluate_threat_intel_policy, ThreatIntelPolicyDecision};
-
-// ── Helpers ──────────────────────────────────────────────────────────────
 
 fn fresh_snapshot() -> CanonicalTrustSnapshot {
     CanonicalTrustSnapshot {
@@ -63,8 +45,6 @@ fn actionable_setup() -> (StaticCanonicalTrustReader, StaticAdvisoryRecordSource
     (canonical, advisory)
 }
 
-// ── 1. Quorum available: commit + derived replicas update ────────────────
-
 #[test]
 fn quorum_available_commit_maps_to_canonical_committed() {
     let outcome = CanonicalWriteOutcome::Committed { term: 3, index: 42 };
@@ -82,7 +62,6 @@ fn quorum_available_commit_maps_to_canonical_committed() {
     assert_eq!(result.propagation, PropagationStatus::CanonicalCommitted);
     assert!(result.local_store_mutated);
 
-    // Derived replica update path: fresh org-key record applies cleanly.
     let dir = tempfile::TempDir::new().unwrap();
     let replica = Arc::new(
         synvoid_mesh::raft::edge_replica::EdgeReplicaManager::new(dir.path().to_path_buf())
@@ -105,8 +84,6 @@ fn quorum_available_commit_maps_to_canonical_committed() {
     assert!(replica.get_org_key("fp:abc").is_some());
 }
 
-// ── 2. Quorum lost: typed fail-closed, never success ─────────────────────
-
 #[test]
 fn quorum_lost_write_fails_typed_fail_closed() {
     let outcome = CanonicalWriteOutcome::QuorumUnavailable {
@@ -119,14 +96,11 @@ fn quorum_lost_write_fails_typed_fail_closed() {
         PropagationStatus::QuorumUnavailable
     );
 
-    // Admin result helper never reports success and never mutates locally.
     let result = AdminMutationResult::quorum_unavailable("org:acme", "quorum unavailable");
     assert_eq!(result.status, AdminMutationStatus::Failed);
     assert_eq!(result.propagation, PropagationStatus::QuorumUnavailable);
     assert!(!result.local_store_mutated);
 
-    // Raft client errors map truthfully: quorum conditions → QuorumUnavailable,
-    // never CanonicalCommitted.
     let errs = [
         RaftAwareClientError::QuorumUnavailable {
             detail: "partition".into(),
@@ -146,7 +120,6 @@ fn quorum_lost_write_fails_typed_fail_closed() {
         assert!(!outcome.is_committed());
     }
 
-    // NotLeader is a routing hint, not proof of quorum loss.
     let not_leader = RaftAwareClientError::NotLeader;
     assert!(!not_leader.is_quorum_unavailable());
     assert_ne!(
@@ -155,12 +128,9 @@ fn quorum_lost_write_fails_typed_fail_closed() {
     );
 }
 
-// ── 3. Reads during partition follow freshness policy ────────────────────
-
 #[test]
 fn reads_during_partition_follow_freshness_policy() {
     let now = 1_000;
-    // Fresh delegates normally.
     let fresh = CanonicalTrustSnapshot {
         generated_at_unix: now - 10,
         authorized_global_nodes: vec!["pk:global1".to_string()],
@@ -172,7 +142,6 @@ fn reads_during_partition_follow_freshness_policy() {
         synvoid_mesh::canonical::CanonicalTrustDecision::Trusted { .. }
     ));
 
-    // Stale + FailOpenDefer → Unknown/CanonicalUnavailable (defer, not trust).
     let stale = CanonicalTrustSnapshot {
         generated_at_unix: now - 120,
         authorized_global_nodes: vec!["pk:global1".to_string()],
@@ -189,7 +158,6 @@ fn reads_during_partition_follow_freshness_policy() {
         synvoid_mesh::canonical::CanonicalTrustDecision::Unknown { .. }
     ));
 
-    // Stale + FailClosedNotActionable → NotTrusted/ExpiredSnapshot.
     let stale = CanonicalTrustSnapshot {
         generated_at_unix: now - 120,
         authorized_global_nodes: vec!["pk:global1".to_string()],
@@ -206,7 +174,6 @@ fn reads_during_partition_follow_freshness_policy() {
         synvoid_mesh::canonical::CanonicalTrustDecision::NotTrusted { .. }
     ));
 
-    // Expired/Missing/Invalid → defer/deny, never trust.
     let expired = CanonicalTrustSnapshot {
         generated_at_unix: now - 400,
         authorized_global_nodes: vec!["pk:global1".to_string()],
@@ -224,8 +191,6 @@ fn reads_during_partition_follow_freshness_policy() {
     );
 }
 
-// ── 4. Heal converges without accepting stale divergent writes ───────────
-
 #[test]
 fn partition_heal_converges_without_stale_divergent_writes() {
     use synvoid_mesh::raft::edge_replica::FreshnessCheckResult;
@@ -237,7 +202,6 @@ fn partition_heal_converges_without_stale_divergent_writes() {
     );
     let now = synvoid_utils::safe_unix_timestamp();
 
-    // Committed fresh record applies.
     let fresh = synvoid_mesh::raft::state_machine::OrgPublicKey {
         org_id: "org1".to_string(),
         public_key: vec![7, 8, 9],
@@ -251,10 +215,7 @@ fn partition_heal_converges_without_stale_divergent_writes() {
     let before = replica.get_org_key("fp:heal").expect("fresh applies");
     assert_eq!(before.org_id, "org1");
 
-    // Freshness classification is namespace-aware: Org stale-beyond-grace is
-    // accepted with warning (StaleWithinGrace), while Revocation
-    // stale-beyond-hard-limit is rejected (StaleHardLimit). This is the
-    // fail-safe that prevents rollback of revocations on rejoin.
+    // Revocations beyond the hard stale limit must not roll back on rejoin.
     assert!(matches!(
         replica.check_freshness(1, &Namespace::Org),
         FreshnessCheckResult::StaleWithinGrace { .. }
@@ -268,9 +229,6 @@ fn partition_heal_converges_without_stale_divergent_writes() {
         FreshnessCheckResult::Fresh
     ));
 
-    // Stale revocation divergent write is rejected: no record appears.
-    // Revocation values use the historical two-blob postcard layout
-    // (RevInfo + RevRecord concatenated).
     #[derive(serde::Serialize)]
     struct RevInfo {
         revoked_at: u64,
@@ -299,7 +257,6 @@ fn partition_heal_converges_without_stale_divergent_writes() {
         "stale revocation beyond hard limit must be rejected"
     );
 
-    // Re-applying the same fresh Org commit is idempotent (converges).
     replica
         .update_from_notification(&Namespace::Org, "fp:heal", &fresh_value)
         .unwrap();
@@ -307,13 +264,8 @@ fn partition_heal_converges_without_stale_divergent_writes() {
     assert_eq!(after.org_id, "org1");
 }
 
-// ── 5. Duplicate/replayed events do not reapply ──────────────────────────
-
 #[test]
 fn duplicate_replayed_events_do_not_reapply() {
-    // Canonical write outcomes are idempotent by (term, index): re-observing
-    // the same commit yields the same committed outcome, never a second
-    // mutation claim.
     let first = CanonicalWriteOutcome::Committed { term: 3, index: 42 };
     let replay = CanonicalWriteOutcome::Committed { term: 3, index: 42 };
     assert_eq!(first, replay);
@@ -322,8 +274,6 @@ fn duplicate_replayed_events_do_not_reapply() {
         PropagationStatus::CanonicalCommitted
     );
 
-    // Threat-policy replay: same advisory+canonical input yields the same
-    // Actionable decision without side effects (pure function, no mutation).
     let (canonical, advisory) = actionable_setup();
     let key = "threat_indicator:intel-abc:IpBlock";
     let first = evaluate_threat_intel_policy(&canonical, &advisory, "intel-abc", key);
@@ -332,13 +282,8 @@ fn duplicate_replayed_events_do_not_reapply() {
     assert!(matches!(first, ThreatIntelPolicyDecision::Actionable(_)));
 }
 
-// ── 6. Source-sequence gaps use snapshot/fallback ────────────────────────
-
 #[test]
 fn source_sequence_gaps_use_snapshot_fallback() {
-    // The contract reserves SnapshotRepairRequired for gap-triggered repair
-    // (blocklist catchup `snapshot_required=true`). The status and its
-    // bounded label exist and are distinct from success/canonical outcomes.
     assert_eq!(
         propagation_outcome_label(PropagationStatus::SnapshotRepairRequired),
         "snapshot_repair_required"
@@ -353,12 +298,9 @@ fn source_sequence_gaps_use_snapshot_fallback() {
     );
 }
 
-// ── 7. Stale snapshot classified, cannot authorize new trust ─────────────
-
 #[test]
 fn stale_snapshot_cannot_authorize_new_trust() {
     let now = 1_000;
-    // Snapshot carries the right IDs but is expired: trust denied.
     let snapshot = CanonicalTrustSnapshot {
         generated_at_unix: now - 400,
         authorized_global_nodes: vec!["pk:global1".to_string()],
@@ -388,7 +330,6 @@ fn stale_snapshot_cannot_authorize_new_trust() {
         );
     }
 
-    // Zero-timestamp and far-future snapshots are Invalid, never authority.
     let zero = CanonicalTrustSnapshot {
         generated_at_unix: 0,
         ..Default::default()
@@ -407,15 +348,12 @@ fn stale_snapshot_cannot_authorize_new_trust() {
     );
 }
 
-// ── 8. Expired advisory records do not resurrect after rejoin ────────────
-
 #[test]
 fn expired_advisory_records_do_not_resurrect() {
     use synvoid_mesh::canonical::CanonicalFreshness;
     let mut canonical = StaticCanonicalTrustReader::new(CanonicalFreshness::Live);
     canonical.threat_intel_ids.insert("intel-old".into());
 
-    // Expired advisory + trusted canonical → still NotActionable (expired).
     let mut advisory = StaticAdvisoryRecordSource::new();
     advisory.insert(StaticAdvisoryRecordSource::expired_record(
         "threat_indicator:intel-old:IpBlock",
@@ -436,8 +374,6 @@ fn expired_advisory_records_do_not_resurrect() {
         "expired advisory must never resurrect, got {decision:?}"
     );
 
-    // Missing advisory + trusted canonical → NotActionable (never AdvisoryOnly
-    // enforcement, never Actionable).
     let empty = StaticAdvisoryRecordSource::new();
     let decision = evaluate_threat_intel_policy(
         &canonical,
@@ -451,14 +387,10 @@ fn expired_advisory_records_do_not_resurrect() {
     ));
 }
 
-// ── 9. Remote advisory remains policy-gated ──────────────────────────────
-
 #[test]
 fn remote_advisory_remains_policy_gated() {
     use synvoid_mesh::canonical::CanonicalFreshness;
-    // Advisory present, canonical has no trust entry → Deferred
-    // (CanonicalUnknown). Unknown canonical is never treated as trust, and
-    // enforcement must suppress it exactly like AdvisoryOnly/NotActionable.
+    // Unknown canonical state must never authorize an advisory for enforcement.
     let canonical = StaticCanonicalTrustReader::new(CanonicalFreshness::Live);
     let mut advisory = StaticAdvisoryRecordSource::new();
     advisory.insert(StaticAdvisoryRecordSource::test_record(
@@ -484,8 +416,8 @@ fn remote_advisory_remains_policy_gated() {
         "untrusted advisory must be Deferred(Unknown) or AdvisoryOnly, got {decision:?}"
     );
 
-    // Enforcement consumer must suppress AdvisoryOnly / NotActionable /
-    // Deferred / missing-context. Only Actionable permits.
+    // Enforcement consumers suppress AdvisoryOnly / NotActionable / Deferred /
+    // missing context; only Actionable permits.
     for decision_opt in [
         Some(decision.clone()),
         Some(ThreatIntelPolicyDecision::AdvisoryOnly(
@@ -539,13 +471,9 @@ fn remote_advisory_remains_policy_gated() {
     assert_eq!(action, ThreatIntelConsumerAction::PermitAction);
 }
 
-// ── 10. Unblock/revocation ordering preserved ────────────────────────────
-
 #[test]
 fn revocation_ordering_preserved_across_rejoin() {
     use synvoid_mesh::canonical::{CanonicalFreshness, CanonicalTrustReason};
-    // Revoked wins over authorized: a node that is both authorized and
-    // revoked must report Revoked (never Trusted for revocation status).
     let mut reader = StaticCanonicalTrustReader::new(CanonicalFreshness::Live);
     reader.authorized_global_nodes.insert("node-a".into());
     reader.revoked_nodes.insert("node-a".into());
@@ -572,8 +500,6 @@ fn revocation_ordering_preserved_across_rejoin() {
         other => panic!("snapshot revocation must win, got {other:?}"),
     }
 }
-
-// ── Authority taxonomy + propagation truthfulness ────────────────────────
 
 #[test]
 fn authority_taxonomy_covers_all_classes() {
@@ -616,8 +542,6 @@ fn propagation_truthfulness_queued_is_not_canonical() {
     assert!(!no_quorum.local_store_mutated);
     assert_eq!(no_quorum.propagation, PropagationStatus::QuorumUnavailable);
 }
-
-// ── Expiry boundaries (zero / max TTL, skew) ─────────────────────────────
 
 #[test]
 fn expiry_boundaries_zero_max_ttl_and_skew() {
@@ -679,7 +603,7 @@ fn expiry_boundaries_zero_max_ttl_and_skew() {
     assert_eq!(state, CanonicalSnapshotFreshnessState::Invalid);
 }
 
-// ── Observability labels bounded, no secrets ─────────────────────────────
+// Observability labels are bounded and contain no secrets
 
 #[test]
 fn observability_labels_bounded_no_secrets() {
@@ -713,7 +637,6 @@ fn observability_labels_bounded_no_secrets() {
     assert_eq!(label, "quorum_unavailable");
     assert!(!label.contains("secret"));
 
-    // Fresh snapshot helper is currently fresh (real clock, generous bound).
     let snapshot = fresh_snapshot();
     let state = classify_canonical_snapshot(
         Some(&snapshot),

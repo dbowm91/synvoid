@@ -1,26 +1,9 @@
-//! Deterministic jail binary resolution (Phase 29 Part C).
-//!
-//! Parent processes must resolve the dedicated jail binaries
-//! (`synvoid-wasm-jail`, `synvoid-yara-jail`) without searching the current
-//! working directory, `PATH`, or writable plugin directories. Lookup order:
-//!
-//! 1. the directory containing the current executable (`current_exe` parent),
-//!    joined with the fixed binary name (`synvoid-wasm-jail` /
-//!    `synvoid-yara-jail`, plus `.exe` on Windows). When that file exists and
-//!    is a regular file, it is used with empty argv (binary identity implies
-//!    kind; no payloads/secrets in argv or env, ever).
-//! 2. fallback to the current executable with the legacy compat flag
-//!    (`--wasm-jail` / `--yara-jail`). This preserves hermetic tests and
-//!    dev builds where the dedicated binaries have not been installed yet.
-//!    The fallback is a forwarding shim only: it runs the same
-//!    `synvoid-jail-runtime` child entry sequencing, never an unisolated
-//!    execution path. Removal target: require dedicated binaries once
-//!    installers ship them atomically (see Part G).
-//!
-//! Parent creates IPC pipes before sandbox entry (see `jail_process`); the
-//! child receives only explicit minimal argv/env and cannot bind/connect
-//! after sandbox when policy forbids it. Stderr remains diagnostic only;
-//! stdout remains protocol frames.
+//! Resolve dedicated jail binaries beside the current executable, never via
+//! the working directory, `PATH`, or writable plugin directories. If absent,
+//! the current executable may act as a forwarding shim into the same jail
+//! runtime. The parent creates IPC pipes before sandbox entry and passes only
+//! minimal arguments and environment. Stderr is diagnostic; stdout carries
+//! protocol frames.
 
 use std::path::{Path, PathBuf};
 

@@ -1,23 +1,9 @@
-//! Worker filesystem-sandbox policy and startup application (Phase 08).
+//! Resolve and apply the worker's filesystem sandbox before runtime startup.
 //!
-//! The UnifiedServerWorker is the process that parses untrusted HTTP, runs the
-//! WAF and terminates TLS. Phase 07 hardened the service account, capabilities
-//! and systemd unit; this module adds the in-process filesystem layer that runs
-//! before the worker creates its Tokio runtime.
-//!
-//! Policy comes from `[security] worker_sandbox`:
-//!
-//! - `off` — explicit: no in-process filesystem confinement is applied.
-//! - `auto` — apply the sandbox only when the backend fully enforces the
-//!   requested filesystem guarantees; otherwise log the enforcement report and
-//!   continue unsandboxed.
-//! - `required` — fail startup unless every requested filesystem guarantee is
-//!   fully enforced.
-//!
-//! Only filesystem guarantees are requested. Network and exec denial are not
-//! requested: the worker is a proxy and may spawn jail/app-server children.
-//! Seccomp/systemd syscall filtering is not implemented by this module and must
-//! never be claimed here.
+//! `off` disables confinement, `auto` continues when the backend cannot fully
+//! enforce requested filesystem guarantees, and `required` fails closed. This
+//! module requests filesystem guarantees only; it does not claim network or
+//! syscall filtering.
 
 use std::path::{Path, PathBuf};
 

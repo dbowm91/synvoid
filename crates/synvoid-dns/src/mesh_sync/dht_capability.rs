@@ -1,42 +1,7 @@
-//! Phase 139 — DNS-owned capabilities for the mesh DHT (Workstream B inversion).
+//! DNS-owned capabilities for reading mesh DHT advertisements.
 //!
-//! ## What this is
-//!
-//! `MeshDnsRegistry` used to hold two concrete `synvoid-mesh` types:
-//! `RecordStoreManager` and `DhtRoutingManager`. Both are now `Arc<dyn …>` of
-//! the DNS-owned traits below, implemented in composition. `synvoid-dns` still
-//! links `synvoid-mesh` for the protobuf and the *live* verification transport;
-//! what this module removes is the **advisory DHT surface** naming concrete
-//! provider types.
-//!
-//! ## Why every method takes and returns DNS-owned types
-//!
-//! The inversion is only real if no `synvoid-mesh` type appears in a trait
-//! signature. Two provider methods forced projection rather than a direct
-//! signature change:
-//!
-//! - `get_anycast_nodes_for_zone` returns `Vec<AnycastNode>` and
-//!   `get_all_anycast_records` returns `Vec<DhtRecord>`. Returning them would
-//!   have kept the concrete types in the seam, so the traits return the
-//!   projections [`AdvertisedAnycastNode`] and [`AdvertisedAnycastRecord`].
-//! - `get_record_verifier().verify(&SignedDhtRecord)` needs DNS to *construct*
-//!   the signed record. That is the seam's hardest case, and it is resolved by
-//!   inverting the direction of the question: instead of DNS building a record
-//!   and asking a verifier, DNS hands over the fields it read and asks
-//!   **whether the advertisement is authentic**
-//!   ([`DhtRecordStore::is_anycast_advertisement_authentic`]). The provider owns
-//!   constructing `SignedDhtRecord` and running the verifier.
-//!
-//! ## The binding contract
-//!
-//! `architecture/distributed_state_contract.md` holds: the DHT answers "what has
-//! been advertised?" and must never become policy authority or a fallback. This
-//! trait is a **read of advertisements**, and Phase 139's wiring is the case
-//! that needed an explicit, narrow amendment to that contract — see
-//! `architecture/dns_provider_inversion_phase139_closeout.md`.
-//!
-//! The types here are deliberately inert data. No behaviour, no I/O, no
-//! provider state.
+//! Trait signatures use DNS-owned projections; providers own record construction and authenticity checks.
+//! DHT data is advisory only, never policy authority or a resolution fallback (see `architecture/distributed_state_contract.md`).
 
 use async_trait::async_trait;
 
@@ -60,15 +25,9 @@ pub struct AdvertisedAnycastNode {
     pub registered_at: u64,
 }
 
-/// A DNS-owned projection of an origin-domain advertisement.
+/// A DNS-owned projection of a signed origin-domain advertisement.
 ///
-/// The signature fields exist for the same reason
-/// [`AdvertisedAnycastRecord`] carries them: the provider must be able to
-/// rebuild and verify the record it signed, and DNS must be able to ask
-/// whether the advertisement is authentic without naming a mesh type. A
-/// registration whose `publisher_id` does not equal `origin_node_id` is a
-/// different defect — a valid signature by a node other than the one claiming
-/// the domain — and the DNS layer enforces that binding itself.
+/// DNS checks that `publisher_id` matches `origin_node_id` separately from provider authenticity.
 #[derive(Debug, Clone)]
 pub struct AdvertisedDomainRegistration {
     pub domain: String,
@@ -80,10 +39,7 @@ pub struct AdvertisedDomainRegistration {
     pub ttl_seconds: u64,
 }
 
-/// The fields of an advertised anycast record, exactly as DNS reads them.
-///
-/// This is **not** a mesh record. It carries the raw material so the provider
-/// can build and verify whatever signed type it uses, without DNS naming it.
+/// DNS-readable fields of an anycast advertisement, without mesh-specific types.
 #[derive(Debug, Clone)]
 pub struct AdvertisedAnycastRecord {
     pub key: String,
@@ -102,21 +58,12 @@ pub struct AdvertisedAnycastRecord {
 
 /// Read and write access to mesh-advertised DNS state.
 ///
-/// Every method is a thin projection of one `RecordStoreManager` method. The
-/// `bool` returns are the provider's own acceptance decision — for example
-/// `store_dns_domain_registration` refuses on a non-global node — and are passed
-/// through unchanged rather than reinterpreted, so DNS never has to re-derive
-/// the provider's own admission rules.
+/// Provider acceptance decisions are returned unchanged; DNS does not re-derive provider admission rules.
 pub trait DhtRecordStore: Send + Sync {
     /// Every origin-domain advertisement the DHT currently holds.
     fn all_dns_domain_registrations(&self) -> Vec<AdvertisedDomainRegistration>;
 
-    /// Every anycast advertisement the DHT currently holds, unverified.
-    ///
-    /// Authenticity is a separate question — see
-    /// [`Self::is_anycast_advertisement_authentic`]. Returning them raw is what
-    /// makes that separation possible, and the DNS caller must ask before it
-    /// trusts one.
+    /// Every unverified anycast advertisement; callers must check authenticity before trusting it.
     fn all_anycast_advertisements(&self) -> Vec<AdvertisedAnycastRecord>;
 
     /// Advertised anycast nodes for one zone.
@@ -131,23 +78,13 @@ pub trait DhtRecordStore: Send + Sync {
 
     /// Whether a domain registration is authentic.
     ///
-    /// Same contract as [`Self::is_anycast_advertisement_authentic`]: an
-    /// unsigned registration and a provider without a verifier both return
-    /// `false`. Composition may return `false` for every registration until
-    /// mesh Phase 04b binds a DHT record's signer to its `source_node_id`;
-    /// that is the intended fail-closed posture, not a stub to be papered over
-    /// with a second signature scheme.
+    /// Unsigned registrations and registrations without a provider verifier return `false`.
     fn is_domain_registration_authentic(&self, registration: &AdvertisedDomainRegistration)
         -> bool;
 
-    /// Whether the mesh peer carries an org-key claim authorizing this
-    /// registration's domain.
+    /// Whether the peer has a verified claim authorizing this domain.
     ///
-    /// Deliberately separate from authenticity: a signature proves who
-    /// advertised, not that the advertiser may serve the name. The default is
-    /// `false` — default deny — so a provider that has no claim surface (mesh
-    /// today) cannot accidentally authorize anything. Composition overrides
-    /// this only when the mesh peer actually presents a verified claim.
+    /// Defaults to `false`; authenticity alone does not grant authorization.
     fn has_domain_authorization_claim(&self, _registration: &AdvertisedDomainRegistration) -> bool {
         false
     }
@@ -173,12 +110,7 @@ pub trait DhtRecordStore: Send + Sync {
     fn remove_anycast_node(&self, node_id: &str) -> bool;
 }
 
-/// Locating global nodes through the mesh routing table.
-///
-/// One method, because DNS uses one. This is the narrowest seam in the crate,
-/// and it is the clearest example of why the concrete `DhtRoutingManager` was
-/// never needed here: DNS asks "who are the nearest global nodes", not anything
-/// about routing policy, penalties, or the routing table itself.
+/// Locate global nodes without exposing mesh routing internals.
 #[async_trait]
 pub trait DhtGlobalLocator: Send + Sync {
     async fn find_closest_global(&self, count: usize) -> Vec<DhtGlobalPeer>;
@@ -189,9 +121,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    /// The seam is only inverted if a provider type can be substituted and the
-    /// call sites cannot tell. A double proves both traits are dyn-safe and
-    /// usable as `Arc<dyn …>`, which is the shape every field uses.
+    /// Both capabilities must remain usable as trait objects.
     #[test]
     fn both_capabilities_are_usable_as_trait_objects() {
         let store: Arc<dyn DhtRecordStore> = Arc::new(EmptyStore);
@@ -203,9 +133,7 @@ mod tests {
         assert!(!store.is_domain_registration_authentic(&unauthenticated_registration()));
     }
 
-    /// The locator trait is `async`; dyn-safety under `#[async_trait]` is the
-    /// property that matters, since the only field holding it is an
-    /// `Arc<dyn …>`. A real poll pins that.
+    /// The async locator must remain dyn-safe for `Arc<dyn DhtGlobalLocator>`.
     #[tokio::test]
     async fn locator_is_dyn_safe_through_an_async_trait_object() {
         let locator: Arc<dyn DhtGlobalLocator> = Arc::new(EmptyLocator);

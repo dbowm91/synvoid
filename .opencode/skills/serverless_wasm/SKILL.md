@@ -112,9 +112,7 @@ pub async fn invoke_for_cpu_offload(&self, /* … */) -> /* … */;
 pub async fn shutdown(&self);
 ```
 
-There is also a private `fn load_function_wasm(&self, func_def: &FunctionDefinition)`
-marked `#[allow(dead_code)]`. Functions are registered through
-`initialize()`; hot reload of serverless functions is not implemented here —
+Functions are registered through `initialize()`; hot reload of serverless functions is not implemented here —
 plugin reload (`prepare_reload_candidate` → `commit_reload_candidate`) is the
 `plugin_runtime` domain and does not cover serverless function definitions.
 

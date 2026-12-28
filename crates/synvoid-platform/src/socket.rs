@@ -353,7 +353,7 @@ pub fn create_listening_socket_v6(
     }
 }
 
-// Raw-handle conversion helpers for supervisor socket handoff (Phase 32):
+// Raw-handle conversion helpers for supervisor socket handoff:
 // the `SocketInfo.handle` returned above is only useful together with these.
 #[cfg(unix)]
 pub use crate::unix::{close_socket_fd, raw_fd_to_tcp_listener, raw_fd_to_tcp_stream};
@@ -364,7 +364,5 @@ pub fn is_reuse_port_available() -> bool {
     crate::is_reuse_port_supported()
 }
 
-// Canonical reuse-bind implementations live in `socket_bind` (Phase 32 dedup:
-// this module previously defined byte-identical copies). Re-exported here so
-// `socket::bind_tcp_reuse` paths keep working.
+// Re-export the reuse-bind implementations to preserve `socket::bind_*` paths.
 pub use crate::socket_bind::{bind_tcp_reuse, bind_udp_reuse};

@@ -1,13 +1,8 @@
-//! Persisted DNS configuration schema contract (moved in Phase 128).
+//! Persisted DNS configuration schema contract.
 //!
-//! These assertions describe the *persisted* `[dns]` TOML/JSON shape owned by
-//! `synvoid-config`. They lived in `synvoid-dns` while that crate still held a
-//! `synvoid-config` dependency; Phase 128 removes that edge, so the schema
-//! coverage moves to the crate that owns the schema.
-//!
-//! Runtime-value coverage stays in `synvoid-dns`; the persisted-to-runtime
-//! projection itself is proven by the root parity suite
-//! `tests/dns_runtime_config_parity.rs`.
+//! These assertions cover the `[dns]` TOML/JSON shape owned by
+//! `synvoid-config`. Runtime values are covered in `synvoid-dns`, and the
+//! persisted-to-runtime projection is checked by the root parity suite.
 
 use synvoid_config::dns::{
     CircuitBreakerConfig, DnsAnycastConfig, DnsConfig, DnsConfigError, DnsDohConfig, DnsDoqConfig,
@@ -15,9 +10,6 @@ use synvoid_config::dns::{
     RecursiveDnsConfig, RecursiveEcsConfig, RecursiveUpstreamProvider, TrustAnchorConfig,
 };
 
-// Phase 128: the blocks moved here referenced these types through the
-// file-level imports that `synvoid-dns` used to carry. They now resolve
-// against this crate's own library.
 #[test]
 fn test_admin_token_validation_rejects_weak_tokens() {
     use synvoid_config::admin::AdminConfig;
@@ -478,7 +470,6 @@ fn cname_depth_limit_enforced() {
         "max_cname_depth=0 (unlimited) must be accepted"
     );
 
-    // Setting max_cname_depth = 1 is valid (very restrictive)
     let config = RecursiveDnsConfig {
         enabled: true,
         allow_unvalidated_forwarding: true,
@@ -496,7 +487,6 @@ fn cname_depth_limit_enforced() {
 /// negative_ttl_secs <= max_ttl_secs, open-resolver guard.
 #[test]
 fn recursive_config_validation() {
-    // Valid config
     let mut config = RecursiveDnsConfig {
         enabled: true,
         allow_unvalidated_forwarding: true,
@@ -721,7 +711,6 @@ fn test_recursive_mode_different_bind_address() {
         "authoritative and recursive must allow different ports"
     );
 
-    // Verify the recursive config is stored independently in the DnsConfig
     let mut dns_config = DnsConfig::default();
     dns_config.recursive.bind_address = "127.0.0.1".to_string();
     dns_config.recursive.port = 1053;
@@ -776,7 +765,6 @@ fn test_trust_anchor_config_validation() {
         "trust_anchor_retention_days should be positive"
     );
 
-    // Verify it's stored in DnsConfig
     let dns_config = DnsConfig::default();
     assert!(
         !dns_config.trust_anchors.enabled,
@@ -880,7 +868,7 @@ fn test_recursive_custom_upstream_requires_servers() {
         upstream_provider: RecursiveUpstreamProvider::Custom,
         ..Default::default()
     };
-    config.upstream_servers = vec![]; // empty
+    config.upstream_servers = vec![];
 
     let result = config.validate();
     assert!(
@@ -1059,7 +1047,7 @@ fn test_dns_config_ipv6_wildcard_bind_accepted() {
         result
     );
 }
-/// WS5: Default config recursive disabled
+/// Default config keeps recursive DNS disabled.
 #[test]
 fn test_default_config_recursive_disabled() {
     let config = synvoid_config::dns::DnsConfig::default();
@@ -1076,7 +1064,7 @@ fn test_default_config_recursive_disabled() {
         "Recursive should use non-standard port"
     );
 }
-/// WS5: Open-resolver guard rejects 0.0.0.0 and :: bind addresses
+/// Open-resolver guard rejects 0.0.0.0 and :: bind addresses.
 #[test]
 fn test_recursive_open_resolver_guard() {
     let mut config = synvoid_config::dns::RecursiveDnsConfig {
@@ -1525,15 +1513,8 @@ fn doq_config_custom_concurrency() {
     assert_eq!(config.idle_timeout_secs, 60);
 }
 
-// ---------------------------------------------------------------------------
-// Phase 132: zone activation contract.
-//
-// Config-declared zones are activated at server startup (Phase 132), and
-// `DnsServer::load_zones` rejects a zone with no SOA record. These tests pin
-// the validation rule that makes that failure surface at config-load time
-// instead, so `--configtest` points at the file rather than startup failing
-// later with a less specific message.
-// ---------------------------------------------------------------------------
+// Config-declared zones activate at startup; reject missing SOA records during
+// config validation so `--configtest` identifies the file.
 
 /// A zone entry with one SOA record, which is the minimum that can activate.
 fn zone_with_soa(origin: &str) -> DnsZoneEntry {

@@ -153,10 +153,7 @@ impl MeshMessage {
             | Self::MeshLoadUpdate { .. }
             | Self::JoinRequest { .. }
             | Self::JoinResponse { .. } => MessageCategory::System,
-            // Residual Phase 02: a control-plane command. `MessageCategory` in
-            // `synvoid-mesh-protocol` has no `Control` variant (that crate is
-            // outside this phase's ownership), so it shares the `Config`
-            // control-plane category.
+            // Control-plane commands use the protocol's `Config` category.
             Self::HoneypotControl { .. } => MessageCategory::Config,
             Self::HotThreatGossip { .. }
             | Self::BlocklistEventGossip { .. }

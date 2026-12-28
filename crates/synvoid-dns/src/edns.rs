@@ -233,18 +233,10 @@ pub struct ClientSubnet {
 }
 
 impl EdnsOptions {
-    /// Build the parsed state from one OPT record's fixed header and RDATA.
+    /// Build EDNS state from one OPT record's header and bounded RDATA.
     ///
-    /// `udp_payload_size` is the CLASS field; it is clamped to
-    /// `[EDNS_MIN_UDP_PAYLOAD, EDNS_MAX_UDP_PAYLOAD]` so a client that asks
-    /// for less than 512 is never answered with more than 512, and a client
-    /// that asks for 64 KiB is never answered with more than 4 KiB.
-    ///
-    /// `option_rdata` must already be bounded by the OPT record's RDLENGTH
-    /// *and* the packet length: this function never sees a slice that reaches
-    /// past the datagram. Every option is bounded again against that slice, so
-    /// an option that declares more bytes than the record holds is reported as
-    /// [`EdnsOptionError::OptionOverrun`] rather than read.
+    /// Payload size is clamped to the supported range. Oversized options return
+    /// [`EdnsOptionError::OptionOverrun`] rather than being read past the record.
     fn from_opt_record(
         udp_payload_size: u16,
         ttl: u32,
@@ -271,7 +263,6 @@ impl EdnsOptions {
     fn parse_options(&mut self, rdata: &[u8]) -> Result<(), EdnsOptionError> {
         let mut pos = 0usize;
         loop {
-            // Option header: CODE(2) + LENGTH(2).
             let header_end = match pos.checked_add(4) {
                 Some(end) if end <= rdata.len() => end,
                 _ => return Ok(()),
@@ -588,7 +579,7 @@ impl Default for EcsFilterConfig {
 }
 
 impl EcsFilterConfig {
-    /// Build from the DNS-owned runtime ECS values (Phase 126).
+    /// Build from DNS-owned runtime ECS values.
     pub fn from_runtime(config: &crate::runtime_config::EcsRuntimeConfig) -> Self {
         Self {
             enabled: config.enabled,
@@ -717,18 +708,18 @@ mod tests {
         let mut q = Vec::new();
         q.extend_from_slice(&0x1234u16.to_be_bytes());
         q.extend_from_slice(&0x0100u16.to_be_bytes());
-        q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+        q.extend_from_slice(&1u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
-        q.extend_from_slice(&1u16.to_be_bytes()); // ARCOUNT
+        q.extend_from_slice(&1u16.to_be_bytes());
         q.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e']);
         q.extend_from_slice(&[3, b'c', b'o', b'm']);
         q.push(0);
-        q.extend_from_slice(&1u16.to_be_bytes()); // QTYPE A
-        q.extend_from_slice(&1u16.to_be_bytes()); // QCLASS IN
+        q.extend_from_slice(&1u16.to_be_bytes());
+        q.extend_from_slice(&1u16.to_be_bytes());
 
         let question_end = q.len();
-        q.push(0); // OPT owner: root
+        q.push(0);
         q.extend_from_slice(&41u16.to_be_bytes());
         q.extend_from_slice(&payload.to_be_bytes());
         let ttl = (u32::from(version) << 16) | u32::from(flags);
@@ -798,11 +789,9 @@ mod tests {
 
     #[test]
     fn an_ecs_prefix_wider_than_the_address_family_is_malformed() {
-        // Option 8, length 36: family 1, prefix 255, scope 0, 32 address bytes.
-        // The pre-phase-03 decoder copied 32 bytes into a 4-byte array and
-        // panicked. A prefix above the family's width is now a FORMERR rather
-        // than a silently ignored option: the peer declared an address this
-        // server cannot interpret.
+        // A prefix above the family's width is a FORMERR rather than a
+        // silently ignored option: the peer declared an address this server
+        // cannot interpret.
         let mut rdata = vec![0, EDNS_OPTION_CLIENT_SUBNET as u8, 0, 36];
         rdata.extend_from_slice(&1u16.to_be_bytes());
         rdata.push(255);
@@ -849,7 +838,6 @@ mod tests {
 
     #[test]
     fn an_option_body_past_opt_end_is_malformed_and_reads_nothing() {
-        // One option header claims 64 bytes of body; the packet holds two.
         let rdata = vec![0, EDNS_OPTION_COOKIE as u8, 0, 64, 0xAA, 0xBB];
         let (q, question_end) = query_with_opt(4096, 0, 0, &rdata);
 
@@ -892,29 +880,25 @@ mod tests {
         );
     }
 
-    /// The exact 30-byte packet from the capability audit (D3): a one-label
-    /// question plus an OPT fixed header whose RDLENGTH claims 65535 bytes.
-    ///
-    /// Before phase 03 the option loop trusted that RDLENGTH and read
-    /// `query[30]` with `len == 30`, unwinding the UDP listener task.
+    /// A short packet with an oversized OPT RDLENGTH remains bounded.
     #[test]
     fn the_audit_thirty_byte_packet_is_bounded_and_does_not_panic() {
         let mut q = Vec::new();
         q.extend_from_slice(&0x1234u16.to_be_bytes());
         q.extend_from_slice(&0x0100u16.to_be_bytes());
-        q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+        q.extend_from_slice(&1u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
-        q.extend_from_slice(&1u16.to_be_bytes()); // ARCOUNT
-        q.extend_from_slice(&[1, b'a', 0]); // question name "a."
-        q.extend_from_slice(&1u16.to_be_bytes()); // QTYPE A
-        q.extend_from_slice(&1u16.to_be_bytes()); // QCLASS IN
+        q.extend_from_slice(&1u16.to_be_bytes());
+        q.extend_from_slice(&[1, b'a', 0]);
+        q.extend_from_slice(&1u16.to_be_bytes());
+        q.extend_from_slice(&1u16.to_be_bytes());
         assert_eq!(q.len(), 19);
-        q.push(0); // OPT owner root
+        q.push(0);
         q.extend_from_slice(&41u16.to_be_bytes());
         q.extend_from_slice(&4096u16.to_be_bytes());
         q.extend_from_slice(&0u32.to_be_bytes());
-        q.extend_from_slice(&0xFFFFu16.to_be_bytes()); // lying RDLENGTH
+        q.extend_from_slice(&0xFFFFu16.to_be_bytes());
         assert_eq!(q.len(), 30, "the audit packet is exactly 30 bytes");
 
         let state = parse_query_edns(&q, 19, 1);
@@ -927,31 +911,27 @@ mod tests {
             .is_some_and(|edns| edns.client_subnet.is_none() && edns.cookie.is_none()));
     }
 
-    /// The 40-byte off-by-one packet (D15): the OPT record starts 10 bytes
-    /// before the end, one byte short of its 11-byte fixed header.
-    ///
-    /// The old loop guard admitted it (`pos + 10 <= len`) and then read the
-    /// last RDLENGTH byte at index 40 of a 40-byte packet.
+    /// An OPT record one byte short of its fixed header is not parsed.
     #[test]
     fn the_forty_byte_off_by_one_packet_is_bounded_and_does_not_panic() {
         let mut q = Vec::new();
         q.extend_from_slice(&0x1234u16.to_be_bytes());
         q.extend_from_slice(&0x0100u16.to_be_bytes());
-        q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+        q.extend_from_slice(&1u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
-        q.extend_from_slice(&1u16.to_be_bytes()); // ARCOUNT
-        q.push(12u8); // 12-byte label
+        q.extend_from_slice(&1u16.to_be_bytes());
+        q.push(12u8);
         q.extend_from_slice(b"aaaaaaaaaaaa");
         q.push(0);
-        q.extend_from_slice(&1u16.to_be_bytes()); // QTYPE A
-        q.extend_from_slice(&1u16.to_be_bytes()); // QCLASS IN
+        q.extend_from_slice(&1u16.to_be_bytes());
+        q.extend_from_slice(&1u16.to_be_bytes());
         assert_eq!(q.len(), 30);
-        q.push(0); // OPT owner root
+        q.push(0);
         q.extend_from_slice(&41u16.to_be_bytes());
         q.extend_from_slice(&4096u16.to_be_bytes());
         q.extend_from_slice(&0u32.to_be_bytes());
-        q.push(0); // first RDLENGTH byte only
+        q.push(0);
         assert_eq!(q.len(), 40, "the D15 packet is exactly 40 bytes");
 
         let state = parse_query_edns(&q, 30, 1);
@@ -963,7 +943,6 @@ mod tests {
     #[test]
     fn an_unlocatable_answer_section_means_no_edns() {
         let (mut q, after_question) = query_with_opt(4096, 0, 0, &[]);
-        // Claim one answer RR whose RDLENGTH runs past the packet.
         q[6..8].copy_from_slice(&1u16.to_be_bytes());
         let rdlength_at = q.len() - 2;
         q[rdlength_at..].copy_from_slice(&60_000u16.to_be_bytes());

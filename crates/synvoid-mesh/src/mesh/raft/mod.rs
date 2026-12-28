@@ -1,20 +1,6 @@
-//! Raft consensus module for SynVoid Global Control Plane
+//! Raft consensus for global-node organization keys and threat-intelligence records.
 //!
-//! This module provides Raft integration for the Global Node tier,
-//! enabling strong consistency for OrgPublicKey and ThreatIntel records.
-//!
-//! # Architecture
-//!
-//! - `network.rs` - RaftNetworkFactory implementation wrapping MeshBackendPool
-//!
-//! # Usage
-//!
-//! Global nodes form a Raft cluster for consensus on:
-//! - Namespace::Org: OrgPublicKey records
-//! - Namespace::Intel: ThreatIntel indicators
-//! - Namespace::Revocation: GlobalNodeRevocationList
-//!
-//! Edge and Origin nodes use ConsistentRead RPC to query the cluster.
+//! Edge and origin nodes query the cluster through consistent reads.
 
 pub mod client;
 pub mod consensus;

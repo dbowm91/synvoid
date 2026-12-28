@@ -173,10 +173,8 @@ impl TsigVerifier {
     /// HMAC(key, message-without-TSIG || tsig_variables)
     /// ```
     ///
-    /// where `message-without-TSIG` is the received message with the TSIG RR
-    /// removed and ARCOUNT decremented. Verification order follows §5.2:
-    /// key name and algorithm, MAC (with the truncation policy), time within
-    /// fudge, then the replay cache.
+    /// The message omits the TSIG RR and decrements ARCOUNT. Verification
+    /// checks key and algorithm, MAC, time within fudge, then replay state.
     pub fn verify(&self, message: &[u8], tsig: &TsigParseResult) -> Result<(), TsigError> {
         // A request may not carry a TSIG error: the error field is only
         // meaningful in a signed response.
@@ -555,20 +553,10 @@ impl<'a> Reader<'a> {
 
 /// Parse the TSIG resource record from a query's additional section.
 ///
-/// `qd_end` is the byte after the question section. Every preceding resource
-/// record is walked by its own `RDLENGTH`, and the TSIG RDATA is parsed inside
-/// exactly its declared `RDLENGTH`:
-///
-/// ```text
-/// NAME ALGORITHM TIME FUDGE MAC-SIZE MAC ORIGINAL-ID ERROR OTHER-LEN OTHER-DATA
-/// ```
-///
-/// `Ok(None)` means the message carries no TSIG RR. `Err` means a TSIG-shaped
-/// record was present but did not fit its declared layout, or was not the last
-/// record (RFC 8945 §5.2): the caller must answer FORMERR rather than treat
-/// the message as unsigned. The parser never indexes outside the packet, so a
-/// hostile name, MAC length, or trailing bytes are a rejection rather than a
-/// panic.
+/// `qd_end` follows the question. Records are walked by `RDLENGTH`; TSIG RDATA
+/// is parsed only within its declared length. `Ok(None)` means no TSIG exists.
+/// A malformed or non-final TSIG returns `Err`, so callers must answer FORMERR
+/// rather than treat the message as unsigned. Packet bounds errors are rejected.
 pub fn parse_tsig_from_query(
     query: &[u8],
     qd_end: usize,
@@ -743,10 +731,7 @@ mod tests {
         assert_eq!(TsigAlgorithmRuntime::HmacSha512.as_str(), "hmac-sha512.");
     }
 
-    /// Pins the minimum-secret threshold to the pre-cutover
-    /// `TsigAlgorithm::key_size()` values (the HMAC output length). A
-    /// regression to the HMAC input block size would silently accept weaker
-    /// keys than the server rejected before the runtime-DTO cutover.
+    /// Keeps the minimum secret length at the HMAC output length, not the input block size.
     #[test]
     fn test_tsig_algorithm_min_secret_len_matches_pre_cutover_key_size() {
         assert_eq!(TsigAlgorithmRuntime::HmacSha256.min_secret_len(), 32);
@@ -799,7 +784,6 @@ mod tests {
         for algorithm in algorithms {
             let key = TsigRuntimeKey {
                 name: format!("test-key-{algorithm:?}"),
-                // Long enough for the strictest (HMAC-SHA512) threshold.
                 secret: vec![0x7C; 64],
                 algorithm,
             };
@@ -829,10 +813,6 @@ mod tests {
         assert!(verifier.remove_key("nonexistent").is_none());
     }
 
-    // ------------------------------------------------------------------
-    // parse_tsig_from_query: bounded RR parsing (phase 03, D12)
-    // ------------------------------------------------------------------
-
     /// The 48-bit time, 16-bit fudge, MAC, original ID, and error/other
     /// fields in RFC 8945 §4.2 order.
     fn tsig_rdata(algorithm: &str, time: u64, mac: &[u8], trailing: &[u8]) -> Vec<u8> {
@@ -846,8 +826,8 @@ mod tests {
         rdata.extend_from_slice(&300u16.to_be_bytes());
         rdata.extend_from_slice(&(mac.len() as u16).to_be_bytes());
         rdata.extend_from_slice(mac);
-        rdata.extend_from_slice(&0x1234u16.to_be_bytes()); // original ID
-        rdata.extend_from_slice(&0u16.to_be_bytes()); // error
+        rdata.extend_from_slice(&0x1234u16.to_be_bytes());
+        rdata.extend_from_slice(&0u16.to_be_bytes());
         rdata.extend_from_slice(&(trailing.len() as u16).to_be_bytes());
         rdata.extend_from_slice(trailing);
         rdata
@@ -867,15 +847,15 @@ mod tests {
         let mut q = Vec::new();
         q.extend_from_slice(&0x1234u16.to_be_bytes());
         q.extend_from_slice(&0x0100u16.to_be_bytes());
-        q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+        q.extend_from_slice(&1u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
-        q.extend_from_slice(&1u16.to_be_bytes()); // ARCOUNT
+        q.extend_from_slice(&1u16.to_be_bytes());
         q.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e']);
         q.extend_from_slice(&[3, b'c', b'o', b'm']);
         q.push(0);
-        q.extend_from_slice(&1u16.to_be_bytes()); // QTYPE A
-        q.extend_from_slice(&1u16.to_be_bytes()); // QCLASS IN
+        q.extend_from_slice(&1u16.to_be_bytes());
+        q.extend_from_slice(&1u16.to_be_bytes());
         let qd_end = q.len();
 
         let rr_start = q.len();
@@ -962,10 +942,10 @@ mod tests {
         rdata.extend_from_slice(&[11]);
         rdata.extend_from_slice(b"hmac-sha256");
         rdata.push(0);
-        rdata.extend_from_slice(&[0, 0, 0, 0, 0, 1]); // time
+        rdata.extend_from_slice(&[0, 0, 0, 0, 0, 1]);
         rdata.extend_from_slice(&300u16.to_be_bytes());
-        rdata.extend_from_slice(&32u16.to_be_bytes()); // MAC size
-        rdata.extend_from_slice(&[0xAA; 16]); // only half the MAC
+        rdata.extend_from_slice(&32u16.to_be_bytes());
+        rdata.extend_from_slice(&[0xAA; 16]);
 
         let (query, qd_end, _) = query_with_rr(&tsig_owner(), TSIG_TYPE, TSIG_CLASS_ANY, 0, &rdata);
         assert!(parsed(&query, qd_end).is_none());
@@ -975,7 +955,7 @@ mod tests {
     fn trailing_bytes_after_the_tsig_rdata_are_rejected() {
         let rdata = tsig_rdata("hmac-sha256.", 1, &[0x11; 32], &[]);
         let mut with_trailing = rdata.clone();
-        with_trailing.push(0xFF); // one byte past the declared fields
+        with_trailing.push(0xFF);
         let (query, qd_end, _) =
             query_with_rr(&tsig_owner(), TSIG_TYPE, TSIG_CLASS_ANY, 0, &with_trailing);
         assert!(parsed(&query, qd_end).is_none());

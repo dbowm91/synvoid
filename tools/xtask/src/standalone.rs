@@ -116,7 +116,6 @@ fn current_class(name: &str) -> &'static str {
         | "synvoid-mesh-protocol"
         | "synvoid-platform"
         | "synvoid-yara" => "2",
-        // Phase 35's inventory classifies all other SynVoid crates as internal.
         _ => "1",
     }
 }

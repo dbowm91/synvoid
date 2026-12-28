@@ -199,17 +199,10 @@ impl ApiService {
         Ok(csrf_token)
     }
 
-    /// Logout: invalidate the server session and clear client state.
+    /// Invalidate the server session and clear client state on success or 401/403.
     ///
-    /// State transitions are atomic from the UI's perspective:
-    /// - success → clear CSRF + caller treats as unauthenticated;
-    /// - 401/403 (server confirms the session is already invalid) → clear CSRF
-    ///   + caller treats as unauthenticated;
-    /// - 5xx / network failure (session may still be valid) → retain CSRF and
-    ///   auth state, report the error so the caller stays authenticated.
-    ///
-    /// Never clear the only mutation credential while telling the UI it
-    /// remains authenticated.
+    /// On 5xx or network failure, retain CSRF and auth state because the session
+    /// may still be valid; the caller reports the error and stays authenticated.
     pub async fn logout() -> Result<(), ApiError> {
         let url = "/api/auth/session";
         let mut builder = Request::delete(url);
@@ -1238,16 +1231,9 @@ impl ApiService {
 
     /// Pre-flight validation for a `MainConfig` document.
     ///
-    /// The body must be `{ "config": <MainConfig JSON> }`: the backend holds
-    /// the whole document in a required `config` field and runs
-    /// `serde_json::from_value::<MainConfig>` on it. Sending `{}` passed
-    /// extraction (a missing field on a `serde_json::Value` payload is not a
-    /// shape error at the extractor) but failed the `from_value` with a bare
-    /// 400, so this check rejected every configuration including valid ones.
-    ///
-    /// Returns the raw `{ "valid": bool, "errors": [string] }` body —
-    /// invalidity is a **200**, not an error status, so callers must inspect
-    /// `valid` rather than relying on `Err`.
+    /// The request body is `{ "config": <MainConfig JSON> }`.
+    /// Returns `{ "valid": bool, "errors": [string] }`; invalidity is a 200
+    /// response, so callers must inspect `valid` rather than relying on `Err`.
     pub async fn validate_config(
         &self,
         config: &serde_json::Value,
@@ -1362,7 +1348,7 @@ impl ApiService {
         .await
     }
 
-    // ── TCP/UDP listeners (`src/admin/handlers/tcp_udp.rs`) ────────────
+    // TCP/UDP listeners (`src/admin/handlers/tcp udp.rs`)
     // Read-only inventory of the listeners this process actually bound.
     // Listener definitions live in the global [tcp.protocols]/[udp.protocols]
     // maps and require a restart to change.
@@ -1383,7 +1369,7 @@ impl ApiService {
         self.get("/tcp-udp/protocols").await
     }
 
-    // ── Observability (`src/admin/handlers/observability.rs`) ──────────────
+    // Observability (`src/admin/handlers/observability.rs`)
     // Always-registered, compile-time feature flags only — no runtime gate.
 
     pub async fn get_security_observability_summary(
@@ -1422,13 +1408,9 @@ impl ApiService {
         self.get("/observability/threat-intel").await
     }
 
-    // ── Audit log (`crates/synvoid-admin/src/handlers/logs.rs`) ───────────
-    //
-    // `username` (exact match) and `resource` (substring) are mutually
-    // exclusive upstream: when both are sent, `resource` is silently ignored.
-    // `total` is the unfiltered ring-buffer length and `offset` is dropped
-    // outright whenever a filter is active, so the page paginates from the
-    // returned slice length instead of trusting `has_more`.
+    // Audit-log filters are mutually exclusive upstream; `resource` is ignored
+    // when `username` is also set. Filtered pages use the returned slice length,
+    // because `total` and `offset` do not describe the filtered result.
 
     pub async fn get_audit_logs(
         &self,
@@ -1458,7 +1440,7 @@ impl ApiService {
         self.get(&path).await
     }
 
-    // ── Error pages (`crates/synvoid-admin/src/handlers/logs.rs`) ─────────
+    // Error pages (`crates/synvoid admin/src/handlers/logs.rs`)
     //
     // `list_error_pages` returns a BARE JSON array, not an envelope. Codes
     // outside the fixed 400/403/404/429/500/502/503 table 404.
@@ -1492,7 +1474,7 @@ impl ApiService {
         self.put(&format!("/error-pages/{}", code), &request).await
     }
 
-    // ── Config operations (`src/admin/handlers/config.rs`) ────────────────
+    // Config operations (`src/admin/handlers/config.rs`)
 
     /// Applies the on-disk configuration to the running process.
     ///
@@ -1523,7 +1505,7 @@ impl ApiService {
             .await
     }
 
-    // ── Probes (`crates/synvoid-admin/src/handlers/probes.rs`) ─────────────
+    // Probes (`crates/synvoid admin/src/handlers/probes.rs`)
 
     /// Blocks one or more probe source addresses.
     ///
@@ -1622,7 +1604,6 @@ mod tests {
     #[test]
     fn truncate_utf8_multibyte_at_boundary() {
         let text = "abc日本語";
-        // "abc" = 3, "日" = 3 (ends at 6), "本" = 3 (ends at 9)
         let result = truncate_utf8_safe(text, 6);
         assert_eq!(result, "abc日...");
     }
@@ -1639,7 +1620,6 @@ mod tests {
 
     #[test]
     fn encode_query_value_escapes_non_ascii() {
-        // "é" = U+00E9 = UTF-8 C3 A9
         assert_eq!(encode_query_value("café"), "caf%C3%A9");
     }
 

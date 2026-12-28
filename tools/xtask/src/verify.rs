@@ -4,9 +4,7 @@ use std::time::Instant;
 
 use crate::report::{LaneReport, StepResult, StepStatus};
 
-// ---------------------------------------------------------------------------
 // Shared helpers
-// ---------------------------------------------------------------------------
 
 /// Find workspace root by walking up to Cargo.toml with [workspace].
 fn find_workspace_root() -> Result<std::path::PathBuf, String> {
@@ -124,10 +122,6 @@ fn run_contract(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Routine verification (what CI runs on every PR)
-// ---------------------------------------------------------------------------
-
 fn verify_steps() -> Vec<(&'static str, &'static str)> {
     vec![
         ("fmt", "cargo fmt --all -- --check"),
@@ -139,10 +133,9 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
             "clippy",
             "cargo clippy --workspace --profile ci --all-targets -- -D warnings",
         ),
-        // Phase 25: routine blocking dependency-policy gate. Uses the pinned
-        // cargo-deny version (see docs/testing/verification-contract.md).
-        // Advisory freshness is additionally covered by the dedicated
-        // `dependency-security` CI job (deny + audit) and the daily schedule.
+        // Routine blocking dependency-policy gate uses the pinned cargo-deny
+        // version (see docs/testing/verification-contract.md). Advisory freshness
+        // is also checked by the dedicated CI job and daily schedule.
         ("dependency-policy", "cargo deny check"),
         (
             "core-compile",
@@ -190,11 +183,9 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
             "test \"$(cargo test -p synvoid-dns --test dns_envelope_contract \
              --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 10",
         ),
-        // DNS serving-correctness campaign (plans/dns_serving_correctness_roadmap.md).
-        // Each suite decodes the wire the way a client does or verifies a
-        // signature/proof with an independent implementation. The guard steps
-        // exist because a suite that silently runs zero cases is how the
-        // campaign's defects shipped behind a green total.
+        // Serving-correctness suites decode the wire as a client does or verify
+        // signatures and proofs independently. List-floor guards prevent empty
+        // suites from passing unnoticed.
         (
             "dns-admission",
             "cargo nextest run -p synvoid-dns --cargo-profile ci --profile ci \
@@ -318,11 +309,8 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
              --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 5",
         ),
         (
-            // Residual Phase 06: the same exact-port/pause/resume/rate-limit
-            // assertions in both feature profiles, plus the mesh-only facade
-            // test over the controller's shared `PortManager` and the
-            // standalone-only test that the admin lifecycle needs no mesh
-            // facade.
+            // Exact-port, pause/resume, and rate-limit assertions run in both
+            // profiles; mesh and standalone lifecycle cases cover their facades.
             "honeypot-control",
             "cargo nextest run -p synvoid-honeypot --cargo-profile ci --profile ci \
              --test honeypot_mesh_parity \
@@ -338,9 +326,8 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
              | grep -c ': test$')\" -ge 2",
         ),
         (
-            // Residual Phase 06: the admin status/control/config responses.
-            // The suite drives the handlers directly with a temp database and
-            // a free exact port; no listener is exposed beyond loopback.
+            // Exercises admin status/control/config handlers directly with a
+            // temporary database and free exact port; no public listener opens.
             "honeypot-admin",
             "cargo test -p synvoid --lib --features mesh,dns,icmp-filter \
              --profile ci admin::handlers::honeypot",
@@ -352,10 +339,9 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
              | grep -c ': test$')\" -ge 6",
         ),
         (
-            // Residual Phase 06: executor parity — a fake bounded backend
-            // proves lane-bound auto-windowing, the lane-too-large refusal,
-            // metadata equivalence, and last-generation retention without a
-            // child process or socket.
+            // A fake bounded backend checks lane-bound auto-windowing, refusal
+            // when the lane is too small, metadata parity, and generation
+            // retention without a child process or socket.
             "yara-executor-modes",
             "cargo nextest run -p synvoid-yara --cargo-profile ci --profile ci \
              --test executor_parity",
@@ -365,8 +351,8 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
             "test \"$(cargo test -p synvoid-yara --test executor_parity \
              --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 5",
         ),
-        // Phase 08: WAF/static lifecycle contracts from phases 01–05 and 07.
-        // Each target has a --list floor so an empty or shrunken suite cannot go green.
+        // WAF/static lifecycle contracts. Each target has a `--list` floor so
+        // an empty or shrunken suite cannot pass.
         (
             "waf-policy-reload",
             "cargo nextest run -p synvoid --cargo-profile ci --profile ci --lib \\
@@ -477,13 +463,11 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
              --test mesh_admin_edge_cases",
         ),
         (
-            // Phase 05 admin contract: frontend/backend route alignment,
-            // capability ↔ route-family cross-check, discovery/OpenAPI
-            // consistency, and auth/middleware classification. Runs with all
-            // optional admin families enabled so every cfg-gated assertion
-            // executes; absence cases are covered by the same tests' cfg-not
-            // branches in the minimal-profile `verify-full` compilation plus
-            // the dedicated feature-gate tests.
+            // Checks frontend/backend route alignment, capability-to-family
+            // mapping, discovery/OpenAPI consistency, and auth/middleware
+            // classification with all optional families enabled. Minimal-profile
+            // absence branches and dedicated feature-gate tests cover disabled
+            // capabilities.
             "admin-contract",
             "cargo nextest run --cargo-profile ci --profile ci \
              --test admin_route_contract \
@@ -503,13 +487,11 @@ pub fn run_verify(dry_run: bool, json_output: bool, verbose: bool) -> Result<(),
     run_contract("verify", &verify_steps(), dry_run, json_output, verbose)
 }
 
-// ---------------------------------------------------------------------------
 // Full local verification (broader than routine, manually invoked)
 //
 // verify-full shares the cheap format/lint preflight with verify but does NOT
 // re-run the routine test binaries. A single broad nextest invocation covers
 // workspace tests, guard tests, security regression, and subsystem suites.
-// ---------------------------------------------------------------------------
 
 fn verify_full_steps() -> Vec<(&'static str, &'static str)> {
     vec![
@@ -519,11 +501,9 @@ fn verify_full_steps() -> Vec<(&'static str, &'static str)> {
             "clippy",
             "cargo clippy --workspace --profile ci --all-targets -- -D warnings",
         ),
-        // Bounded admin-contract feature matrix (Phase 05). Each entry maps
-        // to a real optional admin route/capability family; the full powerset
-        // is intentionally NOT tested (combinatorial, no measured benefit).
-        // `default` is covered by clippy/nextest above; the rows below cover
-        // the minimal surface plus each optional family alone and combined.
+        // Bounded admin-contract matrix: rows cover the minimal surface and
+        // each optional route/capability family alone or in supported pairs.
+        // The full powerset is intentionally omitted as combinatorial.
         (
             "profile-minimal",
             "cargo check --no-default-features --profile ci",
@@ -544,11 +524,8 @@ fn verify_full_steps() -> Vec<(&'static str, &'static str)> {
             "profile-mesh-dns",
             "cargo check --no-default-features --features mesh,dns --profile ci",
         ),
-        // Phase 25: honestly-minimal test execution. The root self dev-edge
-        // keeps default-features = false, so this run executes the
-        // `#[cfg(not(feature = "mesh"/"dns"))]` absence branches instead of
-        // compiling them out (lib unit tests + feature-gated integration
-        // suites with live absence cases).
+        // The root self dev-edge keeps default features disabled, so this run
+        // executes mesh/DNS absence branches rather than compiling them out.
         (
             "minimal-tests",
             "cargo test --no-default-features --profile ci --lib --test integration_test --test admin_router_composition",
@@ -560,7 +537,6 @@ fn verify_full_steps() -> Vec<(&'static str, &'static str)> {
             "nextest-all",
             "cargo nextest run --workspace --cargo-profile ci --profile ci --exclude synvoid-fuzz",
         ),
-        // Doctests
         ("doctests", "cargo test --workspace --doc --profile ci"),
     ]
 }
@@ -576,9 +552,7 @@ pub fn run_verify_full(dry_run: bool, json_output: bool, verbose: bool) -> Resul
     )
 }
 
-// ---------------------------------------------------------------------------
 // Release verification (production artifacts + package inspection)
-// ---------------------------------------------------------------------------
 
 /// Crates that are explicitly not publishable (must match manifest `publish = false`).
 const NONPUBLISHABLE: &[&str] = &["synvoid-fuzz", "xtask", "admin-ui", "synvoid-repo-guards"];
@@ -604,9 +578,7 @@ const PROHIBITED_BASENAMES: &[&str] = &[
 
 const PROHIBITED_EXTENSIONS: &[&str] = &[".key", ".pem", ".p12", ".pfx", ".keystore"];
 
-// ---------------------------------------------------------------------------
 // Release qualification types
-// ---------------------------------------------------------------------------
 
 /// Release qualification state for a publishable crate.
 #[derive(Debug, Clone)]
@@ -662,10 +634,6 @@ struct FailedCrate {
     reason: String,
 }
 
-// ---------------------------------------------------------------------------
-// Package content inspection
-// ---------------------------------------------------------------------------
-
 /// Check if a file path is prohibited in a published package.
 fn is_prohibited_path(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
@@ -677,7 +645,6 @@ fn is_prohibited_path(path: &str) -> bool {
         }
     }
 
-    // Check basename patterns
     let basename = normalized.rsplit('/').next().unwrap_or(&normalized);
     for name in PROHIBITED_BASENAMES {
         if basename == *name || basename.starts_with(&format!("{name}.")) {
@@ -685,7 +652,6 @@ fn is_prohibited_path(path: &str) -> bool {
         }
     }
 
-    // Check extensions
     if let Some(dot_pos) = basename.rfind('.') {
         let ext = &basename[dot_pos..];
         for prohibited_ext in PROHIBITED_EXTENSIONS {
@@ -898,9 +864,7 @@ fn discover_publishable_crates(workspace_root: &Path) -> Result<Vec<(String, Pat
     Ok(sorted)
 }
 
-// ---------------------------------------------------------------------------
 // Dependency graph and cycle detection
-// ---------------------------------------------------------------------------
 
 /// Build a dependency graph for publishable crates.
 ///
@@ -1003,10 +967,6 @@ fn detect_cycles(graph: &std::collections::HashMap<String, CrateDepInfo>) -> Res
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Package assembly and source verification helpers
-// ---------------------------------------------------------------------------
-
 /// Attempt `cargo package --no-verify` for a crate.
 fn attempt_assembly(
     name: &str,
@@ -1079,10 +1039,6 @@ fn attempt_source_verification(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Metadata validation
-// ---------------------------------------------------------------------------
-
 /// Validate metadata for all publishable crates.
 fn validate_package_metadata(
     publishable: &[(String, PathBuf)],
@@ -1119,7 +1075,6 @@ fn validate_package_metadata(
             }
         }
 
-        // Check that referenced readme file exists
         for line in content.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with("readme") {
@@ -1277,7 +1232,7 @@ fn validate_package_contents(
     Ok(())
 }
 
-/// Validate Phase 29 jail runtime artifacts.
+/// Validate that jail runtime artifacts are registered for release packaging.
 ///
 /// Ensures the dedicated child binaries cannot be silently omitted from
 /// release packaging: the crate must be a workspace member, both binary
@@ -1339,22 +1294,15 @@ fn check_dirty_tree(workspace_root: &Path) -> Result<bool, String> {
     Ok(!stdout.trim().is_empty())
 }
 
-// ---------------------------------------------------------------------------
 // Release verification
-// ---------------------------------------------------------------------------
 
-/// Run release verification (production artifacts + package inspection).
+/// Run release verification for production artifacts and package contents.
 ///
-/// This validates the exact source and package surfaces that can be validated
-/// before publication. It never invokes `cargo publish` — publication is
-/// always manual through `cargo publish -p <crate>` in topological order.
+/// This checks source and package surfaces before publication and never calls
+/// `cargo publish`; publishing remains manual and topologically ordered.
 ///
-/// Every publishable crate receives an explicit qualification state:
-/// - `Assembled`: `cargo package --no-verify` succeeded
-/// - `PackagedSourceVerified`: `cargo package` (with verify) succeeded
-/// - `DeferredOnInternalPredecessors`: registry qualification deferred until named predecessors are published
-/// - `NotPrepublishable`: depends on non-publishable internal crate (release blocker)
-/// - `Failed`: unexpected failure (release blocker)
+/// Each publishable crate is classified as assembled, source-verified, deferred
+/// on internal predecessors, not prepublishable, or failed.
 pub fn run_verify_release(
     dry_run: bool,
     json_output: bool,
@@ -1363,7 +1311,7 @@ pub fn run_verify_release(
 ) -> Result<(), String> {
     let workspace_root = find_workspace_root()?;
 
-    // --- Phase 0: Dirty working tree check ---
+    // Reject a dirty working tree unless explicitly allowed.
     // Policy: fail by default. Provide --allow-dirty for local experimentation.
     if !dry_run {
         let is_dirty = check_dirty_tree(&workspace_root)?;
@@ -1382,7 +1330,6 @@ pub fn run_verify_release(
         }
     }
 
-    // --- Phase 1: Verification (fmt + clippy + feature compilation + broad tests + doctests) ---
     if !json_output {
         println!("═══════════════════════════════════════════════════════════");
         println!("  cargo xtask verify-release (phase 1: verification)");
@@ -1392,9 +1339,8 @@ pub fn run_verify_release(
 
     let mut release_steps = verify_full_steps();
     release_steps.extend_from_slice(&[
-        // Phase 25: release qualification repeats both dependency checks with
-        // pinned tool versions and records versions/results (see
-        // docs/testing/verification-contract.md). NEVER publishes.
+        // Repeat dependency checks with pinned tool versions; this step never
+        // publishes (see docs/testing/verification-contract.md).
         ("dependency-policy-release", "cargo deny check"),
         ("advisory-audit-release", "cargo audit"),
         // All-features clippy (catches eBPF and other feature-gated warnings)
@@ -1414,7 +1360,6 @@ pub fn run_verify_release(
         verbose,
     )?;
 
-    // --- Phase 2: Package metadata and content inspection ---
     if !json_output {
         println!();
         println!("═══════════════════════════════════════════════════════════");
@@ -1423,7 +1368,6 @@ pub fn run_verify_release(
         println!();
     }
 
-    // Discover publishable crates via cargo metadata
     let publishable = discover_publishable_crates(&workspace_root)?;
 
     if publishable.is_empty() {
@@ -1455,7 +1399,6 @@ pub fn run_verify_release(
     let metadata: serde_json::Value = serde_json::from_slice(&metadata_output.stdout)
         .map_err(|e| format!("failed to parse cargo metadata: {e}"))?;
 
-    // Validate metadata fields
     validate_package_metadata(&publishable, &workspace_root)?;
     if !json_output {
         println!("  ✓ Package metadata valid for all publishable crates");
@@ -1469,22 +1412,20 @@ pub fn run_verify_release(
         println!();
     }
 
-    // Inspect package contents
     validate_package_contents(&publishable, &workspace_root, verbose, allow_dirty)?;
     if !json_output {
         println!("  ✓ Package contents valid for all publishable crates");
         println!();
     }
 
-    // Phase 29: jail runtime artifacts must ship atomically with the main
-    // binary; omission fails release qualification.
+    // Jail runtime artifacts must ship with the main binary.
     validate_jail_runtime_artifacts(&workspace_root, &metadata)?;
     if !json_output {
         println!("  ✓ Jail runtime artifacts present (synvoid-wasm-jail + synvoid-yara-jail)");
         println!();
     }
 
-    // --- Phase 3: Package assembly with qualification model ---
+    // Assemble packages and record qualification status.
     if !json_output {
         println!("═══════════════════════════════════════════════════════════");
         println!("  cargo xtask verify-release (phase 3: package qualification)");
@@ -1597,26 +1538,22 @@ pub fn run_verify_release(
         assembly_results.push((name.clone(), result));
     }
 
-    // --- Phase 3b: Packaged-source verification for assembled crates ---
     let mut source_results: Vec<(String, CrateQualification)> = Vec::new();
 
     for (name, qual) in &assembly_results {
         match qual {
             CrateQualification::Assembled => {
-                // Attempt source verification for assembled crates
                 source_results.push((
                     name.clone(),
                     attempt_source_verification(name, allow_dirty, verbose, &workspace_root),
                 ));
             }
             _ => {
-                // Carry forward the qualification state
                 source_results.push((name.clone(), qual.clone()));
             }
         }
     }
 
-    // --- Build and print summary ---
     let mut summary = ReleaseQualificationSummary {
         assembled: Vec::new(),
         packaged_source_verified: Vec::new(),
@@ -1659,7 +1596,6 @@ pub fn run_verify_release(
     if json_output {
         println!("{}", serde_json::to_string_pretty(&summary).unwrap());
     } else {
-        // Print qualification summary
         println!("  Package qualification summary:");
         println!("    Assembled: {} crate(s)", summary.assembled.len());
         if !summary.assembled.is_empty() {
@@ -1705,7 +1641,6 @@ pub fn run_verify_release(
         }
         println!();
 
-        // Print follow-up instructions for deferred crates
         if !summary.deferred_on_predecessors.is_empty() {
             println!("  Follow-up after publishing predecessors:");
             for blocked in &summary.deferred_on_predecessors {
@@ -1716,7 +1651,6 @@ pub fn run_verify_release(
             println!();
         }
 
-        // Exit message
         let has_blockers = !summary.not_prepublishable.is_empty() || !summary.failed.is_empty();
         let has_deferred = !summary.deferred_on_predecessors.is_empty();
 
@@ -1734,7 +1668,7 @@ pub fn run_verify_release(
         println!();
     }
 
-    // --- Phase 4: Print manual publication order ---
+    // Print the manual publication order.
     if !json_output {
         println!("═══════════════════════════════════════════════════════════");
         println!("  Manual publication order ({} crates):", publishable.len());
@@ -1759,10 +1693,6 @@ pub fn run_verify_release(
 
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Test subcommands
-// ---------------------------------------------------------------------------
 
 /// Run a specific package test.
 pub fn run_package(
@@ -1829,10 +1759,6 @@ pub fn run_guards(dry_run: bool, json_output: bool, verbose: bool) -> Result<(),
     run_contract("test guards", &steps, dry_run, json_output, verbose)
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1840,10 +1766,7 @@ mod tests {
     type MockCrateDeps<'a> = Vec<(&'a str, &'a str, &'a str)>;
     type MockCrate<'a> = (&'a str, &'a str, MockCrateDeps<'a>);
 
-    // Helper to create a mock metadata JSON value for a crate with given deps
     fn mock_metadata(crates: &[MockCrate<'_>]) -> serde_json::Value {
-        // crates: Vec of (name, version, deps)
-        // deps: Vec of (dep_name, dep_kind, dep_path_or_empty)
         let packages: Vec<serde_json::Value> = crates
             .iter()
             .map(|(name, version, deps)| {
@@ -1881,7 +1804,7 @@ mod tests {
         })
     }
 
-    // --- Workstream A: Dependency graph tests ---
+    // Dependency graph tests
 
     #[test]
     fn test_crate_with_no_internal_deps_is_assembly_eligible() {
@@ -1971,8 +1894,6 @@ mod tests {
         assert!(info.nonpublishable_deps.is_empty());
     }
 
-    // --- Cycle detection tests ---
-
     #[test]
     fn test_no_cycle_in_acyclic_graph() {
         let mut graph = std::collections::HashMap::new();
@@ -2052,8 +1973,6 @@ mod tests {
 
         assert!(detect_cycles(&graph).is_ok());
     }
-
-    // --- Qualification summary tests ---
 
     #[test]
     fn test_summary_counts() {
@@ -2153,8 +2072,6 @@ mod tests {
         assert_eq!(verified.len(), 0);
         assert_eq!(blocked.len(), 1);
     }
-
-    // --- is_prohibited_path tests ---
 
     #[test]
     fn test_prohibited_path_prefixes() {

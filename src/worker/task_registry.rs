@@ -1,24 +1,7 @@
-//! Worker-level task lifecycle management.
+//! Register and shut down worker tasks with explicit lifecycle policies.
 //!
-//! Provides [`WorkerTaskRegistry`] for registering, classifying, and
-//! shutting down long-lived background tasks with bounded timeouts.
-//!
-//! # Task Classes
-//!
-//! | Class | Policy |
-//! |-------|--------|
-//! | [`TaskClass::CriticalService`] | Unexpected exit is fatal; shutdown awaits with timeout |
-//! | [`TaskClass::RestartableBackground`] | Unexpected exit is logged; optional bounded restart |
-//! | [`TaskClass::BoundedChild`] | Per-request/connection; drained or aborted after timeout |
-//! | [`TaskClass::CpuOffload`] | Bounded queue; shutdown stops intake and drains |
-//! | [`TaskClass::Detached`] | Fire-and-forget; explicitly documented with rationale |
-//!
-//! # Shutdown Ordering
-//!
-//! 1. Cancel all tasks via the shared watch channel
-//! 2. Join critical tasks with timeout
-//! 3. Join background tasks with timeout
-//! 4. Abort remaining tasks and report
+//! Shutdown cancels tasks, joins them with bounded timeouts, then aborts and
+//! reports any remaining tasks.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -361,7 +344,7 @@ impl TaskRegistryMetrics {
     }
 }
 
-/// Report from subset task cleanup (Iteration 88, Part B).
+/// Report from subset task cleanup.
 #[derive(Debug)]
 pub struct TaskSubsetCleanupReport {
     /// Exits for all matched tasks (cooperative + forced).
@@ -784,24 +767,11 @@ impl WorkerTaskRegistry {
         exits
     }
 
-    /// Cancel then join a specific subset of tasks by their IDs (Iteration 88, Part B).
+    /// Cooperatively cancel and join selected tasks, then abort remaining tasks.
     ///
-    /// Performs cooperative cancellation first (waits up to `cooperative_timeout`),
-    /// then aborts remaining tasks and awaits every handle without a second
-    /// timeout. Returns a `TaskSubsetCleanupReport` with exit metadata for all
-    /// matched tasks. Tasks not found in the registry are recorded in
-    /// `not_found_ids`.
-    ///
-    /// `expected_during_shutdown` controls whether exits are classified as expected
-    /// (true for whole-worker shutdown) or unexpected (false for live degradation).
-    ///
-    /// # Ownership Invariant (Iteration 90)
-    ///
-    /// Once extracted from the registry, `cancel_then_join_tasks()` is the sole
-    /// owner of every matched handle and must return only after each handle is
-    /// joined or returned as explicit residue. After `abort()`, the handle is
-    /// awaited directly — no timeout is applied, because a timeout that drops the
-    /// handle would lose ownership without proof the task ended.
+    /// Reports exits and missing IDs. After extraction, this method owns each
+    /// handle until it is joined; aborted handles are awaited without a timeout
+    /// so task termination is proven before ownership is released.
     pub async fn cancel_then_join_tasks(
         &mut self,
         task_ids: &[TaskId],
@@ -813,7 +783,6 @@ impl WorkerTaskRegistry {
         let mut exits = Vec::new();
         let mut not_found_ids = Vec::new();
 
-        // Phase 1: Collect matched tasks and remove from registry.
         let mut matched: Vec<RegisteredTask> = Vec::new();
         for vec in [&mut self.critical, &mut self.background] {
             let mut i = 0;
@@ -834,7 +803,6 @@ impl WorkerTaskRegistry {
             }
         }
 
-        // Phase 2: Cooperative wait — let tasks finish naturally.
         if !matched.is_empty() {
             let cooperative_deadline = tokio::time::Instant::now() + cooperative_timeout;
             let mut still_pending: Vec<RegisteredTask> = Vec::new();
@@ -912,12 +880,8 @@ impl WorkerTaskRegistry {
                 }
             }
 
-            // Phase 3: Force abort remaining tasks and await every handle.
-            //
-            // `forced_timeout` is retained for API compatibility. Once a task is
-            // aborted, this function awaits the handle to preserve ownership. Do
-            // not wrap the aborted handle in timeout unless unjoined ownership
-            // residue is returned.
+            // `forced_timeout` remains for API compatibility. Await each aborted
+            // handle so ownership is not released before termination is proven.
             for task in still_pending {
                 task.handle.abort();
 
@@ -1530,7 +1494,6 @@ mod tests {
             panic!("double count test");
         });
 
-        // Observe the immediate exit.
         let exit = tokio::time::timeout(Duration::from_secs(2), exit_rx.recv())
             .await
             .expect("timeout")
@@ -1635,7 +1598,6 @@ mod tests {
             }
         });
 
-        // Let the task start.
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         // Trigger shutdown — this sets shutdown_started = true.
@@ -1908,10 +1870,6 @@ mod tests {
         assert!(!cause.is_expected());
     }
 
-    // ========================================================================
-    // Phase 15: Forced cleanup tests
-    // ========================================================================
-
     #[tokio::test]
     async fn subset_hung_cooperative_task_is_aborted_and_awaited() {
         let mut registry = WorkerTaskRegistry::new();
@@ -2148,10 +2106,6 @@ mod tests {
         }
     }
 
-    // ========================================================================
-    // Phase 18: Accounting tests
-    // ========================================================================
-
     #[tokio::test]
     async fn subset_clean_exit_counted_as_clean() {
         let mut registry = WorkerTaskRegistry::new();
@@ -2363,10 +2317,6 @@ mod tests {
         assert!(!registry.contains_task(id1));
         assert!(!registry.contains_task(id2));
     }
-
-    // ========================================================================
-    // Phase 90: Forced abort-join ownership tests
-    // ========================================================================
 
     #[tokio::test]
     async fn cancel_then_join_tasks_aborts_and_awaits_pending_handle() {

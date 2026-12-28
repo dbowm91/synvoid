@@ -17,17 +17,8 @@ use crate::server::DnsServer;
 
 pub const DOT_MAX_QUERY_SIZE: usize = MAX_QUERY_SIZE;
 
-/// ALPN identifiers DoT advertises: **none**.
-///
-/// RFC 7858 defines no ALPN identifier for DNS-over-TLS, and mainstream DoT
-/// clients (kdig, getdns, BIND) do not offer one. `dot` is IANA-registered,
-/// but advertising it is not a fix: in rustls a non-empty `our_protocols`
-/// makes the server *require* a negotiated match, so offering `dot` would
-/// reject precisely the clients that connect today. A client that offers no
-/// ALPN at all still completes the handshake either way.
-///
-/// Phase 137. DoQ, which does have an RFC-assigned identifier, sets `doq` in
-/// `doq.rs`; that path is not this one.
+/// DoT advertises no ALPN identifier; RFC 7858 defines none, and requiring
+/// negotiation would reject clients that offer no ALPN.
 pub const DOT_ALPN: AlpnProtocols = &[];
 
 impl DnsServerConfig for DotRuntimeConfig {
@@ -104,10 +95,7 @@ impl DotServer {
         counter!("synvoid.dot.connections.total").increment(1);
         gauge!("synvoid.dot.connections").increment(1.0);
 
-        // Phase 45 (Workstream D): same bounded message lifecycle as plain
-        // TCP. Hold a connection permit for the full connection lifetime and
-        // enforce per-read idle / per-query timeouts plus a per-connection
-        // query bound. Sequential only — no pipelining/reordering.
+        // Hold the connection permit for the lifetime; enforce idle, query, and per-connection bounds.
         let limits = {
             let guard = dns_server.read();
             guard.as_ref().map(|s| s.connection_limits())
@@ -208,8 +196,7 @@ impl DotServer {
             };
             let ctx = server.query_context();
 
-            // One admission gate for every transport. DoT never bypasses the
-            // validator, firewall, or rate limiter (D12b).
+            // Use the shared admission gate so DoT enforces query policy.
             let admitted = match crate::server::admit(
                 &query_buf,
                 client_ip,

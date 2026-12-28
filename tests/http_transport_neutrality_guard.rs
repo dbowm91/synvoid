@@ -1,19 +1,8 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: Phase 74 transport-neutral inbound boundary. The canonical
-//! `synvoid-http` request pipeline must consume the neutral
-//! `InboundRequest`/`InboundBody`/`UpgradeCapability` boundary; concrete
-//! Hyper ingress types may appear only in the explicit transport adapter,
-//! and EggServe must not enter `synvoid-http` at all.
-//!
-//! Guards:
-//!
-//! - no `hyper::body::Incoming` in canonical request-policy modules
-//!   (only `crates/synvoid-http/src/hyper_adapter.rs`);
-//! - no `hyper::upgrade::OnUpgrade` in canonical request/backend/WebSocket
-//!   dispatch APIs (only `hyper_adapter.rs`);
-//! - no `eggserve` references anywhere under `crates/synvoid-http/src`;
-//! - the neutral boundary modules exist and the canonical flow entry
-//!   consumes `InboundRequest`.
+//! The canonical `synvoid-http` pipeline uses neutral inbound request, body,
+//! and upgrade types. Hyper ingress types stay in its adapter, and EggServe
+//! does not enter `synvoid-http`. This guard pins those boundaries and checks
+//! that canonical dispatch consumes `InboundRequest`.
 
 use std::path::{Path, PathBuf};
 
@@ -125,8 +114,6 @@ fn neutral_boundary_modules_and_entry_exist() {
         "canonical flow entry must consume InboundRequest"
     );
 }
-
-// --- Phase 77: TLS convergence transport guards ---
 
 #[test]
 fn tls_h2_branch_stays_hyper() {

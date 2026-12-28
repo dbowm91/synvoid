@@ -3,7 +3,6 @@ use proptest::prelude::*;
 proptest! {
     #[test]
     fn url_decode_encode_roundtrip(input in "[a-zA-Z0-9 _.-]{1,50}") {
-        // Encode manually: replace spaces with + and non-alnum with %XX
         let mut encoded = String::new();
         for b in input.bytes() {
             match b {
@@ -20,23 +19,20 @@ proptest! {
         prop_assert_eq!(decoded, input);
     }
 
-    /// urlencoding_decode preserves strings without percent encoding
-    #[test]
+        #[test]
     fn url_decode_no_encoding_preserved(input in "[a-zA-Z0-9]{1,50}") {
         let decoded = synvoid_core::url::urlencoding_decode(&input);
         prop_assert_eq!(decoded, input);
     }
 
-    /// urlencoding_decode converts + to space
-    #[test]
+        #[test]
     fn url_decode_plus_to_space(word1 in "[a-z]{1,5}", word2 in "[a-z]{1,5}") {
         let input = format!("{}+{}", word1, word2);
         let decoded = synvoid_core::url::urlencoding_decode(&input);
         prop_assert_eq!(decoded, format!("{} {}", word1, word2));
     }
 
-    /// InputNormalizer normalize idempotency: normalize(normalize(x)) == normalize(x)
-    #[test]
+        #[test]
     fn normalizer_idempotent(input in "[a-zA-Z0-9/._?=&%-]{1,100}") {
         use synvoid_waf::attack_detection::normalizer::InputNormalizer;
         let normalizer = InputNormalizer::new();
@@ -45,8 +41,7 @@ proptest! {
         prop_assert_eq!(first.as_str(), second.as_str());
     }
 
-    /// InputNormalizer normalize produces non-empty output for non-empty input
-    #[test]
+        #[test]
     fn normalizer_preserves_nonempty(input in "[a-zA-Z0-9]{1,50}") {
         use synvoid_waf::attack_detection::normalizer::InputNormalizer;
         let normalizer = InputNormalizer::new();
@@ -54,15 +49,13 @@ proptest! {
         prop_assert!(!result.as_str().is_empty());
     }
 
-    /// InputNormalizer percent decoding
-    #[test]
+        #[test]
     fn normalizer_decodes_percent(
         prefix in "[a-z]{1,5}",
         suffix in "[a-z]{1,5}",
     ) {
         use synvoid_waf::attack_detection::normalizer::InputNormalizer;
         let normalizer = InputNormalizer::new();
-        // %20 is space
         let input = format!("{}%20{}", prefix, suffix);
         let result = normalizer.normalize(&input);
         prop_assert!(result.as_str().contains(' '));

@@ -1,25 +1,13 @@
-//! Legacy Hyper-lane adapter, pinned to immutable revision `7083f339`.
+//! Legacy Hyper adapter pinned to immutable revision `7083f339`.
 //!
-//! Uses the exact legacy production-equivalent client construction and call
-//! path from the pre-migration tree:
+//! Small requests use `create_upstream_client` +
+//! `send_request_with_body_and_timeout`; streaming uses
+//! `create_upstream_streaming_client` + `send_request_streaming_generic`.
 //!
-//! - small requests: `create_upstream_client` + `send_request_with_body_and_timeout`
-//!   (buffered GET, the legacy small-request production path);
-//! - streaming: `create_upstream_streaming_client` + `send_request_streaming_generic`
-//!   (the same generic entry point production used in
-//!   `upstream_proxy_dispatch.rs` / `streaming_waf_upstream_dispatch.rs`).
-//!
-//! Compatibility shim (documented per the Phase 63 plan): production wrapped
-//! its streaming bodies in `StreamingWafBody`/erased adapters; here the
-//! common multi-frame [`crate::common::FixtureBody`] is wrapped in
-//! `ErasedBodyImpl::new`, which preserves the exact frame sequence (no
-//! buffering, no re-chunking) while satisfying the legacy `BoxErasedBody`
-//! client type. The frame geometry timed on this lane is therefore identical
-//! to the eggfetch lane's.
-//!
-//! This file uses only API present at `7083f339` AND on the current tree
-//! (the frozen compatibility surface), so the committed harness compiles
-//! unmodified in both worktrees.
+//! The legacy lane requires erased streaming bodies. Wrapping the shared
+//! `FixtureBody` preserves frame geometry without buffering or re-chunking.
+//! Only APIs shared by the pinned and current trees are used, so the harness
+//! compiles unchanged in both worktrees.
 
 use std::time::{Duration, Instant};
 

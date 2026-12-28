@@ -77,13 +77,9 @@ pub fn ConfirmDialog(props: &ConfirmDialogProps) -> Html {
             // Built in both branches so the effect always returns one closure
             // type; an early `return` would hand back `()` instead.
             let timeout = if *show {
-                // Defer focus to the next tick so the DOM is rendered first.
-                //
-                // The handle is moved into the effect destructor rather than
-                // bound locally: `Timeout` implements `Drop` by calling
-                // `clear_timeout`, so a `let _timeout = …` binding would cancel
-                // this very callback as the effect body returned and focus
-                // would never move.
+                // Defer focus until the DOM renders. Move the handle into the
+                // callback so `Timeout::drop` does not cancel it when the effect
+                // body returns.
                 Some(Timeout::new(0, {
                     let node = cancel_node.clone();
                     move || {

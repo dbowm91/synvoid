@@ -154,7 +154,7 @@ impl ZoneStore {
             let mut zone_records = HashMap::new();
             let mut corrupt_count = 0;
             for (name, rt, value, ttl, priority) in records {
-                // R4: the stored type is the wire type. The old table mapped
+                // Stored record types match their wire values.
                 // 39 (DNAME) to CNAME and sent every other unlisted type to 0,
                 // which lost the record on the next load.
                 if rt <= 0 || rt > u16::MAX as i32 {
@@ -194,10 +194,8 @@ impl ZoneStore {
             }
 
             let mut zone = Zone::new(origin.clone());
-            // R4: install through the single writer, which normalizes the
-            // persisted owner keys, rebuilds the owner index, and restores the
-            // zone serial from the SOA (an IXFR comparison must not start
-            // from 0).
+            // Use the single writer to normalize owners, rebuild the index,
+            // and restore the SOA serial for IXFR comparisons.
             zone.commit_records(zone_records, SerialPolicy::AdoptSoa)
                 .map_err(|reason| format!("Zone {origin} (from store): {reason}"))?;
             zones.insert(origin.clone(), zone);
@@ -217,10 +215,8 @@ impl ZoneStore {
             .unchecked_transaction()
             .map_err(|e| format!("Failed to begin transaction: {}", e))?;
 
-        // Persist the zone row before its records. `zones.origin` is UNIQUE,
-        // so this is an upsert: the first save of a loaded zone creates the
-        // row, a later save refreshes `updated_at` (R4: a zone can actually be
-        // written, not only read).
+        // Upsert the zone row before its records so saves create it on first
+        // write and refresh `updated_at` thereafter.
         let now = crate::time::unix_timestamp_secs();
         tx.execute(
             "INSERT INTO zones (origin, created_at, updated_at) VALUES (?, ?, ?)
@@ -241,9 +237,8 @@ impl ZoneStore {
             .map_err(|e| format!("Failed to delete old records: {}", e))?;
 
         for (name, record_type, value, ttl, priority) in records {
-            // R4: round-trip the record type as its wire value. DNAME (39)
-            // must not load as CNAME, and no supported type may be written as
-            // 0 and dropped as corrupt on the next load.
+            // Store the wire value so DNAME stays distinct from CNAME and
+            // supported types are not later discarded as corrupt.
             let rt = u16::from(*record_type);
 
             tx.execute(
@@ -325,7 +320,6 @@ mod tests {
 
         store.save_zone("test.com", &records).unwrap();
 
-        // Verify records were saved
         let conn = store.conn.read();
         let count: i32 = conn
             .query_row(

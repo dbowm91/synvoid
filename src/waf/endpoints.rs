@@ -5,7 +5,6 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-// Re-exports from extracted synvoid-waf crate
 pub use synvoid_waf::endpoints::{
     EndpointBlockerManager, EndpointCheckResult, RegexValidationResult, SensitiveEndpointManager,
 };
@@ -174,9 +173,9 @@ impl ErrorPageManager {
         }
     }
 
-    /// NOTE (M-08): blocking `read_to_string` is intentional here. This runs once
-    /// at startup (`with_theme_and_mode` is sync, called during config load) and
-    /// results are cached in `Arc<HashMap>`; it is never called on the request hot path.
+    /// Blocking `read_to_string` is intentional: this runs once at startup
+    /// (`with_theme_and_mode` is sync) and results are cached in `Arc<HashMap>`,
+    /// never on the request hot path.
     fn load_directory(dir: &str) -> HashMap<u16, String> {
         let mut pages = HashMap::new();
 

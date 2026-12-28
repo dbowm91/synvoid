@@ -60,17 +60,15 @@ pub(super) async fn run_accept_loop(
         None => synvoid_platform::socket_bind::bind_tcp_reuse(addr)?,
     };
     let listener = TcpListener::from_std(std_listener)?;
-    // Phase 76: plaintext H1 is driven by the qualified direct runtime
-    // (no cleartext HTTP/2). The TLS listener keeps its own H1+H2 claim
-    // because ALPN routing actually serves both.
+    // Plaintext H1 uses the qualified direct runtime (no cleartext HTTP/2);
+    // the TLS listener keeps H1+H2 because ALPN routing serves both.
     tracing::info!(
         "{}",
         crate::http::h1_policy::plaintext_startup_message(&addr)
     );
 
-    // Phase 76: one shared EggServe policy/state for all plaintext H1
-    // connections on this listener. Projection failure fails the listener
-    // fast instead of failing per connection.
+    // One shared EggServe policy/state for all plaintext H1 connections on
+    // this listener; projection failure fails the listener fast.
     let eggserve =
         crate::http::eggserve_h1::project_eggserve_h1(&runtime.http_config).map_err(|e| {
             Box::new(std::io::Error::other(format!(
@@ -183,11 +181,10 @@ pub(super) async fn run_accept_loop(
 
                         let http_conn = Arc::new(HttpConnection::new(stream_for_conn, initial_bytes));
 
-                        // Phase 76: hand the caller-owned stream (with
-                        // replayed peek bytes) to the EggServe direct H1
-                        // driver. EggServe owns its Hyper adapter
-                        // internally; SynVoid keeps socket/flood/sniff/
-                        // admission/policy ownership around it.
+                        // Hand the caller-owned stream (with replayed peek
+                        // bytes) to the EggServe H1 driver. EggServe owns its
+                        // Hyper adapter; SynVoid keeps socket/flood/sniff/
+                        // admission/policy ownership.
                         let io = match http_conn.take_inner_stream() {
                             Some(io) => io,
                             None => {
@@ -243,11 +240,10 @@ pub(super) async fn run_accept_loop(
                         let worker_shutdown = shutdown_rx.resubscribe();
                         let http_conn_for_task = http_conn.clone();
                         tokio::spawn(async move {
-                            // Phase 79: signal-then-drain. Worker shutdown
-                            // signals `conn_shutdown` and the SAME EggServe
-                            // driver future is polled to its normal bounded
-                            // completion; exiting early would drop the
-                            // driver and truncate an active response/tunnel.
+                            // Signal-then-drain: shutdown signals `conn_shutdown`
+                            // and the same EggServe driver future is polled to
+                            // bounded completion; exiting early would truncate an
+                            // active response or tunnel.
                             let conn_future =
                                 eggserve_server::serve_http1_connection_with_policy(
                                     io,

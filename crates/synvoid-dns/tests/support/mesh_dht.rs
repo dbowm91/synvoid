@@ -1,20 +1,10 @@
 //! The mesh DHT capability double, shared by the mesh suites.
 //!
-//! Phase 139 introduced `CountingDht` inside `mesh_capability_wiring.rs` to
-//! prove the DNS-owned `DhtRecordStore` seam is substitutable outside
-//! `synvoid-mesh`. Phase 08 extends it with the domain-registration half:
+//! Provides a mutable registration table, a real Ed25519 verifier over the
+//! registration fields, and an org-key domain-claim set, so the DNS-owned
+//! `DhtRecordStore` seam is exercised end to end without `synvoid-mesh`.
 //!
-//! * a mutable registration table, so a test can add a registration after
-//!   startup and let the periodic sync loop pick it up;
-//! * a **real Ed25519 verifier** over the registration fields, so the DNS
-//!   trust boundary is exercised end to end rather than against a hardcoded
-//!   boolean;
-//! * an org-key domain-claim set, which is the only place a claim enters the
-//!   DNS decision today.
-//!
-//! It lives in `support/` because two integration-test binaries now need the
-//! same double. Keeping two copies would let the seam drift in one suite while
-//! the other stayed green.
+//! Shared in `support/` so two integration-test binaries cannot drift.
 
 // The two consumers exercise different halves of this double; a method unused in
 // one test binary is still part of the shared capability surface.

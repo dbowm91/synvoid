@@ -1,19 +1,10 @@
-//! Corrective phase 02 (finding C3): every TLS client-auth surface that
-//! `docs/CONFIGURATION.md` documents is one the schema actually accepts.
-//!
-//! The finding was a documented listener-level table that cannot exist:
-//! `[[http.listeners]]` declares `tls` as a `bool`, so `tls.client_auth = { ... }`
-//! is a type error, and `tenant_config_plan` never emits a listener tier. This
-//! suite reads the shipped document rather than a copy of it, so the doc cannot
-//! drift back to an unparseable example without failing here.
+//! Exercises documented mTLS examples against the configuration schema.
 
 use synvoid_config::site::SiteConfig;
 
 const MTLS_HEADING: &str = "### TLS Client Authentication (mTLS)";
 const LISTENER_TABLE: &str = "[[http.listeners]]";
 
-/// The smallest document `MainConfig::from_toml_str` accepts, so a documented
-/// fragment can be exercised as part of a real boot configuration.
 const MINIMAL_MAIN: &str = r#"
 [server]
 host = "127.0.0.1"
@@ -37,7 +28,6 @@ port = 9090
 [defaults]
 "#;
 
-/// The smallest site document, wrapping a documented TLS fragment.
 fn site_document(block: &str) -> String {
     format!(
         "[site]\ndomains = [\"internal.example.com\"]\n\
@@ -51,7 +41,6 @@ fn docs() -> String {
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
 
-/// The mTLS section, from its heading to the next `###` heading.
 fn mtls_section() -> String {
     let doc = docs();
     let start = doc
@@ -65,7 +54,6 @@ fn mtls_section() -> String {
     rest[..end].to_string()
 }
 
-/// Every fenced block, without the fence lines.
 fn fenced_blocks(text: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut current: Option<String> = None;
@@ -126,8 +114,6 @@ fn the_documented_site_client_auth_block_parses_and_is_enforced() {
 
 #[test]
 fn the_root_of_the_site_file_is_the_only_spelling_that_takes_effect() {
-    // What the docs must not recommend: `[site]` ignores unknown keys, so the
-    // nested spelling parses and silently leaves the site on the global policy.
     let ignored = SiteConfig::from_toml_str(&site_document(concat!(
         "[site.tls.client_auth]\n",
         "enabled = true\n",

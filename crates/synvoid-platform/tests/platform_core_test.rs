@@ -1,5 +1,4 @@
-//! Core platform coverage for the canonical `synvoid-platform` crate
-//! (Phase 32, Part G): detection, process liveness/termination, socket
+//! Core platform coverage: detection, process liveness and termination, socket
 //! creation, secure permissions, and sandbox fail-closed behavior.
 
 use synvoid_platform::fs::{set_dir_permissions, set_file_permissions, SecureDir};
@@ -62,7 +61,6 @@ fn test_platform_capability_consistency() {
         assert!(!is_admin_required_for_tun());
     }
 
-    // Variant predicates are mutually coherent.
     assert_eq!(
         current.is_linux(),
         matches!(current, Platform::Linux | Platform::LinuxMusl)
@@ -79,7 +77,6 @@ fn test_platform_capability_consistency() {
 
 #[test]
 fn test_convenience_fns_match_platform_methods() {
-    // Spot-check the free-function surface against the enum methods.
     assert_eq!(
         synvoid_platform::is_sandbox_supported(),
         Platform::current().supports_sandbox()
@@ -111,7 +108,6 @@ fn test_process_liveness_absent_pid() {
 fn test_terminate_process_graceful_and_forced() {
     use std::process::Command;
 
-    // Graceful path: SIGTERM a sleeping child, expect prompt exit.
     let mut child = Command::new("sleep")
         .arg("30")
         .spawn()
@@ -224,7 +220,7 @@ fn test_sandbox_stub_is_fail_closed_for_strict() {
     assert!(!stub.capabilities().can_enforce_strict());
 
     // with_paths(Strict) without enforcement must fail closed rather than
-    // silently running unenforced. Phase 46: when a real backend would
+    // silently running unenforced. When a real backend would
     // actually enforce in-process (capable AND runtime present), applying
     // here would sandbox the test runner itself (irreversible) and poison
     // later tests — enforcement is verified in child processes
@@ -253,7 +249,7 @@ fn test_sandbox_paths_builder() {
     assert_eq!(paths.no_access_paths().len(), 1);
 }
 
-/// Phase 83 Workstream H: inherited-resource hygiene audit enumerates
+/// Inherited-resource hygiene reports unexpected file descriptors.
 /// unexpected fds (>= 3) where the platform permits reliable testing.
 /// A deliberately opened extra descriptor must be reported; stdio (0/1/2)
 /// must never be reported.

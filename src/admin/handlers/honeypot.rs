@@ -414,7 +414,6 @@ mod tests {
         port
     }
 
-    /// `AdminState` over a temp config dir so the config PUT can persist.
     fn test_state(config_dir: &Path) -> Arc<AdminState> {
         let config = Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
             config_dir.to_path_buf(),
@@ -422,7 +421,6 @@ mod tests {
         Arc::new(AdminState::new(config, "test_admin_token".to_string()))
     }
 
-    /// Loopback-only runtime config on an exact port with a temp database.
     fn runtime_config(port: u16, database: &Path) -> synvoid_honeypot::PortHoneypotConfig {
         synvoid_honeypot::PortHoneypotConfig {
             enabled: true,
@@ -484,9 +482,7 @@ mod tests {
         UpdateHoneypotPortConfigRequest { config }
     }
 
-    /// The status separates "the operator asked for it" from "a runner is
     /// serving": a configured-but-not-started honeypot must not report
-    /// `enabled`/`realized_running`, and a disabled/absent one reports neither.
     #[tokio::test]
     async fn status_separates_configured_enabled_from_realized_running() {
         let dir = tempfile::tempdir().expect("temp config dir");
@@ -521,14 +517,12 @@ mod tests {
         assert!(!asked.enabled);
         assert!(asked.active_ports.is_empty());
         assert!(!asked.paused);
-        // `storage_path` is the database source the runtime would use.
         assert_eq!(
             asked.storage_path.as_deref(),
             Some(database.to_string_lossy().as_ref())
         );
         assert!(asked.last_error.is_none());
 
-        // Disabled: neither flag.
         let disabled_dir = tempfile::tempdir().expect("temp config dir");
         let disabled_state = test_state(disabled_dir.path());
         let disabled_db = disabled_dir.path().join("honeypot.db");
@@ -554,7 +548,6 @@ mod tests {
         assert!(!disabled.realized_running);
         assert!(!disabled.enabled);
 
-        // No runtime at all (composition never ran): still a truthful answer.
         let bare_dir = tempfile::tempdir().expect("temp config dir");
         let bare = test_state(bare_dir.path());
         let Json(absent) = get_honeypot_status(State(bare), None)
@@ -567,8 +560,6 @@ mod tests {
         assert!(absent.last_error.is_none());
     }
 
-    /// A running controller reports its realized ports; a failed initialization
-    /// reports the error instead of pretending to be disabled.
     #[tokio::test]
     async fn status_reports_active_ports_and_last_error() {
         let dir = tempfile::tempdir().expect("temp config dir");
@@ -600,8 +591,6 @@ mod tests {
         assert_eq!(running.total_connections, 0);
         controller.stop().await.expect("stop");
 
-        // Failed initialization: the operator asked, the process could not
-        // realize, and the reason is reported.
         let failed_dir = tempfile::tempdir().expect("temp config dir");
         let failed_state = test_state(failed_dir.path());
         let failed_port = free_port();
@@ -636,8 +625,6 @@ mod tests {
         assert!(failed.active_ports.is_empty());
     }
 
-    /// `control` applies every supported command and rejects unknown commands
-    /// and out-of-range durations without changing state.
     #[tokio::test]
     async fn control_applies_each_command_and_rejects_invalid_input() {
         let dir = tempfile::tempdir().expect("temp config dir");
@@ -693,7 +680,6 @@ mod tests {
         assert!(!controller.is_paused());
         assert!(controller.is_running());
 
-        // Unknown command: rejected, and the running honeypot is untouched.
         let Json(unknown) = control_honeypot(
             State(state.clone()),
             None,
@@ -711,7 +697,6 @@ mod tests {
         assert!(controller.is_running());
         assert!(!controller.is_paused());
 
-        // Out-of-range duration: rejected before the pause is applied.
         for duration in [0u32, 86_401] {
             let Json(rejected) = control_honeypot(
                 State(state.clone()),
@@ -748,8 +733,6 @@ mod tests {
         assert!(controller.active_ports().is_empty());
     }
 
-    /// The status attributes the last control command: an admin command is
-    /// `admin`, never a mesh peer, and the verb uses the operator vocabulary.
     #[tokio::test]
     async fn status_attributes_admin_control_commands() {
         let dir = tempfile::tempdir().expect("temp config dir");
@@ -798,9 +781,6 @@ mod tests {
         assert_eq!(stopped.last_control_command.as_deref(), Some("disable"));
     }
 
-    /// A command applied through the mesh sink must be attributed to its peer,
-    /// and a mesh pause must report the mesh-provided reason (not the admin
-    /// default) while it is active.
     #[cfg(feature = "mesh")]
     #[tokio::test]
     async fn status_attributes_mesh_control_commands_and_pause_reason() {
@@ -877,15 +857,12 @@ mod tests {
         controller.stop().await.expect("stop");
     }
 
-    /// An invalid config is rejected with 400 before anything is persisted or
-    /// applied.
     #[tokio::test]
     async fn config_update_rejects_invalid_input_without_mutation() {
         let dir = tempfile::tempdir().expect("temp config dir");
         let state = test_state(dir.path());
         let before = state.process.config.read().await.main.honeypot_port.clone();
 
-        // Port 0 is rejected by validation.
         let zero_port = update(HoneypotPortConfig {
             enabled: true,
             ports: vec![0],
@@ -900,7 +877,6 @@ mod tests {
         .expect_err("port 0 must be rejected");
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
-        // Duplicate ports are rejected too.
         let port = free_port();
         let duplicate = update(HoneypotPortConfig {
             enabled: true,
@@ -926,7 +902,6 @@ mod tests {
         );
     }
 
-    /// A valid config is applied to the live controller and persisted.
     #[tokio::test]
     async fn config_update_applies_valid_input_and_persists() {
         let dir = tempfile::tempdir().expect("temp config dir");
@@ -986,8 +961,6 @@ mod tests {
             );
         }
 
-        // The live controller sees the same config (relative storage path
-        // resolves against the config dir).
         let runtime = controller.get_config();
         assert_eq!(runtime.site_scope, "edge");
         assert!(runtime.mesh_control_enabled);
@@ -1010,8 +983,6 @@ mod tests {
         );
     }
 
-    /// A config that validates but cannot construct a runner reports `Failed`
-    /// and leaves the old runner serving.
     #[tokio::test]
     async fn config_update_construction_failure_keeps_the_old_runner() {
         let dir = tempfile::tempdir().expect("temp config dir");
@@ -1036,8 +1007,6 @@ mod tests {
         assert!(controller.is_running());
         assert_eq!(controller.active_ports(), vec![port]);
 
-        // Passes config validation (a storage path without a trailing slash)
-        // but SQLite cannot open a directory as a database.
         let not_a_database = dir.path().join("not-a-database");
         std::fs::create_dir(&not_a_database).expect("mkdir");
         let failing = HoneypotPortConfig {
@@ -1064,7 +1033,6 @@ mod tests {
             result.message
         );
 
-        // The old runner is still alive on its old port and old database.
         assert!(
             controller.is_running(),
             "the old runner must stay alive when the replacement cannot be built"

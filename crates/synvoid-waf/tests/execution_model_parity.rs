@@ -1,11 +1,3 @@
-//! Phase 50: WAF execution-model parity tests.
-//!
-//! Pins detection/enforcement/scoring behavior of the borrowed inline
-//! evaluation core across the configuration matrix: each detector
-//! enabled/disabled, strict normalization on/off, anomaly scoring on/off,
-//! empty/binary/over-limit bodies, smuggling headers, JWT locations, and
-//! multiply-matching payloads (deterministic priority winner).
-
 use http::{HeaderMap, Method};
 use std::net::{IpAddr, Ipv4Addr};
 use synvoid_waf::attack_detection::{AttackDetectionConfig, AttackDetector, AttackType};
@@ -228,7 +220,6 @@ async fn smuggling_headers_detected() {
 #[tokio::test]
 async fn jwt_detected_in_header_query_and_body() {
     let detector = detector();
-    // alg=none confusion-attack token: header {"alg":"none"}.
     let token = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
 
     let mut headers = HeaderMap::new();
@@ -282,8 +273,6 @@ async fn jwt_detected_in_header_query_and_body() {
 async fn multiply_matching_payload_has_deterministic_priority_winner() {
     let detector = detector();
     let headers = empty_headers();
-    // Matches more than one detector family; priority selection must be
-    // deterministic across repeated evaluations.
     let query = Some("q=<script>' OR '1'='1</script>");
     let mut winners = Vec::new();
     for _ in 0..20 {
@@ -302,8 +291,6 @@ async fn multiply_matching_payload_has_deterministic_priority_winner() {
 
 #[tokio::test]
 async fn disabled_detector_removes_its_coverage_only() {
-    // SQLi payload that no other family matches: disabling SQLi clears it,
-    // while XSS coverage stays intact.
     let sqli_only = "id=1' OR '1'='1";
 
     let mut config = AttackDetectionConfig::default();
@@ -379,9 +366,6 @@ async fn all_detectors_disabled_passes_attack_traffic() {
 async fn site_disabled_detector_does_not_mask_enabled_detector() {
     let detector = detector();
     let headers = empty_headers();
-    // `url=http://169.254.169.254/latest` trips RFI (`=http://`) at higher
-    // priority than SSRF. With RFI site-disabled, the SSRF hit must surface
-    // instead of being discarded with the RFI one.
     let (masked, _) = detector
         .check_request_with_site_disabled(
             TEST_IP,

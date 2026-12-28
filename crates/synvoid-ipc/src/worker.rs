@@ -189,8 +189,8 @@ pub struct UnifiedServerWorkerProcess {
     pub restart_count: u32,
     pub last_restart_at: Option<Instant>,
     pub ipc: Option<Arc<tokio::sync::Mutex<super::ipc::IpcStream>>>,
-    /// Supervisor-local process-generation identity for the M003 telemetry
-    /// bridge (corrective v2). Same-`WorkerId` respawns share the ID but
+    /// Supervisor-local process-generation identity for the telemetry
+    /// bridge. Same-`WorkerId` respawns share the ID but
     /// must not share a generation: first spawn observes generation 1 and
     /// every same-ID replacement advances monotonically. Never PID-derived,
     /// never zero, never reset by respawn replacement.
@@ -214,17 +214,9 @@ impl UnifiedServerWorkerProcess {
         }
     }
 
-    /// Childless record, mirroring `WorkerProcess::new_placeholder`.
-    ///
-    /// A Unified Server worker is normally created by
-    /// `ProcessManager::spawn_unified_server_workers`, which owns the child
-    /// handle. Supervisor-side composition proofs that must observe real
-    /// `Message::UnifiedServerWorkerHeartbeat` routing end to end without
-    /// launching a data plane register a record through
-    /// `ProcessManager::register_unified_server_worker_record` instead.
-    /// Everything a heartbeat actually mutates — `metrics`, `last_heartbeat`,
-    /// `status`, `generation` — lives on the record itself, so no telemetry
-    /// behavior differs between a spawned worker and a registered record.
+    /// Create a childless record for a worker tracked by supervisor telemetry.
+    /// Heartbeat fields live on the record whether its child is spawned or
+    /// attached separately.
     pub fn new_record(id: WorkerId, pid: Option<u32>, generation: u64) -> Self {
         Self {
             id,

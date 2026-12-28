@@ -1,14 +1,10 @@
-//! Bounded password-crypto executor (Phase 43, Workstream A).
+//! Bounded password-crypto executor.
 //!
-//! CPU-hard bcrypt work must never run directly on a Tokio core executor
-//! thread and must never be scheduled without an explicit concurrency bound.
-//! [`PasswordCrypto`] acquires a semaphore permit *before* scheduling work
-//! with [`tokio::task::spawn_blocking`] and holds the permit until the
-//! blocking operation completes. Overload fails closed with
-//! [`PasswordCryptoError::Busy`]; no caller may authenticate on overload.
-//!
-//! Never logs plaintext passwords/tokens. Password/hash inputs are moved
-//! into the blocking closure and dropped there.
+//! CPU-hard bcrypt never runs on a Tokio core thread or without an explicit
+//! concurrency bound. [`PasswordCrypto`] acquires a semaphore permit before
+//! scheduling [`tokio::task::spawn_blocking`] and holds it until completion.
+//! Overload fails closed with [`PasswordCryptoError::Busy`]. Never logs
+//! plaintext passwords or tokens; inputs are moved into the blocking closure.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,10 +13,9 @@ use tokio::sync::Semaphore;
 /// Conservative default bound for concurrent bcrypt operations.
 ///
 /// bcrypt at cost 12 saturates a core for ~200-400ms. Four permits keep
-/// login/user-creation throughput usable on small hosts without letting
-/// password crypto starve the Tokio blocking pool or the CPU-worker
-/// expectations. Internal constant on purpose (Phase 43): no operator knob
-/// until benchmark evidence demands tuning.
+/// login/user-creation throughput usable on small hosts without starving the
+/// blocking pool. Internal on purpose: no operator knob until benchmark
+/// evidence demands tuning.
 pub const DEFAULT_PASSWORD_CRYPTO_CONCURRENCY: usize = 4;
 
 /// How long a caller waits for a crypto permit before failing closed.

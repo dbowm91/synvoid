@@ -1,19 +1,12 @@
-//! Phase 08 — DNS health realization and configuration redaction.
+//! DNS health realization and configuration redaction contracts.
 //!
-//! ## What this suite exists to pin
+//! Health reports realized and requested capabilities separately. DNS config
+//! GET never serializes TSIG secrets; PUT treats keys as write-only, retaining
+//! omitted values and clearing explicitly empty values. `TsigKeyConfig` debug
+//! output also redacts secret material.
 //!
-//! 1. `/health` reports what the runtime **realized**, not what configuration
-//!    requested. `dns.capabilities` carries `realized` and `config_requested`
-//!    side by side, so a configured-but-absent feature is visible instead of
-//!    being silently claimed.
-//! 2. `GET /config/dns` never serializes a TSIG secret. `PUT /config/dns` still
-//!    accepts one, write-only: omitted keeps the stored secret, an empty string
-//!    clears it.
-//! 3. `TsigKeyConfig`'s `Debug` cannot leak the secret into a log line.
-//!
-//! The admin half lives in the root package because the admin router is where
-//! `GET /config/dns` is assembled; the DNS half is exercised through
-//! `synvoid_dns`'s public constructor and health checker.
+//! Admin behavior uses the root router; DNS behavior uses its public constructor
+//! and health checker.
 
 #![cfg(feature = "dns")]
 
@@ -37,8 +30,6 @@ use synvoid::server::dns_runtime_config::dns_runtime_config_from_persisted;
 use synvoid_dns::server::DnsServer;
 
 const TEST_TOKEN: &str = "test_admin_token_that_is_at_least_32_chars_long";
-
-// ── fixtures ─────────────────────────────────────────────────────────────────
 
 fn disabled_rate_limit() -> AdminRateLimitConfig {
     AdminRateLimitConfig {
@@ -212,7 +203,7 @@ fn runtime_on_port(
     runtime
 }
 
-// ── 8. AXFR is not realized just because config asked ────────────────────────
+// 8. AXFR is not realized just because config asked
 
 #[tokio::test]
 async fn axfr_reports_unrealized_even_when_config_requests_it() {
@@ -240,7 +231,7 @@ async fn axfr_reports_unrealized_even_when_config_requests_it() {
     assert_capability(&capabilities, "update", false, false);
 }
 
-// ── 9. DNSSEC signing is a loaded key handle, not a config bit ──────────────
+// 9. DNSSEC signing is a loaded key handle, not a config bit
 
 #[tokio::test]
 async fn dnssec_signing_requires_a_zone_key_handle() {
@@ -308,7 +299,7 @@ async fn dnssec_signing_requires_a_zone_key_handle() {
     server.shutdown_runtime();
 }
 
-// ── 10. recursive that fails to start is degraded, not healthy ──────────────
+// 10. recursive that fails to start is degraded, not healthy
 
 #[tokio::test]
 async fn recursive_start_failure_reports_degraded_not_healthy() {
@@ -354,7 +345,7 @@ async fn recursive_start_failure_reports_degraded_not_healthy() {
     drop(occupied);
 }
 
-// ── 11 + 12. redaction and write-only secrets ───────────────────────────────
+// 11 + 12. redaction and write only secrets
 
 #[tokio::test]
 async fn dns_config_redacts_secrets_and_put_preserves_an_omitted_secret() {
@@ -453,7 +444,6 @@ async fn dns_config_redacts_secrets_and_put_preserves_an_omitted_secret() {
         "a subsequent GET still reports the secret as set"
     );
 
-    // An explicit empty string clears it.
     let mut cleared = second["config"].clone();
     cleared["dnssec"]["tsig_keys"][0]["secret_base64"] = json!("");
     let response = router
@@ -480,7 +470,7 @@ async fn dns_config_redacts_secrets_and_put_preserves_an_omitted_secret() {
     }
 }
 
-// ── 13. Debug never prints the secret ───────────────────────────────────────
+// 13. Debug never prints the secret
 
 #[test]
 fn tsig_key_debug_redacts_the_secret() {
@@ -501,8 +491,6 @@ fn tsig_key_debug_redacts_the_secret() {
         "the redaction must be explicit: {debug}"
     );
 
-    // And nested through the config struct that a log line is most likely to
-    // carry.
     let mut config = DnsConfig::default();
     config.dnssec.tsig_keys = vec![key];
     config.dnssec.hsm.pin = Some("9876".to_string());

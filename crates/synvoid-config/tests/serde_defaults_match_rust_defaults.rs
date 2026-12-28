@@ -1,42 +1,17 @@
-//! Serde field defaults and Rust `Default` impls must agree.
+//! Serde defaults and Rust `Default` implementations must agree.
 //!
-//! # The defect this pins
-//!
-//! `DefaultsConfig` carries a **struct-level** `#[serde(default)]`. A missing or
-//! empty `[defaults]` table is therefore resolved through
-//! `impl Default for DefaultsConfig`, which calls `Default::default()` on each
-//! field type. Serde's per-field `#[serde(default = "...")]` attributes are
-//! **never consulted** on that path — they only apply when the table is present
-//! but a field is absent.
-//!
-//! `IpRateLimitConfig` and `GlobalRateLimitConfig` used to `derive(Default)`,
-//! so `DefaultsConfig::default()` produced all zeros. `per_second` resolved to
-//! `0` instead of `10`, and the site limiter's
-//! `ip_state.per_second.len() >= config.ip.per_second` check degenerated to
-//! `len() >= 0` — true for every request, forever. A minimal hand-written
-//! `main.toml` (exactly what a quickstart teaches) answered **HTTP 429 to
-//! 100% of traffic**. See `architecture/quickstart_verification_findings.md` F-1.
-//!
-//! # The invariant
-//!
-//! For any config type whose fields are all defaulted, parsing an empty table
-//! and calling `Default::default()` must produce the same value. If they
-//! disagree, one of the two default paths is lying about the configuration.
+//! A missing or empty `[defaults]` table uses `DefaultsConfig::default()`,
+//! which calls `Default::default()` for each field instead of per-field serde
+//! functions. For defaultable types, parsing an empty table and calling
+//! `Default::default()` must therefore produce the same value.
 
 use serde::{de::DeserializeOwned, Serialize};
 use synvoid_config::MainConfig;
 
-/// Assert that `T::default()` agrees with the serde defaults that apply when the
-/// table is present but every *optional* field is absent.
+/// Assert that `T::default()` matches serde defaults for a minimal valid table.
 ///
-/// `minimal_json` is the smallest document that still satisfies `T`'s required
-/// fields — `"{}"` for a fully-defaultable type, or e.g. `{"block":{}}` for one
-/// with a required sub-table. If that document stops parsing, a required field
-/// changed and this list needs re-auditing.
-///
-/// Comparison is done on the serialized `serde_json::Value`, not on `T` itself:
-/// the config types deliberately do not derive `PartialEq`, and the serialized
-/// form is what an operator actually writes.
+/// `minimal_json` supplies any required fields. Comparison uses serialized
+/// `serde_json::Value` because config types need not implement `PartialEq`.
 fn assert_parity<T>(type_name: &str, minimal_json: &str)
 where
     T: Default + Serialize + DeserializeOwned,
@@ -64,9 +39,7 @@ where
     );
 }
 
-// ---------------------------------------------------------------------------
-// The confirmed regression (F-1), pinned by value.
-// ---------------------------------------------------------------------------
+// Pin the nonzero rate-limit default that prevents rejecting every request.
 
 #[test]
 fn omitted_defaults_ratelimit_does_not_rate_limit_every_request() {
@@ -142,10 +115,6 @@ port = 9090
     assert!(parsed.defaults.ratelimit.ip.per_second > 0);
 }
 
-// ---------------------------------------------------------------------------
-// The defect class: parity across the whole `[defaults]` subtree.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn defaults_subtree_parity() {
     use synvoid_config::defaults::ChallengeDefaults;
@@ -157,7 +126,6 @@ fn defaults_subtree_parity() {
         UdpDefaults, UploadDefaults, UpstreamErrorsConfig, WorkerPoolDefaults,
     };
 
-    // Direct children of `DefaultsConfig`, plus the two types at the heart of F-1.
     assert_parity::<IpRateLimitConfig>("IpRateLimitConfig", "{}");
     assert_parity::<GlobalRateLimitConfig>("GlobalRateLimitConfig", "{}");
     assert_parity::<BlockedDefaults>("BlockedDefaults", "{}");
@@ -199,7 +167,6 @@ fn defaults_subtree_parity() {
         !tcp_from_table.protocols.is_empty(),
         "the default TCP protocol map must never be empty"
     );
-    // Present-table path scales with the host; omitted-table path pins 4.
     assert_eq!(
         tcp_from_table.worker_pool_size,
         std::thread::available_parallelism()
@@ -239,19 +206,9 @@ fn defaults_subtree_parity() {
     assert_eq!(empty_subtables.global.max_connections, 1000);
 }
 
-// ---------------------------------------------------------------------------
-// The shape `defaults_subtree_parity` does not model: parent-field defaults.
-//
-// Every case above is a *top-level* table under `[defaults]`. The remaining
-// instance of this defect class lives one level up: a **parent field** carrying
-// a bare `#[serde(default)]` makes serde call that type's `Default::default()`
-// and thereby **bypass the child's per-field `#[serde(default = "...")]`
-// functions entirely**. So an operator who omitted the child table got one set
-// of values and an operator who wrote the (now empty) child table got another.
-//
-// That is how all three of the following survived the F-1 sweep, which only
-// walked the `[defaults]` subtree.
-// ---------------------------------------------------------------------------
+// A parent field with `#[serde(default)]` calls the child type's Rust
+// `Default`, bypassing its per-field serde functions. Test omitted and empty
+// child tables separately to ensure they produce identical values.
 
 #[test]
 fn parent_field_default_types_match_their_serde_field_defaults() {
@@ -269,9 +226,7 @@ fn parent_field_default_types_match_their_serde_field_defaults() {
 fn present_but_incomplete_ip_feeds_keeps_the_blocklist_cap() {
     use synvoid_config::protection::IpFeedConfig;
 
-    // B-9: `[ip_feeds]` written without `max_permanent_blocks` parsed to 0, and
-    // `fetch_and_update` applies the cap with `.take(n)` — so a *successful*
-    // feed fetch replaced the whole blocklist with an empty set.
+    // An omitted feed cap must retain its nonzero default; zero clears the list.
     let toml = r#"
 [ip_feeds]
 enabled = true
@@ -287,9 +242,8 @@ url = "https://example.invalid/feed.txt"
 
 #[test]
 fn omitted_admin_rate_limit_does_not_reject_every_request() {
-    // B-11: `AdminConfig::rate_limit` carried a bare `#[serde(default)]`, so an
-    // absent `[admin.rate_limit]` resolved to the derived `{0, 0}`. The limiter
-    // rejects when `count >= limit`, so 0 rejected the very first request.
+    // An omitted admin rate limit must use nonzero defaults to avoid rejecting
+    // every request.
     use synvoid_config::admin::AdminRateLimitConfig;
 
     let parsed: AdminRateLimitConfig =
@@ -306,8 +260,7 @@ fn omitted_admin_rate_limit_does_not_reject_every_request() {
 fn main_security_default_is_fail_closed() {
     use synvoid_config::security::MainSecurityConfig;
 
-    // B-12: the derived `Default` produced `false` for three fields whose serde
-    // defaults are `true`, including IPC signing enforcement.
+    // Security defaults, including IPC signing enforcement, must remain true.
     let def = MainSecurityConfig::default();
     assert!(
         def.ipc_enforce_signing,

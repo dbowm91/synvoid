@@ -49,11 +49,9 @@ where
                 && GlobalCacheGovernor::try_reserve(size_hint)
             {
                 reserved_bytes = size_hint;
-                // Phase 54: pre-size from the trustworthy bounded hint
-                // (already validated above and reserved from the governor),
-                // then reset logical length to zero so streaming appends do
-                // not reallocate. Never preallocates above the cache limit;
-                // the governor reservation is released exactly as before.
+                // Pre-size from the validated, reserved hint and reset logical
+                // length so streaming appends avoid reallocating. The hint is
+                // bounded by the cache limit.
                 let mut buf = BufferPool::acquire(size_hint);
                 buf.resize(0);
                 Some(buf)
@@ -87,10 +85,8 @@ where
     /// governor reservation exactly once. `Drop` cannot release twice because
     /// `reserved_bytes` is zeroed here.
     ///
-    /// Phase 56: a buggy or adversarial body may emit more bytes than its
-    /// advertised upper size hint. The governor reservation must remain an
-    /// actual upper bound, so overshoot abandons caching only — never
-    /// truncating, stalling, or rejecting the proxied response.
+    /// An inaccurate size hint must not exceed the governor reservation.
+    /// Overshoot abandons caching without truncating or rejecting the response.
     fn abandon_cache_buffering(&mut self) {
         self.buffer = None;
         if self.reserved_bytes > 0 {
@@ -126,11 +122,9 @@ where
             Poll::Ready(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
                     if self.buffer.is_some() {
-                        // Phase 56: the tee buffer must never exceed what was
-                        // reserved from the governor. Enforce
-                        // `min(reserved_bytes, max_size)` with checked
-                        // arithmetic so a lying upper size hint abandons
-                        // caching instead of over-retaining memory.
+                        // Bound the tee buffer by both its reservation and
+                        // cache limit; checked arithmetic abandons caching on
+                        // overshoot instead of retaining excess memory.
                         let bound = std::cmp::min(self.reserved_bytes, max_size);
                         let current_len = self.buffer.as_ref().map(|b| b.len()).unwrap_or(0);
                         let exceeds = match current_len.checked_add(data.len()) {
@@ -165,8 +159,7 @@ where
                 Poll::Ready(None)
             }
             Poll::Ready(Some(Err(e))) => {
-                // Phase 56: release the reservation immediately on upstream
-                // error rather than holding it until wrapper drop.
+                // Release the reservation on upstream error, not at drop.
                 self.abandon_cache_buffering();
                 Poll::Ready(Some(Err(std::io::Error::other(format!("{:?}", e)))))
             }
@@ -435,7 +428,6 @@ mod streaming_tests {
             gov.before + 4,
             "reservation held while within bound"
         );
-        // Second frame pushes to 6 bytes > reserved 4: abandon now.
         let second = tee.frame().await.expect("second frame").expect("ok");
         assert_eq!(second.data_ref().unwrap().as_ref(), b"cdef");
         assert_eq!(

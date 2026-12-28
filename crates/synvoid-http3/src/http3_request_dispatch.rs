@@ -1,15 +1,8 @@
-//! # HTTP/3 Request Pipeline Stages
+//! # HTTP/3 Request Pipeline
 //!
-//! This module implements the HTTP/3 request dispatch pipeline.
-//! Each stage maps to the shared vocabulary in `architecture/http_request_pipeline.md`:
-//!
-//! 1. **Metadata Normalization** — `Http3RequestPrelude` / `Http3RequestMetadata`
-//! 2. **Route Resolution** — `RouteResult` (from prelude)
-//! 3. **Body Policy** — `http3_body::collect_http3_request_body`
-//! 4. **WAF Evaluation** — `waf.check_request_full()` → `http3_waf_dispatch::maybe_handle_http3_waf_decision()`
-//! 5. **Terminal Response** — `http3_terminal::maybe_handle_http3_terminal_route_result()`
-//! 6. **Upstream Dispatch** — `http3_route_dispatch::handle_http3_found_route()`
-//! 7. **Accounting** — inline bandwidth/metrics recording
+//! The pipeline normalizes metadata, resolves routes, applies body and WAF
+//! policy, handles terminal responses, dispatches upstream, and records
+//! accounting. See `architecture/http_request_pipeline.md`.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -33,9 +26,8 @@ use crate::http3_request_prelude::Http3RequestPrelude;
 use crate::http3_route_dispatch::handle_http3_found_route;
 use crate::http3_terminal::maybe_handle_http3_terminal_route_result;
 use crate::http3_waf_dispatch::{maybe_handle_http3_waf_decision, Http3WafDecisionOutcome};
+use crate::BoxError;
 use synvoid_http::traffic_control::ConnectionTokenGuard;
-
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 pub struct Http3DispatchDeps {
     pub max_request_size: usize,

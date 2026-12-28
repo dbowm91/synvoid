@@ -1,5 +1,5 @@
 # TEST FIXTURE - NOT FOR PRODUCTION
-# Minimal configuration for Phase 16 runtime operations drill
+# Minimal configuration for runtime operations test
 
 [server]
 host = "127.0.0.1"

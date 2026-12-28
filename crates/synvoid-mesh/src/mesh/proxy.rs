@@ -191,11 +191,6 @@ impl ProviderStats {
         }
     }
 
-    #[allow(dead_code)]
-    fn record_half_open_request(&mut self) {
-        self.half_open_requests += 1;
-    }
-
     pub fn decay(&mut self) {
         let now = Instant::now();
         let window = Duration::from_secs(HEALTH_METRICS_WINDOW_SECS);
@@ -1097,9 +1092,7 @@ impl MeshProxy {
             )));
         }
 
-        // Phase 06 (C7): one provider at a time, in preference order. A
-        // non-idempotent request is never replayed, so a `POST` executes on at
-        // most one origin.
+        // Try providers sequentially; non-idempotent requests are never replayed.
         let providers_for_cache = providers.clone();
         let walk = walk_providers_in_order(providers, &method, |provider| {
             let upstream_id = upstream_id.to_string();
@@ -2017,9 +2010,7 @@ impl MeshProxy {
 /// Whether a method may be replayed on another provider after a failed
 /// attempt.
 ///
-/// Phase 06 (C7): a non-idempotent request is written to exactly one origin.
-/// `POST`/`PUT`/`PATCH`/`DELETE` can have executed on the first provider even
-/// when the response never arrived, so they are never replayed.
+/// Non-idempotent methods may have executed even when no response arrived, so they are never replayed.
 pub fn is_replayable_method(method: &http::Method) -> bool {
     matches!(
         *method,
@@ -2058,12 +2049,8 @@ impl<T, E> ProviderWalk<T, E> {
 
 /// Try `providers` in order, one at a time, stopping at the first success.
 ///
-/// Phase 06 (C7): the previous implementation spawned every provider up front
-/// and raced them, so a `POST` could execute on up to sixteen origins. This
-/// walk is strictly sequential: a provider is attempted only after the
-/// previous one failed before producing response bytes, and only when the
-/// method is replayable (see [`is_replayable_method`]). Otherwise the first
-/// provider is authoritative.
+/// Providers are tried sequentially; retry only replayable methods after a
+/// failure before response bytes arrive. Otherwise the first provider is authoritative.
 pub async fn walk_providers_in_order<T, E, F, Fut>(
     providers: Vec<crate::protocol::ProviderInfo>,
     method: &http::Method,

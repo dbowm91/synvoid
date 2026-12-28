@@ -72,7 +72,6 @@ impl ZoneTrie {
                 .or_insert_with(TrieNode::new);
         }
 
-        // Check if already exists
         if current.is_zone {
             return false;
         }
@@ -148,7 +147,6 @@ impl ZoneTrie {
             return false;
         }
 
-        // Navigate to the node
         let mut current = &mut self.root;
         for label in labels.iter().rev() {
             let Some(child) = current.children.get_mut(label) else {

@@ -65,7 +65,6 @@ fn parse_transfer_bytes(s: &str) -> u64 {
         .collect();
     let num: f64 = num_str.parse().unwrap_or(0.0);
 
-    // Determine the multiplier from the unit
     let multiplier = if s.contains("TiB") {
         1024u64 * 1024 * 1024 * 1024
     } else if s.contains("GiB") {

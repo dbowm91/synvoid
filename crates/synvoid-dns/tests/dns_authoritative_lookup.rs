@@ -1,6 +1,5 @@
-//! Authoritative completeness: wildcards, referrals, empty non-terminals,
-//! DNAME, the single zone-state writer, and the `Arc<Zone>` snapshot API
-//! (phase 09, R1-R4).
+//! Authoritative lookup coverage: wildcards, referrals, empty non-terminals,
+//! DNAME, the zone-state writer, and the `Arc<Zone>` snapshot API.
 //!
 //! Every assertion is read from the **wire** bytes the server produced, not
 //! from internal state, except where the case is explicitly about the store
@@ -27,10 +26,6 @@ use support::response::*;
 
 const RCODE_NOERROR: u8 = 0;
 const RCODE_NXDOMAIN: u8 = 3;
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Fixtures
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn record(name: &str, record_type: RecordType, value: &str, ttl: u32) -> DnsZoneRecord {
     DnsZoneRecord {
@@ -104,10 +99,6 @@ impl Fixture {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Wire parsing helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[derive(Debug)]
 struct WireRr {
     owner: String,
@@ -126,7 +117,7 @@ fn sections(resp: &[u8]) -> (Vec<WireRr>, Vec<WireRr>, Vec<WireRr>) {
     ];
     let mut pos = 12;
     pos = skip_wire_name(resp, pos);
-    pos += 4; // QTYPE + QCLASS
+    pos += 4;
 
     let mut out: (Vec<WireRr>, Vec<WireRr>, Vec<WireRr>) = (Vec::new(), Vec::new(), Vec::new());
     for (section, count) in counts.iter().enumerate() {
@@ -183,10 +174,6 @@ fn assert_nodata(resp: &[u8], qname: &str) {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 1. RFC 4592 §2.2.1: the wildcard matrix
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn rfc4592_2_2_1_matrix() {
     let mut zone = base_zone("example");
@@ -228,13 +215,11 @@ fn rfc4592_2_2_1_matrix() {
     assert_eq!(response_ancount(&deep_wildcard), 1);
     assert_eq!(sections(&deep_wildcard).0[0].owner, "foo.bar.example");
 
-    // The wildcard's other RRset does not exist, so this is NODATA.
     assert_nodata(&resp("host3.example", RecordType::A), "host3.example");
 
     // An existing owner is never answered by the wildcard.
     assert_nodata(&resp("host1.example", RecordType::MX), "host1.example");
 
-    // A literal subdomain of the wildcard owner is an owner itself.
     assert_nodata(&resp("sub.*.example", RecordType::MX), "sub.*.example");
 
     // `_tcp.host1.example` is an empty non-terminal, so the wildcard at the
@@ -278,15 +263,10 @@ fn rfc4592_2_2_1_matrix() {
     assert!(!is_authoritative(&referral), "a referral is not AA");
     assert_eq!(response_ancount(&referral), 0);
 
-    // The literal wildcard owner is queryable like any other owner.
     let literal = resp("*.example", RecordType::TXT);
     assert_eq!(response_rcode(&literal), RCODE_NOERROR);
     assert_eq!(response_ancount(&literal), 1);
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 2. Wildcard CNAME synthesis, and no wildcard at a delegation point
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn wildcard_cname_and_delegation_boundary() {
@@ -297,7 +277,6 @@ fn wildcard_cname_and_delegation_boundary() {
     insert(&mut zone, "ns1.child", RecordType::A, "192.0.2.53");
     let fixture = Fixture::publish(zone);
 
-    // CNAME-at-wildcard: the synthesized owner is the qname.
     let resp = fixture.respond("anything.example", RecordType::A);
     assert_eq!(response_rcode(&resp), RCODE_NOERROR);
     assert_eq!(response_ancount(&resp), 1);
@@ -306,7 +285,6 @@ fn wildcard_cname_and_delegation_boundary() {
     assert_eq!(answers[0].rtype, u16::from(RecordType::CNAME));
     assert_eq!(rdata_name(&resp, &answers[0]), "target.example");
 
-    // The wildcard does not match at the delegation point...
     let at_cut = fixture.respond("child.example", RecordType::A);
     assert_eq!(response_rcode(&at_cut), RCODE_NOERROR);
     assert!(!is_authoritative(&at_cut));
@@ -322,16 +300,11 @@ fn wildcard_cname_and_delegation_boundary() {
     assert!(!is_authoritative(&below_cut));
     assert_eq!(response_ancount(&below_cut), 0);
 
-    // At the cut the parent is authoritative for the delegation NS RRset.
     let ns_at_cut = fixture.respond("child.example", RecordType::NS);
     assert!(is_authoritative(&ns_at_cut));
     assert_eq!(response_ancount(&ns_at_cut), 1);
     assert_eq!(sections(&ns_at_cut).0[0].rtype, u16::from(RecordType::NS));
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 3. Delegation referral: AA=0, NS in authority, glue in additional
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn delegation_referral_carries_ns_and_in_bailiwick_glue() {
@@ -377,10 +350,6 @@ fn delegation_referral_carries_ns_and_in_bailiwick_glue() {
     assert_eq!(glue_aaaa[0].owner, "ns1.child.example");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 4. Empty non-terminal
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn empty_non_terminal_is_nodata_not_nxdomain() {
     let mut zone = base_zone("example");
@@ -389,7 +358,6 @@ fn empty_non_terminal_is_nodata_not_nxdomain() {
 
     // `b.example` owns no RRset but exists because `a.b` does.
     assert_nodata(&fixture.respond("b.example", RecordType::A), "b.example");
-    // The owner itself answers.
     let answer = fixture.respond("a.b.example", RecordType::A);
     assert_eq!(response_ancount(&answer), 1);
     // A sibling that exists nowhere is still a name error.
@@ -398,10 +366,6 @@ fn empty_non_terminal_is_nodata_not_nxdomain() {
         RCODE_NXDOMAIN
     );
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 5. DNAME
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn dname_at_an_ancestor_synthesizes_the_cname() {
@@ -439,10 +403,6 @@ fn dname_at_an_ancestor_synthesizes_the_cname() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 6. The single writer: dedupe and one TTL per RRset
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[test]
 fn commit_records_deduplicates_and_normalizes_rrset_ttls() {
     let mut records = synvoid_dns::server::RecordMap::new();
@@ -478,17 +438,12 @@ fn commit_records_deduplicates_and_normalizes_rrset_ttls() {
     );
     assert_eq!(rrset.iter().filter(|r| r.value == "192.0.2.1").count(), 1);
 
-    // The same rule is visible on the wire.
     let fixture = Fixture::publish(zone);
     let resp = fixture.respond("www.example", RecordType::A);
     assert_eq!(response_ancount(&resp), 2);
     let (answers, _, _) = sections(&resp);
     assert!(answers.iter().all(|rr| rr.ttl == 60));
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 7. add_record normalization and TTL consistency
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn add_record_normalizes_and_rejects_a_mixed_ttl() {
@@ -566,7 +521,6 @@ fn add_record_normalizes_and_rejects_a_mixed_ttl() {
         .expect_err("a mixed-TTL RRset must be rejected");
     assert!(error.contains("TTL"), "unexpected error: {error}");
 
-    // A name outside the zone is refused at the same boundary.
     assert!(server
         .add_record(
             "example.com",
@@ -580,10 +534,6 @@ fn add_record_normalizes_and_rejects_a_mixed_ttl() {
         )
         .is_err());
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 8. Arc<Zone>: get() shares a pointer; history is not cloned
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn get_returns_a_shared_arc_and_history_is_shared_too() {
@@ -613,7 +563,6 @@ fn get_returns_a_shared_arc_and_history_is_shared_too() {
         );
     }
 
-    // A mutation replaces the snapshot; the in-flight reader keeps the old one.
     zones.update_zone("example", |zone| {
         zone.records.insert(
             ("extra".to_string(), RecordType::A),
@@ -635,10 +584,6 @@ fn get_returns_a_shared_arc_and_history_is_shared_too() {
         .records
         .contains_key(&("extra".to_string(), RecordType::A)));
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 9. Zone file: $ORIGIN scoping, inherited owners, multi-token NAPTR
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn zone_file_origin_is_parse_scoped_and_owners_inherit() {
@@ -666,7 +611,6 @@ _next   IN  NAPTR   100 10 S SIP+D2U _sip._udp.example.com .
         "the file's SOA is the only apex SOA"
     );
 
-    // The indented line inherits `www`, not a record named after its type.
     assert!(zone
         .records
         .contains_key(&("www".to_string(), RecordType::AAAA)));
@@ -675,7 +619,6 @@ _next   IN  NAPTR   100 10 S SIP+D2U _sip._udp.example.com .
         .keys()
         .any(|(name, _)| name.eq_ignore_ascii_case("IN")));
 
-    // A name written under the second $ORIGIN is stored relative to the zone.
     assert!(zone
         .records
         .contains_key(&("host.lab".to_string(), RecordType::A)));
@@ -693,8 +636,6 @@ _next   IN  NAPTR   100 10 S SIP+D2U _sip._udp.example.com .
     );
     assert!(naptr[0].value.contains("SIP+D2U"));
 
-    // The parsed zone is servable: both the inherited owner and the scoped
-    // name answer.
     let fixture = Fixture::publish(zone);
     assert_eq!(
         response_ancount(&fixture.respond("www.example.com", RecordType::AAAA)),
@@ -705,10 +646,6 @@ _next   IN  NAPTR   100 10 S SIP+D2U _sip._udp.example.com .
         1
     );
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 10. Store round-trip: DNAME/TLSA/SVCB survive, serial is restored
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn store_round_trip_preserves_types_and_serial() {
@@ -780,7 +717,6 @@ fn store_round_trip_preserves_types_and_serial() {
         .records
         .contains_key(&("svc".to_string(), RecordType::SVCB)));
 
-    // A second save replaces the record set (the zone row is upserted).
     store
         .save_zone(
             "example",

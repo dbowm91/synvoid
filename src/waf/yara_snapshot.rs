@@ -1,16 +1,12 @@
 //! Root composition adapters from an approved YARA rule authority to the
 //! upload consumer's source-only snapshot contract.
 //!
-//! Two adapters live here:
-//!
-//! - [`MeshYaraRuleSnapshotAdapter`] exposes a mesh manager's accepted source
-//!   and version without giving the upload crate access to mesh transport,
-//!   signing, or distribution controls.
-//! - [`WorkerYaraRuleSnapshot`] is the worker-local generation delivered over
-//!   IPC (`Message::MasterYaraRulesUpdate`). A worker owns no mesh manager; it
-//!   verifies the supervisor-provided digest, stores the source text, and the
-//!   upload reload path recompiles locally in the selected executor. Compiled
-//!   bytes never cross this seam.
+//! [`MeshYaraRuleSnapshotAdapter`] exposes a mesh manager's accepted source and
+//! version without giving the upload crate access to mesh transport, signing,
+//! or distribution controls. [`WorkerYaraRuleSnapshot`] is the worker-local
+//! generation delivered over IPC: a worker verifies the supervisor-provided
+//! digest, stores source text, and the upload reload path recompiles locally;
+//! compiled bytes never cross this seam.
 
 use std::sync::Arc;
 

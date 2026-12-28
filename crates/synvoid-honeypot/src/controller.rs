@@ -201,19 +201,8 @@ impl PortHoneypotController {
         self.task_owned.load(Ordering::Acquire)
     }
 
-    /// Adopt a runner task that the composition root spawned itself.
-    ///
-    /// Startup-only. `build_port_honeypot` must construct the runner before a
-    /// controller can exist, so the worker composition root spawns
-    /// `runner.run()` and hands the handle here. Without this the controller
-    /// could only *signal* that runner but not await its writer drain: worker
-    /// shutdown previously aborted the task, losing a queued connection row,
-    /// and an admin disable/enable could overlap the old writer with a new
-    /// one.
-    ///
-    /// At most one task is owned. A second attachment is refused (the
-    /// incoming task is aborted and a warning logged) rather than replacing
-    /// the first: overwriting would orphan a task that nothing ever awaits.
+    /// Adopt the startup-spawned runner task so shutdown can await its writer drain.
+    /// Refuse a second attachment rather than orphaning an unawaited task.
     pub fn attach_task(&self, task: JoinHandle<()>) {
         let mut slot = self.task.write();
         if slot.is_some() {
@@ -634,13 +623,8 @@ mod tests {
 
     #[tokio::test]
     async fn stop_drains_a_connection_queued_at_shutdown() {
-        // The initial (startup) runner used to live in the worker's legacy
-        // handle list, so shutdown aborted it instead of awaiting its writer
-        // drain. This test reproduces the loss: a row is queued but not yet
-        // flushed when `stop()` is called.
-        // The runner publishes the *requested* stable port, so a `0` would be
-        // reported verbatim and cannot be connected to. Probe for a free
-        // loopback port instead and drop the probe before the runner binds.
+        // A requested port of `0` cannot be connected to after the runner
+        // publishes it. Probe a free loopback port and drop the probe first.
         let port = {
             let probe = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
                 .expect("probe bind");

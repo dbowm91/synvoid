@@ -61,16 +61,14 @@ pub(crate) struct HttpAppBackends {
     pub plugin_manager: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
-/// Composition struct that groups the long-lived "what the HTTP server
-/// has" dependencies into a single cloneable bag. Introduced in RHP-S03
-/// so that `run_accept_loop` and `HttpServer::handle_request` can take
-/// one `HttpServerRuntime` parameter instead of 20+ concrete parameters,
-/// and so that the accept loop clones the bag once per connection
-/// instead of cloning each dependency once per connection.
+/// Composition struct grouping the long-lived "what the HTTP server has"
+/// dependencies into one cloneable bag. `run_accept_loop` and
+/// `HttpServer::handle_request` take one `HttpServerRuntime` instead of 20+
+/// concrete parameters, and the accept loop clones the bag once per connection
+/// rather than cloning each dependency.
 ///
-/// Root-only (per `plans/server_runtime_context_design.md` §3.1):
-/// `WafCore`, `WorkerDrainState`, `FloodProtector`, and `PluginManager`
-/// (via `dyn Any`) all live in root.
+/// Root-only: `WafCore`, `WorkerDrainState`, `FloodProtector`, and
+/// `PluginManager` live in root.
 #[derive(Clone)]
 #[allow(dead_code)]
 pub(crate) struct HttpServerRuntime {
@@ -255,10 +253,6 @@ mod tests {
     #[cfg(feature = "mesh")]
     use synvoid_mesh::proxy::get_cached_regex;
 
-    // Behavior tests for the protocol-sniff helpers live canonically in
-    // `crates/synvoid-http/src/framing.rs`; this module only covers
-    // root-local connection behavior below.
-
     #[test]
     fn test_protocol_validating_stream_initial_bytes() {
         let stream = ProtocolValidatingStream::<std::io::Cursor<Vec<u8>>>::new(
@@ -269,9 +263,6 @@ mod tests {
     }
 
     /// Regression guard: an empty replay buffer must not be modelled as a
-    /// pending replay. Returning `Ready(Ok(()))` with zero bytes filled is
-    /// EOF to the reader, which closed every connection with no response on
-    /// the default (`strict_protocol_validation = false`) path.
     #[test]
     fn test_protocol_validating_stream_empty_replay_is_not_eof() {
         use std::pin::Pin;
@@ -292,7 +283,6 @@ mod tests {
         }
 
         // Empty replay: the underlying stream has the real payload, which must
-        // be delivered rather than being reported as EOF.
         let payload = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
         let empty_replay =
             ProtocolValidatingStream::new(std::io::Cursor::new(payload.to_vec()), Vec::new());
@@ -305,10 +295,6 @@ mod tests {
             "first poll_read must yield the payload, never a 0-byte Ready(Ok) EOF"
         );
 
-        // Non-empty replay is still replayed in full, ahead of the stream.
-        // `poll_read` now always delegates after replaying, so a single call
-        // yields the 4 stashed bytes plus whatever the inner stream has (4
-        // more) — the reader sees the whole 8-byte stream, never a gap.
         let replayed =
             ProtocolValidatingStream::new(std::io::Cursor::new(b"tail".to_vec()), b"head".to_vec());
         assert!(

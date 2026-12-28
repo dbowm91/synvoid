@@ -1,14 +1,7 @@
 //! Root-test ownership: COMPOSITION
-//! Rationale: Phase 71 HTTP configuration runtime-semantics truthfulness.
-//! Proves `http.max_header_size_ingress` is an enforced aggregate
-//! request-header bound (431 before routing/WAF) at the canonical preflight
-//! boundary, and guards that every `HttpConfig` field carries an explicit
-//! runtime-semantics disposition in
-//! `architecture/http_config_runtime_semantics_matrix.md`.
-//!
-//! Table style: no policy engine is duplicated here; the matrix is the
-//! authority and this file pins its completeness plus the one newly
-//! activated exact control.
+//! Verifies that `http.max_header_size_ingress` rejects oversized aggregate
+//! headers (431) before routing or WAF, and that every `HttpConfig` field has a
+//! runtime-semantics disposition in the architecture matrix.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -25,8 +18,6 @@ use synvoid_http::{
 use synvoid_proxy::Router;
 use synvoid_waf::ConnectionLimiter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-// ─── Stub WAF: denies nothing, routes everything past policy ─────────────────
 
 struct StubWaf {
     theme: ThemeConfig,
@@ -278,11 +269,7 @@ async fn ingress_headers_above_limit_rejected_before_routing() {
     );
 }
 
-// ─── Disposition guard: every HttpConfig field has a matrix entry ────────────
-
-/// Canonical field set under test. Adding a field to `HttpConfig` without
-/// updating this table AND the architecture matrix fails this guard by
-/// design (Phase 71 Workstream I).
+/// Adding an `HttpConfig` field requires updating this table and the matrix.
 const EXPECTED_FIELDS: &[(&str, &str)] = &[
     ("header_read_timeout_secs", "ACTIVE_EXACT"),
     ("keep_alive_timeout_secs", "DEPRECATED_COMPAT"),
@@ -329,7 +316,6 @@ fn http_config_fields_match_matrix() {
         "HttpConfig fields changed: update EXPECTED_FIELDS and the runtime-semantics matrix"
     );
 
-    // 2. Every disposition is from the allowed vocabulary.
     for (field, disposition) in EXPECTED_FIELDS {
         assert!(
             ALLOWED_DISPOSITIONS.contains(disposition),
@@ -337,7 +323,6 @@ fn http_config_fields_match_matrix() {
         );
     }
 
-    // 3. The matrix document covers every field with its disposition.
     let matrix = repo_file("architecture/http_config_runtime_semantics_matrix.md");
     for (field, disposition) in EXPECTED_FIELDS {
         assert!(

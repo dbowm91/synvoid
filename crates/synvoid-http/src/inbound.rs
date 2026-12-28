@@ -1,12 +1,7 @@
-//! Transport-neutral inbound request boundary (Phase 74).
+//! Transport-neutral request types consumed by the canonical request pipeline.
 //!
-//! The canonical request pipeline consumes [`InboundRequest`] instead of
-//! concrete transport types. Hyper ingress is converted in
-//! [`crate::hyper_adapter`]; H2 flows through the same conversion, H3 was
-//! already neutral, and the future direct-H1 service adapter (Phase 75)
-//! targets this same type without changing it.
-//!
-//! This module names no Hyper or downstream-runtime types.
+//! Hyper ingress is converted in [`crate::hyper_adapter`]; this module names
+//! no transport-runtime types.
 
 use std::future::Future;
 use std::pin::Pin;

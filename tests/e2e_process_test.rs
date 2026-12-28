@@ -18,8 +18,6 @@ mod e2e_process_tests {
         IpcEndpoint::new(&endpoint_str)
     }
 
-    // --- IPC Transport Tests ---
-
     #[tokio::test]
     async fn test_ipc_listener_bind_accept() {
         let temp_dir = TempDir::new().unwrap();
@@ -115,10 +113,6 @@ mod e2e_process_tests {
         let result = endpoint.connect().await;
         assert!(result.is_err());
     }
-
-    // --- Process Config Tests ---
-
-    // --- State Tracking Tests ---
 
     #[test]
     fn test_worker_id_operations() {
@@ -279,8 +273,6 @@ mod e2e_process_tests {
         }
         .is_lifecycle());
     }
-
-    // --- Process Lifecycle Simulation Tests ---
 
     #[tokio::test]
     async fn test_worker_lifecycle_messages() {

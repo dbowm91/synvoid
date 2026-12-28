@@ -1,18 +1,7 @@
-//! Executor parity: lane-bound auto-windowing and metadata equivalence with a
-//! fake bounded backend.
-//!
-//! No child process and no socket are involved. The fake delegates
-//! compilation and scanning to the real in-process executor, so the match
-//! metadata comes from the real engine; it only adds the two things the
-//! isolated lanes add: a declared per-scan input bound and mode reporting.
-//!
-//! The window planner here mirrors the policy `UploadValidator` applies
-//! (`execute_scan_in_bounded_windows` / `plan_scan_windows` in
-//! `crates/synvoid-upload/src/lib.rs`): a full scan above the lane's bound is
-//! replaced by bounded windows, and a plan that would exceed the window cap
-//! fails closed before anything is scanned. `synvoid-yara` cannot call that
-//! planner directly (it must not depend on upload), so the contract is pinned
-//! against the trait the planner drives.
+//! Executor parity for lane-bound windowing and match metadata using a fake
+//! bounded backend. The fake delegates scanning to the real in-process engine
+//! while exposing a per-scan input bound and execution mode. This pins the
+//! executor contract without depending on upload policy.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

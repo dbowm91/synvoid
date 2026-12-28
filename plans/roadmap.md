@@ -9,6 +9,17 @@ Scope: this roadmap covers architecture hardening, trust-boundary closure, verif
 Primary principle: request path remains local, narrow, and capability-driven; control plane remains explicit, audited, and provenance-carrying; distributed mesh data remains policy-gated before it mutates enforcement state; runtime tasks remain owned and drainable; the root crate remains composition, not domain logic; public stability claims remain conservative until verified by tests and release policy.
 
 
+## Code Quality and Comment House Style — Complete
+
+Status: **COMPLETE** (opened 2026-12-24, completed 2026-12-25). Plan:
+`plans/code_quality_and_comment_house_style_roadmap.md`. Reduced comment
+bloat and planning artifacts across all first-party Rust by 40.4% inline /
+27.4% doc (1,345 files: 10,037 inline / 19,121 doc lines), codified the house
+style in `architecture/code_style.md` + `.opencode/skills/code_style/SKILL.md`
++ the `comment_house_style` guard, fixed pre-existing clippy failures, and
+applied the reviewed dead-code and duplication fixes without behavior or
+performance changes. Evidence and explicit deferrals are in the plan.
+
 ## Production Readiness Remediation — Complete
 
 Status: **COMPLETE** (implemented 2026-11-11; evidence in each phase plan). Audited

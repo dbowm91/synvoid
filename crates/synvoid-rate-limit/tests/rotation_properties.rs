@@ -1,17 +1,6 @@
-//! Property-style coverage for `synvoid-rate-limit` rotation semantics.
-//!
-//! Deterministic and sleep-free: sweeps window shapes, tick progressions,
-//! large jumps, and N/N+1 boundaries. Complements the unit tests in
-//! `src/window.rs` and the consumer-mapping tests in `rate_limit_test.rs`.
-//!
-//! What is pinned here (public contract):
-//! - counts at the same tick sum exactly;
-//! - exactly N against a limit of N is allowed, N+1 is not;
-//! - a jump beyond the whole window clears everything and the window stays usable;
-//! - degenerate inputs clamp instead of panicking;
-//! - slot mapping is deterministic, in-range, and total for non-zero shard counts.
-//!
-//! What is NOT pinned: the numeric slot values themselves (implementation detail).
+//! Deterministic, sleep-free property coverage for rate-limit rotation. It
+//! checks same-tick counts, N/N+1 limits, large jumps, clamping, and total slot
+//! mapping without pinning implementation-specific slot values.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use synvoid_rate_limit::{ip_to_slot, AtomicSlidingWindow, WindowStats};
@@ -137,7 +126,6 @@ fn slot_mapping_sweep() {
         for ip in v4s.iter().chain(v6s.iter()) {
             let first = ip_to_slot(*ip, slots).expect("non-zero slots map");
             assert!(first < slots, "slot {first} out of {slots} for {ip}");
-            // Deterministic within the version.
             assert_eq!(ip_to_slot(*ip, slots), Some(first));
         }
     }

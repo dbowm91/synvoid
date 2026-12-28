@@ -1,17 +1,6 @@
-//! Static regression guards for mesh multi-upstream forwarding.
-//!
-//! These guards pin the Phase 01/02/04 contracts that unit tests can lose if a
-//! future change quietly restores the old behavior:
-//!
-//! - `BackendType::Mesh` dispatches through the mesh proxy, never an empty
-//!   backend pool;
-//! - the selected service ID travels in the typed preface (`_target_url` is
-//!   not ignored again);
-//! - the origin authorizes against `local_upstreams`/`peered_wafs` instead of
-//!   deriving the service from `Host` when an explicit ID is present;
-//! - route disclosure is authorized on both datagram and stream paths;
-//! - per-service body caps drive the body path instead of a silent 64 KiB
-//!   default.
+//! Static regression guards for mesh multi-upstream forwarding. They pin mesh
+//! proxy dispatch, typed service-ID forwarding and authorization, route-disclosure
+//! checks on datagram and stream paths, and per-service body caps.
 
 use std::path::{Path, PathBuf};
 

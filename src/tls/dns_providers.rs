@@ -1,16 +1,11 @@
 //! Composition-owned adapters implementing the DNS encrypted-transport
-//! capabilities over the concrete `synvoid-tls` providers (Phase 134).
+//! capabilities over `synvoid-tls` providers.
 //!
 //! `synvoid-dns` declares `SecureTransportConfig` and `AcmeTxtChallenges` and
-//! knows nothing about certificates. This module is where the two meet: it is
-//! the only place in the tree that knows a `CertResolver` produces a
-//! `rustls::ServerConfig` and that an `AcmeDnsChallenge` holds a TXT value.
-//!
-//! Both adapters are thin and hold an `Arc` to the provider, so cloning one is
-//! cheap and the certificate state stays shared. That matters: Phase 133 proved
-//! a certificate reload is visible through an already-built `ServerConfig`
-//! precisely because the provider's state is interior-mutable behind the
-//! `Arc`. Building a fresh snapshot per call would break reload.
+//! knows nothing about certificates; this is the only place mapping a
+//! `CertResolver` to a `rustls::ServerConfig` and an `AcmeDnsChallenge` to a
+//! TXT value. Both adapters hold an `Arc` to the provider, so cloning is cheap
+//! and certificate reloads stay visible through the shared `Arc` state.
 
 use std::sync::Arc;
 
@@ -101,9 +96,6 @@ mod tests {
     use synvoid_tls::{InternalClientAuthConfig, InternalTlsConfig};
 
     fn unconfigured() -> Arc<synvoid_tls::CertResolver> {
-        // No certificate or key path: `build_server_config` still succeeds,
-        // because the resolver is installed as the cert resolver and only
-        // discovers the emptiness when a client offers an SNI.
         Arc::new(synvoid_tls::CertResolver::new(InternalTlsConfig {
             enabled: true,
             prefer_post_quantum: false,
@@ -115,8 +107,6 @@ mod tests {
 
     #[test]
     fn an_absent_provider_stays_absent() {
-        // The DNS listeners distinguish "TLS disabled" from "TLS misconfigured"
-        // by this `None`, so the adapter must not invent a failing provider.
         assert!(as_transport(None).is_none());
     }
 

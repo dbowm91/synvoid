@@ -22,9 +22,7 @@ pub enum BodyPolicyError {
 impl BodyPolicyError {
     /// HTTP status rendered for a body-policy rejection.
     ///
-    /// Phase 03 (W5c): this is the single mapping for the request-body cap, so
-    /// "too large" has exactly one owner and the 413 literal is not repeated at
-    /// the render site.
+    /// Centralizes the status for body-cap rejections.
     pub const fn status(self) -> u16 {
         match self {
             Self::BlockedByWaf => 403,
@@ -264,9 +262,8 @@ mod tests {
         assert_eq!(error, BodyPolicyError::BodyTooLarge);
     }
 
-    /// W5c: the pipeline is the only owner of the request-body cap. It renders
-    /// 413 from its own error mapping and never hands an oversize body to the
-    /// attack scanners, so "too large" can never also be counted as an attack.
+    /// The request pipeline owns the body cap and renders 413 before scanning,
+    /// so an oversized body is not also counted as an attack.
     #[tokio::test]
     async fn oversize_body_is_413_from_the_pipeline_and_is_not_counted_as_an_attack() {
         struct PanicIfScannedWaf;

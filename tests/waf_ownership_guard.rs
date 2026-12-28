@@ -1,15 +1,7 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates Phase 19 WAF ownership convergence (canonical
-//! `synvoid-waf` engine vs root application composition)
-//!
-//! Guards the ownership model recorded in
-//! `architecture/waf_ownership_convergence.md`:
-//!
-//! 1. `synvoid-waf` never imports the root `synvoid` crate.
-//! 2. Root facade modules stay thin re-exports over the crate.
-//! 3. Deleted duplicate/orphan implementations stay deleted.
-//! 4. Removed hot-path placeholder checks stay out of the pipeline.
-//! 5. Deprecated no-op compatibility shims gain no new production callers.
+//! Root WAF modules compose the canonical `synvoid-waf` engine through thin
+//! facades. The guard rejects duplicate implementations and new callers of
+//! deprecated no-op shims.
 
 use std::path::{Path, PathBuf};
 
@@ -123,7 +115,6 @@ fn root_waf_facades_remain_thin() {
         );
     }
 
-    // traffic_shaper/mod.rs is a facade plus the root-owned `global` submodule.
     let ts = root.join("src/waf/traffic_shaper/mod.rs");
     let text = read_to_string(&ts);
     assert!(
@@ -223,11 +214,10 @@ fn removed_hot_path_placeholders_stay_removed() {
 
 /// 5. Deprecated no-op shims gain no new production callers.
 ///
-/// `reload_attack_detector` is no longer a no-op (Phase 05), so it is not
-/// checked here; it rebuilds the detector and clears the site-variant cache.
-/// Allowlist covers definitions and the retained `early_waf_decision`
-/// compatibility helper. Every other production file calling these shims
-/// fails this guard.
+/// `reload_attack_detector` rebuilds the detector and clears the site-variant
+/// cache, so this guard checks only deprecated no-op shims. Definitions and
+/// the retained `early_waf_decision` helper are allowlisted; other production
+/// callers fail the guard.
 #[test]
 fn deprecated_noop_shims_gain_no_new_callers() {
     let root = workspace_root();

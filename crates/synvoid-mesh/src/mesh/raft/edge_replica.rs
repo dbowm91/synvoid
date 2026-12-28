@@ -706,10 +706,8 @@ impl EdgeReplicaManager {
                 .collect()
         };
 
-        // Authorized global nodes
         let authorized_global_nodes = query_vec("SELECT public_key FROM authorized_global_nodes");
 
-        // Org keys: store as "org_id:key_id_or_fingerprint" for CanonicalTrustReader
         let org_key_entries = match db.prepare("SELECT key_id, org_id FROM org_keys") {
             Ok(mut stmt) => stmt
                 .query_map([], |row| {
@@ -724,10 +722,8 @@ impl EdgeReplicaManager {
             Err(_) => Vec::new(),
         };
 
-        // Revoked node IDs
         let revoked_node_ids = query_vec("SELECT revoked_node_id FROM revocation_list");
 
-        // Threat intel indicator IDs
         let threat_intel_ids = query_vec("SELECT indicator_id FROM threat_intel");
 
         let generated_at_unix = self

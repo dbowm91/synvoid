@@ -2981,21 +2981,17 @@ fn RateLimitsSection() -> Html {
     let loading = use_state(|| true);
     let saving = use_state(|| false);
 
-    // Rate Limit Memory fields
     let max_ip_entries = use_state(|| "100000".to_string());
     let per_site_cap = use_state(|| None::<String>);
     let cleanup_interval_secs = use_state(|| "60".to_string());
     let num_shards = use_state(|| "256".to_string());
 
-    // Proxy Limits fields
     let max_response_size = use_state(|| "10000000".to_string());
     let connection_pool_size = use_state(|| "100".to_string());
 
-    // Blocklist Limits fields
     let max_block_entries = use_state(|| "500000".to_string());
     let persist_interval_secs = use_state(|| "60".to_string());
 
-    // Per-IP Defaults
     let ip_per_second = use_state(|| "10".to_string());
     let ip_per_minute = use_state(|| "60".to_string());
     let ip_per_5min = use_state(|| "200".to_string());
@@ -3003,12 +2999,10 @@ fn RateLimitsSection() -> Html {
     let ip_per_day = use_state(|| "1000".to_string());
     let ip_burst = use_state(|| "20".to_string());
 
-    // Global Defaults
     let global_per_second = use_state(|| "500".to_string());
     let global_per_minute = use_state(|| "5000".to_string());
     let max_connections = use_state(|| "1000".to_string());
 
-    // Original values
     let original_max_ip_entries = use_state(|| "100000".to_string());
     let original_cleanup_interval_secs = use_state(|| "60".to_string());
     let original_num_shards = use_state(|| "256".to_string());
@@ -3090,7 +3084,6 @@ fn RateLimitsSection() -> Html {
                             .and_then(serde_json::Value::as_u64)
                             .map_or_else(|| "Not configured".to_string(), |cap| cap.to_string()),
                     ));
-                    // Rate Limit Memory
                     if let Some(rlm) = data.get("rate_limit_memory") {
                         if let Some(v) = rlm.get("max_ip_entries").and_then(|v| v.as_u64()) {
                             let s = v.to_string();
@@ -3108,7 +3101,6 @@ fn RateLimitsSection() -> Html {
                             original_num_shards.set(s);
                         }
                     }
-                    // Proxy Limits
                     if let Some(pl) = data.get("proxy_limits") {
                         if let Some(v) = pl.get("max_response_size").and_then(|v| v.as_u64()) {
                             let s = v.to_string();
@@ -3121,7 +3113,6 @@ fn RateLimitsSection() -> Html {
                             original_connection_pool_size.set(s);
                         }
                     }
-                    // Blocklist Limits
                     if let Some(bl) = data.get("blocklist_limits") {
                         if let Some(v) = bl.get("max_entries").and_then(|v| v.as_u64()) {
                             let s = v.to_string();
@@ -3134,7 +3125,6 @@ fn RateLimitsSection() -> Html {
                             original_persist_interval_secs.set(s);
                         }
                     }
-                    // Defaults
                     if let Some(defaults) = data.get("defaults") {
                         if let Some(ip) = defaults.get("ip") {
                             let set_field =
@@ -5802,7 +5792,6 @@ fn TcpUdpDefaultsSection() -> Html {
     let loading = use_state(|| true);
     let saving = use_state(|| false);
 
-    // TCP fields
     let tcp_enabled = use_state(|| false);
     let tcp_worker_pool_size = use_state(|| "4".to_string());
     let tcp_nodelay = use_state(|| true);
@@ -5815,7 +5804,6 @@ fn TcpUdpDefaultsSection() -> Html {
     let tcp_half_open_max = use_state(|| "1000".to_string());
     let tcp_half_open_per_ip_max = use_state(|| "10".to_string());
 
-    // UDP fields
     let udp_enabled = use_state(|| false);
     let udp_worker_pool_size = use_state(|| "4".to_string());
     let udp_recv_buffer_size = use_state(|| "131072".to_string());
@@ -5823,7 +5811,6 @@ fn TcpUdpDefaultsSection() -> Html {
     let udp_rate_per_ip = use_state(|| "1000".to_string());
     let udp_rate_global = use_state(|| "100000".to_string());
 
-    // Original values
     let original_tcp_enabled = use_state(|| false);
     let original_tcp_worker_pool_size = use_state(|| "4".to_string());
     let original_tcp_nodelay = use_state(|| true);
@@ -5903,7 +5890,6 @@ fn TcpUdpDefaultsSection() -> Html {
                 loading.set(false);
 
                 if let Ok(data) = result {
-                    // TCP config
                     if let Some(tcp) = data.get("tcp") {
                         if let Some(v) = tcp.get("enabled").and_then(|v| v.as_bool()) {
                             tcp_enabled.set(v);
@@ -5965,7 +5951,6 @@ fn TcpUdpDefaultsSection() -> Html {
                             original_tcp_half_open_per_ip_max.set(s);
                         }
                     }
-                    // UDP config
                     if let Some(udp) = data.get("udp") {
                         if let Some(v) = udp.get("enabled").and_then(|v| v.as_bool()) {
                             udp_enabled.set(v);

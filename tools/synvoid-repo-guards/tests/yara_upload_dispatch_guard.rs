@@ -1,10 +1,8 @@
-//! Residual Phase 06 guard: the upload verdict must consult `disposition(`.
+//! The upload verdict must consult `disposition(`.
 //!
-//! A preceding campaign made the dispatch honour the configured failure
-//! policy. `is_clean()` is the tempting shortcut, but it is false for
-//! `Indeterminate`/`Unavailable`, so `fail_open` would silently start denying
-//! uploads. The verdict therefore has to be the disposition the validator
-//! computed from the effective policy.
+//! `is_clean()` is false for `Indeterminate`/`Unavailable`; using it would make
+//! fail-open policy deny uploads. Use the validator's disposition computed from
+//! the effective failure policy.
 
 mod support;
 

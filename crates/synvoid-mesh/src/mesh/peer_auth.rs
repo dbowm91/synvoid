@@ -247,29 +247,22 @@ pub fn validate_member_certificate(
     authorized_global_pubkeys: &[String],
     peer_node_id: &str,
 ) -> Result<(), String> {
-    // 1. Verify cert belongs to this node
     if cert.mesh_id != peer_node_id {
         return Err("Certificate does not belong to this node".to_string());
     }
 
-    // 2. Verify cert is valid for current time
     if !cert.is_valid() {
         return Err("Certificate is expired or not yet valid".to_string());
     }
 
-    // 3. Verify cert matches org_pub_key
     if cert.org_id != org_pub_key.org_id || cert.org_public_key_id != org_pub_key.key_id {
         return Err("Certificate does not match providing organization key".to_string());
     }
 
-    // 4. Verify cert signature with org_pub_key
     if !cert.verify_with_public_key(&org_pub_key.public_key) {
         return Err("Invalid certificate signature".to_string());
     }
 
-    // 5. Verify org_pub_key quorum signatures OR Raft attestation
-    // Raft-committed keys bypass quorum signature requirement since
-    // Raft commit itself proves majority consensus
     if org_pub_key.quorum_signatures.is_empty() {
         return Err(
             "Organization key has no quorum signatures and is not Raft-attested".to_string(),
@@ -299,27 +292,22 @@ pub fn validate_member_certificate_with_raft_attestation(
     raft_attestation: Option<&SignedRaftAttestation>,
     allow_v1_raft_attestations: bool,
 ) -> Result<(), String> {
-    // 1. Verify cert belongs to this node
     if cert.mesh_id != peer_node_id {
         return Err("Certificate does not belong to this node".to_string());
     }
 
-    // 2. Verify cert is valid for current time
     if !cert.is_valid() {
         return Err("Certificate is expired or not yet valid".to_string());
     }
 
-    // 3. Verify cert matches org_pub_key
     if cert.org_id != org_pub_key.org_id || cert.org_public_key_id != org_pub_key.key_id {
         return Err("Certificate does not match providing organization key".to_string());
     }
 
-    // 4. Verify cert signature with org_pub_key
     if !cert.verify_with_public_key(&org_pub_key.public_key) {
         return Err("Invalid certificate signature".to_string());
     }
 
-    // 5. Verify trust via EITHER quorum signatures OR cryptographically signed Raft attestation
     let has_quorum = !org_pub_key.quorum_signatures.is_empty() && {
         let mut global_keys_map: HashMap<String, String> = HashMap::new();
         for pubkey in authorized_global_pubkeys {
@@ -331,13 +319,11 @@ pub fn validate_member_certificate_with_raft_attestation(
 
     let has_raft_attestation = raft_attestation
         .map(|att| {
-            // Verify signature against signer's public key
             if !att.verify_signature() {
                 return false;
             }
 
-            // Verify signer is an authorized Global Node (M-05: fold without
-            // short-circuit to avoid leaking signer count / match position).
+            // Compare every authorized key so the lookup does not reveal a match position.
             let signer_authorized = {
                 use subtle::{Choice, ConstantTimeEq};
                 let mut m = Choice::from(0u8);
@@ -350,7 +336,6 @@ pub fn validate_member_certificate_with_raft_attestation(
                 return false;
             }
 
-            // Verify attestation fields match org_pub_key
             if att.attestation.namespace != crate::raft::Namespace::Org
                 || att.attestation.key_id != org_pub_key.key_id
                 || att.attestation.timestamp == 0
@@ -359,7 +344,6 @@ pub fn validate_member_certificate_with_raft_attestation(
                 return false;
             }
 
-            // V2+ attestations must have a value_hash bound to the actual record
             if att.protocol_version >= 2 {
                 if let Some(ref attested_value_hash) = att.attestation.value_hash {
                     let actual_value_hash = RaftAttestation::compute_value_hash(
@@ -377,14 +361,10 @@ pub fn validate_member_certificate_with_raft_attestation(
                             return false;
                         }
                     }
-                }
-                // If protocol_version >= 2 but no value_hash, reject (must bind to value)
-                else {
+                } else {
                     return false;
                 }
-            }
-            // V1 attestations: reject unless allow_v1_raft_attestations is enabled
-            else if !allow_v1_raft_attestations {
+            } else if !allow_v1_raft_attestations {
                 return false;
             }
 
@@ -422,17 +402,10 @@ pub fn validate_peer_role_after_tls(role: &crate::config::MeshNodeRole) -> Resul
 #[allow(clippy::too_many_arguments)]
 /// Validate a claimed peer role against the role the local allowlist grants.
 ///
-/// `resolved_role` is [`crate::config::MeshConfig::resolve_peer_role`]'s output
-/// for this node id, and `allowlisted` is its
-/// [`crate::config::MeshConfig::is_peer_allowlisted`] answer. Authorization is
-/// decided by those two values, never by the peer's own `role` claim: a claim
-/// that differs from `resolved_role` is rejected here as well as at the call
-/// site.
-///
-/// For an unlisted peer both the PoW and the Ed25519 role signature are
-/// mandatory — PoW alone authenticates nobody. A listed peer is authenticated
-/// by its allowlist entry plus the certificate/key binding the transport
-/// enforced, so it may omit both, though any PoW it does send must verify.
+/// Authorization uses the locally resolved role and allowlist result, never
+/// the peer's role claim. Unlisted peers require both valid proof-of-work and
+/// an Ed25519 role signature; listed peers rely on their allowlist and the
+/// transport's certificate/key binding, and any supplied proof-of-work must verify.
 pub fn validate_peer_role(
     role: &crate::config::MeshNodeRole,
     resolved_role: &crate::config::MeshNodeRole,
@@ -610,54 +583,22 @@ pub fn validate_peer_role(
     Err(format!("Unknown node role: {}", resolved_role.bits()))
 }
 
-/// Staged helper for canonical revocation and global-node authorization checks.
+/// Check canonical revocation and global-node authorization for a peer.
+/// Revocation applies to every role; global authorization applies only when
+/// `role.is_global() && !role.is_origin()`. Global-origin claims are attested
+/// separately. This synchronous snapshot reader does not verify signatures,
+/// certificates, proof-of-work, or origin attestations.
 ///
-/// This is a narrow, reader-backed seam (using `&dyn CanonicalTrustReader`) for the
-/// subset of peer role validation that depends on canonical (Raft) state:
-/// - Revocation status for *all* roles (fails closed on explicit `Revoked`).
-/// - Global-node authorization only for roles where `role.is_global() && !role.is_origin()`
-///   (i.e. pure `GLOBAL` and `GLOBAL_EDGE`; composites carrying the `ORIGIN` bit such as
-///   `GLOBAL_ORIGIN` are exempt from the authorization list check in *this* helper because
-///   their origin claim is attested separately by a real authorized global node).
-///
-/// It does **not**:
-/// - Verify signatures, certificates, PoW, timestamps, origin attestations, or Raft value-hash binding.
-/// - Replace `validate_peer_role(...)` (the full identity + policy entry point that owns
-///   signature/PoW/attestation validation).
-/// - Perform any I/O, network, or DHT lookups (implementations are snapshot-oriented and synchronous).
-///
-/// Freshness (`CanonicalFreshness`) is always observed from the reader and included in
-/// error messages, but does not yet drive acceptance/rejection decisions here. Existing
-/// policy is lenient (`AuthorityFreshnessConfig` governs per-record grace/hard limits);
-/// future policy may tighten using the freshness value. `Unavailable` revocation preserves
-/// legacy permissive "no list present" skip behavior. `Unavailable` (or `Unknown`) global
+/// `Trusted` means no revocation record, not full authorization. Unavailable
+/// revocation preserves the no-list behavior; unknown or unavailable global
 /// authorization fails closed for global non-origin roles.
-///
-/// `Trusted` from `node_revocation_status` only means "no revocation record in canonical
-/// (Raft) state" — it is **not** equivalent to "the node is fully trusted or authorized".
-/// Callers must combine with global auth, org keys, and higher policy.
-///
-/// This helper is intentionally low-churn/staged (Iteration 10 test hardening) before
-/// broader consumer migration (e.g. `dht/key_policy.rs`). Production call sites to
-/// `validate_peer_role` and the legacy revocation-list / authorized-key paths remain
-/// untouched.
-///
-/// Prefer depending on `&dyn CanonicalTrustReader` (or `Box<dyn ...>`) when a policy
-/// or peer-auth consumer needs canonical answers, rather than importing Raft internals.
-///
-/// See `CanonicalTrustReader` (and `StaticCanonicalTrustReader` / `SnapshotCanonicalTrustReader`)
-/// for the seam contract, decision/freshness/reason types, and revocation-vs-authorization
-/// semantics.
 pub fn validate_peer_canonical_status(
     reader: &dyn CanonicalTrustReader,
     peer_node_id: &str,
     role: &crate::config::MeshNodeRole,
 ) -> Result<(), String> {
     let freshness: CanonicalFreshness = reader.freshness();
-    // Freshness is observed via reader.freshness() and included in error messages,
-    // but does not affect acceptance decisions in this pass. Existing policy is
-    // lenient; AuthorityFreshnessConfig governs per-record tolerance. Future
-    // policy can tighten using the freshness value.
+    // Freshness is reported but does not currently affect acceptance decisions.
     let rev_status = reader.node_revocation_status(peer_node_id);
     if let CanonicalTrustDecision::NotTrusted {
         reason: CanonicalTrustReason::Revoked,
@@ -2173,8 +2114,6 @@ mod tests {
             .expect("valid base64");
         let pow_nonce = NodeId::find_pow_nonce(&pow_pk_bytes).expect("pow nonce found");
 
-        // An allowlisted composite peer: the edge half is covered by the
-        // allowlist entry, the origin half by its signature and attestation.
         let result = validate_peer_role(
             &crate::config::MeshNodeRole::EDGE_ORIGIN,
             &crate::config::MeshNodeRole::EDGE_ORIGIN,
@@ -2316,7 +2255,6 @@ mod tests {
 
         let authorized_global_pubkeys = vec![org_public_b64.clone()];
 
-        // No attestation at all - should fail (no quorum sigs either)
         let result = validate_member_certificate_with_raft_attestation(
             &cert,
             &org_pub_key,
@@ -2417,7 +2355,6 @@ mod tests {
             30,
         );
 
-        // Sign with an unauthorized key
         let unauth_signing_key = ed25519_dalek::SigningKey::from_bytes(&unauth_secret);
         let attestation = RaftAttestation {
             leader_id: "leader-1".to_string(),
@@ -2435,7 +2372,6 @@ mod tests {
             None,
         );
 
-        // Only the global key is authorized, not the signing key
         let authorized_global_pubkeys = vec![global_public_b64];
 
         let result = validate_member_certificate_with_raft_attestation(
@@ -2475,7 +2411,6 @@ mod tests {
 
         let global_signing_key = ed25519_dalek::SigningKey::from_bytes(&global_secret);
 
-        // Wrong namespace: Intel instead of Org
         let attestation = RaftAttestation {
             leader_id: "leader-1".to_string(),
             commit_index: 42,
@@ -2531,7 +2466,6 @@ mod tests {
 
         let global_signing_key = ed25519_dalek::SigningKey::from_bytes(&global_secret);
 
-        // Wrong key_id
         let attestation = RaftAttestation {
             leader_id: "leader-1".to_string(),
             commit_index: 42,
@@ -2602,7 +2536,6 @@ mod tests {
             None,
         );
 
-        // Tamper with the signature
         if let Some(first_byte) = signed_att.signature.first_mut() {
             *first_byte ^= 0xff;
         }
@@ -2646,7 +2579,6 @@ mod tests {
 
         let global_signing_key = ed25519_dalek::SigningKey::from_bytes(&global_secret);
 
-        // Zero timestamp - should be rejected
         let attestation = RaftAttestation {
             leader_id: "leader-1".to_string(),
             commit_index: 42,
@@ -2702,7 +2634,6 @@ mod tests {
 
         let global_signing_key = ed25519_dalek::SigningKey::from_bytes(&global_secret);
 
-        // Zero commit_index - should be rejected
         let attestation = RaftAttestation {
             leader_id: "leader-1".to_string(),
             commit_index: 0,
@@ -2893,7 +2824,6 @@ mod tests {
             None,
         );
 
-        // Replace the signer public key with empty
         signed_att.signer_public_key = String::new();
 
         let authorized_global_pubkeys = vec!["some-authorized-key".to_string()];
@@ -2999,7 +2929,6 @@ mod tests {
 
         let global_signing_key = ed25519_dalek::SigningKey::from_bytes(&global_secret);
 
-        // Wrong value hash (doesn't match the actual record)
         let wrong_value_hash = vec![0xff; 32];
 
         let attestation = RaftAttestation {
@@ -3077,7 +3006,6 @@ mod tests {
             None,
         );
 
-        // Force protocol version to 2 (simulating a v2 attestation missing value_hash)
         signed_att.protocol_version = 2;
 
         let authorized_global_pubkeys = vec![global_public_b64];
@@ -3131,7 +3059,7 @@ mod tests {
             value_hash: None,
         };
 
-        // Build the v1 attestation manually so the signature matches protocol_version=1
+        // Build the v1 attestation manually so the signature matches protocol_version=1.
         let mut signed_att = SignedRaftAttestation {
             attestation,
             signer_node_id: "global-node-1".to_string(),
@@ -3151,7 +3079,7 @@ mod tests {
             &authorized_global_pubkeys,
             "peer-1",
             Some(&signed_att),
-            true, // allow_v1_raft_attestations=true for backward compat test
+            true, // Allow V1 attestation for this compatibility test.
         );
         assert!(
             result.is_ok(),
@@ -3238,8 +3166,6 @@ mod tests {
             result
         );
     }
-
-    // --- validate_peer_role Raft attestation integration tests ---
 
     fn setup_edge_org_test() -> (
         crate::organization::OrgKey,
@@ -3554,7 +3480,6 @@ mod tests {
     fn test_validate_peer_canonical_status_revoked_rejected_any_role() {
         let mut r = crate::StaticCanonicalTrustReader::new(crate::CanonicalFreshness::Live);
         r.revoked_nodes.insert("evil1".to_string());
-        // Cover pure + composites to make GLOBAL/GLOBAL_EDGE/GLOBAL_ORIGIN revocation behavior explicit.
         for role in [
             crate::config::MeshNodeRole::EDGE,
             crate::config::MeshNodeRole::GLOBAL,
@@ -3653,22 +3578,6 @@ mod tests {
     #[test]
     fn test_validate_peer_canonical_status_global_origin_exempt_from_global_auth_list_in_this_helper(
     ) {
-        // GLOBAL_ORIGIN carries is_global() but also is_origin(), so the guard
-        // `role.is_global() && !role.is_origin()` intentionally skips the canonical
-        // global authorization list check in *this* helper.
-        //
-        // Rationale (consistent with legacy validate_peer_role + role bitmask design):
-        // - A GLOBAL_ORIGIN is a global (consensus participant) that also hosts origins.
-        // - Its *global* authority is expressed via Raft membership (AuthorizedGlobalNodes)
-        //   and origin claims are attested by a *separate* real authorized global node.
-        // - Origins (incl. composites) cannot self-attest global membership.
-        // - Therefore this helper does not require the ID in authorized_global_nodes
-        //   for GLOBAL_ORIGIN (or EDGE_ORIGIN etc.); the origin side is validated
-        //   via attestation path elsewhere.
-        //
-        // This test makes the exemption explicit and matches plan intent.
-        // If policy ever changes to require global auth for *any* is_global() role,
-        // update the guard + this test name/behavior + rustdoc together.
         let r = crate::StaticCanonicalTrustReader::new(crate::CanonicalFreshness::Live);
         // deliberately no authorized_global entry for this ID
         let result = crate::peer_auth::validate_peer_canonical_status(

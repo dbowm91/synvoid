@@ -1,17 +1,12 @@
 //! Canonical DNSSEC key custody: generation, sealed storage, rotation.
 //!
-//! This is the Phase 30 extraction target. All private-key generation,
-//! sealed persistence, rotation, and signing dispatch live here behind the
-//! narrow [`DnssecKeystore`] API. Query/transport/resolver code in
-//! `synvoid-dns` holds only opaque [`SealedSigningKey`] handles (or public
-//! [`KeyMetadata`]) and calls [`SealedSigningKey::sign`] over
-//! caller-supplied canonical bytes; it has no API to read private bytes.
+//! The narrow [`DnssecKeystore`] API owns key generation, persistence,
+//! rotation, and signing. Query/transport/resolver code in `synvoid-dns`
+//! receives only [`SealedSigningKey`] handles or public [`KeyMetadata`]; it
+//! can sign canonical bytes but cannot read private bytes.
 //!
-//! On-disk layout is preserved from `synvoid-dns` for compatibility:
-//! `{key_path}/{ksk,zsk}/<name>.{key,pub,priv}` with JSON metadata sidecars.
-//! Private files are created with mode `0600` on Unix and written atomically
-//! (temp file + fsync + rename). No private bytes appear in logs, metrics,
-//! errors, or serialized DTOs.
+//! Private files use mode `0600` on Unix and atomic temp-file, fsync, rename.
+//! Private bytes never appear in logs, metrics, errors, or serialized DTOs.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -142,8 +137,6 @@ impl DnssecKeystore {
         Ok(())
     }
 
-    // -- Narrow signer contract (Part B) ---------------------------------
-
     /// Sign canonical bytes with the active key of the requested type.
     /// Key management and query signing never share a code path that
     /// exposes private bytes: this is the only signing entry point the
@@ -254,8 +247,6 @@ impl DnssecKeystore {
         Ok(out)
     }
 
-    // -- Generation / import (explicit management methods, Part B) --------
-
     pub fn generate_key(
         &mut self,
         algorithm: Algorithm,
@@ -352,8 +343,6 @@ impl DnssecKeystore {
         );
         Ok(metadata)
     }
-
-    // -- Disk loading ------------------------------------------------------
 
     pub fn load_keys_from_disk(&mut self) -> Result<(), KeystoreError> {
         for (key_type, is_standby) in [
@@ -462,8 +451,6 @@ impl DnssecKeystore {
         }
         Ok(())
     }
-
-    // -- Rollover lifecycle --------------------------------------------------
 
     pub fn start_key_rollover(&mut self, key_type: KeyType) -> Result<KeyMetadata, KeystoreError> {
         let validity_days = match key_type {
@@ -651,7 +638,7 @@ impl DnssecKeystore {
         Ok(())
     }
 
-    // -- Public status / export (never private) -------------------------------
+    // Public status / export (never private)
 
     pub fn key_status(&self) -> Result<DnsSecKeyStatus, KeystoreError> {
         let now = now_secs();
@@ -813,8 +800,6 @@ impl DnssecKeystore {
         tracing::info!("DNSSEC key rotation task started");
     }
 }
-
-// -- Secure storage helpers (Part D) ----------------------------------------
 
 /// Restrict a key directory to owner-only access on Unix. Best-effort on
 /// other platforms (no silent private-key exposure: files are still 0600
@@ -984,7 +969,6 @@ mod tests {
     #[test]
     fn initialize_creates_secure_dirs() {
         let dir = temp_dir();
-        // Use a fresh subdir so initialize() actually creates it.
         let root = dir.join("ks");
         let mut ks = DnssecKeystore::new(root.clone());
         ks.initialize().unwrap();
@@ -1210,14 +1194,12 @@ mod tests {
             &ed25519_dalek::Signature::from_bytes(&sig[..64].try_into().unwrap()),
         )
         .unwrap();
-        // Keystore-level entry point agrees.
         let sig2 = ks.sign_canonical(msg, KeyType::ZSK).unwrap();
         vk.verify(
             msg,
             &ed25519_dalek::Signature::from_bytes(&sig2[..64].try_into().unwrap()),
         )
         .unwrap();
-        // Deterministic for Ed25519.
         assert_eq!(sig, sig2);
         std::fs::remove_dir_all(&dir).ok();
     }

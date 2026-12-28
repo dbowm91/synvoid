@@ -1,15 +1,6 @@
-//! Static guards for CI infrastructure invariants.
-//!
-//! Ensures required infrastructure files exist and CI profiles are correctly
-//! configured. CI-policy guards (lane workflow presence, selector predicates,
-//! cache-key naming, etc.) were removed in Phase 3 when the four-lane system
-//! was deleted.
+//! Static guards check required CI infrastructure files and profile settings.
 
 use synvoid_repo_guards::workspace_root;
-
-// ---------------------------------------------------------------------------
-// xtask_exists_guard
-// ---------------------------------------------------------------------------
 
 /// Verify `tools/xtask/Cargo.toml` exists (xtask crate present).
 #[test]
@@ -31,10 +22,6 @@ fn xtask_exists_guard() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// ci_profile_configured_guard
-// ---------------------------------------------------------------------------
-
 /// Verify `[profile.ci]` exists in root Cargo.toml.
 #[test]
 fn ci_profile_configured_guard() {
@@ -49,10 +36,6 @@ fn ci_profile_configured_guard() {
         "ci_profile_configured_guard: root Cargo.toml must contain [profile.ci] — CI depends on this profile for fast feedback"
     );
 }
-
-// ---------------------------------------------------------------------------
-// new_root_test_ownership_guard
-// ---------------------------------------------------------------------------
 
 /// Every `.rs` file in `tests/` must have a corresponding `[[test]]` entry
 /// in `tests/OWNERSHIP.toml`. Catches new unowned tests that bypass the
@@ -109,10 +92,6 @@ fn new_root_test_ownership_guard() {
         unowned.join("\n  ")
     );
 }
-
-// ---------------------------------------------------------------------------
-// no_lto_in_ci_profile_guard
-// ---------------------------------------------------------------------------
 
 /// Verify `[profile.ci]` doesn't set `lto = true`. CI profile should
 /// prioritize fast compilation over link-time optimization.

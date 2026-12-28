@@ -1,10 +1,7 @@
 //! Hybrid Ed25519 + ML-DSA-44 signature support for mesh messages.
 //!
-//! Phase 27: the canonical `HybridSignature` envelope value type now lives in
-//! `synvoid-mesh-protocol` (low-capability wire vocabulary). This module
-//! re-exports that canonical type for compatibility and keeps the
-//! mesh-side runtime helpers (signing traits + `synvoid-integrity` bridges)
-//! that require the `pqc` runtime and must NOT move downward.
+//! Re-exports the `HybridSignature` envelope type and provides mesh-side
+//! signing helpers that require the `pqc` runtime.
 
 pub use synvoid_integrity::signing::{
     sign_ed25519, sign_ml_dsa, verify_ed25519, verify_ed25519_raw, verify_ml_dsa,

@@ -1,21 +1,9 @@
 use std::net::IpAddr;
 
-/// Pre-parse validation gate with configurable limits.
+/// Independently validate raw wire framing and configured bounds before parsing.
 ///
-/// This module intentionally walks raw wire bytes independently of the
-/// canonical [`ParsedDnsQuery`] parser. It serves as a defense-in-depth
-/// layer that runs BEFORE the canonical parser, providing:
-///
-/// - Configurable limits (`max_labels`, `max_name_length`, `max_query_size`)
-///   that the canonical parser does not support
-/// - A structured error response (`validate_query_with_response`) that can
-///   be sent directly to the client without needing a full parse
-/// - An early rejection path for obviously malformed traffic before the
-///   canonical parser even runs
-///
-/// The label walking and qtype/qclass extraction here are **intentionally
-/// redundant** with `ParsedDnsQuery::parse`. This is a security pattern,
-/// not a bug.
+/// This deliberate second walk provides defense in depth and can build an
+/// error response without relying on the canonical parser.
 #[derive(Clone, Default)]
 pub struct DnsQueryValidator {
     max_query_size: usize,
@@ -69,18 +57,10 @@ impl DnsQueryValidator {
         }
     }
 
-    /// Validate the request envelope without deciding opcode or QR policy.
+    /// Validate request framing and configured bounds before admission policy.
     ///
-    /// This is the structural half of admission: size, header length, exactly
-    /// one question, the label/name bounds, a complete QTYPE/QCLASS, a
-    /// non-reserved QTYPE, and the framing of every record the header counts.
-    /// The caller owns the ordered policy decisions (QR=1, opcode, QDCOUNT,
-    /// QCLASS, EDNS, firewall, rate limit) so every transport applies the same
-    /// sequence.
-    ///
-    /// All reads are bounds-checked; a packet whose declared sections do not
-    /// fit is rejected here instead of reaching a parser that would have to
-    /// guess where a record ends.
+    /// All reads are bounds-checked; declared sections that do not fit are
+    /// rejected rather than left for a parser to guess.
     pub fn validate_request_structure(&self, query: &[u8]) -> Result<ValidatedQuestion, String> {
         if query.len() > self.max_query_size {
             return Err(format!(
@@ -413,8 +393,7 @@ impl DnsQueryValidator {
             }
         };
 
-        // D14: a response must never be answered. The only safe action is to
-        // drop it, so two servers cannot answer each other's responses.
+        // Drop responses to prevent servers from answering each other indefinitely.
         if flags.is_response {
             return Err(None);
         }
@@ -604,7 +583,6 @@ mod tests {
     #[test]
     fn test_query_multiple_questions() {
         let mut query = build_valid_query("example.com", 1);
-        // bytes 4-5 are qdcount (question count) in big endian
         query[4] = 0;
         query[5] = 2; // Set qdcount to 2
         let validator = DnsQueryValidator::new();
@@ -698,7 +676,6 @@ mod tests {
         let validator = DnsQueryValidator::new();
         let mut response = build_valid_query("example.com", 1);
         assert!(response.len() >= 12);
-        // Set the QR bit (bit 15) to make it a response
         response[2] |= 0x80;
         let result = validator.validate_response(&response);
         assert!(result.is_ok(), "Valid response should pass validation");

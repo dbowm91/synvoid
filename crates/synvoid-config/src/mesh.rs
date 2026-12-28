@@ -433,14 +433,9 @@ pub struct MeshConnectionConfig {
     /// Per-stream message handler timeout in seconds.
     #[serde(default = "default_peer_message_timeout_secs")]
     pub peer_message_timeout_secs: u64,
-    /// Optional total stream lifetime timeout in seconds (Iteration 76,
-    /// Phase 20). When `0` (default), no total bound is applied — the
-    /// per-stream framing timeout (`peer_message_timeout_secs`) continues
-    /// to bound reads, and explicit session cancellation bounds lifetime
-    /// otherwise. When non-zero, the entire stream handler is bounded by
-    /// this duration. Set this for environments where malformed peers
-    /// must not keep long-lived proxy streams alive past the configured
-    /// total bound.
+    /// Optional total stream lifetime bound in seconds. Zero disables this
+    /// bound; framing timeouts still limit reads, and session cancellation still
+    /// applies. A nonzero value bounds the entire stream handler.
     #[serde(default)]
     pub peer_stream_total_timeout_secs: u64,
     /// Timeout for draining per-stream message handlers during session shutdown.
@@ -759,13 +754,9 @@ pub struct AuthorityFreshnessConfig {
     pub canonical_snapshot_stale_mode: String,
 }
 
-// A derived `Default` produced `""` for `canonical_snapshot_stale_mode`,
-// which is not a valid `CanonicalSnapshotStaleMode` on the mesh side. Because
-// `[tunnel.mesh.authority_freshness]` itself is `#[serde(default)]`, an
-// operator who omitted the table (the documented Basic Mesh Setup) serialised
-// the empty string into `realize_mesh_runtime_config` and the whole mesh
-// subsystem refused to start. Mirror the serde defaults here so the struct's
-// `Default` can never contradict the field defaults.
+// Mirror serde defaults explicitly: deriving `Default` would produce an empty
+// `canonical_snapshot_stale_mode`, which the mesh runtime rejects when this
+// optional table is omitted.
 impl Default for AuthorityFreshnessConfig {
     fn default() -> Self {
         Self {
@@ -868,13 +859,10 @@ impl Default for MeshSupervisionConfig {
 }
 
 impl MeshSupervisionConfig {
-    /// Authoritative fail-closed validation (Phase 41).
+    /// Validate that mesh restart settings match implemented behavior.
     ///
-    /// Mesh restart is not implemented. `restart_enabled = true` is rejected
-    /// here so startup fails before task construction (previously rejected
-    /// only at worker composition time). While restart is disabled, any
-    /// non-default restart tuning is also rejected: it would otherwise imply
-    /// a capability the binary does not execute.
+    /// Mesh restart is not implemented. Reject enabling it and any non-default
+    /// restart tuning rather than accepting settings the binary does not use.
     pub fn validate(&self) -> Result<(), crate::validation::ConfigValidationError> {
         use crate::validation::ConfigValidationError;
         if self.restart_enabled {
@@ -928,7 +916,7 @@ impl MeshSupervisionConfig {
 }
 
 impl MeshConfig {
-    /// Validate mesh config when it reaches runtime (Phase 41).
+    /// Validate mesh settings before runtime composition.
     ///
     /// Currently validates supervision truthfulness. Disabled mesh
     /// (`enabled = false`) still validates supervision so staged restart

@@ -565,8 +565,8 @@ impl ProxyCache {
         if should_store_disk {
             let filename = ProxyCache::key_to_filename(&key);
             let path = self.disk_path.join(&filename);
-            // Offload blocking disk I/O to the blocking pool when inside a Tokio
-            // runtime to avoid stalling the worker (M-01). Fire-and-forget.
+            // Offload blocking disk I/O from Tokio workers; completion is
+            // intentionally fire-and-forget.
             if tokio::runtime::Handle::try_current().is_ok() {
                 let parent = path.parent().map(|p| p.to_path_buf());
                 let content_for_disk = content.clone();
@@ -619,9 +619,8 @@ impl ProxyCache {
             checksum,
         };
 
-        // Update disk size tracking for replaced on-disk entries (M-07).
-        // For disk->disk replacement the net is new - old; for disk->memory we
-        // remove the old disk accounting, for memory->disk we added new above.
+        // Adjust disk accounting for replaced entries: disk-to-disk applies
+        // the size delta, while disk-to-memory removes the old size.
         if let Some(old) = self.entries.get(&key) {
             if old.on_disk {
                 self.current_disk_size
@@ -660,7 +659,6 @@ impl ProxyCache {
 
         self.entries.insert(key.clone(), entry_inner);
 
-        // Update per-site tracking
         if !should_store_disk {
             self.site_memory_usage
                 .entry(key.host.clone())
@@ -906,8 +904,7 @@ impl ProxyCache {
     }
 
     fn calculate_disk_size(&self) -> usize {
-        // M-07: Return incremental atomic counter instead of O(n) directory scan
-        // on the request path. The counter is maintained on insert/invalidate.
+        // Read the maintained counter to avoid an O(n) request-path scan.
         self.current_disk_size.load(Ordering::Relaxed) as usize
     }
 

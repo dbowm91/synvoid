@@ -87,11 +87,7 @@ impl MeshDnsRegistry {
         &self.node_id
     }
 
-    /// The DHT domain registrations this boundary refused, newest last.
-    ///
-    /// R2 default-deny keeps an unauthorized registration out of the served
-    /// maps, but an operator still needs to see that the mesh advertised it and
-    /// why it was dropped.
+    /// Refused DHT registrations, ordered oldest to newest.
     pub fn untrusted_domain_registrations(&self) -> Vec<UntrustedDomainRegistration> {
         self.untrusted_registrations.read().clone()
     }
@@ -110,15 +106,13 @@ impl MeshDnsRegistry {
         self
     }
 
-    /// Phase 139: takes the DNS-owned capability, so `synvoid-mesh` types do not
-    /// cross the seam. Composition implements it over `DhtRoutingManager`.
+    /// Attach the DNS-owned global-node locator capability.
     pub fn with_routing_manager(mut self, rm: Arc<dyn DhtGlobalLocator>) -> Self {
         self.routing_manager = Some(rm);
         self
     }
 
-    /// Phase 139: takes the DNS-owned capability, so `synvoid-mesh` types do not
-    /// cross the seam. Composition implements it over `RecordStoreManager`.
+    /// Attach the DNS-owned DHT record-store capability.
     pub fn with_dht_record_store(mut self, store: Arc<dyn DhtRecordStore>) -> Self {
         self.dht_record_store = Some(store);
         self

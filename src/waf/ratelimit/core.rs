@@ -331,11 +331,8 @@ pub const IP_RATE_LIMIT_SLOTS: usize = 65536;
 
 /// Which counter region of a [`SharedRateLimitTable`] a [`CounterArray`] views.
 ///
-/// Which counter region of a shared rate-limit table a [`CounterArray`] views.
-///
-/// Phase 42 (Workstream F): the root WAF composition no longer computes mmap
-/// offsets or holds raw mappings. Offsets live in the upstream crate's
-/// `RateLimitTableLayout`; this enum only selects the typed accessor.
+/// Offsets live in `synvoid-upstream`'s `RateLimitTableLayout`; this enum only
+/// selects the typed accessor, so root composition never computes mmap offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SharedCounterRegion {
     Second,
@@ -418,10 +415,9 @@ impl SlottedIpRateLimiter {
 
     /// Create a SlottedIpRateLimiter backed by a shared-memory rate-limit table.
     ///
-    /// Phase 42 (Workstream F): takes the typed [`SharedRateLimitTable`]
-    /// instead of a raw `MmapMut` so offset/layout invariants stay inside
-    /// `synvoid-upstream`. A slot-count mismatch fails closed to a
-    /// process-local limiter rather than misinterpreting the mapping.
+    /// Takes the typed [`SharedRateLimitTable`] so layout invariants stay inside
+    /// `synvoid-upstream`. A slot-count mismatch fails closed to a process-local
+    /// limiter rather than misinterpreting the mapping.
     pub fn from_shared_table(
         config: IpRateLimitConfig,
         table: crate::upstream::shared_state::SharedRateLimitTable,
@@ -777,11 +773,10 @@ mod tests {
         assert!(stats.per_second >= 10);
     }
 
-    /// Regression guard for B-2: the minute and 5-minute tiers must actually
-    /// record events. They previously read the window with `count_at`, which
-    /// only rotates and reads, leaving the counters permanently 0 so the
-    /// configured tiers could never fire. `blackhole_entry_threshold` is raised
-    /// to 10.0 so blackhole escalation does not mask the tier under test.
+    /// Regression guard: the minute and 5-minute tiers must record events.
+    /// Reading with `count_at` alone leaves counters at 0 so tiers never fire.
+    /// `blackhole_entry_threshold` is raised to 10.0 so escalation does not mask
+    /// the tier under test.
     #[test]
     fn test_global_rate_limiter_minute_tier_enforces() {
         let config = GlobalRateLimitConfig {
@@ -809,7 +804,7 @@ mod tests {
         assert!(limiter.get_stats().per_minute >= 5);
     }
 
-    /// Regression guard for B-2: same for the 5-minute tier.
+    /// Regression guard: the 5-minute tier must also record events.
     #[test]
     fn test_global_rate_limiter_five_minute_tier_enforces() {
         let config = GlobalRateLimitConfig {
@@ -835,9 +830,8 @@ mod tests {
         assert!(limiter.get_stats().per_5min >= 5);
     }
 
-    /// Regression guard for B-17: `blackhole_active` must read true while in
-    /// blackhole. It previously reported the raw `RunningFlag`, which uses
-    /// inverted polarity (`enter_blackhole` -> `stop()`).
+    /// Regression guard: `blackhole_active` must read true while in blackhole;
+    /// the raw `RunningFlag` uses inverted polarity (`enter_blackhole` -> `stop()`).
     #[test]
     fn test_global_stats_blackhole_active_polarity() {
         let config = GlobalRateLimitConfig {

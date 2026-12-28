@@ -66,8 +66,6 @@ fn listeners_with_distinct_default_sites_do_not_leak() {
         other => panic!("expected both defaults to resolve, got {other:?}"),
     }
 
-    // A Host bound only to listener two falls to listener one's default, not
-    // to the other listener's table.
     match router.route_with_listener_id("beta.test", "/", Some("one")) {
         synvoid_proxy::RouteResult::Found(target) => {
             assert_eq!(target.site_id.as_ref(), "alpha.test");

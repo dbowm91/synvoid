@@ -8,10 +8,6 @@ use std::fs;
 use synvoid_repo_guards::{collect_rs_files, prepare_for_scanning, Violations};
 use tempfile::TempDir;
 
-// ---------------------------------------------------------------------------
-// Facade boundary: domain crate importing root synvoid::
-// ---------------------------------------------------------------------------
-
 #[test]
 fn facade_boundary_detects_domain_crate_importing_root() {
     let tmp = TempDir::new().unwrap();
@@ -52,10 +48,6 @@ fn facade_boundary_detects_domain_crate_importing_root() {
         "guard should detect 'use synvoid::' in domain crate but found no violations"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Data-plane composition: request-path importing BlockStore
-// ---------------------------------------------------------------------------
 
 #[test]
 fn data_plane_boundary_detects_blockstore_import() {
@@ -101,10 +93,6 @@ fn data_plane_boundary_detects_blockstore_import() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Request-path capability: importing synvoid_mesh::
-// ---------------------------------------------------------------------------
-
 #[test]
 fn request_path_detects_control_plane_import() {
     let tmp = TempDir::new().unwrap();
@@ -149,9 +137,7 @@ fn request_path_detects_control_plane_import() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Background task ownership: tokio::spawn without reason comment
-// ---------------------------------------------------------------------------
 
 #[test]
 fn background_spawn_guard_detects_unowned_spawn() {
@@ -211,9 +197,7 @@ fn background_spawn_guard_detects_unowned_spawn() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Supervisor spawn ownership: unregistered supervisor spawn
-// ---------------------------------------------------------------------------
 
 #[test]
 fn supervisor_spawn_guard_detects_unregistered_spawn() {
@@ -273,9 +257,7 @@ fn supervisor_spawn_guard_detects_unregistered_spawn() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Lifecycle: mem::forget without reason comment
-// ---------------------------------------------------------------------------
 
 #[test]
 fn memforget_guard_detects_unjustified_forget() {
@@ -325,10 +307,6 @@ fn memforget_guard_detects_unjustified_forget() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// HTTP handler lifecycle: forbidden worker lifecycle token
-// ---------------------------------------------------------------------------
-
 #[test]
 fn http_pipeline_guard_detects_lifecycle_import() {
     let tmp = TempDir::new().unwrap();
@@ -366,15 +344,10 @@ fn http_pipeline_guard_detects_lifecycle_import() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Markdown links: broken reference to non-existent file
-// ---------------------------------------------------------------------------
-
 #[test]
 fn docs_link_guard_detects_broken_markdown_link() {
     let tmp = TempDir::new().unwrap();
 
-    // Create a markdown file that references a non-existent file
     fs::write(
         tmp.path().join("test.md"),
         "# Test\n\nSee [missing doc](nonexistent_file.md) for details.\n",
@@ -410,9 +383,7 @@ fn docs_link_guard_detects_broken_markdown_link() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Unsafe sandbox language: misleading phrase in documentation
-// ---------------------------------------------------------------------------
 
 #[test]
 fn sandbox_language_guard_detects_misleading_phrase() {
@@ -443,7 +414,6 @@ fn sandbox_language_guard_detects_misleading_phrase() {
         let lower = line.to_lowercase();
         for pattern in forbidden {
             if lower.contains(&pattern.to_lowercase()) {
-                // Simple negation check
                 let negated = lower.contains("not ")
                     || lower.contains("never ")
                     || lower.contains("aren't ")
@@ -461,9 +431,7 @@ fn sandbox_language_guard_detects_misleading_phrase() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Comment stripping prevents false positives
-// ---------------------------------------------------------------------------
 
 #[test]
 fn comments_in_strings_do_not_trigger_violations() {
@@ -505,14 +473,6 @@ fn comments_in_strings_do_not_trigger_violations() {
         violations.len()
     );
 }
-
-// ===========================================================================
-// CI Infrastructure Guard Negative Fixtures
-// ===========================================================================
-
-// ---------------------------------------------------------------------------
-// new_root_test_ownership_guard: detects unowned test files
-// ---------------------------------------------------------------------------
 
 #[test]
 fn ownership_guard_detects_unowned_test_file() {
@@ -567,10 +527,6 @@ fn ownership_guard_detects_unowned_test_file() {
         unowned
     );
 }
-
-// ---------------------------------------------------------------------------
-// xtask_exists_guard: detects missing xtask crate
-// ---------------------------------------------------------------------------
 
 #[test]
 fn xtask_exists_guard_detects_missing_xtask() {

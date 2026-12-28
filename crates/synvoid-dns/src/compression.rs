@@ -284,13 +284,11 @@ mod tests {
     #[test]
     fn test_decompressor_with_pointer() {
         let data = vec![
-            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00,
-            // www.example.com - starts at position 13
-            0x03, b'w', b'w', b'w', 0xC0, 0x00,
+            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x03,
+            b'w', b'w', b'w', 0xC0, 0x00,
         ];
         let decompressor = DnsMessageDecompressor::new();
 
-        // Position 13: 0x03 (len=3), 0x77,0x77,0x77 ("www"), 0xC0,0x00 (pointer to pos 0)
         let result = decompressor.decompress_name(&data, 13).unwrap();
         assert_eq!(result, "www.example.com");
     }

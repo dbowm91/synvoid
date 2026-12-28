@@ -89,7 +89,7 @@ pub(crate) static BEHAVIORAL_FINGERPRINT_RECEIVED: LazyLock<AtomicU64> =
 pub(crate) static BEHAVIORAL_FINGERPRINT_MATCH: LazyLock<AtomicU64> =
     LazyLock::new(|| AtomicU64::new(0));
 
-// Phase 9: Security observability counters
+// Security observability counters
 // Worker task registry metrics
 pub(crate) static WORKER_TASKS_STARTED: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(0));
 pub(crate) static WORKER_TASKS_COMPLETED_CLEANLY: LazyLock<AtomicU64> =
@@ -99,7 +99,6 @@ pub(crate) static WORKER_TASKS_PANICKED: LazyLock<AtomicU64> = LazyLock::new(|| 
 pub(crate) static WORKER_TASKS_ABORTED: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(0));
 pub(crate) static WORKER_TASKS_ERRORED: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(0));
 
-// Supervisor task registry metrics
 pub(crate) static SUPERVISOR_TASKS_REGISTERED: LazyLock<AtomicU64> =
     LazyLock::new(|| AtomicU64::new(0));
 pub(crate) static SUPERVISOR_TASKS_COMPLETED: LazyLock<AtomicU64> =
@@ -162,7 +161,7 @@ pub(crate) static BLOCKLIST_CATCHUP_EVENT_NOOP: LazyLock<AtomicU64> =
 pub(crate) static BLOCKLIST_CATCHUP_EVENT_STALE: LazyLock<AtomicU64> =
     LazyLock::new(|| AtomicU64::new(0));
 
-// Phase 23 distributed-state contract counters (bounded labels only).
+// Distributed-state contract counters use bounded labels.
 pub(crate) static DISTRIBUTED_SNAPSHOT_FRESH: LazyLock<AtomicU64> =
     LazyLock::new(|| AtomicU64::new(0));
 pub(crate) static DISTRIBUTED_SNAPSHOT_STALE_WITHIN_GRACE: LazyLock<AtomicU64> =
@@ -1103,7 +1102,7 @@ pub fn get_blocklist_catchup_event_stale() -> u64 {
     BLOCKLIST_CATCHUP_EVENT_STALE.load(Ordering::Relaxed)
 }
 
-// Phase 23 distributed-state contract observability (bounded labels only).
+// Distributed-state observations use bounded labels.
 //
 // All `class`/`outcome` parameters are allowlisted. Unknown values increment
 // nothing, preserving bounded cardinality. No key material, tokens, peer IDs,
@@ -1202,8 +1201,6 @@ pub fn get_distributed_replay_suppressed_total() -> u64 {
     DISTRIBUTED_REPLAY_SUPPRESSED_TOTAL.load(Ordering::Relaxed)
 }
 
-// Worker task registry metrics
-
 pub fn record_worker_task_started() {
     WORKER_TASKS_STARTED.fetch_add(1, Ordering::Relaxed);
 }
@@ -1251,8 +1248,6 @@ pub fn get_worker_tasks_aborted() -> u64 {
 pub fn get_worker_tasks_errored() -> u64 {
     WORKER_TASKS_ERRORED.load(Ordering::Relaxed)
 }
-
-// Supervisor task registry metrics
 
 pub fn record_supervisor_task_registered() {
     SUPERVISOR_TASKS_REGISTERED.fetch_add(1, Ordering::Relaxed);
@@ -1535,8 +1530,6 @@ mod tests {
         );
     }
 
-    // ── Phase 9 blocklist convergence metrics ─────────────────────────────────
-
     #[test]
     fn blocklist_stale_replay_ignored_increments() {
         let before = BLOCKLIST_STALE_REPLAY_IGNORED_TOTAL.load(Ordering::Relaxed);
@@ -1597,8 +1590,6 @@ mod tests {
         );
     }
 
-    // ── Phase 9 worker task registry metrics ──────────────────────────────────
-
     #[test]
     fn worker_task_started_increments() {
         let before = WORKER_TASKS_STARTED.load(Ordering::Relaxed);
@@ -1622,8 +1613,6 @@ mod tests {
         record_worker_task_panicked();
         assert_eq!(WORKER_TASKS_PANICKED.load(Ordering::Relaxed), before + 1);
     }
-
-    // ── Phase 9 supervisor task registry metrics ──────────────────────────────
 
     #[test]
     fn supervisor_task_registered_increments() {
@@ -1654,8 +1643,6 @@ mod tests {
             before + 1
         );
     }
-
-    // ── Phase 9 gap closure: behavioral tests ─────────────────────────────────
 
     #[test]
     fn admin_mutation_all_statuses_mapped() {
@@ -1756,8 +1743,6 @@ mod tests {
         );
     }
 
-    // ── Phase 23 distributed-state contract observability ────────────────────
-
     #[test]
     fn distributed_snapshot_freshness_labels_mapped_bounded() {
         let fresh_before = DISTRIBUTED_SNAPSHOT_FRESH.load(Ordering::Relaxed);
@@ -1806,7 +1791,7 @@ mod tests {
         record_distributed_canonical_outcome("not_leader");
         record_distributed_canonical_outcome("deferred");
         record_distributed_canonical_outcome("rejected_stale");
-        record_distributed_canonical_outcome("term=9 peer=secret"); // unknown
+        record_distributed_canonical_outcome("term=9 peer=secret");
 
         assert_eq!(
             DISTRIBUTED_CANONICAL_COMMITTED.load(Ordering::Relaxed),
@@ -1828,7 +1813,7 @@ mod tests {
         record_distributed_propagation_outcome("deferred");
         record_distributed_propagation_outcome("applied_local_only");
         record_distributed_propagation_outcome("not_applicable");
-        record_distributed_propagation_outcome("peer=secret"); // unknown
+        record_distributed_propagation_outcome("peer=secret");
 
         assert_eq!(
             DISTRIBUTED_PROPAGATION_QUEUED_BEST_EFFORT.load(Ordering::Relaxed),

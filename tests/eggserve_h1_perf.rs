@@ -1,14 +1,8 @@
 //! Root-test ownership: QUALIFICATION
-//! Rationale: Phase 78 Track G same-host performance comparison, MANUAL-ONLY.
-//! Every test here is `#[ignore]` so routine CI never executes it; run by
-//! hand with `cargo test --test eggserve_h1_perf -- --ignored --nocapture`
-//! on a quiet host and record the numbers in
-//! `architecture/eggserve_0_3_h1_adoption_closeout.md` without comparing
-//! across hosts.
-//!
-//! Both lanes share the neutral pipeline and stub WAF; only the H1 driver
-//! differs (production EggServe vs test-only Hyper). Reports throughput,
-//! latency percentiles, and process RSS delta.
+//! Manual-only same-host comparison; tests are ignored in routine CI. Run with
+//! `cargo test --test eggserve_h1_perf -- --ignored --nocapture` on a quiet host.
+//! Both lanes share the neutral pipeline and stub WAF; only the H1 driver differs
+//! (production EggServe vs test-only Hyper). Reports throughput, latency, and RSS.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -432,7 +426,6 @@ async fn perf_sequential_keepalive() {
     let shared = build_shared(echo);
     let hyper_addr = spawn_hyper_lane(lane_context(&shared)).await;
     let egg_addr = spawn_eggserve_lane(lane_context(&shared)).await;
-    // Warmup.
     for _ in 0..20 {
         oneshot_get(hyper_addr).await;
         oneshot_get(egg_addr).await;
@@ -440,7 +433,6 @@ async fn perf_sequential_keepalive() {
     let rss_before = rss_mb();
     let mut hyper_us = Vec::with_capacity(N);
     let mut egg_us = Vec::with_capacity(N);
-    // Interleaved ABBA to control for host noise.
     for _ in 0..N {
         hyper_us.push(oneshot_get(hyper_addr).await.as_micros());
         egg_us.push(oneshot_get(egg_addr).await.as_micros());

@@ -80,7 +80,7 @@ pub struct SelectionReport {
     pub reason: String,
 }
 
-/// Strict backend selection (Phase 86, Workstream E).
+/// Strict backend selection.
 ///
 /// - `Auto`: may probe and select a fallback in documented priority order
 ///   (Linux: eBPF when compiled and usable, else the nftables baseline;
@@ -513,8 +513,8 @@ impl IcmpFilterManager {
         }
     }
 
-    /// Enable current policy through the verified lifecycle (Phase 90
-    /// Finding A). Kernel state never changes without `DriverState`
+    /// Enable current policy through the verified lifecycle. Kernel state
+    /// never changes without `DriverState`
     /// advancing: enable succeeds only when installation plus live
     /// verification succeeds. No receipt is created on failure.
     pub fn enable(&mut self) -> Result<ApplyReceipt> {
@@ -544,8 +544,8 @@ impl IcmpFilterManager {
         }
     }
 
-    /// Disable enforcement through the verified lifecycle (Phase 90
-    /// Finding A). Succeeds only when owned enforcement is verified absent.
+    /// Disable enforcement through the verified lifecycle. Succeeds only
+    /// when owned enforcement is verified absent.
     /// Returns an explicit Unknown/Drifted error disposition when absence
     /// cannot be proven. The previous apply receipt is retained as
     /// historical information; the report makes clear live desired state is
@@ -670,7 +670,7 @@ impl IcmpFilterManager {
             )
         ))]
         {
-            // Workstream C/F: compile-before-mutate with verified receipts
+            // Compile-before-mutate with verified receipts
             // through the shared driver (same flow the fake tests prove).
             drive_update(&mut *self.filter, config, &mut self.driver)
         }
@@ -691,7 +691,6 @@ impl IcmpFilterManager {
 
     /// Desired vs applied vs verified report. `last_receipt` advances only
     /// on verified installs; `live` is never inferred from `enabled`.
-    /// Authoritative for operator enforcement state (Phase 90).
     pub fn report(&self) -> Option<EnforcementReport> {
         #[cfg(any(
             target_os = "linux",
@@ -833,8 +832,8 @@ impl IcmpFilterManager {
 /// Rebuild a verify-capable plan from live config. Returns a plan whose
 /// fingerprint is `0` with an `uncompilable` tag when adaptation fails, so
 /// readback degrades to `Unknown`/`Absent` instead of panicking.
-/// Available on all platforms so the verified disable path (Phase 90) can
-/// prove absence without kernel access in tests.
+/// Available on all platforms so tests can verify disable without kernel
+/// access.
 fn rebuild_verify_plan(backend: FilterBackend, config: &IcmpFilterConfig) -> EnforcementPlan {
     match adapt_config_to_policy(config) {
         Ok((policy, backend_options)) => match compile_policy(backend, &policy, &backend_options) {
@@ -901,19 +900,11 @@ fn record_failed_operation_readback(
     driver.last_verify_error = Some(format!("{operation_error}; readback: {detail}"));
 }
 
-/// Phase 87 replacement driver: compile-before-mutate with verified
-/// receipts. Operates on any `IcmpFilter` (real backends and test fakes
-/// share this exact flow):
-/// 1. adapt + compile the replacement (pure; zero mutation on failure);
-/// 2. install through the backend's atomic/staged replacement;
-/// 3. verify live owned state;
-/// 4. advance the receipt/generation on a verified enabled install; verified
-///    disabled absence commits desired state without an apply receipt.
-///
-/// Returns the new receipt on success. Any other outcome leaves applied
-/// state un-advanced and records `live` + `last_verify_error` on `driver`.
-/// Verification failure (`Drifted`/`Unknown`/unexpected `Absent`) is an
-/// error, never hidden behind success.
+/// Drive an update through compile-before-mutate installation and live
+/// verification. Compilation failure leaves the kernel unchanged; a receipt
+/// advances only after verified installation or verified absence. Other
+/// failures preserve applied state and record the live disposition and error.
+/// Drifted, unknown, or unexpectedly absent state is an error.
 pub fn drive_update(
     filter: &mut dyn IcmpFilter,
     config: IcmpFilterConfig,
@@ -1006,7 +997,6 @@ pub fn drive_update(
     }
 }
 
-/// Phase 90 Finding A: verified enable lifecycle.
 ///
 /// Shares the manager-owned `DriverState` with replacement/disable: the
 /// desired enabled state, generation/fingerprint, receipt, selected backend,
@@ -1120,7 +1110,6 @@ pub fn drive_enable(filter: &mut dyn IcmpFilter, driver: &mut DriverState) -> Re
     }
 }
 
-/// Phase 90 Finding A: verified disable lifecycle.
 ///
 /// Succeeds only when owned enforcement is verified absent. Returns an
 /// explicit Unknown/Drifted error disposition when absence cannot be proven.
@@ -1216,8 +1205,8 @@ pub fn drive_disable(filter: &mut dyn IcmpFilter, driver: &mut DriverState) -> R
     }
 }
 
-/// Phase 90 Finding D: backend inventory entry projecting the Phase 86
-/// probe/selection model. Distinguishes compiled, mechanism-present,
+/// Backend inventory entry projecting the probe and selection model.
+/// Distinguishes compiled, mechanism-present,
 /// privileged/usable, and selected: an empty list is never the only way to
 /// express "compiled but insufficient privilege".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1231,7 +1220,7 @@ pub struct BackendInventoryEntry {
     pub reason: String,
 }
 
-/// Project the Phase 86 probe model into an inventory describing relevant
+/// Project the probe model into an inventory describing relevant
 /// backends even when unusable. `current_backend` (selected) comes from the
 /// manager report, never from this list.
 pub fn probe_backend_inventory() -> Vec<BackendInventoryEntry> {

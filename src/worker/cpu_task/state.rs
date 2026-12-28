@@ -35,8 +35,7 @@ pub struct CpuWorkerState {
     pub compression_queue: Arc<std::sync::RwLock<CompressionQueue>>,
     pub compression_degraded: Arc<AtomicBool>,
     pub cpu_task_limiter: Arc<CpuTaskLimiter>,
-    /// Bounded YARA rule-set registry (Phase 03). `None` when scanning is
-    /// disabled; rules are pushed by the composition root via `YaraLoad`.
+    /// Optional bounded YARA registry; the composition root loads its rules.
     pub yara_registry: Option<Arc<YaraRuleRegistry>>,
 }
 

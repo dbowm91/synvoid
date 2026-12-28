@@ -1,20 +1,12 @@
 //! Root-test ownership: QUALIFICATION
-//! Rationale: owner-side live Prometheus telemetry proof for the
-//! Eggbench Security Qualification M003 contract
-//! (`synvoid.eggbench-telemetry.v2`). Exercises the loopback-only
-//! supervisor-side exporter through the real minimal
-//! (`--no-default-features`) SynVoid binary against a controlled loopback
-//! origin and proves: every required contract metric is present, finite,
-//! and has the declared Prometheus type; the published values are
-//! **worker-backed rather than inventory-at-zero** (the heartbeat-dispatch
-//! corrective's claim); counters are monotonic across scrapes; legitimately
-//! zero counters are not forced non-zero; optional absent data is omitted
-//! (not zeroed); the registered exporter task stops cleanly with the
-//! supervisor.
 //!
-//! Opt-in: `#[ignore]`d and additionally gated on
-//! `SYNVOID_EGGBENCH_M003_LIVE_PROOF=1` (binds loopback ports, spawns the
-//! supervisor + origin + scrape, ~60-120s). Never a routine-CI gate.
+//! Live Prometheus telemetry proof for the Eggbench Security Qualification M003
+//! contract (`synvoid.eggbench-telemetry.v2`): checks required metrics, types,
+//! worker-backed values, counter monotonicity, and exporter shutdown through
+//! the minimal loopback binary.
+//!
+//! Ignored by default; set `SYNVOID_EGGBENCH_M003_LIVE_PROOF=1`. Takes 60-120s
+//! and binds loopback ports, so it is not a routine-CI gate.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -348,7 +340,6 @@ fn verify_required_metrics(
         } else if line.starts_with('#') || line.is_empty() {
             continue;
         } else {
-            // Sample line: "name value" or "name{label} value".
             let mut parts = line.split_whitespace();
             let name = parts.next().unwrap_or("").to_string();
             let value: f64 = parts
@@ -432,7 +423,6 @@ async fn eggbench_m003_telemetry_live_proof() {
     assert_ne!(listen_port, metrics_port, "port collision");
     assert_ne!(origin_port, metrics_port, "port collision");
 
-    // 1. Controlled loopback origin.
     let origin_listener = TcpListener::bind(("127.0.0.1", origin_port))
         .await
         .expect("origin bind");
@@ -443,7 +433,6 @@ async fn eggbench_m003_telemetry_live_proof() {
         tokio::spawn(run_origin(origin_listener, state, origin_shutdown_rx))
     };
 
-    // 2. Materialize the telemetry-enabled qualification tree.
     let workdir = std::env::temp_dir().join(format!(
         "synvoid-m003-liveproof-{}-{}",
         std::process::id(),
@@ -511,7 +500,6 @@ async fn eggbench_m003_telemetry_live_proof() {
         .expect("spawn synvoid");
     let supervisor = ProcessGuard::new(child);
 
-    // 4. Wait for both data-plane and metrics ports to be reachable.
     assert!(
         wait_for_port(listen_port, Duration::from_secs(60)).await,
         "synvoid did not open the listen port in time"
@@ -556,7 +544,6 @@ async fn eggbench_m003_telemetry_live_proof() {
         "second scrape failures: {failures2:?}"
     );
 
-    // Find the named contract counters.
     let counter_names: Vec<String> = contract
         .metrics
         .iter()
@@ -607,31 +594,9 @@ async fn eggbench_m003_telemetry_live_proof() {
         gauge_names
     );
 
-    // 9. Live worker-backed value window (heartbeat-dispatch corrective).
-    //
-    //    Inventory presence is not the claim. These assertions fail whenever
-    //    the supervisor is not storing a real Unified Server worker payload:
-    //    `Default::default()` is zero in every field below, so a value above
-    //    zero can only come from a heartbeat that travelled
-    //    worker -> supervisor dispatch -> ProcessManager -> bridge.
-    //
-    //    - `worker_memory_bytes`: a running worker always reports non-zero
-    //      RSS. Proves a real payload reached ProcessManager.
-    //    - `active_connections`: only non-zero while a proxied request is in
-    //      flight across a heartbeat. Proves the traffic gauge is
-    //      worker-derived rather than the inventory default.
-    //    - `body_buffering_bytes_total`: bodies above the 256 KiB
-    //      chunked-WAF threshold record `request_body_size`, so a successful
-    //      large POST must make this counter non-zero. Proves a
-    //      workload-relevant monotonic counter carries live state.
-    //    - `event_loop_lag_ms`: the chunked body scan is synchronous work on
-    //      the worker's event loop, so at least one heartbeat must observe a
-    //      non-zero lag.
-    //
-    //    Offload submission/timeout/rejection/fallback counters are NOT
-    //    required to be non-zero: the supported minimal runtime need not run a
-    //    CPU offload worker, and manufacturing load to move them would be
-    //    fabricating evidence.
+    // Require real worker-backed values, not inventory defaults. The large POST,
+    // in-flight request, and busy event loop exercise the corresponding metrics.
+    // Offload counters may stay zero because this minimal runtime has no CPU worker.
     let live_window_secs = 24u64;
     let slow_request = start_slow_case(listen_port).await;
 
@@ -769,13 +734,10 @@ async fn eggbench_m003_telemetry_live_proof() {
         metrics_port
     );
 
-    // 11. Origin cleanup.
     let _ = origin_shutdown_tx.send(());
     origin_task.abort();
     let _ = std::fs::remove_dir_all(&workdir);
 
-    // Sanity: the closing policy id matches the M002 qualification
-    // policy; the live proof co-materializes both contracts.
     let _ = QUAL_POLICY_ID;
     let _ = failures;
 }

@@ -1,38 +1,6 @@
-//! Phase 137 — ALPN negotiation evidence for the encrypted DNS transports.
-//!
-//! Every assertion here runs against a **real handshake** on a real loopback
-//! listener, not against a struct field. That distinction is the whole point of
-//! this suite: `ServerConfig::alpn_protocols` being non-empty does not prove a
-//! protocol is negotiated, and a non-empty list changes handshake *outcomes* for
-//! clients that offer nothing. Only the wire shows that.
-//!
-//! ## What is pinned
-//!
-//! | Transport | Advertises | Pinned by |
-//! |---|---|---|
-//! | DoH | `h2` | `doh_negotiates_h2_for_a_client_that_offers_only_h2` |
-//! | DoH | `h2` over a multi-protocol offer | `doh_negotiates_h2_over_a_mixed_offer` |
-//! | DoT | nothing | `dot_completes_a_handshake_from_a_client_that_offers_no_alpn` |
-//! | DoT | nothing, even against an offer | `dot_ignores_an_alpn_offer_rather_than_rejecting_it` |
-//! | DoQ | `doq` | `doq_still_negotiates_doq` |
-//!
-//! ## Why DoT is not a defect
-//!
-//! `dot` is IANA-registered, but advertising it would be a regression. In
-//! rustls a non-empty `our_protocols` makes the server **require** a negotiated
-//! match, so offering `dot` would reject exactly the clients that connect
-//! today. RFC 7858 defines no ALPN identifier for DNS-over-TLS. "Advertises
-//! nothing" is the correct answer, and `dot_ignores_an_alpn_offer_rather_than_
-//! rejecting_it` proves it is reached without breaking a client that offers one.
-//!
-//! ## Relationship to the provider suite
-//!
-//! The two `synvoid-tls` pins that assert the *provider* configures no ALPN stay
-//! true and unmodified (`crates/synvoid-tls/tests/cert_resolver_provider_evidence.rs:536`
-//! and `:557`). ALPN is applied at the DNS call sites, not in the provider, so
-//! the provider is unchanged. That is the opposite of the Phase 135 F-1 case,
-//! where the fix landed inside the layer the pin covered and the pin had to be
-//! inverted.
+//! These tests negotiate ALPN over real loopback handshakes. DoH selects `h2`,
+//! DoQ selects `doq`, and DoT completes without ALPN, including when the client
+//! offers a protocol. DNS transport call sites set ALPN; the provider does not.
 
 mod support;
 
@@ -61,10 +29,6 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
-// ---------------------------------------------------------------------------
-// Certificate material
-// ---------------------------------------------------------------------------
-
 /// A self-signed certificate generated in process, so no fixture PEM is
 /// checked in and nothing expires on a schedule.
 struct TestCertificate {
@@ -89,10 +53,8 @@ fn test_certificate() -> TestCertificate {
 
 /// A DNS-side stand-in for a TLS provider.
 ///
-/// Phase 134 removed the `synvoid-tls` edge from this crate, so the DNS-side
-/// contract has to be provable without the provider present. What the *provider*
-/// does with certificates is proven separately in
-/// `crates/synvoid-tls/tests/cert_resolver_provider_evidence.rs`.
+/// DNS transport configuration can be tested with a local provider double;
+/// certificate-provider behavior is covered in its own crate.
 struct StubProvider {
     config: Arc<ServerConfig>,
 }
@@ -117,10 +79,6 @@ impl SecureTransportConfig for StubProvider {
         Ok(Arc::clone(&self.config))
     }
 }
-
-// ---------------------------------------------------------------------------
-// Client side
-// ---------------------------------------------------------------------------
 
 /// Accepts any certificate.
 ///
@@ -206,10 +164,6 @@ async fn handshake_stream(addr: SocketAddr, offer: &[&[u8]]) -> Result<Option<Ve
     Ok(tls.get_ref().1.alpn_protocol().map(|p| p.to_vec()))
 }
 
-// ---------------------------------------------------------------------------
-// Loopback port acquisition
-// ---------------------------------------------------------------------------
-
 /// `std::io::Error`'s `AddrInUse` display, on every supported platform.
 const ADDR_IN_USE_TEXT: &str = "in use";
 
@@ -227,10 +181,7 @@ fn is_bind_conflict(message: &str) -> bool {
 
 /// Ask the OS for a loopback candidate port.
 ///
-/// This is a prediction, not a reservation; the callers below retry the real
-/// bind when it is lost. Phase 131 removed the assumption that a predicted
-/// port is available, and this helper keeps that property rather than
-/// reintroducing it.
+/// This is a prediction, not a reservation; callers retry a lost real bind.
 fn candidate_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .expect("bind an ephemeral loopback port")
@@ -267,13 +218,7 @@ async fn start_doh(provider: Arc<dyn SecureTransportConfig>) -> (DohServer, Sock
     panic!("DoH could not bind a loopback port in {BIND_ATTEMPTS} attempts: {last_conflict}");
 }
 
-// ---------------------------------------------------------------------------
-// DoH: advertises `h2`
-// ---------------------------------------------------------------------------
-
-/// The gap Phase 137 exists to close. Before it, DoH advertised nothing, so a
-/// client that requires ALPN negotiation — common for DoH, because the DoH
-/// profile is defined over HTTP/2 — could not use the listener at all.
+/// A DoH client offering only HTTP/2 must negotiate `h2`.
 #[tokio::test]
 async fn doh_negotiates_h2_for_a_client_that_offers_only_h2() {
     let certificate = test_certificate();
@@ -325,10 +270,6 @@ async fn doh_rejects_a_client_that_offers_no_shared_protocol() {
          and the outcome was {outcome:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// DoT: advertises nothing
-// ---------------------------------------------------------------------------
 
 /// The behavior that must not regress. RFC 7858 defines no ALPN identifier for
 /// DNS-over-TLS and mainstream clients offer none, so a DoT listener that
@@ -403,17 +344,9 @@ async fn the_shared_builder_does_not_make_dot_and_doh_agree() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // DoQ: unchanged
-// ---------------------------------------------------------------------------
 
-/// DoQ was already correct before Phase 137 (RFC 9250) and the phase deliberately
-/// did not touch it. This pins the pre-existing behavior so the ALPN work cannot
-/// have regressed the one transport that already had it.
-///
-/// This also replaces `doq_alpn_is_doq` in `encrypted_transport.rs`, which was
-/// `assert_eq!(b"doq", b"doq")` — a comparison of two byte-string literals that
-/// asserted nothing about the code and could never fail.
+/// A real QUIC handshake must negotiate the DoQ ALPN identifier.
 #[tokio::test]
 async fn doq_still_negotiates_doq() {
     let certificate = test_certificate();
@@ -489,19 +422,10 @@ async fn quic_alpn(addr: SocketAddr, offer: &[u8]) -> Result<Option<Vec<u8>>, St
     Ok(negotiated)
 }
 
-// ---------------------------------------------------------------------------
 // The provider is still not responsible for ALPN
-// ---------------------------------------------------------------------------
 
-/// The provider must keep configuring no ALPN of its own. Phase 137 attaches
-/// ALPN at the DNS call sites, so a provider that started setting it would be
-/// guessing which DNS protocol its listener speaks — and would be guessing
-/// identically for DoT and DoH, which need different answers.
-///
-/// This mirrors `build_server_config_configures_no_alpn_protocols` in
-/// `crates/synvoid-tls/tests/cert_resolver_provider_evidence.rs:536` from the
-/// DNS side, so the boundary holds even though the DNS crate can no longer reach
-/// the concrete provider.
+/// The provider leaves ALPN unset; DNS transport call sites apply protocol-
+/// specific values because DoT and DoH require different behavior.
 #[test]
 fn the_provider_supplies_no_alpn_of_its_own() {
     let certificate = test_certificate();

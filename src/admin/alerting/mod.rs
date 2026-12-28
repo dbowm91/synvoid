@@ -418,9 +418,8 @@ impl AlertManager {
 }
 
 async fn send_webhook_internal(urls: &[String], event: &AlertEvent) -> WebhookDeliveryResult {
-    // Phase 60: operator-plane lane via the entitled facade (the root
-    // dependency ledger entitles only http/http_client/tls to consume
-    // synvoid-http-client directly).
+    // Operator-plane lane via the entitled facade (only http/http_client/tls
+    // may consume synvoid-http-client directly).
     let lane = crate::http_client::operator_lane_client();
 
     let payload = serde_json::json!({

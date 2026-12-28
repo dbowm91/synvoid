@@ -99,7 +99,7 @@ pub struct LifecycleRequest {
     pub accepted: tokio::sync::oneshot::Sender<()>,
 }
 
-/// Iteration 50: Convert optional IPC provenance strings back to a typed `BlockProvenance`.
+/// Convert optional IPC provenance strings back to a typed `BlockProvenance`.
 /// When both fields are `None` (legacy messages), defaults to `SupervisorSync`.
 fn ipc_data_to_provenance(kind_str: Option<&str>, source: Option<&str>) -> BlockProvenance {
     let kind = match kind_str {
@@ -113,17 +113,17 @@ fn ipc_data_to_provenance(kind_str: Option<&str>, source: Option<&str>) -> Block
         Some("ProxyHealthProbe") => BlockProvenanceKind::ProxyHealthProbe,
         Some("Test") => BlockProvenanceKind::Test,
         Some("LegacyUnknown") | None => {
-            // Iteration 50: Legacy messages without provenance default to SupervisorSync
+            // Legacy messages without provenance default to SupervisorSync
             // since the supervisor is the relay context for these IPC messages.
             return BlockProvenance {
-                // Iteration 50: relay default, not origin overwrite
+                // relay default, not origin overwrite
                 kind: BlockProvenanceKind::SupervisorSync,
                 source: source.map(|s| s.to_string()),
             };
         }
         _ => {
             return BlockProvenance {
-                // Iteration 50: relay default, not origin overwrite
+                // relay default, not origin overwrite
                 kind: BlockProvenanceKind::SupervisorSync,
                 source: source.map(|s| s.to_string()),
             };
@@ -143,13 +143,10 @@ pub fn spawn_heartbeat_task(
     registry.spawn_background("heartbeat", async move {
         let heartbeat_interval = Duration::from_secs(5);
         let mut interval = tokio::time::interval(heartbeat_interval);
-        // `tokio::time::interval` fires its first tick immediately, so the
-        // first scheduled deadline is *now*, not now + one interval. Seeding
-        // the accumulator one interval ahead leaves it permanently ahead of
-        // the tick, and `saturating_duration_since` then clamps every
-        // observed lag to zero: `event_loop_lag_ms` reported a constant 0
-        // regardless of how late the heartbeat actually ran, which is the
-        // `synvoid.eggbench-telemetry.v2` `subject_event_loop_lag_ms` gauge.
+        // `tokio::time::interval` fires immediately, so seed the deadline at
+        // now, not now + one interval. Seeding ahead makes
+        // `saturating_duration_since` clamp every observed lag to zero,
+        // pinning `event_loop_lag_ms` to 0.0 in the telemetry payload.
         let mut next_heartbeat_at = Instant::now();
         let mut shutdown_rx = token;
 
@@ -195,7 +192,6 @@ pub fn spawn_heartbeat_task(
             #[cfg(not(feature = "mesh"))]
             let mut payload = state.metrics.to_payload(uptime);
 
-            // Mesh health snapshot
             #[cfg(feature = "mesh")]
             {
                 let mesh_status = state.mesh_status.read().await;
@@ -559,7 +555,6 @@ pub fn spawn_ipc_loop(
                             let revoked = canonical_snapshot.revoked_node_ids.len();
                             let intel = canonical_snapshot.threat_intel_ids.len();
 
-                            // Store the raw snapshot for reference.
                             *state.canonical_snapshot.write().await =
                                 Some(canonical_snapshot.clone());
 
@@ -604,7 +599,6 @@ pub fn spawn_ipc_loop(
                                         "Canonical trust snapshot accepted fresh (age_ms={})",
                                         age_ms
                                     );
-                                    // Wrap in freshness-bound reader and apply.
                                     let reader = synvoid_mesh::canonical::FreshnessBoundCanonicalReader::new(
                                         canonical_snapshot,
                                         freshness_policy,
@@ -1148,7 +1142,6 @@ mod tests {
             elapsed
         );
 
-        // Verify tasks actually stopped incrementing.
         let after = counter.load(Ordering::Relaxed);
         tokio::time::sleep(Duration::from_millis(50)).await;
         let after_wait = counter.load(Ordering::Relaxed);
@@ -1299,8 +1292,8 @@ mod supervisor_reload_tests {
         )))
     }
 
-    /// Phase 03's promised executable proof: a `MasterConfigReload` applied
-    /// through the worker's shared reload actually changes the policy served.
+    /// A `MasterConfigReload` applied through the worker's shared reload changes
+    /// the policy actually served.
     #[tokio::test]
     async fn worker_applies_broadcast_reload() {
         let dir = tempfile::TempDir::new().unwrap();

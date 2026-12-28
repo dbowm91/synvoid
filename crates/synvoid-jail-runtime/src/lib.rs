@@ -1,28 +1,11 @@
-//! Jail runtime: child-side WASM/YARA execution package (Phase 29).
+//! Child-side WASM/YARA jail services and entry points. The protocol lives in
+//! `synvoid-jail-protocol`; parent supervision and exe-dir-only binary
+//! resolution live in `synvoid-ipc`.
 //!
-//! Explicit process-boundary owner for sandboxed child execution. The wire
-//! protocol lives in `synvoid-jail-protocol`; parent supervision remains in
-//! `synvoid-ipc`. The parent
-//! policy/composition lives in the root `synvoid::sandbox`; this crate owns:
-//!
-//! - child-side handler dispatch (`WasmJailService`, `YaraJailService`);
-//! - WASM/YARA service implementations over the narrow engine crates
-//!   (`synvoid-plugin-runtime`, `synvoid-yara`);
-//! - sandbox-entry sequencing (`sandbox_entry`: capture stdio → apply
-//!   `Strict` isolation → framed request loop, fail-closed);
-//! - child-only observability (stderr logs; stdout is framed IPC).
-//!
-//! This crate must never import root `synvoid::`, supervisor, admin, or mesh
-//! implementation paths (enforced by `jail_runtime_boundary` repo guards).
-//! It depends only on `synvoid-jail-protocol`, `synvoid-platform`, and the narrow
-//! engine crates.
-//!
-//! Binaries: `synvoid-wasm-jail` (requires `wasm` feature) and
-//! `synvoid-yara-jail` (requires `yara` feature). Each links only its own
-//! engine; the WASM jail does not link YARA and vice versa. Parent processes
-//! resolve these binaries via `synvoid_ipc::resolve_jail_binary` (exe-dir
-//! lookup, no CWD/PATH/writable-dir search) with fallback to the legacy
-//! `synvoid --wasm-jail` / `--yara-jail` compat shims.
+//! Jail startup captures stdio, applies required isolation, then serves framed
+//! IPC. Logs use stderr; stdout is reserved for frames. Each binary links only
+//! its own engine, and this crate does not depend on root, supervisor, admin,
+//! or mesh implementation paths.
 
 pub mod headers;
 pub mod sandbox_entry;

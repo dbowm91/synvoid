@@ -115,8 +115,7 @@ pub fn bad_gateway_full() -> Response<Full<Bytes>> {
     error_response_full(502)
 }
 
-/// Apply the redirect/error header set, with the site's resolved `enabled`
-/// as the single owner of the decision (audit finding S5).
+/// Apply redirect/error headers according to the site's resolved `enabled` value.
 fn apply_site_header_set(
     mut builder: http::response::Builder,
     site_headers: Option<&SiteSecurityHeadersConfig>,
@@ -165,10 +164,7 @@ pub fn build_response_with_alt_svc(
     build_response_with_alt_svc_site(status, body, content_type, alt_svc, main_config, None)
 }
 
-/// Site-aware variant of [`build_response_with_alt_svc`] (audit finding S5).
-///
-/// The site's resolved `enabled` decides whether headers are emitted, so a
-/// redirect or error page carries the same policy as a proxied response.
+/// Applies the site's resolved security-header policy to a response with Alt-Svc.
 pub fn build_response_with_alt_svc_site(
     status: u16,
     body: String,
@@ -218,7 +214,7 @@ pub fn build_response_with_cookie(
     )
 }
 
-/// Site-aware variant of [`build_response_with_cookie`] (audit finding S5).
+/// Applies the site's resolved security-header policy to a cookie response.
 pub fn build_response_with_cookie_site(
     status: u16,
     body: String,
@@ -251,8 +247,7 @@ pub fn build_response_with_cookie_site(
         .unwrap_or_else(|_| crate::fallback_error_boxed())
 }
 
-/// A redirect that carries the same security headers as a proxied response
-/// (audit finding S5).
+/// Builds a redirect with the same security-header policy as proxied responses.
 pub fn build_redirect_response(
     status: u16,
     location: &str,

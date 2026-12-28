@@ -17,11 +17,8 @@ use yara_x::Scanner;
 /// (i.e., no categories should be filtered out).
 pub const NO_EXCLUDED_CATEGORIES: &[&str] = &[];
 
-/// Source type for YARA rule generation.
-///
-/// Phase 36: source text is the only executable input. There is deliberately
-/// no `CompiledBundle` variant: remote/wire compiled bytes are opaque
-/// metadata and must never become an executable generation.
+/// Source type for YARA rule generation. Remote compiled bytes remain opaque
+/// metadata; executable generations are built from source text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum YaraRuleSourceType {
     /// Rules loaded from bundled defaults.
@@ -476,18 +473,8 @@ impl YaraScanner {
     pub fn new(rules_source: YaraRulesSource) -> Result<Self, YaraError> {
         Self::with_timeout(rules_source, 30000, 4, 64, 1000)
     }
-    /// Create a new scanner with configurable timeout and executor parameters.
-    ///
-    /// * `timeout_ms` — per-scan timeout in milliseconds.
-    /// * `max_concurrent_scans` — maximum simultaneously executing scans.
-    /// * `max_queued_scans` — maximum scan requests allowed to queue while all
-    ///   concurrent slots are occupied. Requests beyond this limit fail immediately
-    ///   with `QueueFull`.
-    /// * `queue_timeout_ms` — how long to wait for a scan slot before rejecting.
-    ///
-    /// Note: upload archive depth/size policy intentionally lives in
-    /// `synvoid-upload`, not here. This engine owns only YARA-generic bounds
-    /// (scan concurrency, queue depth, timeouts, rule-source limits).
+    /// Create a scanner with bounded concurrency, queue depth, and timeouts.
+    /// Upload archive size and depth policy belongs to `synvoid-upload`.
     pub fn with_timeout(
         rules_source: YaraRulesSource,
         timeout_ms: u64,
@@ -1366,7 +1353,6 @@ mod tests {
 
         assert_eq!(scanner.max_concurrent_scans(), 2);
 
-        // Fill both slots
         let p1 = scanner.acquire_scan_permit().await.unwrap();
         let p2 = scanner.acquire_scan_permit().await.unwrap();
 
@@ -1386,7 +1372,7 @@ mod tests {
 
         assert!(result.is_ok());
         match result.unwrap() {
-            Err(YaraError::QueueTimeout(_)) => {} // expected
+            Err(YaraError::QueueTimeout(_)) => {}
             other => panic!("expected QueueTimeout, got {:?}", other),
         }
 
@@ -1418,8 +1404,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_invalid_source_reload_preserves_generation() {
-        // Phase 36: the only reload path is source recompile. Invalid source
-        // must fail and preserve the previous generation (last-known-good).
+        // Invalid source must fail without replacing the last-known-good generation.
         let scanner = YaraScanner::new(YaraRulesSource::Inline(
             "rule detect_pe { meta: description = \"test\" severity = \"high\" category = \"test\" strings: $mz = { 4D 5A } condition: $mz at 0 }".to_string(),
         ))
@@ -1476,8 +1461,6 @@ mod tests {
         assert_ne!(hash1, hash2);
     }
 
-    // ── Phase 4 provenance tests ──────────────────────────────────────
-
     #[test]
     fn test_provenance_on_inline_scanner() {
         let scanner = YaraScanner::new(YaraRulesSource::Inline(
@@ -1527,7 +1510,6 @@ mod tests {
     #[test]
     fn test_directory_loading_deterministic_order() {
         let dir = tempfile::tempdir().unwrap();
-        // Create files in non-sorted names
         for name in &["z_rule.yar", "a_rule.yar", "m_rule.yara"] {
             let path = dir.path().join(name);
             std::fs::write(&path, format!("rule {} {{ condition: false }}", name)).unwrap();
@@ -1647,7 +1629,6 @@ mod tests {
     #[test]
     fn test_directory_loading_max_aggregate_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        // Create a 1KB rule file
         let content = "rule big { condition: false }\n".repeat(50);
         let path = dir.path().join("big.yar");
         std::fs::write(&path, &content).unwrap();
@@ -1881,7 +1862,7 @@ mod tests {
         assert_eq!(h1.len(), 64); // SHA-256 hex is 64 chars
     }
 
-    // ── Regression tests: directory loading edge cases ─────────────────
+    // Regression tests: directory loading edge cases
 
     #[test]
     fn test_directory_loading_only_non_yara_files() {
@@ -2019,7 +2000,6 @@ mod tests {
             signature: Some(sig_b64),
         };
 
-        // Tamper with the signature field
         let orig_sig = manifest.signature.as_mut().unwrap();
         orig_sig.push('X');
 
@@ -2046,7 +2026,6 @@ mod tests {
             signature.to_bytes(),
         );
 
-        // Manifest with original version "v1"
         let mut manifest = YaraRuleManifest {
             version: "v1".into(),
             created_at: "2026-07-07T00:00:00Z".into(),
@@ -2059,19 +2038,12 @@ mod tests {
             signature: Some(sig_b64),
         };
 
-        // Tamper with the version field — signature was for the old version,
-        // but signature covers source+compiled hashes (not version), so
-        // this actually tests that modifying the manifest breaks verification
-        // if the serialized payload changes. The signature covers
-        // "{source_hash}:{compiled_hash}" so changing version alone
-        // doesn't break verify(). Instead, tamper with the source hash
-        // to actually break the signature.
         manifest.rule_source_sha256 = "tampered_hash".into();
 
         assert!(manifest.verify(&verifying_key).is_err());
     }
 
-    // ── Regression tests: provenance Display ──────────────────────────
+    // Regression tests: provenance Display
 
     #[test]
     fn test_provenance_source_type_display() {
@@ -2089,8 +2061,6 @@ mod tests {
             assert!(!dbg.is_empty());
         }
     }
-
-    // ── Regression tests: max_source_bytes per-file ───────────────────
 
     #[test]
     fn test_directory_loading_respects_max_source_bytes() {
@@ -2155,8 +2125,6 @@ mod tests {
         assert!(prov.source_bytes > 0);
     }
 
-    // ── Bounded scan executor & reload stress tests ──────────────────
-
     #[tokio::test]
     async fn test_scan_timeout_holds_permit_until_blocking_task_exits() {
         // A caller timeout must not release the scan slot: the blocking scan
@@ -2198,7 +2166,6 @@ mod tests {
         }
         assert_eq!(scanner.available_permits(), 1);
 
-        // The slot is usable again.
         scanner.set_test_scan_delay_ms(0);
         let matches = scanner.scan_bytes(&data, &[]).await.expect("scan");
         assert!(matches.is_empty());
@@ -2228,7 +2195,6 @@ mod tests {
         // The error message should reflect the latest failure
         assert!(err2.contains("compilation"));
 
-        // Success — clears error
         scanner
             .reload_with_rules("rule b { condition: true }", Some("v2".into()))
             .unwrap();
@@ -2391,10 +2357,8 @@ mod tests {
         )
         .expect("should compile");
 
-        // Hold the single scan slot
         let _held = scanner.acquire_scan_permit().await.unwrap();
 
-        // Fill the queue (2 slots)
         let _q1 = scanner.queue_semaphore.clone().try_acquire_owned().unwrap();
         let _q2 = scanner.queue_semaphore.clone().try_acquire_owned().unwrap();
 
@@ -2418,7 +2382,6 @@ mod tests {
         )
         .expect("should compile");
 
-        // Hold the scan slot
         let _held = scanner.acquire_scan_permit().await.unwrap();
 
         // Fill the single queue slot and wait for timeout

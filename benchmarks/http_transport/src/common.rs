@@ -1,4 +1,4 @@
-//! Phase 63 shared transport-benchmark primitives.
+//! Shared workloads, loopback servers, and result aggregation for transport benchmarks.
 //!
 //! Everything workload-shaped lives here and is identical for both lanes:
 //! the deterministic multi-frame request body, the loopback servers, the
@@ -22,7 +22,7 @@ use http_body::Body as HttpBody;
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Deterministic multi-frame request body (Workstream B fixture).
+/// Deterministic multi-frame request body shared by both transport lanes.
 ///
 /// Total payload `total_bytes` split into fixed `frame_bytes` frames (last
 /// frame may be shorter). Fill is a deterministic per-byte pattern, so no
@@ -144,7 +144,7 @@ pub fn summarize(samples: &[Sample], wall: Duration) -> LatencyStats {
     }
 }
 
-/// Provenance envelope written with every run (Workstream A/G).
+/// Provenance envelope written with every run.
 #[derive(Serialize)]
 pub struct RunEnvelope {
     pub lane: String,
@@ -202,14 +202,12 @@ where
     Ok(collected.to_bytes().len() as u64)
 }
 
-// ---------------------------------------------------------------------------
 // H1 loopback server (raw TCP, plaintext, keep-alive).
 //
 // Speaks just enough HTTP/1.1 for the comparison: reads request line +
 // headers, drains exactly Content-Length bytes, then responds with a fixed
 // body. Identical bytes on the wire for both lanes; the server never knows
 // which lane is calling.
-// ---------------------------------------------------------------------------
 
 pub struct H1Server {
     pub addr: SocketAddr,
@@ -320,13 +318,11 @@ async fn serve_h1_conn(
     }
 }
 
-// ---------------------------------------------------------------------------
 // H2 loopback server (TLS + ALPN h2, multiplexed).
 //
 // Only speaks HTTP/2 prior-knowledge... no: only ALPN-negotiated h2. An H1
 // client cannot complete a request here, so every recorded success provably
 // ran over H2 on either lane.
-// ---------------------------------------------------------------------------
 
 pub struct H2Server {
     pub addr: SocketAddr,

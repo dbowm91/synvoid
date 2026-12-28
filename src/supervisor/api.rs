@@ -10,7 +10,6 @@ use synvoid_ipc::ProcessManager;
 use synvoid_tls::config::InternalTlsConfig;
 use tonic::transport::{Identity, ServerTlsConfig};
 
-// Import generated types
 pub mod proto {
     tonic::include_proto!("synvoid.control");
 }

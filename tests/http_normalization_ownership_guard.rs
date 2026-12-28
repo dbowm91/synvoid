@@ -1,24 +1,7 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates Phase 20 HTTP normalization ownership convergence
-//! plus Phase 01 TLS request-flow convergence
-//!
-//! Guards for `architecture/http_ownership_convergence.md`:
-//!
-//! - no second parser/normalizer under root `src/http` / `src/tls`
-//!   (canonical: `synvoid_http::{early_parse, framing, headers, body_policy,
-//!   request_parse}`)
-//! - every root `src/http` dispatch shim delegates to `synvoid-http`
-//!   (application handlers and the `HttpServer` composition root exempted)
-//! - no duplicate WAF-decision mapping tables under root `src/http`
-//!   (canonical: `synvoid_http::{waf_decision, streaming_waf_decision,
-//!   http3_waf_dispatch}`)
-//! - every `pub use synvoid_http::…` facade resolves to a real module in
-//!   `crates/synvoid-http/src` (prevents facade drift)
-//! - Phase 01: `src/tls/server.rs` composes the canonical
-//!   `prepare_http_request_flow` / `handle_http_request_postlude` stages and
-//!   must not reacquire its own request-policy pipeline (routing, body
-//!   collection, WAF-decision mapping, challenge rendering, upstream
-//!   dispatch, proxy-cache dispatch)
+//! Guards the HTTP ownership boundary: root dispatch delegates to
+//! `synvoid-http`, facades resolve to real crate modules, and the TLS server
+//! composes canonical request-policy stages rather than duplicating them.
 
 use std::path::{Path, PathBuf};
 
@@ -113,19 +96,9 @@ fn file_name(path: &Path) -> &str {
     path.file_name().and_then(|n| n.to_str()).unwrap_or("")
 }
 
-/// Root-owned application code exempt from the delegate-to-crate rule.
-///
-/// - `mod.rs`: module hub only
-/// - `server.rs` + `server/`: `HttpServer` application composition root
-/// - `directory_viewer` / `file_manager*` / `webdav`: application handlers
-/// - `image_rights`: facade over `synvoid-static-files`, not `synvoid-http`
-/// - `image_poisoning`: deprecated alias over `image_rights`
-/// - `h1_policy.rs`: Phase 70 root-local Hyper H1 builder composition
-///   (timer + header/timeout/buffer mapping shared by the plaintext and TLS
-///   accept paths). Deliberately root-local per the Phase 70 plan (no new
-///   crate/generic server abstraction); it configures Hyper's parser, it
-///   does not implement parsing/normalization policy (still pinned by
-///   `root_http_has_no_second_parser` above).
+/// Root-owned composition, application handlers, and compatibility facades.
+/// `h1_policy.rs` configures Hyper's parser for both accept paths; it does not
+/// implement parsing or normalization policy.
 const NON_DELEGATING_MODULES: &[&str] = &[
     "mod.rs",
     "server.rs",
@@ -240,10 +213,7 @@ fn root_http_has_no_duplicate_waf_decision_tables() {
     );
 }
 
-/// Phase 01 (TLS convergence): `HttpsServer` must compose the canonical
-/// request-policy stages rather than maintaining its own pipeline.
-/// TLS connection handling stays root-owned (handshake, ALPN, SNI/certs,
-/// JA4 extraction, flood protection); request policy must not fork.
+/// TLS handling stays root-owned, but request policy must use canonical stages.
 #[test]
 fn tls_request_flow_stays_converged() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

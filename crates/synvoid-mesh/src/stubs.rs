@@ -52,8 +52,7 @@ pub mod metrics {
     pub fn record_blocklist_catchup_event_applied() {}
     pub fn record_blocklist_catchup_event_noop() {}
     pub fn record_blocklist_catchup_event_stale() {}
-    // Phase 23 distributed-state contract observability (stub mirrors; root
-    // crate provides the real recorder). All labels are allowlisted.
+    // Root crate provides the real recorders; labels are allowlisted.
     pub fn record_canonical_snapshot_freshness(_class: &str) {}
     pub fn record_distributed_canonical_outcome(_outcome: &str) {}
     pub fn record_distributed_propagation_outcome(_outcome: &str) {}
@@ -146,8 +145,7 @@ pub mod http {
 pub mod waf_stub {
     //! Stub WAF types. Root crate provides the real implementation.
     //!
-    //! Rate-limit sliding windows are NOT stubbed here: mesh consumes the
-    //! shared `synvoid-rate-limit` mechanism crate directly (Phase 33).
+    //! Rate-limit sliding windows use the shared `synvoid-rate-limit` crate.
 
     pub mod threat_intel {
         pub mod feed_client {

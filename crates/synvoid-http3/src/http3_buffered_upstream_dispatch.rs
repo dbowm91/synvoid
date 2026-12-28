@@ -22,9 +22,8 @@ use synvoid_proxy::{
 
 use crate::http3_body::{send_response_with_body, Http3RequestStream};
 use crate::http3_terminal::finalize_http3_request;
+use crate::BoxError;
 use synvoid_http::response_helpers::apply_security_headers;
-
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 fn build_plain_error_response(status: StatusCode, content_type: &'static str) -> Response<()> {
     Response::builder()
@@ -83,11 +82,8 @@ where
     );
 
     let upstream_result: Result<Response<EggfetchResponseBody>, BoxError> = async {
-        // Phase 62: parity with the legacy ambient client, which carried no
-        // site TLS: plaintext-allowed default. Resolving site TLS here would
-        // be a behavior change (H3 buffered never enforced it); out of scope.
-        // Fail-closed: an invalid policy becomes the 502 path below, never a
-        // substituted default.
+        // Preserve the buffered path's plaintext-allowed default rather than
+        // silently applying site TLS. Invalid policy uses the 502 path below.
         let plaintext_default = UpstreamTlsConfig {
             allow_plaintext: true,
             ..UpstreamTlsConfig::default()

@@ -1,9 +1,5 @@
-//! Shared header encoding for the WASM jail ABI.
-//!
-//! Canonical owner (Phase 29): this crate. The root
-//! `src/sandbox/policy.rs` re-exports this helper for in-process comparison
-//! harnesses so both paths observe identical input. Duplicate header names
-//! collapse last-wins, matching the in-process serverless path.
+//! Shared header encoding for the WASM jail ABI. Duplicate names collapse
+//! last-wins to match the in-process serverless path.
 
 use std::collections::HashMap;
 

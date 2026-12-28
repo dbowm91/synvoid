@@ -17,7 +17,7 @@ synvoid-metrics = { path = "../synvoid-metrics" , version = "0.1" }
 synvoid-waf = { path = "../synvoid-waf" , version = "0.1" }
 synvoid-challenge = { path = "../synvoid-challenge" , version = "0.1" }
 synvoid-http-client = { path = "../synvoid-http-client" , version = "0.1" }
-# Phase 34: site-config → TLS adapter + (transitively) generic egress transport.
+# Site-config TLS adapter + transitive egress transport.
 synvoid-upstream = { path = "../synvoid-upstream" , version = "0.1" }
 synvoid-app-server = { path = "../synvoid-app-server" , version = "0.1" }
 synvoid-app-handlers = { path = "../synvoid-app-handlers" , version = "0.1" }
@@ -57,12 +57,8 @@ regex = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
-# Phase 74 H2-parity loopback needs the hyper client connector (test-only;
-# feature-unified, no production use).
+# H2-parity loopback test client connector (test-only).
 hyper = { version = "1", features = ["client"] }
-# Phase 73 re-run: exact-artifact EggServe qualification prototypes only.
-# Test-only placement; never a production dependency until a GO decision.
-# Phase 79 Finding B: bumped with the root pin so the qualification
-# prototypes exercise the runtime-owned `Trailer` synthesis release.
+# Exact-artifact EggServe qualification prototypes (test-only).
 eggserve-server = { version = "=0.4.0", default-features = false }
 eggserve-primitives = { version = "=0.2.2", default-features = false }

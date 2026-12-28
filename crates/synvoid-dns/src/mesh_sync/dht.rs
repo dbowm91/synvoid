@@ -2,16 +2,9 @@ use super::*;
 use crate::time::unix_timestamp_secs;
 
 impl MeshDnsRegistry {
-    /// Insert a DHT-sourced domain registration into the served maps.
+    /// Insert an authenticated, authorized DHT registration into the served maps.
     ///
-    /// `authenticated` is the provider's verdict, passed in by the caller.
-    /// There is no default and no local re-derivation: a registration the
-    /// capability has not vouched for is never inserted, so an unverified
-    /// entry cannot reach `origin_nodes` and later answer.
-    ///
-    /// The caller (`sync_from_dht`) has already enforced the publisher binding
-    /// and the R2 authorization check. This function is the write boundary, not
-    /// the policy boundary.
+    /// Unauthenticated registrations are rejected here as defense in depth.
     pub fn apply_dht_domain_registration(
         &self,
         domain: String,
@@ -45,10 +38,7 @@ impl MeshDnsRegistry {
         {
             let mut origins = self.origin_nodes.write();
             if let Some(origin) = origins.get_mut(&origin_node_id) {
-                // A later advertisement refreshes the answer set and health,
-                // and adds the domain without dropping zones the origin already
-                // declared. An authorized registration never narrows another
-                // authorized one.
+                // Refresh this origin without dropping its other authorized domains.
                 if !origin
                     .domains
                     .iter()
@@ -66,10 +56,7 @@ impl MeshDnsRegistry {
                     RegisteredOriginNode {
                         node_id: origin_node_id.clone(),
                         domains: vec![domain.clone()],
-                        // A DHT registration is not the origin's own
-                        // declaration; only the live registration path fills
-                        // this, which is what keeps authorization condition
-                        // (a) from authorizing itself.
+                        // DHT advertisements cannot authorize themselves as declared zones.
                         declared_zones: Vec::new(),
                         ip_addresses: ip_addresses.clone(),
                         geo: None,
@@ -137,7 +124,7 @@ impl MeshDnsRegistry {
         });
     }
 
-    /// R2: may this registration's origin answer for this domain?
+    /// Whether the origin may answer for this domain.
     ///
     /// Authorization is deliberately a separate question from authenticity. A
     /// valid signature proves *who advertised*; it does not prove the node may
@@ -215,8 +202,7 @@ impl MeshDnsRegistry {
 
         let registrations = dht_store.all_dns_domain_registrations();
         for registration in registrations {
-            // R1: authenticity is the capability's decision. An unsigned or
-            // unverifiable registration never reaches the served maps.
+            // Reject unsigned or unverifiable registrations before serving.
             if !dht_store.is_domain_registration_authentic(&registration) {
                 self.record_untrusted_domain_registration(
                     &registration,
@@ -225,9 +211,7 @@ impl MeshDnsRegistry {
                 continue;
             }
 
-            // R1: a valid signature by some node is not enough; the signer must
-            // be the node that claims the origin. This is the part Phase 04b
-            // fixes on the mesh side; DNS refuses independently.
+            // The signer must match the claimed origin, independently of signature validity.
             if registration.publisher_id != registration.origin_node_id {
                 self.record_untrusted_domain_registration(
                     &registration,
@@ -236,9 +220,7 @@ impl MeshDnsRegistry {
                 continue;
             }
 
-            // R2: authorization is separate from authenticity. A signed
-            // registration for an unlisted domain is retained for telemetry but
-            // not served.
+            // Authenticity does not grant domain authorization; default deny.
             if !self.is_domain_registration_authorized(&registration, dht_store.as_ref()) {
                 self.record_untrusted_domain_registration(
                     &registration,
@@ -257,10 +239,7 @@ impl MeshDnsRegistry {
 
         let anycast_records = dht_store.all_anycast_advertisements();
         for record in anycast_records {
-            // Phase 139: DNS no longer constructs a mesh signed record.
-            // It hands the advertised fields to the provider and asks the
-            // one question it actually has — is this authentic? — so no
-            // `synvoid-mesh` type appears here.
+            // The provider verifies the advertisement without exposing mesh record types here.
             let is_authenticated = dht_store.is_anycast_advertisement_authentic(&record);
 
             if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&record.value) {
@@ -333,7 +312,6 @@ impl MeshDnsRegistry {
                             is_authenticated
                         );
                     } else if let Some(mut existing_node) = existing {
-                        // Update existing node, preserving authenticated status
                         existing_node.anycast_ips = anycast_ips;
                         existing_node.geo = Some(geo);
                         existing_node.healthy = healthy;

@@ -1,15 +1,10 @@
 //! Root-test ownership: QUALIFICATION
-//! Rationale: Phase 79 EggServe 0.3.1 H1 runtime-correctness corrective.
-//! Proves Findings A–D on production-shaped drivers (plaintext EggServe H1
-//! and real TLS-H1 through the shared `drive_h1_connection` /
-//! `h1_connection_context` helpers): worker shutdown drains instead of
-//! cancelling the driver, exact bodies preserve terminal trailers on the
-//! wire, the real AppServer WebSocket tunnel loops over a test-owned Unix
-//! socket, and local provenance never fabricates the peer address.
+//! Production-shaped plaintext and TLS HTTP/1 tests cover shutdown draining,
+//! terminal trailers, WebSocket tunneling through a test-owned Unix socket,
+//! and truthful local peer provenance.
 //!
-//! H2 behavior is unchanged by construction (the H2 branch is untouched);
-//! H2 regression remains covered by `eggserve_tls_h1_convergence`, which is
-//! re-run as part of the Phase 79 verification matrix.
+//! HTTP/2 remains on the Hyper path and is covered by
+//! `eggserve_tls_h1_convergence`.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -33,9 +28,7 @@ use synvoid_proxy::Router;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{broadcast, Semaphore};
 
-// ---------------------------------------------------------------------------
 // Streamed-response fixture (Finding A).
-// ---------------------------------------------------------------------------
 // A WAF tarpit decision on the streaming-policy site is served as a live
 // SynVoid-generated stream, so the response body is in flight — with data
 // already on the wire — when a worker shutdown lands. The default buffered
@@ -44,10 +37,6 @@ use tokio::sync::{broadcast, Semaphore};
 const STREAM_PATH: &str = "/tarpit-stream";
 const STREAM_CHUNKS: usize = 10;
 const STREAM_CHUNK_MS: u64 = 200;
-
-// ---------------------------------------------------------------------------
-// Shared stub context (same contract as the adoption lanes).
-// ---------------------------------------------------------------------------
 
 #[derive(Clone)]
 struct StubWaf {
@@ -307,9 +296,6 @@ fn build_shared(
     ws_site.security_headers.server_token = Some("corrective".to_string());
     ws_site.security_headers.date_header = Some(false);
     sites.insert("site-ws".to_string(), ws_site);
-    // AppServer route: site-level `app_server.enabled` selects
-    // `BackendType::AppServer`; the supervisor socket resolves the Unix
-    // peer for the production tunnel callback.
     if let Some(sock) = app_socket {
         let mut app_site = SiteConfig::default_fallback_site("http://127.0.0.1:9".to_string());
         app_site.site.domains = vec!["app.test".to_string()];
@@ -363,10 +349,6 @@ fn lane_context(
         serverless_manager: None,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Upstream fixtures: HTTP echo (+ slow drain stream) and WS echo.
-// ---------------------------------------------------------------------------
 
 async fn spawn_upstream_echo() -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -499,10 +481,6 @@ fn granian_supervisor_for(sock: &Path, site_id: &str) -> Arc<GranianSupervisor> 
         worker_id: 0,
     }))
 }
-
-// ---------------------------------------------------------------------------
-// Corrective lanes: production drive pattern + truthful context.
-// ---------------------------------------------------------------------------
 
 struct Lane {
     addr: SocketAddr,
@@ -698,10 +676,6 @@ async fn spawn_tls_corrective_lane(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Raw-socket helpers.
-// ---------------------------------------------------------------------------
-
 async fn read_head(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
     let mut wire = Vec::new();
     let mut tmp = [0u8; 4096];
@@ -894,7 +868,6 @@ async fn ws_echo_exchange(
             .contains("sec-websocket-protocol: chat"),
         "subprotocol not selected: {head}"
     );
-    // Echo: bytes already buffered past the head are consumed first.
     let head_end = wire
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -917,7 +890,6 @@ async fn ws_echo_exchange(
         assert!(n > 0, "tunnel closed before echo");
         frames.extend_from_slice(&tmp[..n]);
     }
-    // Exactly-once: one echo of the payload, no duplication.
     let count = ws_decode_text(&frames)
         .iter()
         .filter(|t| t == &payload)
@@ -925,10 +897,6 @@ async fn ws_echo_exchange(
     assert_eq!(count, 1, "post-upgrade bytes must arrive exactly once");
     head
 }
-
-// ---------------------------------------------------------------------------
-// Finding A: shutdown drains the active driver (plaintext).
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn h1_request_refreshes_the_waf_snapshot() {
@@ -1004,7 +972,6 @@ async fn plaintext_idle_shutdown_drains_connection_task() {
     let http_config = synvoid_config::http::HttpConfig::default();
     let lane =
         spawn_corrective_lane(lane_context(&shared, http_config.clone()), &http_config).await;
-    // Idle keep-alive connection (no close).
     let mut socket = tokio::net::TcpStream::connect(lane.addr).await.unwrap();
     socket
         .write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n")
@@ -1012,7 +979,6 @@ async fn plaintext_idle_shutdown_drains_connection_task() {
         .unwrap();
     let wire = read_head(&mut socket).await;
     assert!(String::from_utf8_lossy(&wire).starts_with("HTTP/1.1 200"));
-    // Repeated shutdown is idempotent: no panic, task still completes.
     lane.shutdown_tx.send(()).unwrap();
     lane.shutdown_tx.send(()).unwrap();
     wait_for_tasks(&lane, 1).await;
@@ -1049,7 +1015,6 @@ async fn plaintext_websocket_shutdown_terminates_tunnel() {
     ws_echo_exchange(&mut socket, "ws.test", b"ping-tunnel", false).await;
     lane.shutdown_tx.send(()).unwrap();
     lane.shutdown_tx.send(()).unwrap();
-    // Tunnel terminates (close frame and/or EOF) and the owned task ends.
     let mut tmp = [0u8; 4096];
     let closed = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -1068,10 +1033,6 @@ async fn plaintext_websocket_shutdown_terminates_tunnel() {
     assert!(closed.is_ok(), "tunnel did not terminate on shutdown");
     wait_for_tasks(&lane, 1).await;
 }
-
-// ---------------------------------------------------------------------------
-// Finding C: real AppServer tunnel loopback (plaintext).
-// ---------------------------------------------------------------------------
 
 fn app_socket_path(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("synvoid-phase79-{tag}-{}.sock", std::process::id()))
@@ -1092,13 +1053,11 @@ async fn plaintext_appserver_tunnel_loopback() {
     let lane =
         spawn_corrective_lane(lane_context(&shared, http_config.clone()), &http_config).await;
     let mut socket = tokio::net::TcpStream::connect(lane.addr).await.unwrap();
-    // Read-ahead in the same segment exercises exactly-once delivery.
     ws_echo_exchange(&mut socket, "app.test", b"app-payload", true).await;
     assert!(
         peer_frames.load(Ordering::SeqCst) >= 1,
         "Unix-socket AppServer peer must receive the tunneled payload"
     );
-    // Bidirectional: a second payload returns through the same tunnel.
     socket
         .write_all(&ws_masked_frame(b"app-again"))
         .await
@@ -1124,17 +1083,12 @@ async fn plaintext_appserver_tunnel_loopback() {
     // shutdown afterwards is idempotent.
     socket.write_all(&[0x88, 0x00]).await.unwrap();
     wait_for_tasks(&lane, 1).await;
-    // No live connection remains, so the broadcast has no receivers; the
     // idempotent post-close shutdown is a benign no-op either way.
     let _ = lane.shutdown_tx.send(());
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(lane.tasks_completed.load(Ordering::SeqCst), 1);
     let _ = std::fs::remove_file(&sock);
 }
-
-// ---------------------------------------------------------------------------
-// Finding B: exact-body trailer wire block (plaintext).
-// ---------------------------------------------------------------------------
 
 /// Assert the H1 wire carries a declared terminal trailer block.
 ///
@@ -1265,14 +1219,9 @@ async fn plaintext_exact_trailer_wire_block() {
     // is actually delivered (Content-Length framing cannot carry it).
     let known = get(addr, b"").await;
     assert_terminal_trailer_block(&known, "known-length");
-    // Unknown-length source reaches the wire the same way.
     let chunked = get(addr, b"x-mode: chunked\r\n").await;
     assert_terminal_trailer_block(&chunked, "unknown-length");
 }
-
-// ---------------------------------------------------------------------------
-// TLS-H1 mirrors.
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn tls_h1_idle_shutdown_drains_connection_task() {
@@ -1421,7 +1370,6 @@ async fn tls_h1_appserver_tunnel_loopback() {
     )
     .await;
     let mut tls = tls_connect(lane.addr, &cert_der).await;
-    // Read-ahead in the same segment exercises exactly-once delivery.
     let mut request = ws_handshake("app.test");
     request.extend_from_slice(&ws_masked_frame(b"tls-app-payload"));
     tls.write_all(&request).await.unwrap();
@@ -1481,7 +1429,6 @@ async fn tls_h1_appserver_tunnel_loopback() {
     );
     tls.write_all(&[0x88, 0x00]).await.unwrap();
     wait_for_tasks(&lane, 1).await;
-    // No live connection remains, so the broadcast has no receivers; the
     // idempotent post-close shutdown is a benign no-op either way.
     let _ = lane.shutdown_tx.send(());
     tokio::time::sleep(Duration::from_millis(200)).await;

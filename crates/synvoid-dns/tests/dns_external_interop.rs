@@ -1,44 +1,13 @@
-//! External interoperability evidence (phase 10, W3).
+//! External interoperability evidence using installed `dig` and `delv`.
 //!
-//! This suite starts a **real** authoritative listener through
-//! [`support::start_bound_dns_server`] and then asks installed third-party
-//! clients (`dig`, `delv`) what they think of it. Every assertion is over the
-//! tool's own output, never over the server's internal state.
+//! Starts a real authoritative listener and asserts only on client output.
+//! Missing tools skip unless `SYNVOID_REQUIRE_DNS_CLIENTS=1`; child processes
+//! are bounded by `TOOL_TIMEOUT`.
 //!
-//! Two rules make a green run honest:
-//!
-//! 1. A missing tool is a **skip**, not a pass: the test prints
-//!    `SKIP: <tool> not installed` and returns without asserting anything.
-//!    The dedicated CI lane sets `SYNVOID_REQUIRE_DNS_CLIENTS=1`, making a
-//!    missing client a test failure instead.
-//! 2. Every child process is bounded. `std::process::Command` has no timeout,
-//!    so [`run`] polls with `try_wait` and kills the child at
-//!    [`TOOL_TIMEOUT`]; a hung `dig` cannot hang CI.
-//!
-//! The served zone is `example.com` with SOA, NS, apex A, `www` A, an apex
-//! wildcard (`*.example.com`), a large RRset (`big.example.com`, 40 A records)
-//! for the 512-byte budget, a TXT-only owner (`txtonly.example.com`) for
-//! NODATA, and an absent name below an existing non-terminal for NXDOMAIN.
-//!
-//! DNSSEC: the signed case is real. A temporary keystore supplies an Ed25519
-//! KSK+ZSK, `initialize_dnssec()` attaches them to the loaded zone, and
-//! `dig +dnssec` must show an RRSIG. `delv -a <anchor> +root=example.com`
-//! validates the served answer against a trust anchor derived from the same
-//! KSK: BIND's `-a` loads a *root* anchor file, and `+root=example.com` names
-//! the non-root zone that anchor belongs to. `delv -i` is the documented
-//! validation-off control; `delv +cd` is not a delv option on 9.18 and is
-//! recorded as inconclusive, never as validation.
-//!
-//! Exact commands are printed by [`run`] as `RUN: <command>`; asserted output
-//! is printed with the failing or classifying run so the evidence is in the
-//! test log.
-//!
-//! ## The response cache stays enabled
-//!
-//! Repeated queries in this suite use different transaction IDs, so the lane
-//! also checks that a cached authoritative response rewrites the ID to the
-//! current query (a client ignores a datagram whose ID does not match). The
-//! source-level regression test lives in `dns_authoritative_lookup`.
+//! The zone covers SOA/NS/A/TXT/wildcard/large RRset/NXDOMAIN/NODATA and
+//! signed DNSSEC answers validated against a temporary trust anchor.
+//! The response cache remains enabled, so repeated queries also verify the
+//! transaction ID rewrite (source guard in `dns_authoritative_lookup`).
 
 mod support;
 
@@ -62,10 +31,6 @@ const WILDCARD_QUERY: &str = "anything.example.com";
 
 /// No tool is allowed to hold the suite for longer than this.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Fixtures
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn record(name: &str, record_type: RecordType, value: &str) -> ZoneRecordSpec {
     ZoneRecordSpec {
@@ -165,10 +130,6 @@ async fn start_signed(key_path: &Path) -> BoundServer {
         .expect("the loaded zone must receive the generated signing keys");
     bound
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Bounded child-process runner
-// ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug)]
 struct ToolRun {
@@ -352,10 +313,6 @@ fn flags_line(output: &str) -> Option<&str> {
         .find(|line| line.trim_start().starts_with(";; flags:"))
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// dig: authoritative answers, wildcard, NXDOMAIN, NODATA
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dig_short_returns_the_configured_www_address() {
     if !require_tool("dig") {
@@ -447,10 +404,6 @@ async fn dig_reports_nxdomain_and_short_output_is_empty() {
     bound.server.shutdown_runtime();
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// dig: EDNS budget and TCP
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dig_udp_response_respects_the_512_byte_budget() {
     if !require_tool("dig") {
@@ -513,10 +466,6 @@ async fn dig_tcp_query_succeeds() {
 
     bound.server.shutdown_runtime();
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// DNSSEC through external tools
-// ─────────────────────────────────────────────────────────────────────────────
 
 /// Write a `trust-anchors` file from the signed zone's active KSK.
 ///

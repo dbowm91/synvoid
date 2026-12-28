@@ -39,18 +39,10 @@ pub trait BehavioralIntelLookup: Send + Sync + 'static {
     fn adjust_paranoia_level(&self, features: &RequestFeatures, base_paranoia: u8) -> u8;
 }
 
-/// Narrow service handle for request execution.
+/// Narrow handle for services used during request execution.
 ///
-/// This type is intentionally smaller than `DataPlaneServices` and must not
-/// grow lifecycle/supervision/shutdown dependencies. Add only services that
-/// are required while handling a request.
-///
-/// # Ownership contract
-///
-/// - Consumed by WAF/request dispatch modules (installed via `set_request_services`)
-/// - Built by `DataPlaneServicesBuilder::build()` — do not construct directly
-/// - Must not import worker startup, supervision, or shutdown modules
-/// - Must not carry mesh transport, IPC, or task registry handles
+/// Built by `DataPlaneServicesBuilder`; do not add lifecycle, supervision, IPC,
+/// mesh transport, or task-registry dependencies here.
 pub struct RequestServices {
     /// Threat intelligence lookup for request-time indicator evaluation.
     #[cfg(feature = "mesh")]

@@ -1,21 +1,13 @@
 //! Explicit unsafe in-process native extension loading.
 //!
-//! Phase 28 capability isolation: the ordinary sandboxed WASM plugin runtime
-//! (`synvoid-plugin-runtime`) no longer links `libloading` unconditionally.
-//! All shared-library loading authority lives here, behind both:
+//! Shared-library authority lives here, outside the sandboxed WASM runtime.
+//! Compile-time gates require this crate and the `unsafe-native-extensions`
+//! feature. Runtime gates require enablement, production acknowledgement,
+//! allowed paths, symlink/world-writable policy, extension allowlist and hash
+//! checks, generation-aware handles, and a separate hot-reload gate.
 //!
-//! - a compile-time gate: depend on this crate (and enable the
-//!   `unsafe-native-extensions` feature on `synvoid-plugin-runtime` / the root
-//!   `synvoid` crate) to compile native support in; and
-//! - runtime gates: `enabled`, production `allow_in_production` + exact
-//!   [`RISK_ACKNOWLEDGEMENT`], non-empty `allowed_dirs`, canonical-path
-//!   enforcement, symlink/world-writable policy, extension allowlist and hash
-//!   checks, generation-aware handle lifetime, and a separate hot-reload gate.
-//!
-//! In-process native code runs with full host process authority and is NOT
-//! sandboxed. `catch_unwind` around the factory call catches Rust panics only;
-//! arbitrary native UB can still corrupt or crash the process. Prefer the
-//! future external-host seam ([`external_seam`]) for production extensibility.
+//! Native code has full host authority and is unsandboxed; `catch_unwind` catches
+//! Rust panics only, and undefined behavior can corrupt or crash the process.
 
 pub mod backend;
 pub mod error;

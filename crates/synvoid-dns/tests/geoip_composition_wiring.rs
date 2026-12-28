@@ -1,29 +1,6 @@
-//! Phase 138 — the geo seam is wired through the DNS construction path.
-//!
-//! ## What this suite proves, and what it deliberately does not
-//!
-//! Before this phase, `DnsServer::new` contained `let geoip_lookup = None;` —
-//! a hardcoded `None` that made the entire `CountryLookup` capability
-//! unreachable, and left all three `with_country_lookup` builders with zero
-//! callers outside a test. This suite pins that an injected handle now reaches
-//! **both** consumers: the server's own `geoip_lookup` field (read by the mesh
-//! geo-derivation path) and the firewall's separate `country_lookup` field.
-//!
-//! It deliberately does **not** claim that a geo firewall rule can be
-//! evaluated in production, because none can be declared. The evidence is:
-//!
-//! - `DnsFirewallConfig` (`crates/synvoid-config/src/dns/dns_firewall.rs:139`)
-//!   has no `rules` field — only `enabled`, `default_action`,
-//!   `block_internal_ips`, `block_zone_transfers`, `max_rules`, and
-//!   `rebinding_protection`.
-//! - the `firewall_runtime` adapter
-//!   (`src/server/dns_runtime_config.rs:253`) projects only `enabled` and the
-//!   two booleans, so rules never cross into the runtime DTO.
-//! - every `add_rule` call site in the repository is the hardcoded
-//!   `Subnet`/`Block` block inside `DnsServer::new`.
-//!
-//! So the capability is **wired, not yet load-bearing**. The honest assertion
-//! is that a provider is *present and reachable*, not that a rule consumed it.
+//! Geo composition tests verify that an injected `CountryLookup` reaches both
+//! the server and firewall. No geo firewall rule is configurable, so this suite
+//! proves that the provider is wired and reachable, not that a rule consumes it.
 
 mod support;
 
@@ -36,10 +13,8 @@ use synvoid_dns::server::DnsServer;
 
 /// A DNS-owned country lookup that answers from a fixed table.
 ///
-/// The provider crate is not reachable from this crate (that is the point of
-/// the Phase 135 inversion), so the double stands in for it. `synvoid-geoip`
-/// proves its own behavior separately in
-/// `crates/synvoid-geoip/tests/geoip_provider_evidence.rs`.
+/// The provider crate is not reachable from this crate; `synvoid-geoip`
+/// verifies its implementation separately.
 struct FixedLookup {
     country: &'static str,
 }
@@ -125,9 +100,8 @@ fn an_injected_lookup_also_reaches_the_firewall() {
     );
 }
 
-/// The `None` case must stay `None`. A geo rule that cannot be evaluated is
-/// fail-closed for a restrictive action (Phase 135 F-2), and that posture
-/// depends on no provider being present when none was supplied.
+/// An absent provider must remain absent; restrictive geo actions fail closed
+/// when their rule cannot be evaluated.
 #[test]
 fn no_injected_lookup_leaves_both_sides_unable_to_evaluate() {
     let server = DnsServer::new(with_firewall(support::dns_runtime()), None, None);

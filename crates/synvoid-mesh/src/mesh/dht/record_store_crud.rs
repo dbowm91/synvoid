@@ -198,14 +198,7 @@ impl RecordStoreManager {
             return false;
         }
 
-        // Optional canonical-reader ingress authority gate.
-        // Applied only for direct signed-record client ingress paths (Push, Announce)
-        // to keep the seam low-risk and avoid altering sync/replay semantics.
-        // Sync/replay (SnapshotSync, SyncResponse, AntiEntropy, etc), local,
-        // and quorum paths skip the gate even if a policy context is attached.
-        // If the per-ingress ctx carries a DhtIngressPolicyContext with a reader,
-        // delegate to check_dht_ingress_authority. NotConfigured preserves legacy.
-        // Rejected or Deferred for the targeted remote ingress causes rejection here.
+        // Gate only direct signed-record ingress; sync, replay, local, and quorum paths remain unchanged.
         if !self.check_record_ingress_canonical_gate(&record, ingress_ctx) {
             return false;
         }

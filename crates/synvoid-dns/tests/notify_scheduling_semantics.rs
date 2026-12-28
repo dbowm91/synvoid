@@ -18,8 +18,6 @@ use support::query::encode_qname;
 use support::response::{response_flags, response_rcode};
 use support::zone::zone_with_soa;
 
-// ── Helpers ─────────────────────────────────────────────────────────────
-
 fn build_notify_query(zone_name: &str) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(&0x9Au16.to_be_bytes());
@@ -34,10 +32,6 @@ fn build_notify_query(zone_name: &str) -> Vec<u8> {
     buf.extend_from_slice(&1u16.to_be_bytes());
     buf
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 1: Response shape
-// ══════════════════════════════════════════════════════════════════════
 
 /// NOTIFY response must have QR=1 (response bit set).
 #[test]
@@ -105,10 +99,6 @@ fn notify_response_preserves_opcode() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 2: Cache invalidation
-// ══════════════════════════════════════════════════════════════════════
-
 /// Successful NOTIFY invalidates zone cache entries.
 #[test]
 fn notify_invalidates_zone_cache() {
@@ -162,11 +152,7 @@ fn notify_unknown_zone_preserves_other_cache() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 3: Source allowlist enforcement
-// ══════════════════════════════════════════════════════════════════════
-
-/// Empty allowlist → no source is permitted (R6: deny all by default).
+/// An empty allowlist rejects every source.
 #[test]
 fn notify_empty_allowlist_denies_all() {
     let zones = Arc::new(ShardedZoneStore::new());
@@ -194,13 +180,11 @@ fn notify_specific_ip_allowlist() {
     let handler =
         NotifyHandler::new(zones, cfg).with_source_allowlist(vec!["10.0.0.1".to_string()]);
 
-    // Allowed source
     let allowed: IpAddr = "10.0.0.1".parse().unwrap();
     let query = build_notify_query("test.local");
     let response = handler.handle_notify(&query, allowed);
     assert!(response.is_some(), "allowed source must succeed");
 
-    // Disallowed source
     let denied: IpAddr = "10.0.0.99".parse().unwrap();
     let response = handler.handle_notify(&query, denied);
     assert!(response.is_none(), "disallowed source must return None");
@@ -224,10 +208,6 @@ fn notify_wildcard_allowlist_permits_all() {
         "wildcard allowlist must permit all sources"
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 4: Rate limiting
-// ══════════════════════════════════════════════════════════════════════
 
 /// Two rapid NOTIFYs: second still returns NOERROR (rate-limited but valid).
 #[test]
@@ -273,16 +253,11 @@ fn notify_long_interval_both_succeed() {
     let r1 = handler.handle_notify(&query, client).unwrap();
     assert_eq!(response_rcode(&r1), wire::RCODE_NOERROR);
 
-    // Wait longer than the minimum interval
     std::thread::sleep(std::time::Duration::from_millis(5));
 
     let r2 = handler.handle_notify(&query, client).unwrap();
     assert_eq!(response_rcode(&r2), wire::RCODE_NOERROR);
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 5: Disabled handler
-// ══════════════════════════════════════════════════════════════════════
 
 /// Disabled NOTIFY handler returns None.
 #[test]
@@ -299,10 +274,6 @@ fn notify_disabled_returns_none() {
     let response = handler.handle_notify(&query, client);
     assert!(response.is_none(), "disabled handler must return None");
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 6: TSIG enforcement
-// ══════════════════════════════════════════════════════════════════════
 
 /// require_tsig=true without TSIG → None.
 #[test]
@@ -324,10 +295,6 @@ fn notify_tsig_required_without_tsig_refused() {
         "require_tsig=true without TSIG must return None"
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 7: Multiple zones independent
-// ══════════════════════════════════════════════════════════════════════
 
 /// NOTIFY for zone A does not affect zone B's cache.
 #[test]

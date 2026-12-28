@@ -1,4 +1,4 @@
-//! Upload YARA policy facade (Phase 26).
+//! Upload YARA policy facade.
 //!
 //! Generic engine, artifact binding, and executor contracts live in
 //! `synvoid-yara` (the single production owner of `yara-x`). This module
@@ -58,10 +58,8 @@ pub fn yara_metadata_to_malware_match(m: &YaraMatchMetadata) -> crate::MalwareMa
 
 /// Upload-facing scanner factory.
 ///
-/// `archive_max_depth`/`archive_max_size` are upload archive-inspection policy
-/// and are intentionally *not* forwarded to the engine (Phase 26: the engine
-/// owns only YARA-generic bounds). They are accepted for call-site stability
-/// and ignored.
+/// `archive_max_depth`/`archive_max_size` are upload archive-inspection policy,
+/// not engine bounds. They remain accepted for call-site stability and ignored.
 pub fn create_yara_scanner(
     yara_rules_dir: Option<std::path::PathBuf>,
     scan_with_yara: bool,

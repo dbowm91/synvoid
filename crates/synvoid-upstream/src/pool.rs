@@ -163,7 +163,7 @@ pub struct Backend {
     pub is_backup: bool,
     pub cpu_percent: Arc<AtomicU32>,
     pub memory_percent: Arc<AtomicU32>,
-    pub latency_ewma: Arc<AtomicUsize>, // For Phase 4
+    pub latency_ewma: Arc<AtomicUsize>,
     counter_lock: Arc<parking_lot::Mutex<()>>,
 }
 
@@ -490,11 +490,8 @@ impl UpstreamPool {
         self.select_from_backends(&backends, true)
     }
 
-    // Phase 51: allocation-free filtered selection. These helpers replace the
-    // per-request `Vec<&Backend>` candidate vectors: algorithms count/index
-    // over the backend slice in one or two passes through a predicate, with
-    // no heap allocation. The returned `Backend` clone semantics are
-    // unchanged (clone only the winner).
+    // Filtered selection scans the backend slice without allocating; only the
+    // winning `Backend` is cloned.
 
     fn count_matching(backends: &[Backend], matches: &dyn Fn(&Backend) -> bool) -> usize {
         backends.iter().filter(|b| matches(b)).count()
@@ -760,8 +757,7 @@ impl UpstreamPool {
         required_protocol: BackendProtocol,
     ) -> Option<Backend> {
         let backends = self.backends.read();
-        // Phase 51: predicate selection replaces the `Vec<&Backend>`
-        // protocol-filtered candidate vector.
+        // Filter available backends by protocol without allocating a candidate vector.
         let matches = |b: &Backend| b.is_available() && b.protocol == required_protocol;
         if !backends.iter().any(&matches) {
             tracing::warn!("No available backends for protocol {:?}", required_protocol);

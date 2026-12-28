@@ -1,15 +1,6 @@
-//! Response-envelope contract: the header counts, the question section, and the
-//! OPT record must describe the bytes that follow them.
-//!
-//! Phase 01 fixed what a record's owner name means. This suite fixes the
-//! envelope around those records: every field of the OPT pseudo-RR is read the
-//! way a client reads it, the client's advertised UDP payload is honored rather
-//! than raised to a 4 KiB floor, and an error response never claims a question
-//! count that disagrees with its bytes.
-//!
-//! Each case asserts a wire property, not an internal value, so a regression in
-//! `build_opt_encoded_record`, `response_size_limit`, or
-//! `wire::build_error_response` fails here even if the unit tests still pass.
+//! The response header, question, and OPT record must match the emitted bytes.
+//! These tests decode the client-visible wire format, pin the advertised UDP
+//! payload limit, and verify that error responses only count copied questions.
 
 mod support;
 
@@ -121,12 +112,6 @@ fn respond(
         .clone()
 }
 
-fn flag_tc(resp: &[u8]) -> bool {
-    response_flags(resp) & 0x0200 != 0
-}
-
-// ── Case 1: OPT fields are where a client reads them ────────────────────────
-
 #[test]
 fn edns_response_opt_has_payload_in_class_and_no_extended_rcode() {
     let (zones, trie, ecs) = setup();
@@ -159,8 +144,6 @@ fn an_oversized_advertisement_is_clamped_to_4096_not_raised() {
     );
 }
 
-// ── Case 2: DO is echoed ────────────────────────────────────────────────────
-
 #[test]
 fn do_bit_is_echoed() {
     let (zones, trie, ecs) = setup();
@@ -178,8 +161,6 @@ fn do_bit_is_echoed() {
         "DO=0 must not become DO=1 in the response OPT"
     );
 }
-
-// ── Case 3: a 512-byte client is answered within 512 ────────────────────────
 
 #[test]
 fn client_advertising_512_gets_at_most_512_and_tc_when_the_answer_does_not_fit() {
@@ -200,8 +181,6 @@ fn client_advertising_512_gets_at_most_512_and_tc_when_the_answer_does_not_fit()
     );
     assert_eq!(response_ancount(&resp), 0, "TC responses carry no answers");
 }
-
-// ── Case 4: a 1232-byte client is honored in both directions ────────────────
 
 #[test]
 fn client_advertising_1232_receives_at_most_1232_and_can_be_answered_fully() {
@@ -238,8 +217,6 @@ fn client_advertising_1232_receives_at_most_1232_and_can_be_answered_fully() {
     );
 }
 
-// ── Case 5: no EDNS means the legacy 512-byte limit and no OPT ──────────────
-
 #[test]
 fn non_edns_query_gets_at_most_512_and_no_opt() {
     let (zones, trie, ecs) = setup();
@@ -258,8 +235,6 @@ fn non_edns_query_gets_at_most_512_and_no_opt() {
     );
     assert_eq!(response_arcount(&resp), 0);
 }
-
-// ── Case 5b: stream transports do not inherit the UDP budget ───────────────
 
 #[test]
 fn stream_transports_use_the_65535_budget_not_the_udp_budget() {
@@ -284,8 +259,6 @@ fn stream_transports_use_the_65535_budget_not_the_udp_budget() {
     assert_eq!(opt.payload, 512, "the OPT describes the client's UDP size");
 }
 
-// ── Case 6: an unsupported EDNS version is BADVERS, not an answer ───────────
-
 #[test]
 fn edns_version_1_receives_badvers_with_an_opt_and_no_answer() {
     let (zones, trie, ecs) = setup();
@@ -309,8 +282,6 @@ fn edns_version_1_receives_badvers_with_an_opt_and_no_answer() {
     assert_eq!(response_question(&resp).as_deref(), Some("www.example.com"));
 }
 
-// ── Case 7: a second OPT is a FORMERR ───────────────────────────────────────
-
 #[test]
 fn two_opt_records_receive_formerr() {
     let (zones, trie, ecs) = setup();
@@ -326,8 +297,6 @@ fn two_opt_records_receive_formerr() {
     assert_eq!(response_question(&resp).as_deref(), Some("www.example.com"));
     assert_eq!(response_ancount(&resp), 0, "a FORMERR answers nothing");
 }
-
-// ── Case 8: ARCOUNT=0 means no EDNS, whatever follows the question ──────────
 
 #[test]
 fn opt_shaped_bytes_with_arcount_zero_are_not_edns() {
@@ -353,8 +322,6 @@ fn opt_shaped_bytes_with_arcount_zero_are_not_edns() {
         "the query is still answered as a plain DNS query"
     );
 }
-
-// ── Case 9: every error builder counts the questions it wrote ───────────────
 
 #[test]
 fn error_responses_agree_with_the_question_they_write() {
@@ -388,13 +355,10 @@ fn error_responses_agree_with_the_question_they_write() {
     );
 }
 
-// ── Case 10: a truncated question never panics and is never half-copied ─────
-
 #[test]
 fn build_error_response_on_a_truncated_question_does_not_panic() {
     let query = build_query(0x100E, "example.com", 1);
 
-    // Header plus a label that claims more bytes than are present.
     let truncated = &query[..15];
     let resp = build_error_response(truncated, RCODE_FORMERR).expect("the header is intact");
     assert_eq!(

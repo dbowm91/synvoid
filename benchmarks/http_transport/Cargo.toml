@@ -2,15 +2,15 @@
 name = "http-transport-bench"
 version = "0.1.0"
 edition = "2021"
-description = "Phase 63 manual-only eggfetch/legacy transport comparison harness (never a CI gate)"
+description = "Manual-only eggfetch/legacy transport comparison harness (never a CI gate)"
 
 # Detached from the workspace on purpose: this harness is overlaid onto
 # immutable revision worktrees (including pre-migration trees that predate
 # eggfetch), so it must resolve its own dependency set per worktree.
 [workspace]
 
-# Mirrors the root workspace `ci` profile so `--profile ci` means the same
-# thing here as in routine verification (and matches the Phase 62 evidence).
+# Mirrors the root workspace ci profile so --profile ci means the same thing
+# here as in routine verification.
 [profile.ci]
 inherits = "dev"
 opt-level = 1

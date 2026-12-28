@@ -1,9 +1,6 @@
 use super::*;
 use crate::behavioral::{BehavioralFeatures, BehavioralFingerprint};
 
-// Phase 27: `ReplayResult` and priority-tier constants are owned by
-// `synvoid-mesh-protocol` and re-exported via `super::*`. No local duplicates.
-
 pub struct AuthChallenge {
     challenge: [u8; 32],
     created_at: Instant,
@@ -66,9 +63,6 @@ impl PendingAuthChallenge {
         signer.verify(expected.as_bytes(), response.as_bytes(), &pk)
     }
 }
-
-// Phase 27: priority-tier constants owned by `synvoid-mesh-protocol`
-// (re-exported via `super::*`).
 
 impl From<&MeshCapabilities> for proto::MeshCapabilities {
     fn from(c: &MeshCapabilities) -> Self {
@@ -392,8 +386,7 @@ impl From<proto::WafPolicy> for WafPolicy {
     }
 }
 
-// Phase 27: `AnnounceAction::from_u8` lives in `synvoid-mesh-protocol`.
-// No local inherent impl (orphan rule forbids it for the external type).
+// `AnnounceAction::from_u8` lives in `synvoid-mesh-protocol`; orphan rules forbid a local impl.
 
 impl RouteQueryResult {
     pub fn is_expired(&self) -> bool {
@@ -466,8 +459,7 @@ impl MeshPeerInfo {
     }
 }
 
-// Phase 27: `AckStatus::{from_u8,as_u8}` and `Default for ReplayProtection`
-// live in `synvoid-mesh-protocol`. Local inherent impls removed (orphan rule).
+// These conversions and defaults live in `synvoid-mesh-protocol`; orphan rules forbid local impls.
 
 impl From<&ThreatIndicator> for proto::ThreatIndicator {
     fn from(i: &ThreatIndicator) -> Self {
@@ -663,5 +655,4 @@ impl From<&proto::BehavioralFingerprint> for BehavioralFingerprint {
     }
 }
 
-// Phase 27: `From<ThreatSeverity> for i32` lives in `synvoid-mesh-protocol`
-// (orphan rule forbids the external-trait/external-type impl here).
+// `From<ThreatSeverity> for i32` lives in `synvoid-mesh-protocol` because of the orphan rule.

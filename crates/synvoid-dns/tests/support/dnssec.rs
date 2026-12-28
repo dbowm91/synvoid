@@ -1,24 +1,9 @@
 //! DNSSEC verification helpers for integration tests.
 //!
-//! These helpers **verify** a response the way a validating resolver does;
-//! they never inspect internal record state or assert on shape:
-//!
-//! 1. the response is decoded with `hickory-proto`, so the owner names, the
-//!    RDATA and the RRSIG fields are whatever actually reached the wire;
-//! 2. the RFC 4034 §3.1.2 signed data is reconstructed by hickory
-//!    (`TBS::from_input`), which derives the owner name from the RRset's
-//!    fully-qualified name and the RRSIG `Labels` field (including the
-//!    wildcard rule of RFC 4035 §5.3.2);
-//! 3. the signature is checked with hickory's `dnssec-ring` verifier against
-//!    the public part of a DNSKEY.
-//!
-//! No private key material is needed, produced, or read: a [`DnskeyParts`] is
-//! built either from the served DNSKEY RRset or from a key handle's public
-//! `dnskey_rdata()`.
-//!
-//! An error string is returned, never asserted: the caller decides which
-//! property it is testing, and a failure message names the RRset and the
-//! reason.
+//! Responses are decoded with `hickory-proto` and verified through
+//! `TBS::from_input` + `dnssec-ring` against a public DNSKEY (RFC 4034 §3.1.2,
+//! RFC 4035 §5.3.2). No private key material is needed or read. Helpers return
+//! error strings so each caller decides which property to assert.
 #![allow(dead_code)] // Not every suite uses every helper (same as `support::zone`).
 
 use std::str::FromStr;
@@ -216,18 +201,12 @@ pub fn verify_signed_data(
         .map_err(|e| format!("signature does not verify: {e}"))
 }
 
-/// Prove that the **old** signing input does not verify.
+/// Prove that the old signing input does not verify.
 ///
-/// The pre-fix signer signed the origin-relative storage name (`www`, or the
-/// literal `@` for the apex) and derived `Labels` from that name. This
-/// reconstructs exactly that signed data — same served RDATA, same RRSIG
-/// fields, but the owner name is `relative_owner` and its label count — and
-/// verifies the served signature against it.
-///
-/// * `Ok(())` — the served signature does **not** authenticate the relative
-///   name, which is the property this campaign establishes.
-/// * `Err(..)` — the signature *does* verify the old input (the signer
-///   regressed to the storage key), or the old input could not be built.
+/// Reconstructs signed data with the origin-relative owner name (as the old
+/// signer used) and checks the served signature against it. `Ok(())` means the
+/// signature does not authenticate that relative name; `Err` means it does or
+/// the input could not be built.
 pub fn relative_owner_signature_is_rejected(
     resp: &[u8],
     section: Section,

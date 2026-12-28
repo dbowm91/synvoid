@@ -1,14 +1,8 @@
 //! Root-test ownership: COMPOSITION
-//! Rationale: Phase 01 TLS request-flow convergence. Proves plaintext HTTP
-//! and HTTPS observe the same canonical request-policy semantics: framing
-//! fails closed identically, trusted-proxy resolution, internal endpoints,
-//! WebSocket upgrade validation, body-policy error mapping, and upstream
-//! `X-Forwarded-*` headers agree except for the documented
-//! `X-Forwarded-Proto` scheme value.
-//!
-//! Table style: no duplicate policy engine is maintained here; each case
-//! asserts equivalence across the two transports through the canonical
-//! `synvoid-http` / `synvoid-proxy` helpers both servers now compose.
+//! Verifies that plaintext HTTP and HTTPS share canonical request-policy
+//! behavior for framing, proxy resolution, internal endpoints, WebSocket
+//! upgrades, body errors, and forwarded headers. Only `X-Forwarded-Proto`
+//! differs by transport.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -36,7 +30,7 @@ fn header_map(pairs: &[(&str, &str)]) -> HeaderMap {
     headers
 }
 
-// ─── Framing fails closed identically ────────────────────────────────────────
+// Framing fails closed on both transports
 
 #[test]
 fn framing_rejection_parity_http_https() {
@@ -51,7 +45,6 @@ fn framing_rejection_parity_http_https() {
     let cl_te = header_map(&[("content-length", "5"), ("transfer-encoding", "chunked")]);
     assert!(validate_transfer_framing(&cl_te).is_err());
 
-    // Well-formed single CL is accepted for both.
     let ok = header_map(&[("content-length", "5"), ("host", "example.com")]);
     let uri: Uri = "/".parse().unwrap();
     let result = validate_request_framing(&ok, &uri, Version::HTTP_11);
@@ -67,12 +60,9 @@ fn duplicate_host_rejected_for_both_transports() {
     assert!(validate_request_framing(&headers, &uri, Version::HTTP_11).is_err());
 }
 
-// ─── Trusted-proxy resolution ────────────────────────────────────────────────
-
 #[test]
 fn trusted_proxy_resolution_parity() {
-    // Phase 01 fix: HTTPS previously used the raw peer IP; both transports
-    // now run the same `sanitize_and_resolve_client_ip`.
+    // Both transports use the same client-IP resolution.
     let peer: IpAddr = "203.0.113.7".parse().unwrap();
     let trusted = vec!["10.0.0.1".to_string()];
 
@@ -91,8 +81,6 @@ fn trusted_proxy_resolution_parity() {
         sanitize_and_resolve_client_ip(&mut untrusted_s, &empty, peer),
     );
 }
-
-// ─── Internal endpoints ──────────────────────────────────────────────────────
 
 #[test]
 fn internal_endpoint_parity() {
@@ -115,8 +103,6 @@ fn internal_endpoint_parity() {
     );
 }
 
-// ─── WebSocket upgrade validation ────────────────────────────────────────────
-
 #[test]
 fn websocket_upgrade_validation_parity() {
     let ws_upgrade = header_map(&[
@@ -138,8 +124,6 @@ fn websocket_upgrade_validation_parity() {
     );
 }
 
-// ─── Body-policy error mapping ───────────────────────────────────────────────
-
 #[test]
 fn body_policy_errors_fail_closed_on_both_transports() {
     for error in [
@@ -155,8 +139,6 @@ fn body_policy_errors_fail_closed_on_both_transports() {
         assert!(candidate.class.is_terminal());
     }
 }
-
-// ─── Upstream forwarding ─────────────────────────────────────────────────────
 
 #[test]
 fn forwarded_headers_agree_except_scheme() {
@@ -195,13 +177,9 @@ fn forwarded_headers_agree_except_scheme() {
     );
 }
 
-// ─── Method/path normalization vocabulary ────────────────────────────────────
-
 #[test]
 fn method_and_version_vocabulary_shared() {
-    // Plaintext serves HTTP/1.1 only (Phase 70); TLS serves HTTP/1.1 and
-    // HTTP/2 via ALPN. The request-policy layer sees the same `hyper`
-    // request shape on the H1 paths either way.
+    // The request-policy layer receives the same H1 request shape on both transports.
     let _ = Method::GET;
     let _ = Version::HTTP_11;
     let _ = Version::HTTP_2;

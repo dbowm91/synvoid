@@ -311,17 +311,10 @@ pub fn SystemStatus(props: &SystemStatusProps) -> Html {
             wasm_bindgen_futures::spawn_local(async move {
                 match ApiService::new().reload_config().await {
                     Ok(result) => {
-                        // `POST /config/reload` reports three outcomes in
-                        // `status`: `"failed"` (main.toml unreadable or
-                        // invalid, previous policy still serving),
-                        // `"no_op_already_absent"` (a runtime-mesh refusal, or
-                        // no worker-local WAF to rebuild), and `"applied"` —
-                        // possibly carrying failed-site, MIME/detector, or
-                        // restart-required detail in `message`. Only `message`
-                        // says what happened to which sites and whether
-                        // `synvoid --rehash` is still needed, so it is shown
-                        // verbatim instead of a generic notice; `applied()`
-                        // decides the styling.
+                        // `POST /config/reload` distinguishes failure, no-op, and
+                        // applied outcomes. The message carries site, detector,
+                        // and restart-required details, so show it verbatim;
+                        // `applied()` selects the notice styling.
                         config_notice.set(Some(format!(
                             "{} (target: {})",
                             result.message,
@@ -629,7 +622,7 @@ pub fn SystemStatus(props: &SystemStatusProps) -> Html {
             }
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-                // ── Config operations ─────────────────────────────────────
+                // Config operations
                 // Backs `POST /config/reload` and `GET|PUT /config/log-level`,
                 // none of which had any UI: an operator could edit
                 // configuration but had no way to apply it to the running
@@ -810,7 +803,6 @@ mod config_operation_tests {
 
     #[test]
     fn every_offered_level_is_one_the_backend_accepts() {
-        // `set_log_level` 400s on anything outside this set.
         assert_eq!(LOG_LEVELS.len(), 5);
         for level in LOG_LEVELS {
             assert!(parse_log_level(&format!("Current log level: {}", level)).is_some());

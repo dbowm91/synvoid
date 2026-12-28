@@ -1,14 +1,13 @@
 //! Composition: the site table becomes a per-tenant handshake plan.
 //!
-//! Audit finding M3, designs B and C. synvoid-tls already knows how to turn a
-//! TenantConfigPlan into one deduplicated ServerConfig per distinct policy;
-//! this module is the only place that reads a site's [tls] table and decides
-//! its HandshakePolicy. Keeping the translation here (rather than in the TLS
-//! crate) leaves synvoid-tls free of synvoid-config types.
+//! `synvoid-tls` turns a `TenantConfigPlan` into one deduplicated
+//! `ServerConfig` per distinct policy; this module is the only place that
+//! reads a site's `[tls]` table and decides its `HandshakePolicy`, keeping the
+//! TLS crate free of `synvoid-config` types.
 //!
-//! A site that declares nothing is *absent* from the plan, so the handshake
-//! path keeps the process-wide ServerConfig pointer and an existing deployment
-//! allocates nothing new.
+//! A site that declares nothing is absent from the plan, so the handshake path
+//! keeps the process-wide `ServerConfig` and existing deployments allocate
+//! nothing new.
 
 use std::collections::HashMap;
 
@@ -22,29 +21,24 @@ use crate::config::site::SiteConfig;
 
 /// Translate the site table into the policies a TLS listener must materialize.
 ///
-/// - a site whose [tls] table is inherited (no client auth, no min_version) is
-///   skipped, which is how "allocate nothing new" is expressed;
-/// - the SNI names are the canonical vhost keys, so the apex and www spelling
-///   of one site share one policy instead of the last one winning;
-/// - min_version maps to a protocol floor only when the site declares one;
-///   otherwise the global tls_1_3_only / enable_tls_12_fallback range stands.
+/// Inherited sites (no client auth, no `min_version`) are skipped, expressing
+/// "allocate nothing new". SNI names are canonical vhost keys, so apex and
+/// www spellings share one policy instead of the last one winning.
+/// `min_version` maps to a protocol floor only when declared; otherwise the
+/// global `tls_1_3_only` / `enable_tls_12_fallback` range stands.
 ///
 /// A site with client auth enabled and no readable CA is not detected here:
-/// TenantServerConfigs::build owns that check so it can fail startup naming the
-/// site and the path.
+/// `TenantServerConfigs::build` owns that check so startup names the site/path.
 pub fn tenant_config_plan(
     global: &InternalTlsConfig,
     sites: &HashMap<String, SiteConfig>,
 ) -> TenantConfigPlan {
     let mut plan = TenantConfigPlan {
         global: HandshakePolicy::from_global_config(global),
-        // Corrective phase 02 (audit finding C3): the listener tier is
-        // deliberately empty and stays that way. `[[http.listeners]] tls` is a
-        // bool, not a table, so a listener-level client-auth policy is not
-        // expressible; the only tiers that exist are the global default and
-        // the per-site override keyed by SNI. `docs/CONFIGURATION.md` now says
-        // so instead of showing an example that cannot parse. Adding the tier
-        // is a public schema change and out of scope for this phase.
+        // The listener tier is deliberately empty: `[[http.listeners]] tls` is
+        // a bool, not a table, so a listener-level client-auth policy is not
+        // expressible. The only tiers are the global default and the per-site
+        // override keyed by SNI; adding the tier is a public schema change.
         listeners: Vec::new(),
         sites: Vec::new(),
     };
@@ -109,7 +103,6 @@ mod tenancy_plan_tests {
     }
 
     /// A site that declares nothing keeps the global pointer: it must not
-    /// appear in the plan at all.
     #[test]
     fn inherited_sites_are_skipped() {
         let global = InternalTlsConfig::default();
@@ -123,7 +116,6 @@ mod tenancy_plan_tests {
     }
 
     /// Apex and www are one policy, keyed by the canonical vhost keys, and the
-    /// floor is copied from min_version only when declared.
     #[test]
     fn apex_and_www_share_one_policy() {
         let mut blog = site(&["example.com"]);
@@ -170,8 +162,6 @@ mod tenancy_plan_tests {
         );
     }
 
-    /// A site that only sets min_version is an override, not an inherited site,
-    /// and a tls13 floor maps to the TLS 1.3 floor.
     #[test]
     fn floor_only_site_is_a_policy_of_its_own() {
         let mut blog = site(&["example.com"]);

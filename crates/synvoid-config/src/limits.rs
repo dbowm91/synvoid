@@ -80,7 +80,7 @@ impl Default for BlocklistLimitsConfig {
             persist_interval_secs: 60,
             target_state_persist: true,
             target_state_max_records: 100_000,
-            target_state_ttl_secs: 604_800, // 7 days
+            target_state_ttl_secs: 604_800,
         }
     }
 }
@@ -98,5 +98,5 @@ fn default_target_state_max_records() -> usize {
     100_000
 }
 fn default_target_state_ttl_secs() -> u64 {
-    604_800 // 7 days
+    604_800
 }

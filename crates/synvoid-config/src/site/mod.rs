@@ -122,7 +122,7 @@ pub struct SiteConfig {
     pub grpc: SiteGrpcConfig,
     #[serde(default)]
     pub websocket: SiteWebSocketConfig,
-    /// Per-site TLS policy: client auth and minimum version (M3 designs B/C).
+    /// Per-site TLS client-auth and minimum-version policy.
     #[serde(default)]
     pub tls: SiteTlsConfig,
     #[serde(default)]

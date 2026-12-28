@@ -1,10 +1,7 @@
-//! Worker-level mesh supervision policy and status tracking (Iteration 82).
+//! Worker-level mesh supervision policy and status tracking.
 //!
-//! The mesh service reports facts (start result, task exit, lifecycle state, shutdown report).
-//! The worker decides policy (ready, degraded, restart, shutdown, exit code).
-//!
-//! This module centralizes the policy types and pure decision logic.
-//! Runtime integration lives in the unified server composition root.
+//! Mesh reports lifecycle events; the worker decides readiness, restart, and
+//! shutdown policy. Runtime integration lives in the unified-server root.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -785,10 +782,8 @@ impl MeshSupervisionCoordinator {
                 other => other,
             };
 
-            // Apply state transitions based on decision
             self.apply_decision(&decision).await;
 
-            // Send decision to composition root
             if self.decision_tx.send(decision).await.is_err() {
                 break; // Coordinator receiver dropped
             }
@@ -824,17 +819,10 @@ impl MeshSupervisionCoordinator {
     }
 }
 
-/// Create the mesh supervision pipeline channels and coordinator.
+/// Create the mesh supervision channels and coordinator.
 ///
-/// Returns:
-/// - `event_tx`: Channel to send events to the coordinator
-/// - `coordinator`: The coordinator to be spawned as a registered background task
-/// - `decision_rx`: Channel to receive decisions from the coordinator
-///
-/// The caller must:
-/// 1. Register the observer in WorkerTaskRegistry
-/// 2. Spawn the coordinator in WorkerTaskRegistry
-/// 3. Process decisions in the supervision select loop
+/// The caller registers the observer and coordinator in `WorkerTaskRegistry`,
+/// then processes decisions in the supervision loop.
 pub fn create_supervision_pipeline(
     status: Arc<RwLock<WorkerMeshStatus>>,
     policy: MeshSupervisionPolicy,
@@ -851,17 +839,11 @@ pub fn create_supervision_pipeline(
     (event_tx, coordinator, decision_rx)
 }
 
-/// Build a mesh supervision policy from authoritative configuration.
+/// Build a mesh supervision policy from validated configuration.
 ///
-/// Returns `None` when mesh is disabled (no transport exists).
-/// Returns `Err` when configuration is invalid.
-///
-/// Authoritative validation lives in
-/// `MeshSupervisionConfig::validate()` (`crates/synvoid-config/src/mesh.rs`);
-/// this composition-root adapter surfaces the same rejection so startup
-/// fails before task construction even when called outside TOML parsing.
-/// Mesh restart is not implemented: `restart_enabled = true` and any
-/// non-default restart tuning while restart is disabled are rejected.
+/// Returns `None` when mesh is disabled and `Err` for invalid settings. Mesh
+/// restart is unsupported; enabled restart or inactive non-default tuning is
+/// rejected before task construction.
 pub fn build_mesh_supervision_policy(
     mesh_enabled: bool,
     config: &synvoid_config::MeshSupervisionConfig,
@@ -1307,7 +1289,6 @@ mod tests {
         let d2 = decision_rx.recv().await.unwrap();
         assert!(matches!(d2, MeshSupervisorDecision::ShutdownWorker(_)));
 
-        // Simulate window expiry by creating a fresh coordinator with a new budget
         let status = Arc::new(RwLock::new(WorkerMeshStatus::default()));
         let policy = MeshSupervisionPolicy {
             required: false,
@@ -1323,7 +1304,6 @@ mod tests {
             MeshSupervisionCoordinator::new(policy, status, event_rx2, decision_tx2);
         let (_, shutdown_rx2) = watch::channel(false);
 
-        // Wait for window to expire
         tokio::time::sleep(Duration::from_millis(60)).await;
 
         event_tx2
@@ -1372,10 +1352,7 @@ mod tests {
 
     #[test]
     fn build_policy_optional_config() {
-        // Phase 41 contract: non-default restart tuning is rejected at
-        // validation while restart is disabled, so the fixture uses defaults
-        // (limit 3 / window 300 / backoff 5+60); the builder still forces
-        // restart_limit to 0 (restart impossible) and carries the durations.
+        // Restart stays impossible while preserving configured timing values.
         let config = synvoid_config::MeshSupervisionConfig {
             required: false,
             restart_enabled: false,
@@ -1445,9 +1422,6 @@ mod tests {
 
     #[test]
     fn policy_never_emits_restart_mesh() {
-        // Fixtures use default tuning: Phase 41 validation rejects non-default
-        // restart tuning while restart is disabled (rejection itself is covered
-        // in synvoid-config's supervision_validate_* tests).
         let required_config = synvoid_config::MeshSupervisionConfig {
             required: true,
             restart_enabled: false,

@@ -114,7 +114,7 @@ impl RaftAwareClientError {
         }
     }
 
-    /// Map to the Phase 23 canonical write outcome.
+    /// Map to the canonical write outcome.
     pub fn to_canonical_write_outcome(&self) -> crate::canonical::CanonicalWriteOutcome {
         use crate::canonical::CanonicalWriteOutcome;
         match self {
@@ -232,7 +232,6 @@ impl RaftAwareClient {
                         last_sync_index,
                         current_index
                     );
-                    // In a future wave, trigger full snapshot transfer
                 } else if current_index > last_sync_index {
                     let synced_index =
                         entries

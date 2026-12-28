@@ -1,17 +1,12 @@
 //! Narrow native-extension backend interface.
 //!
-//! Phase 28: `PluginManager` (in `synvoid-plugin-runtime`) consumes native
-//! extensions through [`NativeExtensionBackend`] rather than owning concrete
-//! shared-library handles. The trait exposes only:
+//! The plugin runtime consumes extensions through [`NativeExtensionBackend`],
+//! which keeps shared-library handles private. It supports loading validated
+//! artifacts, generation-based unload/reload, router resolution, and bounded
+//! status metadata.
 //!
-//! - load a named native extension from a validated local artifact;
-//! - unload/reload by generation (old generations drain via `Arc`);
-//! - resolve a request/router callback through an opaque handle;
-//! - query bounded status metadata.
-//!
-//! It deliberately does NOT expose shared-library handles, raw function
-//! pointers, or arbitrary symbol lookup to callers: the only types crossing
-//! the boundary are paths, strings, status DTOs, and opaque router handles.
+//! The boundary exposes no library handles, raw pointers, or arbitrary symbol
+//! lookup; callers receive paths, strings, status DTOs, and opaque router handles.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -245,18 +240,9 @@ mod tests {
 
     #[test]
     fn backend_traits_do_not_expose_library_types() {
-        // Compile-time boundary assertion: the public trait surface must not
-        // mention libloading, raw pointers, or symbol lookup. We assert on
-        // the non-test source text so future edits that widen the trait fail
-        // loudly.
-        //
-        // Scope is the `NativeExtensionBackend` trait declaration itself. It
-        // used to split the file at the first `#[cfg(test)]`, which silently
-        // only covered the ~70 lines above the first incidental test-only
-        // helper -- so the trait was never actually inspected. Scanning the
-        // whole non-test region instead would fail on unrelated prose in the
-        // impl's doc comments (e.g. "before the first `Library::new` call"),
-        // which is not the boundary this test claims to guard.
+        // Public trait methods must not expose loader types, raw pointers, or
+        // symbol lookup. Scan only the trait declaration so unrelated docs
+        // cannot cause false positives.
         let src = include_str!("backend.rs");
         let trait_src = src
             .split("pub trait NativeExtensionBackend")

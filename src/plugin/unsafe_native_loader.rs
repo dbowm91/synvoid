@@ -1,11 +1,9 @@
 //! Pure-facade re-export of the canonical unsafe native loader.
 //!
-//! Phase 28: loading authority lives in `synvoid-native-extension` and is
-//! re-exported through `synvoid_plugin_runtime::unsafe_native_loader`. This
-//! module contains no loading logic: it only re-exports the extension status
-//! types and delegates `load_plugin_full` to the runtime facade (which, in
-//! builds without the `unsafe-native-extensions` feature, always reports
-//! `Unsupported` instead of loading).
+//! Loading authority lives in `synvoid-native-extension` and is re-exported
+//! through `synvoid_plugin_runtime::unsafe_native_loader`; this module holds no
+//! loading logic. Without `unsafe-native-extensions`, loading reports
+//! `Unsupported`.
 
 pub use synvoid_plugin_runtime::unsafe_native_loader::UnsafeNativeExtension;
 pub use synvoid_plugin_runtime::unsafe_native_loader::UnsafeNativeExtensionStatus;

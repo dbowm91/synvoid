@@ -46,9 +46,7 @@ pub struct DnsFirewall {
     rules: Vec<DnsFirewallRule>,
     last_cleanup: u64,
     country_lookup: Option<Arc<dyn CountryLookup>>,
-    /// Phase 135 F-2: an unevaluable geo rule is a real condition an operator
-    /// must learn about, but it is evaluated per query. Warn once per firewall
-    /// instance so the signal survives without becoming a log flood.
+    /// Warn once per firewall when a geo rule cannot be evaluated.
     geo_unavailable_warned: AtomicBool,
 }
 
@@ -96,14 +94,10 @@ impl DnsFirewall {
         self.country_lookup.is_some()
     }
 
-    /// Build the firewall a listener enforces from its runtime configuration.
+    /// Build the shared built-in policy from runtime configuration.
     ///
-    /// This is the single definition of the built-in rule set: the
-    /// authoritative listener and the recursive listener install the same
-    /// policy, so "the firewall is configured" cannot mean two different things
-    /// depending on which port a query arrives on. `Err` means a built-in rule
-    /// could not be installed; a caller that can fail startup (the recursive
-    /// listener) must do so rather than run without the policy.
+    /// Callers that can fail startup must propagate errors rather than run
+    /// without a rule that could not be installed.
     pub fn from_runtime(
         config: &crate::runtime_config::DnsFirewallRuntimeConfig,
     ) -> Result<Self, String> {
@@ -206,8 +200,6 @@ impl DnsFirewall {
                         ),
                     });
                 }
-                // A permissive rule that cannot be evaluated is skipped, and an
-                // unevaluable rule is skipped rather than treated as a match.
                 RuleEvaluation::No | RuleEvaluation::Indeterminate { .. } => continue,
             }
         }
@@ -219,13 +211,7 @@ impl DnsFirewall {
         })
     }
 
-    /// Phase 135 F-2: make the unevaluable condition visible once per firewall.
-    ///
-    /// Silence was half of the original defect: an operator who configured a
-    /// country block and had no GeoIP database got no error and no log line, so
-    /// the control simply stopped existing. The decision `reason` names the rule
-    /// on every affected query; this adds the operator-facing signal without
-    /// turning a per-query condition into a log flood.
+    /// Log an unevaluable geo condition once per firewall instance.
     fn warn_indeterminate_once(&self, rule: &DnsFirewallRule, reason: RuleIndeterminate) {
         if self.geo_unavailable_warned.swap(true, Ordering::Relaxed) {
             return;
@@ -321,22 +307,13 @@ impl DnsFirewall {
                     Ok(geo) => match geo.matches_ip(client_ip, self.country_lookup.as_ref()) {
                         GeoMatch::Yes => RuleEvaluation::Yes,
                         GeoMatch::No => RuleEvaluation::No,
-                        // Phase 135 F-2: a geo rule that cannot be evaluated is
-                        // not "no match". A restrictive action is applied anyway;
-                        // a permissive one is skipped.
+                        // Restrictive actions fail closed; permissive actions are skipped.
                         GeoMatch::Unavailable => RuleEvaluation::Indeterminate {
                             reason: RuleIndeterminate::NoCountryLookup,
                             applied: rule.action.fails_closed_when_indeterminate(),
                         },
                     },
-                    // F-3: `GeoLocation::from_str` can now actually fail, so this
-                    // arm is live rather than defensive — it is the path a
-                    // mistyped geo target takes. Phase 133 built it "because a
-                    // future validator would land here"; that validator is the
-                    // parser. The parse error string is deliberately not
-                    // surfaced here: this runs per query, and the decision the
-                    // operator needs is the fail-closed/skip posture, which
-                    // `RuleIndeterminate::as_str` already names.
+                    // Keep target errors out of the per-query path; the decision records the fail-closed posture.
                     Err(_reason) => RuleEvaluation::Indeterminate {
                         reason: RuleIndeterminate::UnparseableTarget,
                         applied: rule.action.fails_closed_when_indeterminate(),
@@ -448,14 +425,7 @@ impl DnsFirewall {
     }
 }
 
-/// Outcome of evaluating a `GeoLocation` rule against a client address.
-///
-/// Phase 135 F-2: `bool` could not express the case the plan cares about. With
-/// only `true`/`false`, a rule that *cannot be evaluated* was
-/// indistinguishable from one that was evaluated and did not match, so a
-/// `GeoLocation` **block** rule with no provider silently stopped blocking
-/// traffic — no error, no log line, and the decision did not even name the
-/// skipped rule.
+/// Outcome of evaluating a `GeoLocation` rule, including unavailable data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GeoMatch {
     /// The provider answered: the address is in the location.
@@ -467,13 +437,7 @@ pub enum GeoMatch {
 }
 
 impl DnsFirewallAction {
-    /// Whether this action should be applied when its rule is indeterminate.
-    ///
-    /// The posture is deliberately asymmetric: a **restrictive** action fails
-    /// closed, because a control that cannot be evaluated must not silently let
-    /// traffic through, while a **permissive** action fails open, because
-    /// applying "allow" to a rule nobody scoped would be granting access nobody
-    /// granted.
+    /// Restrictive actions apply when indeterminate; permissive actions are skipped.
     pub fn fails_closed_when_indeterminate(&self) -> bool {
         matches!(
             self,
@@ -533,22 +497,14 @@ pub struct GeoLocation {
 }
 
 impl GeoLocation {
-    /// Evaluate this location against a client address.
-    ///
-    /// Phase 135: takes the DNS-owned [`CountryLookup`] capability and returns
-    /// [`GeoMatch`] rather than `bool`, so an unevaluable rule is
-    /// distinguishable from a rule that was evaluated and did not match.
+    /// Evaluate this location and preserve unavailable-provider outcomes.
     pub fn matches_ip(&self, ip: IpAddr, lookup: Option<&Arc<dyn CountryLookup>>) -> GeoMatch {
         let Some(lookup) = lookup else {
             return GeoMatch::Unavailable;
         };
 
         let Some(country_info) = lookup.country_info(ip) else {
-            // A provider that exists but cannot answer this address is still an
-            // *answer*: the address is not in the location. Reporting
-            // `Unavailable` here would make every uncovered address look like a
-            // misconfiguration and turn one bad address into a fail-closed
-            // block.
+            // No location result is an evaluated non-match, not a provider failure.
             return GeoMatch::No;
         };
 
@@ -571,8 +527,6 @@ impl GeoLocation {
         }
 
         if let Some(asn) = self.asn {
-            // A database that carries no ASN cannot satisfy an ASN-scoped rule.
-            // That is an evaluated "no", not a misconfiguration.
             match lookup.asn(ip) {
                 Some(found) if found == asn => {}
                 _ => return GeoMatch::No,
@@ -582,19 +536,14 @@ impl GeoLocation {
         GeoMatch::Yes
     }
 
-    /// Whether the address is in this location.
-    ///
-    /// Convenience wrapper for callers that do not care *why* a rule did not
-    /// match. Prefer [`GeoLocation::matches_ip`] in the evaluation path, where
-    /// collapsing `Unavailable` into `false` is the Phase 135 F-2 defect.
+    /// Whether the address matches, treating unavailable data as false.
     pub fn contains(&self, ip: IpAddr, lookup: Option<&Arc<dyn CountryLookup>>) -> bool {
         self.matches_ip(ip, lookup) == GeoMatch::Yes
     }
 }
 
 impl RuleIndeterminate {
-    /// Stable operator-facing wording. Kept as one place so the log line and
-    /// the decision `reason` cannot drift apart.
+    /// Stable operator-facing reason text.
     pub fn as_str(&self) -> &'static str {
         match self {
             RuleIndeterminate::NoCountryLookup => "no country lookup is configured",
@@ -633,12 +582,7 @@ impl std::str::FromStr for GeoLocation {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let parts: Vec<&str> = s.split(',').map(|p| p.trim()).collect();
 
-        // F-3 (`plans/dns_geo_firewall_residual_closure.md`, Workstream A):
-        // this parser used to be infallible. `"".split(',')` always yields one
-        // element, so the `parts.is_empty()` guard below could never fire, and a
-        // spec with no country parsed into a rule that matched nothing — a typo
-        // with no diagnostic. A parser that cannot fail cannot report a typo,
-        // so a missing country is now rejected.
+        // Reject a missing country instead of creating a rule that matches nothing.
         let country = parts[0];
         if country.is_empty() {
             return Err(
@@ -648,15 +592,7 @@ impl std::str::FromStr for GeoLocation {
             );
         }
 
-        // F-3: the ASN was parsed with `.parse::<u32>().ok()`, which *discards*
-        // the error. A typo'd or out-of-range ASN therefore produced `None` and
-        // silently broadened an ASN-scoped rule to country-only — for an `Allow`
-        // action, a silent widening of the grant.
-
-        // Phase 135 F-16 stands: an empty field is a *placeholder*, not a
-        // value, so `"RU, , , 64500"` and a trailing `"RU, , , "` must both keep
-        // parsing. Empty stays lenient; a non-empty field that is not a number
-        // is an error.
+        // Empty ASN fields are placeholders; malformed non-empty values are errors.
         let asn = match parts.get(3).copied() {
             None | Some("") => None,
             Some(raw) => Some(raw.parse::<u32>().map_err(|_| {
@@ -667,12 +603,7 @@ impl std::str::FromStr for GeoLocation {
             })?),
         };
 
-        // Phase 135 F-16: an empty field is a *placeholder*, not a value. The
-        // ASN lives at index 3, so a country+ASN rule has to spell out indices
-        // 1 and 2 — and those used to become `Some("")`, which then failed the
-        // region and city comparisons against a provider that has neither. The
-        // result was that an ASN-scoped rule could never match, however the
-        // target was written.
+        // Empty region and city fields preserve the positional ASN field.
         let optional = |index: usize| -> Option<String> {
             parts
                 .get(index)
@@ -710,29 +641,3 @@ impl std::str::FromStr for TimeWindow {
         })
     }
 }
-
-// F-3 / P-2 (`plans/dns_geo_firewall_residual_closure.md`, Workstream B):
-// `create_default_firewall_rules` and `create_rate_limit_rules` used to live
-// here. Both had zero callers anywhere in `src/`, `crates/`, `tests/`, or
-// `tools/`, and both described behavior the live path does not implement.
-//
-// `create_default_firewall_rules` shipped 6 rules that are *not* a stale copy of
-// the live internal-IP set. It included `block_multicast`,
-// `block_reserved_domains`, `block_example_domains`, `block_zone_transfer`, and
-// `block_ixfr` — none of which the live path installs — while omitting
-// `block_loopback`, `block_linklocal`, `block_ipv6_loopback`, `block_ipv6_ula`,
-// `block_ipv6_linklocal`, `block_private_172`, and `block_private_192`. A
-// reader who trusted it would conclude that multicast, reserved domains, and
-// IXFR are blocked in production and that loopback is not. Every one of those
-// conclusions is wrong.
-//
-// `create_rate_limit_rules` described per-domain and per-IP limiting as firewall
-// `RateLimit` rules. Production rate limiting is a separate `[dns.rrl]`
-// mechanism, not firewall rules.
-//
-// Deleting rather than correcting: a second copy of the internal-IP rule set
-// would need manual synchronisation forever and would be a subtler trap than
-// the divergent one it replaces. The live, config-driven rules are defined in
-// exactly one place — `DnsServer::new`
-// (`crates/synvoid-dns/src/server/mod.rs`) — and that stays the single source
-// of truth.

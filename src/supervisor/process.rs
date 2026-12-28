@@ -26,19 +26,9 @@ const DRAIN_POLL_INTERVAL_MS: u64 = 100;
 #[allow(dead_code)]
 const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 30;
 
-/// Supervisor process for managing worker lifecycle.
+/// Owns worker lifecycle, drain coordination, and registered supervisor tasks.
 ///
-/// # Drain Coordination
-///
-/// The Supervisor uses [`DrainManager`] for drain-aware worker shutdown, providing
-/// per-worker connection tracking during drain (active/idle connections, drain states, etc.).
-/// Uses the shared drain manager for drain-aware worker shutdown.
-///
-/// # Task Lifecycle
-///
-/// Long-lived supervisor tasks (IPC accept loop, gRPC control server) are registered
-/// in [`SupervisorTaskRegistry`] for structured lifecycle management. Critical task
-/// failures map to [`SupervisorShutdownCause::TaskFailed`] and trigger supervisor shutdown.
+/// Critical task failures trigger supervisor shutdown.
 pub struct SupervisorProcess {
     state: SupervisorState,
     process_manager: Arc<ProcessManager>,
@@ -59,23 +49,15 @@ impl SupervisorProcess {
         state: SupervisorState,
         pm_config: ProcessManagerConfig,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        // Only the mesh YARA wiring mutates the supervisor state; without mesh
-        // the binding stays immutable so the parameter needs no `mut`.
         #[cfg(feature = "mesh")]
         let mut state = state;
         let (process_manager, event_rx) =
             ProcessManager::new(pm_config, Some(state.block_store.clone()));
         let process_manager = Arc::new(process_manager);
 
-        // The supervisor owns the workers, so the mesh YARA rule authority is
-        // built here (when mesh is enabled) instead of only in the standalone
-        // mesh agent. Its apply hook is bound to this ProcessManager: a
-        // mesh-approved generation is pushed to every running worker, and a
-        // worker that registers later receives the retained generation from
-        // `ProcessManager::latest_yara_rules`.
-        //
-        // The manager starts background tasks, so it must be constructed inside
-        // the runtime (`SupervisorProcess::new` is async).
+        // Construct inside the runtime because the manager starts background
+        // tasks. The ProcessManager delivers approved rules to current workers
+        // and retains the latest generation for later registrations.
         #[cfg(feature = "mesh")]
         {
             let manager = {
@@ -98,7 +80,6 @@ impl SupervisorProcess {
         let drain_manager = Arc::new(DrainManager::new(DRAIN_POLL_INTERVAL_MS));
         let drain_protocol = Arc::new(DrainProtocol::new(drain_manager.clone()));
 
-        // Initialize IPC listener for worker messages and admin commands.
         let endpoint = IpcEndpoint::supervisor();
         let ipc_listener = endpoint.bind().await?;
 
@@ -125,10 +106,8 @@ impl SupervisorProcess {
         let config = self.process_manager.get_config();
         let shm_path = paths.connections_shm_path();
 
-        // Max workers + some headroom, and 2048 possible backend slots.
-        // Phase 41: checked derivation — config validation caps
-        // `unified_server_workers`, but this constructor must still fail
-        // closed when called outside TOML parsing.
+        // Add headroom with checked arithmetic even when config validation
+        // was bypassed by a direct constructor call.
         let max_workers_opt = config.unified_server_workers.checked_add(10);
         let max_backends = 2048;
         match max_workers_opt {
@@ -181,7 +160,6 @@ impl SupervisorProcess {
             tracing::error!("Failed to spawn unified server workers: {}", e);
         }
 
-        // Register IPC accept loop as a managed task
         if let Some(listener) = self.ipc_listener.take() {
             let pm = self.process_manager.clone();
             let state = self.state.clone();
@@ -229,13 +207,8 @@ impl SupervisorProcess {
                     self.process_manager.clone(),
                 ) {
                     Ok(parts) => {
-                        // Register the exporter listener as a critical
-                        // control-plane task so its JoinHandle is owned
-                        // by the supervisor's task registry and the
-                        // shutdown contract drains it within the
-                        // bounded timeout. The exporter future accepts
-                        // until its socket is dropped, which the
-                        // supervisor's shutdown coordinator causes.
+                        // Register the exporter so shutdown owns and drains its
+                        // listener task.
                         let exporter_shutdown_rx = self.state.subscribe_shutdown();
                         let exporter_handle =
                             tokio::spawn(run_supervisor_eggbench_telemetry_exporter(
@@ -331,7 +304,6 @@ impl SupervisorProcess {
                     self.process_manager.reap_zombies().await;
                     self.process_manager.check_workers_health().await;
 
-                    // Check for finished supervisor tasks
                     let finished = self.supervisor_tasks.join_finished().await;
                     for (_task_id, task_name, outcome) in finished {
                         match outcome {
@@ -527,7 +499,6 @@ impl SupervisorProcess {
         pm: Arc<ProcessManager>,
         state: SupervisorState,
     ) {
-        // Delegate to supervisor command handler.
         if let Err(e) =
             crate::supervisor::commands::handle_supervisor_command(&mut ipc, pm, state).await
         {
@@ -656,10 +627,8 @@ pub fn run_supervisor_mode(
 
     let main_config = config_manager.main.clone();
 
-    // Phase 04 defense in depth: validation rejects this combination, but the
-    // supervisor must not start a multi-worker fleet just because a caller
-    // bypassed `MainConfig::validate`. The warning below remains for the
-    // acknowledged opt-in path.
+    // Defense in depth: do not start a multi-worker fleet when its explicit
+    // opt-in is missing, even if config validation was bypassed.
     if main_config.defaults.worker_pool.workers > 1
         && !main_config.defaults.worker_pool.allow_multi_worker
     {
@@ -672,7 +641,6 @@ pub fn run_supervisor_mode(
         std::process::exit(1);
     }
 
-    // Initialize core subsystems (ported from Supervisor)
     let data_dir = main_config.persistence.data_dir.as_ref().map(PathBuf::from);
     let block_store = Arc::new(BlockStore::new(
         true,

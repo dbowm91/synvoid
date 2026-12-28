@@ -1,20 +1,3 @@
-//! Phase 73 re-run prototypes against the exact published artifacts
-//! `eggserve-server =0.3.1` / `eggserve-primitives =0.2.1`, re-pinned to
-//! `0.4.0` / `0.2.2` by Phase 79 Finding B (0.3.1 cannot render an H1
-//! terminal trailer block). The file name records the qualification that
-//! introduced these prototypes.
-//!
-//! Test-only fixture: no production route changes, no production EggServe
-//! dependency. Workstreams E (body), F (tunnel), G (drop/shutdown),
-//! H (response stream) from
-//! `plans/phase_73_eggserve_0_3_runtime_requalification_and_contract_gate.md`.
-
-// =====================================================================
-// Workstream E — body adaptation: EggServe RequestBody -> neutral body
-// stream -> current body/WAF machinery. SynVoid stays the size/WAF
-// authority: the EggServe policy is Stream with a non-preempting limit and
-// the SynVoid limit is enforced in `drive_prototype`.
-// =====================================================================
 mod body_adaptation {
     use std::io;
     use std::pin::Pin;
@@ -30,9 +13,6 @@ mod body_adaptation {
     use eggserve_server::{H1PolicyOwnership, PolicyOwner};
     use synvoid_core::streaming_waf::{StreamingWafDecision, StreamingWafScanner};
     use synvoid_http::streaming_waf_body::StreamingWafBody;
-    /// Test-only adapter mirroring the intended production shape:
-    /// poll the EggServe stream as `http_body` frames so the existing
-    /// `StreamingWafBody` machinery consumes it unchanged.
     struct EggserveBodyAdapter {
         body: Pin<Box<RequestBody>>,
     }
@@ -67,8 +47,6 @@ mod body_adaptation {
         }
     }
 
-    /// Test scanner standing in for the WAF streaming scanner: blocks on a
-    /// marker, counts every byte the machinery actually delivered.
     struct MarkerScanner {
         marker: &'static [u8],
         seen: Arc<AtomicUsize>,
@@ -172,7 +150,6 @@ mod body_adaptation {
             .unwrap();
         assert_eq!(&bytes[..], b"hello world");
         assert_eq!(total, 11);
-        // No marker configured, so no scanner is installed.
         assert_eq!(seen.load(Ordering::SeqCst), 0);
     }
 
@@ -265,9 +242,6 @@ mod body_adaptation {
 
     #[tokio::test]
     async fn synvoid_size_limit_wins_over_non_preempting_eggserve_policy() {
-        // Intended production shape: Stream with a non-preempting limit plus
-        // `global_request_body_ceiling = External`; the SynVoid limit below
-        // (1024) must fire first on a 4096-byte body.
         let seen = seen_counter();
         let policy = RequestBodyPolicy::Stream {
             max_bytes: u64::MAX,
@@ -277,8 +251,6 @@ mod body_adaptation {
         let err = drive_prototype(body, NO_MARKER, 1024, &seen)
             .await
             .unwrap_err();
-        // Fixed bodies yield up to 8 KiB per chunk, so the first chunk
-        // already exceeds the 1024-byte SynVoid limit.
         assert_eq!(
             err,
             PrototypeBodyError::BodyTooLarge {
@@ -290,9 +262,6 @@ mod body_adaptation {
 
     #[tokio::test]
     async fn narrow_eggserve_limit_preempts_and_must_not_be_production_shape() {
-        // Counter-case proving why the production shape must NOT use a
-        // narrow EggServe limit: EggServe 413s before SynVoid
-        // accounting/WAF sees the bytes.
         let mut body = RequestBody::from_bytes(b"hello".to_vec(), 3);
         let err = body.next_chunk().await.unwrap_err();
         assert!(err.is_limit_exceeded(), "unexpected: {err:?}");
@@ -312,8 +281,6 @@ mod body_adaptation {
             .await
             .unwrap_err();
         assert_eq!(err, PrototypeBodyError::BlockedByWaf);
-        // Both chunks reached the scanner; the block fired on the second,
-        // i.e. mid-stream rather than as a pre-scan.
         assert_eq!(seen.load(Ordering::SeqCst), 23);
     }
 
@@ -328,12 +295,9 @@ mod body_adaptation {
     }
 }
 
-// =====================================================================
-// Workstream F — tunnel/WebSocket: one neutral one-shot upgrade
 // capability over Hyper `OnUpgrade` and EggServe `TunnelCapability`.
 // SynVoid keeps WebSocket validation; the handler only sees Tokio
 // `AsyncRead + AsyncWrite`.
-// =====================================================================
 mod tunnel_capability {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -389,9 +353,6 @@ mod tunnel_capability {
         .into_bytes()
     }
 
-    /// Shared wire assertion: the neutral handshake decision rendered by
-    /// either transport. Header names match case-insensitively; the accept
-    /// value matches case-sensitively (base64).
     fn assert_ws_handshake_wire(wire: &str, expected_accept: &str) {
         let lower = wire.to_ascii_lowercase();
         assert!(lower.contains("http/1.1 101"), "wire: {wire}");
@@ -424,8 +385,6 @@ mod tunnel_capability {
         buf
     }
 
-    /// Read the 101 head, then the echo. Bytes already buffered past the
-    /// head (same-segment echo) are consumed first, never discarded.
     async fn read_handshake_and_echo(socket: &mut TcpStream) -> (String, Vec<u8>) {
         let wire = read_until_marker(socket, b"\r\n\r\n").await;
         let head_end = wire
@@ -466,9 +425,6 @@ mod tunnel_capability {
         let server_shutdown = shutdown.clone();
         tokio::spawn(async move {
             let (stream, peer) = listener.accept().await.unwrap();
-            // EggServe service embedding the neutral decision: SynVoid-owned
-            // validation first, then one-shot accept; declined capabilities
-            // stay ordinary HTTP.
             let service = service_fn_with_tunnel(
                 |req: Request, tunnel: Option<TunnelCapability>| async move {
                     use eggserve_server::ServiceError;
@@ -478,7 +434,6 @@ mod tunnel_capability {
                             .body(ResponseBody::Bytes(b"ordinary".to_vec()))
                             .unwrap());
                     };
-                    // WebSocket validation stays SynVoid-owned.
                     let map = header_map_from_eggserve(req.head().headers());
                     if !synvoid_http::validation_helpers::validate_websocket_upgrade(&map) {
                         drop(capability);
@@ -543,13 +498,10 @@ mod tunnel_capability {
 
     #[tokio::test]
     async fn eggserve_accept_preserves_handshake_and_readahead_echo() {
-        // The RFC 6455 reference vector proves the accept computation, not
-        // just self-consistency.
         assert_eq!(ws_accept_value(RFC_WS_KEY), RFC_WS_ACCEPT);
         let addr = spawn_eggserve_ws_server().await;
         let mut socket = TcpStream::connect(addr).await.unwrap();
         let mut request = ws_request_bytes(RFC_WS_KEY);
-        // Immediate post-upgrade bytes: must be delivered exactly once.
         request.extend_from_slice(b"PING-READAHEAD");
         socket.write_all(&request).await.unwrap();
         let (head, echo) = read_handshake_and_echo(&mut socket).await;
@@ -602,7 +554,6 @@ mod tunnel_capability {
                         .to_str()
                         .unwrap()
                         .to_string();
-                    // Same neutral decision as the EggServe service above.
                     let accept = ws_accept_value(&key);
                     let upgraded = hyper::upgrade::on(req);
                     tokio::spawn(async move {
@@ -692,8 +643,6 @@ mod tunnel_capability {
         headers
             .push_str("sec-websocket-accept", RFC_WS_ACCEPT)
             .unwrap();
-        // `accept` consumes the capability: a second accept is a
-        // compile-time impossibility, and the shared state agrees.
         let handshake = capability
             .accept(headers, |_io: TunnelIo| async move {})
             .unwrap();
@@ -703,8 +652,6 @@ mod tunnel_capability {
 
     #[test]
     fn handshake_rejects_forbidden_framing() {
-        // Applications never control framing: content-length in handshake
-        // headers is a deterministic error, not a silent strip.
         let mut headers = HeaderBlock::new();
         headers.push_str("content-length", "4").unwrap();
         assert!(validate_handshake_headers(&mut headers).is_err());
@@ -712,16 +659,12 @@ mod tunnel_capability {
 
     #[test]
     fn service_body_policy_and_reject_shape() {
-        // Sanity on the imported policy vocabulary used by the services.
         assert!(RequestBodyPolicy::Reject.is_reject());
     }
 }
 
-// =====================================================================
-// Workstream G — connection drop: a cloned EggServe `ConnectionShutdown`
 // represents the WAF Drop contract (terminal response selected first,
 // response committed, keep-alive closed, no truncation).
-// =====================================================================
 mod connection_drop {
     use std::sync::Arc;
     use std::time::Duration;
@@ -736,16 +679,13 @@ mod connection_drop {
         let token = ConnectionShutdown::new();
         assert!(!token.is_shutdown());
         let clone = token.clone();
-        // Signal-before-wait is observed promptly (level-triggered).
         clone.shutdown();
         assert!(token.is_shutdown());
         tokio::time::timeout(Duration::from_secs(5), token.cancelled())
             .await
             .expect("cancelled() must complete after shutdown");
-        // Idempotent: repeated calls have no additional effect.
         token.shutdown();
         assert!(token.is_shutdown());
-        // Independent tokens are independent connections.
         let other = ConnectionShutdown::new();
         assert!(!other.is_shutdown());
         let _ = Arc::new(token);
@@ -766,8 +706,6 @@ mod connection_drop {
             let service = eggserve_server::service_fn(move |_req: eggserve_server::Request| {
                 let fire = fire.clone();
                 async move {
-                    // WAF Drop order: select the terminal response first, then
-                    // signal graceful connection shutdown (the drop callback).
                     let response = eggserve_primitives::canonical::Response::builder()
                         .status(StatusCode::FORBIDDEN)
                         .body(ResponseBody::Bytes(b"blocked".to_vec()))
@@ -792,8 +730,6 @@ mod connection_drop {
             .write_all(b"GET /evil HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await
             .unwrap();
-        // Read the full terminal response: headers, then exactly the
-        // declared body (proves no truncation).
         let mut wire = Vec::new();
         let mut tmp = [0u8; 4096];
         loop {
@@ -826,8 +762,6 @@ mod connection_drop {
             body.extend_from_slice(&tmp[..n]);
         }
         assert_eq!(&body[..], b"blocked");
-        // Keep-alive is closed: EOF follows, so no second request is
-        // accepted afterward.
         let eof = tokio::time::timeout(Duration::from_secs(10), socket.read(&mut tmp))
             .await
             .expect("eof timeout")
@@ -840,13 +774,9 @@ mod connection_drop {
     }
 }
 
-// =====================================================================
-// Workstream H — response stream: `http::Response<BoxBody<Bytes,
-// Infallible>>` -> EggServe canonical responses without full buffering.
-// EggServe stays the final framing authority; SynVoid stays the
-// application/security metadata authority (subject to the Workstream D
-// external-ownership gate).
-// =====================================================================
+// Response stream: `http::Response<BoxBody<Bytes, Infallible>>` -> EggServe
+// canonical responses without full buffering. EggServe stays the final framing
+// authority; SynVoid stays the application/security metadata authority.
 mod response_stream {
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -864,9 +794,6 @@ mod response_stream {
     use http_body_util::combinators::BoxBody;
     use http_body_util::BodyExt;
 
-    /// Test-only lazy bridge mirroring the intended production adapter:
-    /// frames are pulled on demand (never buffered by the converter) and
-    /// terminal trailer frames are captured for the canonical trailer slot.
     struct LazyFrameStream {
         inner: Option<BoxBody<Bytes, std::convert::Infallible>>,
         polls: Arc<AtomicUsize>,
@@ -942,7 +869,6 @@ mod response_stream {
                 Ok(c) => c.to_bytes(),
                 Err(never) => match never {},
             };
-            // Zero-length sources stay `Empty` (no invented framing).
             let canonical = if bytes.is_empty() {
                 ResponseBody::Empty
             } else {
@@ -1031,7 +957,6 @@ mod response_stream {
         assert_eq!(body.size_hint().exact(), None);
         let resp = http::Response::builder().status(200).body(body).unwrap();
         let converted = convert_response(resp, false, &polls, &slot).await.unwrap();
-        // Conversion itself must not poll the source.
         assert_eq!(polls.load(Ordering::SeqCst), 0);
         assert!(matches!(
             converted.body(),
@@ -1059,7 +984,6 @@ mod response_stream {
     async fn known_length_stream_preserves_length_hint() {
         let polls = no_polls();
         let slot = empty_slot();
-        // Exact-hint multi-frame source, forced through the streaming path.
         struct TwoFrames {
             chunks: Vec<Bytes>,
         }
@@ -1099,8 +1023,6 @@ mod response_stream {
 
     #[tokio::test]
     async fn upstream_early_termination_surfaces_as_stream_error() {
-        // A canonical stream whose producer fails mid-body: the error
-        // surfaces at the EggServe layer without synthesizing bytes.
         struct FailAfterOne {
             sent: bool,
         }
@@ -1123,8 +1045,6 @@ mod response_stream {
         let first = pinned.next().await.unwrap().unwrap();
         assert_eq!(&first[..], b"partial-");
         let err = pinned.next().await.unwrap().unwrap_err();
-        // Upstream detail is sanitized at the canonical layer: the error
-        // surfaces without leaking transport text.
         assert_eq!(err.to_string(), "response stream failed");
     }
 
@@ -1132,7 +1052,6 @@ mod response_stream {
     async fn trailers_cross_with_known_length_stream() {
         let polls = no_polls();
         let slot = empty_slot();
-        // Exact-hint source emitting data, then one terminal trailer frame.
         struct TrailerFrames {
             chunks: Vec<Bytes>,
             trailers: Option<http::HeaderMap>,
@@ -1218,7 +1137,6 @@ mod response_stream {
                 http_body::SizeHint::with_exact(5)
             }
         }
-        // HEAD: equivalent-GET length retained, no polling.
         let source_polls = Arc::new(AtomicUsize::new(0));
         let boxed: BoxBody<Bytes, std::convert::Infallible> = CountingFrames {
             chunks: vec![Bytes::from_static(b"hello")],
@@ -1233,7 +1151,6 @@ mod response_stream {
             Some(ResponseBody::EmptyWithLength(5))
         ));
         assert_eq!(source_polls.load(Ordering::SeqCst), 0);
-        // 204 with a (violating) body: dropped without polling.
         let source_polls = Arc::new(AtomicUsize::new(0));
         let boxed: BoxBody<Bytes, std::convert::Infallible> = CountingFrames {
             chunks: vec![Bytes::from_static(b"hello")],
@@ -1249,7 +1166,6 @@ mod response_stream {
             BodyLength::Known(0)
         ));
         assert_eq!(source_polls.load(Ordering::SeqCst), 0);
-        // 304 likewise.
         let boxed: BoxBody<Bytes, std::convert::Infallible> = CountingFrames {
             chunks: vec![Bytes::from_static(b"hello")],
             polls: source_polls.clone(),

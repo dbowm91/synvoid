@@ -566,9 +566,7 @@ impl WorkerMetrics {
     const MAX_PER_SITE_ENTRIES: usize = 10000;
 
     pub fn record_site_request_start(&self, site_id: &str) -> u64 {
-        // Phase 52: borrowed fast path for the common existing-site hit. No
-        // owned-key allocation and no capacity/eviction work unless the site
-        // is actually absent.
+        // The common existing-site path avoids allocation and eviction work.
         {
             let sites = self.per_site.lock();
             if let Some(site) = sites.get(site_id) {
@@ -821,12 +819,10 @@ mod tests {
         assert_eq!(payload.blocked_by_type.get("XPathInjection"), Some(&1));
     }
 
-    /// Phase 52: repeated hot-key accounting must not allocate a new key and
-    /// must not run eviction that removes unrelated idle entries.
+    /// Hot-key updates do not allocate keys or evict unrelated idle entries.
     #[test]
     fn existing_site_start_creates_no_key_and_evicts_nothing() {
         let metrics = WorkerMetrics::new();
-        // Seed one hot site and one idle site.
         metrics.record_site_request_start("hot-site");
         metrics.record_site_request_start("idle-site");
         metrics.record_site_request_end("idle-site", 1);
@@ -852,10 +848,7 @@ mod tests {
         );
     }
 
-    /// Phase 52: one logical blocked-egress event increments each exported
-    /// egress counter exactly once. (The postlude previously wrote global +
-    /// per-site egress twice per blocked response: once via the adapter and
-    /// once directly. The adapter path below is the single retained write.)
+    /// One blocked-egress event increments each exported counter exactly once.
     #[test]
     fn single_blocked_egress_event_counts_once() {
         use crate::bandwidth::{BandwidthProtocol, EgressDirection};

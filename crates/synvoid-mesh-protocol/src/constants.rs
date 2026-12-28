@@ -1,4 +1,5 @@
-//! Stable wire constants. Byte-compatibility anchors for Phase 27.
+//! Stable wire constants; changing them requires an explicit protocol-version
+//! migration.
 //!
 //! Values are copied verbatim from `synvoid-mesh/src/mesh/protocol.rs`.
 //! Do not change without an explicit protocol-version migration.

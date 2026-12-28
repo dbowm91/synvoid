@@ -74,11 +74,7 @@ where
     ) -> MarkImageRightsFut,
     MarkImageRightsFut: Future<Output = Bytes>,
 {
-    // Phase 01 (TLS convergence): the buffered upstream path now forwards the
-    // canonical `X-Forwarded-*` set like the streaming path does. Previously
-    // this function sent only method/url/body and dropped client headers,
-    // which diverged from `HttpsServer`'s streaming dispatch that built
-    // forward headers explicitly.
+    // Forward the canonical `X-Forwarded-*` set, matching streaming dispatch.
     let forward_headers = synvoid_proxy::build_forward_headers(
         client_ip,
         &parts.headers,
@@ -177,11 +173,8 @@ where
             Err(error) => Err(error),
         }
     } else {
-        // Phase 60: eggfetch lane. `max_response_size` stays enforced by the
-        // post-hoc `apply_response_size_limit` check below (→502), exactly
-        // like the legacy path which collected unbounded (`from_hyper`
-        // with `None`) and checked after: passing the limit into the lane
-        // would map oversize to 200-empty instead.
+        // Enforce `max_response_size` after collection; applying it in the
+        // transport lane would change the oversize response behavior.
         forwarding_client
             .send_buffered(
                 method.clone(),
@@ -288,8 +281,7 @@ where
                 builder = builder.header("Alt-Svc", alt_svc.as_str());
             }
 
-            // Audit finding S6a: cookie hardening is opt-in per site and
-            // runs after the upstream headers have been filtered.
+            // Cookie hardening is opt-in per site and runs after header filtering.
             let request_host = parts
                 .headers
                 .get(http::header::HOST)
@@ -302,8 +294,7 @@ where
                 target.site_config.security_headers.rewrite_upstream_cookies,
             );
 
-            // Audit finding S2: CORS needs the request Origin, so the grant
-            // is decided here where the request is still in hand.
+            // CORS grants are decided here while the request Origin is available.
             let request_origin = parts
                 .headers
                 .get(http::header::ORIGIN)

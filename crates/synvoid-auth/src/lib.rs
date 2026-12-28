@@ -1,19 +1,12 @@
 //! Authentication and user management.
 //!
-//! Provides user registration, login with bcrypt password hashing,
-//! session management with persistent storage, brute-force protection
-//! (account locking after repeated failures), and login audit logging.
-//! Also includes HTTP Basic auth support via the `basic` submodule.
+//! Provides registration, bcrypt login, session management with persistent
+//! storage, brute-force protection, login audit logging, and HTTP Basic auth.
 //!
-//! Phase 43 hardening:
-//! - CPU-hard bcrypt runs only behind [`crypto::PasswordCrypto`] (bounded
-//!   `spawn_blocking`, never on a Tokio core thread, never with the store
-//!   lock held).
-//! - Auth-store persistence is atomic (temp + fsync + rename) with
-//!   owner-only permissions from creation; a corrupt existing store fails
-//!   closed via [`AuthManager::try_new`] instead of becoming an empty DB.
-//! - Login audit retention is bounded at insertion ([`MAX_LOGIN_LOGS`]) and
-//!   expired sessions are pruned before snapshotting.
+//! Hardening invariants: bcrypt runs only behind [`crypto::PasswordCrypto`];
+//! auth-store writes are atomic (temp + fsync + rename) with owner-only
+//! permissions and corrupt stores fail closed via [`AuthManager::try_new`];
+//! login audit retention is bounded and expired sessions are pruned.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -38,7 +31,7 @@ pub use crypto::{
 };
 
 const MAX_SESSIONS_PER_USER: usize = 5;
-/// Bounded login-audit retention (Phase 43, Workstream G).
+/// Bounded login-audit retention.
 ///
 /// The whole store is cloned/serialized on every mutation, so an unbounded
 /// `login_logs` vector is disk-growth and write-amplification debt. 1000
@@ -103,7 +96,7 @@ pub struct LoginLog {
     pub reason: Option<String>,
 }
 
-/// Fail-closed auth-store load/persistence error (Phase 43, Workstream F).
+/// Fail-closed auth-store load/persistence error.
 ///
 /// A present-but-unreadable store must be a startup/control-plane error, not
 /// a silent empty database. Recovery requires explicit operator action
@@ -165,7 +158,7 @@ impl AuthManager {
         .expect("corrupt auth store: refusing to start from an empty database")
     }
 
-    /// Fail-closed constructor (Phase 43, Workstream F).
+    /// Fail-closed constructor.
     ///
     /// Missing store → `Ok` with an empty DB. Present but unreadable,
     /// unparsable, or overly permissive → `Err`, so a truncated/corrupt
@@ -314,7 +307,7 @@ impl AuthManager {
         Ok(store)
     }
 
-    /// Bounded audit append. Enforced on insertion (Phase 43 G).
+    /// Bounded audit append, enforced on insertion.
     fn push_login_log(store: &mut AuthStore, log: LoginLog) {
         store.login_logs.push(log);
         let len = store.login_logs.len();
@@ -340,7 +333,7 @@ impl AuthManager {
         }
     }
 
-    /// Atomic durable write (Phase 43 E): same discipline as the DNSSEC
+    /// Atomic durable write: same discipline as the DNSSEC
     /// keystore — restrictive dir, owner-only temp from creation, write all,
     /// `sync_all`, atomic rename, parent-dir sync where supported, cleanup
     /// temp on failure. Never deletes/replaces the last valid store until
@@ -584,7 +577,7 @@ impl AuthManager {
 
         // 2. Exactly one bounded bcrypt (real or dummy) off the core threads.
         // No second dummy verify: the single verify plus min-delay padding
-        // provides the timing property (Phase 43 D).
+        // provides the timing property.
         let op_start = std::time::Instant::now();
         let verify_result = self
             .crypto
@@ -1451,8 +1444,6 @@ mod tests {
         assert!(matches!(result, Err(AuthError::UserAlreadyExists)));
     }
 
-    // -- Phase 43 hardening tests (Workstream H) --------------------------
-
     #[tokio::test]
     async fn test_overload_fails_closed() {
         use std::time::Duration as StdDuration;
@@ -1486,7 +1477,6 @@ mod tests {
                 let _ = h.await;
             }
         });
-        // Direct primitive assertion: Busy maps to AuthBackendBusy.
         assert_eq!(
             map_crypto_error(PasswordCryptoError::Busy),
             AuthError::AuthBackendBusy
@@ -1612,7 +1602,6 @@ mod tests {
             )
             .await
             .unwrap();
-        // Persist a valid store.
         {
             let store = manager.store.read().await.clone();
             AuthManager::write_store_to_disk(&manager.data_dir, &store)
@@ -1794,14 +1783,13 @@ mod tests {
             .verify_login("sessuser", "password123", None, None)
             .await
             .unwrap();
-        // Expire it manually.
         {
             let mut store = manager.store.write().await;
             if let Some(s) = store.sessions.get_mut(&session.id) {
                 s.expires_at = Utc::now() - chrono::Duration::seconds(1);
             }
         }
-        // Snapshot pruning drops the expired session from disk writes.
+        // Snapshot pruning must drop the expired session before disk writes.
         {
             let store = manager.store.read().await;
             let mut snapshot = store.clone();

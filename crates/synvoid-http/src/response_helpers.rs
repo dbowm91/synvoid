@@ -94,12 +94,8 @@ pub fn wire_build_response_with_alt_svc(
     ))
 }
 
-/// Enforce the single-value invariant for `date`/`server` on Canonical H1
-/// responses (Phase 75): a relayed upstream value plus a site-generated one
-/// must not both reach the wire (duplicate `Date` is a spec violation and
-/// the direct-H1 final boundary fail-closes it to 500). The LAST occurrence
-/// wins so explicit site policy stays authoritative over relayed values.
-/// Single values pass through untouched.
+/// Keep one `date`/`server` value in the response. The last value wins so
+/// site-generated policy remains authoritative; single values pass through.
 pub fn dedupe_single_value_response_headers<B>(resp: Response<B>) -> Response<B> {
     let (mut parts, body) = resp.into_parts();
     for name in ["date", "server"] {
@@ -139,14 +135,8 @@ pub fn apply_security_headers(
     apply_security_headers_for_origin(builder, security_headers, global_security_headers, None)
 }
 
-/// Origin-aware security-header application (audit findings S2 and S5).
-///
-/// [`SiteSecurityHeadersConfig::resolved_enabled`] is the single owner of the
-/// decision: a site that sets `enabled` wins in both directions, and
-/// `global_security_headers` is only the default for sites that leave it
-/// unset. The request `Origin` is needed because CORS grants are decided per
-/// request. Callers without an origin use [`apply_security_headers`], which
-/// passes `None` and therefore emits no CORS grant.
+/// Applies the site's resolved security-header policy and evaluates CORS
+/// using the request `Origin`. Without an origin, no CORS grant is emitted.
 pub fn apply_security_headers_for_origin(
     builder: http::response::Builder,
     security_headers: &SiteSecurityHeadersConfig,

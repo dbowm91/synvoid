@@ -1,10 +1,8 @@
 //! Root-test ownership: COMPOSITION
 //! Rationale: validates mesh startup composition across transport, lifecycle, cert, topology
 //!
-//! Behavioral tests for mesh startup rollback (Iteration 69, Phase 21).
-//!
-//! These tests use failure-injection hooks to verify that `MeshTransport::start()`
-//! properly rolls back on failure and leaves the lifecycle in a recoverable state.
+//! Failure-injection tests verify that `MeshTransport::start()` rolls back
+//! after errors and leaves the lifecycle recoverable.
 
 use std::fs;
 use std::sync::Arc;
@@ -63,16 +61,16 @@ fn make_test_transport() -> Arc<MeshTransport> {
         config,
         topology,
         cert_manager,
-        None, // record_store
-        None, // routing_manager
-        None, // threat_intel
-        None, // mesh_signer
-        None, // stake_manager
-        None, // backend_pool
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     ))
 }
 
-// ── Phase 21: Startup Rollback Behavioral Tests ──────────────────────────────
+// Startup rollback
 
 #[test]
 fn test_hook_set_and_clear() {
@@ -81,7 +79,6 @@ fn test_hook_set_and_clear() {
     // Initially no hook
     assert!(!transport.has_startup_failure_hook());
 
-    // Set a hook
     transport.set_startup_failure_hook(|point| {
         if point == StartupFailurePoint::AfterCriticalTasks {
             Err("injected failure".to_string())
@@ -91,7 +88,6 @@ fn test_hook_set_and_clear() {
     });
     assert!(transport.has_startup_failure_hook());
 
-    // Clear the hook
     transport.clear_startup_failure_hook();
     assert!(!transport.has_startup_failure_hook());
 }
@@ -109,7 +105,6 @@ fn test_hook_replacement() {
         }
     });
 
-    // Replace with second hook
     transport.set_startup_failure_hook(|point| {
         if point == StartupFailurePoint::DuringRuntimeStart {
             Err("second failure".to_string())
@@ -118,7 +113,6 @@ fn test_hook_replacement() {
         }
     });
 
-    // Hook is set (replacement worked)
     assert!(transport.has_startup_failure_hook());
 
     transport.clear_startup_failure_hook();
@@ -146,7 +140,6 @@ fn test_startup_failure_point_equality() {
 
 #[test]
 fn test_startup_failure_point_debug() {
-    // Verify Debug is implemented for all variants
     let _ = format!("{:?}", StartupFailurePoint::AfterCriticalTasks);
     let _ = format!("{:?}", StartupFailurePoint::DuringSeedBootstrap);
     let _ = format!("{:?}", StartupFailurePoint::DuringPeerConnect);
@@ -168,7 +161,6 @@ fn test_rollback_requires_recover_before_retry() {
     let mut state = MeshLifecycleState::Failed;
     assert!(!state.can_start());
 
-    // Recover via transition_to_stopped
     state.transition_to_stopped();
     assert_eq!(state, MeshLifecycleState::Stopped);
 
@@ -190,7 +182,6 @@ fn test_lifecycle_not_stuck_at_starting_after_failure() {
     assert_eq!(state, MeshLifecycleState::Failed);
     assert!(!state.can_start());
 
-    // Recover to Stopped, then start again
     state.transition_to_stopped();
     assert!(state.can_start());
     state.transition_to_starting().unwrap();
@@ -232,14 +223,13 @@ fn test_hook_invoked_with_correct_point() {
         }
     });
 
-    // Verify the hook is set
     assert!(transport.has_startup_failure_hook());
 
     transport.clear_startup_failure_hook();
     assert!(!transport.has_startup_failure_hook());
 }
 
-// ── Phase 17: Commit/Rollback Behavioral Tests (Iteration 71) ───────────────
+// Commit and rollback
 
 /// Test that rollback_and_return helper exists and constructs
 /// StartupRollbackFailed when rollback has errors.
@@ -415,7 +405,7 @@ fn test_rollback_timeout_config_exists() {
     );
 }
 
-// ── Phase 19: Rollback Deadline Edge-Case Tests (Iteration 71) ───────────────
+// Rollback deadlines
 
 /// Test that RollbackReport tracks timeout/abort counts.
 #[test]
@@ -454,8 +444,6 @@ fn test_rollback_timeout_default_reasonable() {
         "config must have startup_rollback_timeout_secs"
     );
 }
-
-// ── Phase 16: Accept Loop Report Wiring Tests (Iteration 71) ─────────────────
 
 /// Test that accept loop report is wired into shutdown.
 #[test]
@@ -507,7 +495,6 @@ fn test_shutdown_reads_accept_loop_report() {
 #[test]
 fn test_accept_loop_report_not_deferred() {
     let content = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
-    // Find the MeshAcceptLoopReport struct definition area
     let report_start = content
         .find("pub struct MeshAcceptLoopReport")
         .expect("MeshAcceptLoopReport struct not found");
@@ -523,7 +510,6 @@ fn test_accept_loop_report_not_deferred() {
 #[test]
 fn test_shutdown_report_not_non_authoritative() {
     let content = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
-    // Find the MeshShutdownReport struct definition area
     let report_start = content
         .find("pub struct MeshShutdownReport")
         .expect("MeshShutdownReport struct not found");
@@ -561,7 +547,7 @@ fn test_stop_server_exists() {
     );
 }
 
-// ── Phase 18: Behavioral Tests For Shared Report Wiring ──────────────────────
+// Shared report wiring
 
 #[test]
 fn accept_loop_report_is_shared_via_arc_in_clone() {
@@ -595,8 +581,6 @@ fn accept_loop_report_reset_per_startup_generation() {
     );
 }
 
-// ── Phase 19: Behavioral Tests For Verification State ────────────────────────
-
 #[test]
 fn rollback_and_return_merges_verification_before_lifecycle_selection() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -623,7 +607,7 @@ fn rollback_and_return_merges_verification_before_lifecycle_selection() {
     );
 }
 
-// ── Phase 20-23: Selective Rollback/Topology/DHT/Preflight Tests ────────────
+// Selective rollback and preflight
 
 #[test]
 fn rollback_selective_session_cleanup_uses_staged_ids() {
@@ -631,7 +615,7 @@ fn rollback_selective_session_cleanup_uses_staged_ids() {
 
     // Rollback should iterate staged peers for selective cleanup.
     // Accept either the old staged_session_ids pattern or the new
-    // stop_staged_peer_activity per-peer pattern (Iteration 75).
+    // stop_staged_peer_activity per-peer pattern.
     assert!(
         content.contains("staged_session_ids")
             || content.contains("created_peers.iter()")
@@ -663,7 +647,7 @@ fn dht_rollback_uses_node_id_not_session_id() {
     );
 }
 
-// ── Phase 24: Guardrail Updates ─────────────────────────────────────────────
+// Rollback guardrails
 
 #[test]
 fn can_start_rejects_failed_state() {
@@ -822,8 +806,6 @@ fn rollback_abort_count_from_exits() {
     );
 }
 
-// ── Phase 21: Task-Group Replacement Tests ───────────────────────────────────
-
 #[test]
 fn commit_startup_rejects_non_empty_task_group() {
     let tg = MeshTaskGroup::new();
@@ -845,11 +827,9 @@ fn empty_task_group_commit_succeeds() {
     let tg = MeshTaskGroup::new();
     let stage = MeshStartupStage::new(tg);
     assert!(!stage.has_resources());
-    // task_group field is pub(crate); verify via has_resources() which checks
-    // runtime_started and created_peers are both empty/false.
+    // task_group is pub(crate); has_resources() checks runtime_started and
+    // created_peers are both empty/false.
 }
-
-// ── Phase 22: Topology Snapshot Timing Tests ─────────────────────────────────
 
 #[test]
 fn staged_topology_snapshot_stores_peer_state() {
@@ -958,7 +938,7 @@ fn topology_snapshot_existing_peer_preserves_state() {
     assert!(prev.peer_state.is_trusted);
 }
 
-// ── Phase 23: DHT Mutation Tests ─────────────────────────────────────────────
+// DHT mutation rollback
 
 #[test]
 fn dht_mutation_none_for_disabled_dht() {
@@ -1047,7 +1027,7 @@ fn dht_mutation_previous_in_place_preserves_state() {
     ));
 }
 
-// ── Phase 24: Recovery Completeness Tests ────────────────────────────────────
+// Recovery completeness
 
 #[test]
 fn recovery_verification_checks_all_registries() {
@@ -1085,8 +1065,6 @@ fn failed_startup_residue_cleared_after_recovery() {
     assert!(r.is_none());
 }
 
-// ── Phase 18: Generation Wiring Tests ────────────────────────────────────────
-
 #[test]
 fn session_generation_not_always_zero() {
     let code = include_str!("../crates/synvoid-mesh/src/mesh/transport.rs");
@@ -1097,7 +1075,7 @@ fn session_generation_not_always_zero() {
     );
 }
 
-// ── Phase 25: Abort-Await Deadline Tests ──────────────────────────────────────
+// Abort and await deadlines
 
 #[test]
 fn abort_always_followed_by_await() {
@@ -1115,7 +1093,7 @@ fn abort_always_followed_by_await() {
     }
 }
 
-// ── Phase 12: RollbackReport Session Fields Tests ────────────────────────────
+// Rollback report session fields
 
 #[test]
 fn rollback_report_session_fields_separated() {
@@ -1149,7 +1127,7 @@ fn shutdown_report_has_failed_peer_sessions() {
     assert_eq!(report.failed_peer_sessions, 1);
 }
 
-// ── Phase 8: FailedStartupResidue Tests ──────────────────────────────────────
+// Failed startup residue
 
 #[test]
 fn failed_startup_residue_retains_peers() {
@@ -1205,12 +1183,9 @@ fn recovery_verification_has_issues() {
     assert_eq!(v.issues.len(), 1);
 }
 
-// ── Phase 42: Recovery Residue Test ─────────────────────────────────────────
-
 #[tokio::test]
 async fn test_recovery_applies_residue_before_clearing() {
-    // Verify that recover_failed_state() reads and applies
-    // failed_startup_residue before clearing it (Iteration 74, Phase 42).
+    // Verify that recover_failed_state() reads and applies failed_startup_residue before clearing it.
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
 
     // Verify recover_failed_state takes residue before clearing
@@ -1242,11 +1217,11 @@ async fn test_recovery_applies_residue_before_clearing() {
     );
 }
 
-// ── Phase 43: Recovery Partial Failure Test ──────────────────────────────────
+// Partial recovery failure
 
 #[tokio::test]
 async fn test_recovery_retains_residue_on_partial_failure() {
-    // Verify that partial recovery retains unresolved peers (Iteration 74, Phase 43).
+    // Verify that partial recovery retains unresolved peers.
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let recovery_fn = extract_function(&source, "recover_failed_state");
 
@@ -1263,11 +1238,9 @@ async fn test_recovery_retains_residue_on_partial_failure() {
     );
 }
 
-// ── Phase 44: Session Reaper Await Test ──────────────────────────────────────
-
 #[tokio::test]
 async fn test_session_reaper_awaits_removed_handles() {
-    // Verify that the session reaper awaits handles after removing them (Iteration 74, Phase 44).
+    // Verify that the session reaper awaits handles after removing them.
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let reaper_fn = extract_function(&source, "spawn_session_reaper");
 
@@ -1284,11 +1257,11 @@ async fn test_session_reaper_awaits_removed_handles() {
     );
 }
 
-// ── Phase 45: Session Reaper Cancellation Test ───────────────────────────────
+// Session reaper shutdown
 
 #[tokio::test]
 async fn test_session_reaper_respects_shutdown() {
-    // Verify that the session reaper exits on shutdown signal (Iteration 74, Phase 45).
+    // Verify that the session reaper exits on shutdown signal.
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let reaper_fn = extract_function(&source, "spawn_session_reaper");
 
@@ -1311,11 +1284,8 @@ async fn test_session_reaper_respects_shutdown() {
     );
 }
 
-// ── Phase 46: Reaper Lag Test ────────────────────────────────────────────────
-
 #[tokio::test]
 async fn test_session_reaper_handles_lag() {
-    // Verify that the session reaper handles broadcast lag (Iteration 74, Phase 46).
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let reaper_fn = extract_function(&source, "spawn_session_reaper");
 
@@ -1332,11 +1302,8 @@ async fn test_session_reaper_handles_lag() {
     );
 }
 
-// ── Phase 47: Auxiliary Reaper Test ──────────────────────────────────────────
-
 #[tokio::test]
 async fn test_auxiliary_reaper_exists() {
-    // Verify that the auxiliary task reaper is implemented (Iteration 74, Phase 47).
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
 
     // Must have spawn_auxiliary_reaper
@@ -1366,11 +1333,8 @@ async fn test_auxiliary_reaper_exists() {
     );
 }
 
-// ── Phase 48: Global Generation Test ────────────────────────────────────────
-
 #[tokio::test]
 async fn test_global_session_generation() {
-    // Verify that all session paths use the transport-global generation (Iteration 74, Phase 48).
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
 
     // connect_to_peer must use session_generation.fetch_add
@@ -1388,11 +1352,11 @@ async fn test_global_session_generation() {
     );
 }
 
-// ── Phase 49: Stale Accept Report Test ───────────────────────────────────────
+// Stale accept reports
 
 #[tokio::test]
 async fn test_stale_accept_report_suppression() {
-    // Verify that stale accept-loop counts are suppressed (Iteration 74, Phase 49).
+    // Verify that stale accept-loop counts are suppressed.
     let source = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     let shutdown_fn = extract_function(&source, "shutdown_with_timeout");
 
@@ -1409,11 +1373,9 @@ async fn test_stale_accept_report_suppression() {
     );
 }
 
-// ── Phase 50-51: Snapshot Struct Tests ──────────────────────────────────────
-
 #[tokio::test]
 async fn test_dht_peer_snapshot_has_all_contact_fields() {
-    // Verify DhtPeerSnapshot stores complete PeerContact (Iteration 75, Phase 3).
+    // Verify DhtPeerSnapshot stores complete PeerContact.
     let contact = PeerContact::new(
         NodeId::from_node_id_string("test-node"),
         "test-node".to_string(),
@@ -1426,7 +1388,6 @@ async fn test_dht_peer_snapshot_has_all_contact_fields() {
     .with_pow(12345, vec![1, 2, 3, 4]);
     let snapshot = DhtPeerSnapshot { contact };
 
-    // Verify all fields are accessible via the contact
     assert_eq!(snapshot.contact.node_id_string, "test-node");
     assert_eq!(snapshot.contact.address, "10.0.0.1");
     assert_eq!(snapshot.contact.port, 443);
@@ -1439,7 +1400,7 @@ async fn test_dht_peer_snapshot_has_all_contact_fields() {
 
 #[tokio::test]
 async fn test_peer_state_snapshot_preserves_all_fields() {
-    // Verify StagedTopologySnapshot stores complete PeerState (Iteration 74, Phase 50).
+    // Verify StagedTopologySnapshot stores complete PeerState.
     let peer_state = PeerState {
         node_id: "test-node".to_string(),
         address: "10.0.0.1:443".to_string(),
@@ -1478,8 +1439,6 @@ async fn test_peer_state_snapshot_preserves_all_fields() {
     assert_eq!(snapshot.peer_state.wireguard_port, Some(51820));
 }
 
-// ── Phase 53: No-Loss Snapshot Guard ────────────────────────────────────────
-
 #[test]
 fn test_dht_snapshot_covers_peer_contact_fields() {
     let snapshot_source = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
@@ -1490,8 +1449,6 @@ fn test_dht_snapshot_covers_peer_contact_fields() {
         "DhtPeerSnapshot must have a 'contact' field storing the complete PeerContact"
     );
 }
-
-// ── Phase 11: Topology Secondary-Index Tests (Iteration 75) ────────────────
 
 /// Helper to create a non-default PeerState with distinct values for every field.
 fn make_distinct_peer_state(node_id: &str, is_global: bool) -> PeerState {
@@ -1542,7 +1499,6 @@ fn make_distinct_peer_state(node_id: &str, is_global: bool) -> PeerState {
 async fn test_restore_global_to_non_global_removes_from_global_nodes() {
     let transport = make_test_transport();
 
-    // Add a non-global peer
     let peer = make_distinct_peer_state("node-restore-1", false);
     transport
         .get_topology()
@@ -1556,7 +1512,6 @@ async fn test_restore_global_to_non_global_removes_from_global_nodes() {
         "non-global peer should not be in global_nodes after restore"
     );
 
-    // Now simulate startup writing a global version
     let mut global_peer = peer.clone();
     global_peer.is_global = true;
     transport
@@ -1593,7 +1548,6 @@ async fn test_rollback_removes_new_global_peer_entirely() {
     let peer = make_distinct_peer_state("node-new-global", true);
     transport.get_topology().restore_peer_state(peer).await;
 
-    // Verify present in both primary store and global_nodes
     assert!(
         transport
             .get_topology()
@@ -1635,7 +1589,6 @@ async fn test_rollback_removes_new_global_peer_entirely() {
 async fn test_restore_non_global_to_global_adds_to_global_nodes() {
     let transport = make_test_transport();
 
-    // Add a global peer
     let peer = make_distinct_peer_state("node-restore-2", true);
     transport
         .get_topology()
@@ -1648,7 +1601,6 @@ async fn test_restore_non_global_to_global_adds_to_global_nodes() {
         "global peer should be in global_nodes after restore"
     );
 
-    // Simulate startup writing a non-global version
     let mut non_global_peer = peer.clone();
     non_global_peer.is_global = false;
     transport
@@ -1686,7 +1638,6 @@ async fn test_complete_field_equality_after_rollback() {
         peer_state: original.clone(),
     };
 
-    // Restore the original state
     transport.get_topology().restore_peer_state(original).await;
 
     // Verify exact match via topology_matches_snapshot
@@ -1698,7 +1649,6 @@ async fn test_complete_field_equality_after_rollback() {
         "topology_matches_snapshot must return true after exact restoration"
     );
 
-    // Verify all fields individually for clarity
     let current = transport
         .get_topology()
         .get_peer("node-complete")
@@ -1740,7 +1690,6 @@ async fn test_complete_field_equality_after_rollback() {
     assert_eq!(current.advertised_port, Some(9443));
     assert_eq!(current.previous_reputation, Some(0.73));
 
-    // Verify global_nodes membership
     let globals = transport.get_topology().get_global_nodes().await;
     assert!(
         globals.contains(&"node-complete".to_string()),
@@ -1753,7 +1702,6 @@ async fn test_complete_field_equality_after_rollback() {
 async fn test_topology_matches_snapshot_detects_global_mismatch() {
     let transport = make_test_transport();
 
-    // Create a global peer
     let peer = make_distinct_peer_state("node-mismatch", true);
     transport.get_topology().restore_peer_state(peer).await;
 
@@ -1779,7 +1727,6 @@ async fn test_topology_matches_snapshot_detects_global_mismatch() {
 async fn test_topology_matches_snapshot_detects_capability_mismatch() {
     let transport = make_test_transport();
 
-    // Restore a peer with specific capabilities
     let peer = make_distinct_peer_state("node-caps", false);
     transport.get_topology().restore_peer_state(peer).await;
 
@@ -1834,11 +1781,11 @@ async fn test_topology_matches_snapshot_detects_timestamp_mismatch() {
     );
 }
 
-// ── Phase 16: Late-Write Race Test (Iteration 75, Part C) ────────────────────
+// Late-write race
 
 /// Verify that rollback stops peer sessions BEFORE logical restoration.
 ///
-/// The Iteration 75 invariant: no peer/session/auxiliary task that can
+/// Rollback invariant: no peer/session/auxiliary task that can
 /// mutate topology or DHT remains live before restoration begins. This
 /// test checks the structural ordering in rollback_startup() to ensure
 /// session teardown appears before `restore_peer_logical_state`.
@@ -1861,7 +1808,7 @@ fn test_rollback_stops_sessions_before_logical_restoration() {
         idx_session_teardown < idx_restore,
         "Session/auxiliary teardown (stop_staged_peer_activity at pos {idx_session_teardown}) \
          must occur BEFORE logical restoration (pos {idx_restore}). \
-         This is the Iteration 75 invariant: physical teardown before logical restoration."
+         Physical teardown must occur before logical restoration."
     );
 
     // The session teardown must also appear before the topology/DHT verification
@@ -1922,7 +1869,7 @@ fn test_stop_staged_peer_activity_cancels_auxiliary_before_session() {
     );
 }
 
-// ── Phase 17: Auxiliary Late-Write Test (Iteration 75, Part C) ────────────────
+// Auxiliary late-write race
 
 /// Verify that rollback terminates auxiliary tasks BEFORE logical restoration.
 ///
@@ -1951,7 +1898,6 @@ fn test_rollback_cancels_auxiliary_tasks_before_restoration() {
          BEFORE restore_and_verify_peer_logical_state in rollback_startup"
     );
 
-    // Verify the stop_staged_peer_activity helper itself cancels auxiliary tasks
     let helper_body = extract_function(&content, "stop_staged_peer_activity");
     assert!(
         helper_body.contains("cancel_auxiliary_tasks_for_sessions"),
@@ -1974,7 +1920,7 @@ fn test_rollback_cancels_auxiliary_tasks_before_restoration() {
     );
 }
 
-// ── Part D: Verification-Failure Residue Retention Tests ────────────────────
+// Verification-failure residue
 
 /// Verify that rollback_startup uses restore_and_verify_peer_logical_state()
 /// (combined restore + verify) rather than separate restore and verify loops.
@@ -2099,15 +2045,14 @@ fn test_restore_and_verify_method_exists() {
     );
 }
 
-// ── Iteration 76: Part A — Zero-budget rollback finalization ──────────────
+// Zero-budget rollback finalization
 
 /// Verify that `rollback_startup` ALWAYS calls `join_all` on the staged
-/// `MeshTaskGroup`, even when the remaining budget is zero. Prior to
-/// Iteration 76 Part A, the call site skipped `join_all` entirely if
-/// `task_remaining.is_zero()`, leaving tasks orphaned in the registry.
+/// `MeshTaskGroup`, even when the remaining budget is zero: the call site
+/// must not skip `join_all` when `task_remaining.is_zero()`.
 ///
-/// This test reads the source to enforce the post-fix invariant: there is
-/// no conditional skip path between `task_remaining` and `join_all`.
+/// This test reads the source to enforce the invariant: there is no
+/// conditional skip path between `task_remaining` and `join_all`.
 #[test]
 fn test_rollback_startup_always_finalizes_task_group() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -2124,7 +2069,7 @@ fn test_rollback_startup_always_finalizes_task_group() {
     // skip-block must not be present.
     assert!(
         !rollback_body.contains("if task_remaining.is_zero()"),
-        "rollback_startup must not skip join_all when budget is zero (Iteration 76 Part A)"
+        "rollback_startup must not skip join_all when budget is zero"
     );
 
     // The pre-fix variant used a `let _exits = group.join_all(...)` form
@@ -2138,7 +2083,7 @@ fn test_rollback_startup_always_finalizes_task_group() {
 
 /// Verify that `recover_failed_state` ALWAYS finalizes its task group, even
 /// under a zero remaining budget. Recovery is a sibling of rollback and
-/// must not regress the Iteration 76 Part A contract.
+/// must not regress that contract.
 #[test]
 fn test_recover_failed_state_always_finalizes_task_group() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
@@ -2152,16 +2097,14 @@ fn test_recover_failed_state_always_finalizes_task_group() {
     // No zero-budget skip path.
     assert!(
         !recovery_body.contains("if task_remaining.is_zero()"),
-        "recover_failed_state must not skip join_all when budget is zero (Iteration 76 Part A)"
+        "recover_failed_state must not skip join_all when budget is zero"
     );
 }
-
-// ── Iteration 76: Part B — Cooperative session cancellation ───────────────
 
 /// Verify that `stop_staged_peer_activity` always sends the cooperative
 /// shutdown signal before draining/aborting the session handle.
 ///
-/// This is the Iteration 76 Part B invariant: the session's
+/// Cooperative-cancellation invariant: the session's
 /// `peer_message_loop` must be given a chance to observe the watch signal
 /// and run its child JoinSet drain path before parent abort is considered.
 #[test]
@@ -2189,7 +2132,7 @@ fn test_stop_peer_session_task_helper_exists() {
     let content = read_file("crates/synvoid-mesh/src/mesh/transport.rs");
     assert!(
         content.contains("fn stop_peer_session_task"),
-        "transport.rs must define stop_peer_session_task helper (Iteration 76 Part B)"
+        "transport.rs must define stop_peer_session_task helper"
     );
     assert!(
         content.contains("PeerSessionStopOutcome"),
@@ -2198,8 +2141,7 @@ fn test_stop_peer_session_task_helper_exists() {
 }
 
 /// Verify that `PeerSessionTask` carries a `shutdown_tx` field so the
-/// session can be cooperatively cancelled. This is the Iteration 76 Part B
-/// type-level invariant.
+/// session can be cooperatively cancelled (type-level invariant).
 #[test]
 fn test_peer_session_task_has_shutdown_tx() {
     let content = read_file("crates/synvoid-mesh/src/mesh/lifecycle.rs");
@@ -2217,7 +2159,6 @@ fn test_peer_session_task_has_shutdown_tx() {
         .find('{')
         .map(|i| struct_start + i)
         .expect("PeerSessionTask must have a body");
-    // Scan forward to find the closing brace at depth 0.
     let mut depth = 0i32;
     let mut struct_end = struct_body_start;
     for (i, ch) in content[struct_body_start..].char_indices() {
@@ -2240,8 +2181,6 @@ fn test_peer_session_task_has_shutdown_tx() {
     );
 }
 
-// ── Iteration 76: Part C — Safe DHT force restoration ─────────────────────
-
 /// Verify that `KBucket::force_replace` returns a `Result` (not an `Option`)
 /// so that a full bucket with an absent target can fail closed without
 /// evicting an unrelated contact. The historical signature was
@@ -2259,7 +2198,6 @@ fn test_kbucket_force_replace_returns_result() {
     let sig_pos = content
         .find(sig_marker)
         .expect("force_replace must be defined");
-    // Walk forward to find the return-type `->` (it may span multiple lines).
     let after_sig = &content[sig_pos..];
     let arrow_pos = after_sig
         .find("->")
@@ -2271,7 +2209,7 @@ fn test_kbucket_force_replace_returns_result() {
     let return_type = &after_sig[arrow_pos..return_type_end];
     assert!(
         return_type.contains("Result"),
-        "force_replace must return Result, not Option (Iteration 76 Part C). Found: {return_type}"
+        "force_replace must return Result, not Option. Found: {return_type}"
     );
     assert!(
         return_type.contains("ForceRestoreError"),
@@ -2295,7 +2233,7 @@ fn test_routing_table_force_restore_returns_typed_error() {
     );
 }
 
-// ── Iteration 76: Part E — Refined stream timeout semantics ───────────────
+// Peer stream timeout semantics
 
 /// Verify that the peer message loop applies a per-message read timeout
 /// distinctly from the optional total stream lifetime timeout. The two
@@ -2318,19 +2256,17 @@ fn test_peer_message_loop_has_distinct_timeouts() {
         "transport_peer.rs must define an opt-in total stream lifetime timeout"
     );
 
-    // Iteration 77 removed `apply_read_timeouts` — read timeout is now at
-    // actual read operations via `read_exact_with_timeout`.
+    // `apply_read_timeouts` was removed; read timeout is now at actual read
+    // operations via `read_exact_with_timeout`.
     assert!(
         content.contains("read_exact_with_timeout"),
-        "transport_peer.rs must define read_exact_with_timeout at actual read sites (Iteration 77)"
+        "transport_peer.rs must define read_exact_with_timeout at actual read sites"
     );
     assert!(
         !content.contains("fn apply_read_timeouts"),
-        "apply_read_timeouts must be removed — read timeout is now at actual reads (Iteration 77)"
+        "apply_read_timeouts must be removed — read timeout is now at actual reads"
     );
 }
-
-// --- Iteration 87 Phase 7: DHT behavioral tests ---
 
 #[tokio::test]
 async fn dht_routing_init_before_bootstrap_invariant() {
@@ -2366,12 +2302,10 @@ async fn dht_init_records_snapshot_for_rollback() {
     let tg = MeshTaskGroup::new();
     let mut stage = MeshStartupStage::new(tg);
 
-    // record_dht_init accepts a snapshot with was_initialized_this_attempt=true
     stage.record_dht_init(DhtInitializationSnapshot {
         was_initialized_this_attempt: true,
     });
 
-    // Overwrite with false to verify the method can be called repeatedly
     stage.record_dht_init(DhtInitializationSnapshot {
         was_initialized_this_attempt: false,
     });
@@ -2431,7 +2365,6 @@ async fn dht_maintenance_after_init_ordering() {
 #[test]
 fn dht_startup_policy_has_initialization_field() {
     let policy = MeshStartupPolicy::default();
-    // Verify the field exists and has a default value
     assert!(
         !policy.require_dht_initialization,
         "require_dht_initialization should default to false"
@@ -2441,7 +2374,6 @@ fn dht_startup_policy_has_initialization_field() {
 #[test]
 fn dht_startup_report_has_routing_initialized() {
     let report = MeshStartupReport::default();
-    // Verify the field exists and has a default value
     assert!(
         !report.dht_routing_initialized,
         "dht_routing_initialized should default to false"
@@ -2476,8 +2408,6 @@ async fn dht_add_peer_checked_rejects_uninitialized() {
     assert_eq!(result.unwrap_err(), "DHT routing table not initialized");
 }
 
-// ── Phase 20: State-aware hook test ──────────────────────────────────────────
-
 #[test]
 fn dht_hook_fires_after_initialization_before_peers() {
     let config = Arc::new(MeshConfig::default());
@@ -2490,15 +2420,14 @@ fn dht_hook_fires_after_initialization_before_peers() {
         config,
         topology,
         cert_manager,
-        None,             // record_store
-        Some(rm.clone()), // routing_manager
-        None,             // threat_intel
-        None,             // mesh_signer
-        None,             // stake_manager
-        None,             // backend_pool
+        None,
+        Some(rm.clone()),
+        None,
+        None,
+        None,
+        None,
     ));
 
-    // Track hook invocations using plain Mutex (safe from sync context).
     let after_dht_init_seen = Arc::new(std::sync::Mutex::new(false));
     let peer_connect_seen = Arc::new(std::sync::Mutex::new(false));
 
@@ -2525,7 +2454,6 @@ fn dht_hook_fires_after_initialization_before_peers() {
         }
     });
 
-    // Run startup in a tokio runtime.
     let rt = tokio::runtime::Runtime::new().unwrap();
     let result = rt.block_on(transport.start());
 

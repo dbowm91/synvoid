@@ -1,7 +1,4 @@
-//! Recursive DNS Cache with RFC 2308 Negative Caching Support
-//!
-//! This module provides a specialized cache for recursive DNS resolution,
-//! optimized for handling both positive and negative cache responses.
+//! Recursive DNS cache with RFC 2308 negative caching support.
 
 use std::net::IpAddr;
 use std::sync::Arc;

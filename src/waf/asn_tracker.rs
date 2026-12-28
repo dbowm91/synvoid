@@ -179,9 +179,8 @@ impl AsnTracker {
             return AsnCheckResult::Pass;
         }
 
-        // Monotonic tick for the sliding windows (Phase 33): wall-clock
-        // seconds previously aliased adjacent buckets and could step
-        // backwards under NTP corrections. Limits are unchanged.
+        // Monotonic tick for the sliding windows: wall-clock seconds aliased
+        // adjacent buckets and could step backwards under NTP corrections.
         let now_ms = self.clock.now_ms();
         let truncated_ip = Self::truncate_ip(client_ip);
 
@@ -361,7 +360,6 @@ impl AsnTracker {
                 .unique_ips
                 .retain(|_, &mut first_seen| first_seen > cutoff);
         }
-        // Drop outer states whose inner maps are now empty to bound growth.
         let empty: Vec<u32> = self
             .asn_windows
             .iter()

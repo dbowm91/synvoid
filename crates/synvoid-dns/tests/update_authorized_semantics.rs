@@ -132,8 +132,7 @@ fn update_authorized_add_a_record_succeeds() {
     );
 
     let z = zones.get("example.test").unwrap();
-    // The store keys records by the origin-relative owner name the query
-    // path looks up (D22): "new.example.test" becomes "new".
+    // The store uses the origin-relative owner name expected by lookup.
     let key = ("new".to_string(), RecordType::A);
     assert!(
         z.records.contains_key(&key),

@@ -151,7 +151,6 @@ pub struct CommandPlan {
 /// Validates mutual exclusivity of worker modes and classifies the command
 /// without launching any runtime or performing I/O.
 pub fn plan_command(args: &Args) -> Result<CommandPlan, CommandPlanError> {
-    // Validate mutual exclusivity of worker modes
     let worker_mode_count = [
         args.worker,
         args.cpu_worker,
@@ -256,7 +255,6 @@ pub fn plan_command(args: &Args) -> Result<CommandPlan, CommandPlanError> {
     } else if args.yara_jail {
         SynvoidCommandPlan::Runtime(RuntimeCommand::YaraJail)
     } else {
-        // Default: Supervisor
         SynvoidCommandPlan::Runtime(RuntimeCommand::Supervisor)
     };
 
@@ -617,7 +615,7 @@ mod tests {
         ));
     }
 
-    // --- Iteration 108: Precedence and combination tests ---
+    // Precedence and combination tests
 
     #[test]
     fn configtest_takes_precedence_over_runtime_flags() {
@@ -720,7 +718,6 @@ mod tests {
         args.control_addr = Some("127.0.0.1:9443".to_string());
         args.control_api_tls = true;
         let plan = plan_command(&args).unwrap();
-        // restart is a pre-action; status is the main plan
         assert!(matches!(
             plan.pre_action,
             Some(CommandPreAction::RestartSupervisor { .. })
@@ -828,7 +825,6 @@ mod tests {
         }
     }
 
-    // Table-driven worker mode mutual exclusion test
     #[test]
     fn worker_mode_mutual_exclusion_all_pairs() {
         let modes = [

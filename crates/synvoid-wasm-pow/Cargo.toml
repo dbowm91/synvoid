@@ -28,16 +28,9 @@ base64 = "0.22"
 tracing = "0.1"
 tracing-wasm = "0.2"
 
-# Post-quantum cryptography - final FIPS 203 ML-KEM-768 (Phase 44).
-# RustCrypto `ml-kem` (pure Rust, no_std + alloc) replaces the draft-Kyber
-# `pqc_kyber_edit` fork: the fork's wire encoding is NOT byte-compatible with
-# final ML-KEM despite matching sizes (proven by cross-impl mismatch test),
-# and its KyberSlash provenance relied on a renamed package escaping audit.
-# Server side already speaks final ML-KEM via aws-lc-rs (`pqc` crate), so both
-# ends are now FIPS 203 final and interop was verified bidirectionally.
-# Features: alloc (default) for no_std compat; zeroize for key zeroization on
-# drop. No `getrandom` feature: randomness comes from getrandom 0.2 (js) via
-# a local rand_core 0.10 adapter, keeping the proven wasm JS entropy path.
+# Final FIPS 203 ML-KEM-768 via RustCrypto ml-kem (pure Rust, no_std + alloc),
+# wire-compatible with the aws-lc-rs server side. No getrandom feature:
+# randomness comes from getrandom 0.2 (js) via the local rand_core 0.10 adapter.
 ml-kem = { version = "0.3", features = ["zeroize"] }
 rand_core = "0.10"
 zeroize = "1.8"

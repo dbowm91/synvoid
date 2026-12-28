@@ -30,8 +30,7 @@ use crate::traffic_control::ConnectionTokenGuard;
 #[derive(Clone)]
 struct ChallengeRequestScheme(bool);
 
-/// TLS facts observed on the connection that carried this request
-/// (corrective phase 02, audit finding C2).
+/// TLS facts observed on the connection that carried this request.
 ///
 /// Every TLS lane inserts one after its handshake completes; the plaintext
 /// lanes insert nothing. Presence is load-bearing: a site with
@@ -89,7 +88,7 @@ impl ConnectionTlsFacts {
     }
 }
 
-/// Why a `require = true` site refused a request (D-C2 option A).
+/// Why a `require = true` site refused a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SiteClientAuthMismatch {
     /// No TLS facts at all: a plaintext listener, or a lane that does not
@@ -115,7 +114,7 @@ impl SiteClientAuthMismatch {
     }
 }
 
-/// Decide whether `site` may serve this request (corrective phase 02, C2).
+/// Decide whether `site` may serve this request.
 ///
 /// Both halves are required: an authenticated peer *and* a negotiated SNI that
 /// names the routed host. Checking only the certificate would let a client
@@ -168,13 +167,9 @@ pub enum RequestPreflightOutcome {
     Respond(Response<BoxBody<Bytes, Infallible>>),
 }
 
-/// Phase 71: aggregate parsed request-header size.
-///
-/// Sums `name.len() + value.len()` over every parsed header entry. This is a
-/// post-parse count, not a wire-byte ceiling: `: ` separators, CRLF
-/// overhead, and the request line are NOT included, and the transport
-/// parser's own memory ceiling (`max_buf_size`) still applies underneath.
-/// Documented as such; docs must not claim pre-parse wire semantics.
+/// Sums each parsed header name and value length. This post-parse bound
+/// excludes separators, CRLF, and the request line; the transport parser's
+/// memory ceiling still applies.
 pub fn request_headers_ingress_size(headers: &http::HeaderMap) -> usize {
     headers
         .iter()
@@ -228,8 +223,7 @@ where
     } = req;
     let is_tls = challenge_listener_is_tls(main_config.as_ref(), listener_id);
     parts.extensions.insert(ChallengeRequestScheme(is_tls));
-    // Phase 02: one extraction, one canonical host. Routing keys, logs and
-    // the WAF decision all see the same lowercase, port-free host.
+    // Routing keys, logs, and WAF decisions share the same canonical host.
     let crate::request_parse::RequestMetadata {
         method,
         path,
@@ -238,16 +232,13 @@ where
         cookies,
         ..
     } = extract_request_metadata(&parts);
-    // Canonical framing policy (Phase 20): transfer-framing ambiguity and
-    // host/authority conflicts fail closed here, before routing and WAF
-    // evaluation see the request. `finalize_request_preparation` re-validates
-    // via the same helpers so there is exactly one implementation to audit.
+    // Reject framing ambiguity and authority conflicts before routing or WAF
+    // evaluation. Finalization uses the same validation helpers.
     if let Err(framing_error) =
         crate::framing::validate_request_framing(&parts.headers, &parts.uri, parts.version)
     {
-        // 415 for an unsupported request `Content-Encoding`, 400 for the
-        // frame/authority variants; never a fixed 400 or W4 loses its
-        // distinguishable signal.
+        // Preserve 415 for unsupported content encoding and 400 for framing
+        // or authority errors.
         let framing_status = framing_error.status();
         tracing::warn!(
             client_ip = %client_ip,
@@ -277,11 +268,8 @@ where
         ));
     }
     let cookies_ref = cookies.as_deref();
-    // Phase 71 (`http.max_header_size_ingress`): aggregate parsed
-    // request-header bound, enforced here before trust-token bypass, routing,
-    // WAF evaluation, and backend work. Covers every transport that flows
-    // through this canonical preflight (plaintext H1, TLS-H1, TLS-H2).
-    // Fail-closed 431; the transport parser ceiling still applies underneath.
+    // Enforce the aggregate parsed-header bound before bypass, routing, WAF,
+    // or backend work. Reject excess with 431; the parser ceiling also applies.
     let ingress_size = request_headers_ingress_size(&parts.headers);
     let h2_field_count_exceeded =
         parts.version == http::Version::HTTP_2 && parts.headers.len() > http_config.max_headers;
@@ -315,10 +303,8 @@ where
             ),
         ));
     }
-    // Trust-token bypass is evaluated here; the former always-`Pass` early WAF
-    // stage was removed in Phase 19 (block-store admission lives in the worker
-    // composition root). Every request proceeds directly to routing and the
-    // full buffered/streaming WAF dispatch below.
+    // Evaluate trust-token bypass here; block-store admission belongs to the
+    // worker composition root. Remaining requests proceed to routing and WAF.
     let skip_waf = should_skip_waf_from_trust_cookie(waf.as_ref(), client_ip, cookies_ref);
     if skip_waf {
         tracing::debug!(
@@ -373,13 +359,9 @@ where
         }
     };
 
-    // Corrective phase 02 (audit finding C2), decision D-C2 = A: a site that
-    // requires client authentication is bound to the handshake that actually
-    // reached it. The handshake alone cannot decide this because the SNI is
-    // attacker-supplied and absent/unknown/fragmented hellos fall back to the
-    // global config; routing then follows `Host`. The check is per request, not
-    // per connection, because one HTTP/2 connection can coalesce several
-    // `:authority` values.
+    // Enforce client-auth policy against the handshake facts for each request.
+    // SNI may be absent or unknown, and HTTP/2 can coalesce several authorities
+    // on one connection, so the check must not rely on handshake selection alone.
     let tls_facts = parts.extensions.get::<ConnectionTlsFacts>();
     if let Some(mismatch) = site_client_auth_mismatch(&target.site_config, &host, tls_facts) {
         counter!(
@@ -537,11 +519,9 @@ where
     W: BufferedRequestWaf + Send + Sync + 'static,
     LogFn: FnMut(u16, bool) + Send + 'static,
 {
-    // Phase 03 (W4): re-validate transfer framing *and* request
-    // `Content-Encoding` here, immediately before body streaming starts, so a
-    // compressed body can never reach the detector or the upstream even if a
-    // future caller reaches this stage without preflight. Encoding is checked
-    // after framing so a smuggling-shaped request is still reported as such.
+    // Revalidate framing and content encoding before streaming, even if a
+    // caller bypasses preflight. Check framing first so smuggling-shaped input
+    // retains its framing error.
     let framing_check =
         crate::framing::validate_transfer_framing(&parts.headers).and_then(|content_length| {
             crate::framing::validate_request_content_encoding(&parts.headers)
@@ -976,9 +956,6 @@ mod tests {
 
     #[test]
     fn ingress_size_boundary_at_limit() {
-        // Exactly at the limit fits; one byte over does not. The boundary
-        // comparison lives in `prepare_request_preflight`; pin the helper
-        // arithmetic here.
         let headers = headers_of(&[("x-k", "v")]);
         let size = request_headers_ingress_size(&headers);
         assert_eq!(size, "x-k".len() + "v".len());
@@ -988,8 +965,6 @@ mod tests {
 
     #[test]
     fn default_ingress_limit_accepts_ordinary_requests() {
-        // A typical browser-like header set must fit comfortably inside the
-        // default 4096-byte aggregate bound.
         let headers = headers_of(&[
             ("host", "example.com"),
             ("user-agent", "synvoid-phase71-test/1.0"),

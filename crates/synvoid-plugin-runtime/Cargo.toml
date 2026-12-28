@@ -9,17 +9,15 @@ description = "WASM plugin runtime with sandboxing"
 [features]
 default = []
 mesh = []
-# Phase 28: explicit opt-in for in-process unsafe native extensions. Off by
-# default so the sandboxed WASM runtime links no shared-library loader.
+# Opt-in in-process native extensions; off by default so the sandboxed WASM
+# runtime links no shared-library loader.
 unsafe-native-extensions = ["dep:synvoid-native-extension"]
 
 [dependencies]
 metrics = "0.22"
-# Phase 37/103: direct runtime is Wasmtime 36 LTS from crates.io (36.0.14+ fixes
-# RUSTSEC-2026-0269; 36.0.16 fixes RUSTSEC-2026-0316; 36.0.20 fixes the
-# October 2026 advisories; 36.0.21 fixes RUSTSEC-2026-0566 / -0569 / -0571; LTS
-# supported through 2027-08-20). No git patch: 36 coexists with the workspace
-# bumpalo =3.19.0 pin (see baseline §4).
+# Wasmtime 36 LTS from crates.io (36.0.25 carries the RUSTSEC-2026-0269/0316
+# and 2026-10 advisory fixes; supported through 2027-08-20). Must match the
+# root dev-dependency; no git patch.
 wasmtime = { version = "36.0.25", features = ["component-model"] }
 axum = "0.8"
 base64 = "0.22"

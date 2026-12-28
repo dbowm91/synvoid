@@ -65,11 +65,7 @@ impl fmt::Display for InvalidationReason {
     }
 }
 
-/// Classifies the transport/EDNS response-shape class for cache keying.
-///
-/// Different transports and EDNS configurations can produce different wire-format
-/// responses (e.g., UDP with 512-byte limit vs. TCP with no limit, or DO-bit
-/// differences). The transport class captures the dimensions that affect response shape.
+/// Classifies transport and EDNS settings that can change response shape.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Ord, PartialOrd)]
 pub enum TransportClass {
     /// UDP with standard 512-byte limit (no EDNS)
@@ -103,10 +99,7 @@ impl TransportClass {
     }
 }
 
-/// Separates authoritative and recursive cache namespaces to prevent cross-contamination.
-///
-/// Authoritative cache entries come from local zone data. Recursive cache entries
-/// come from upstream resolvers. These must never share cache key space.
+/// Separates authoritative and recursive entries to prevent cache cross-contamination.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Ord, PartialOrd)]
 pub enum CacheNamespace {
     /// Local authoritative zone data
@@ -135,17 +128,7 @@ fn format_transport_class(transport: TransportClass) -> std::borrow::Cow<'static
     }
 }
 
-/// DNS cache key covering all output-affecting dimensions.
-///
-/// Two queries that could produce different wire-format responses MUST have
-/// different cache keys. Dimensions:
-/// - `qname` — canonical (lowercased) query name
-/// - `qtype` — DNS record type
-/// - `qclass` — DNS class (default IN=1)
-/// - `dnssec_ok` — DO bit affects RRSIG presence in response
-/// - `client_subnet` — ECS option affects answer content
-/// - `transport_class` — transport/EDNS affects TC flag and truncation
-/// - `namespace` — separates authoritative vs recursive cache entries
+/// DNS cache key covering every dimension that can change the wire response.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, Ord, PartialOrd)]
 pub struct CacheKey {
     pub qname: String,
@@ -163,7 +146,7 @@ impl CacheKey {
         Self {
             qname,
             qtype: qtype.into(),
-            qclass: 1, // IN
+            qclass: 1,
             dnssec_ok: false,
             client_subnet,
             transport_class: TransportClass::default(),
@@ -539,7 +522,7 @@ impl DnsCache {
 
         if inner.enable_fingerprinting {
             let fingerprint = Self::compute_fingerprint(data);
-            // WS6: Key fingerprint by full cache key dimensions (qname+qtype+qclass+dnssec+namespace),
+            // Key fingerprint by full cache key dimensions (qname+qtype+qclass+dnssec+namespace),
             // not just qname. This prevents A and AAAA for same qname from conflicting.
             let fp_key = Self::fingerprint_key(key);
             let fingerprints = inner.cache_fingerprints.write();
@@ -790,7 +773,7 @@ impl DnsCache {
         }
         inner.cache.insert(key.clone(), cached);
 
-        // WS5: Reset stale served count on fresh insertion — fresh data means stale budget resets.
+        // Fresh data resets the stale-serving budget.
         inner.stale_served_count.store(0, Ordering::Relaxed);
 
         {
@@ -866,7 +849,7 @@ impl DnsCache {
             }
         }
 
-        // WS6: Clean up fingerprints keyed by the new composite format
+        // Clean up fingerprints keyed by the composite format
         // Fingerprint keys are "qname|qtype|qclass|..." — extract qname prefix before '|'.
         let mut fingerprints = inner.cache_fingerprints.write();
         fingerprints.retain(|name, _| {
@@ -928,7 +911,6 @@ impl DnsCache {
             inner.cache_fingerprints.write().remove(&fp_key);
         }
 
-        // Remove matching keys from the index
         {
             let mut index = inner.qname_index.write();
             if let Some(keys) = index.get_mut(&full_name) {
@@ -1221,79 +1203,6 @@ impl Default for SecureDnsCache {
     fn default() -> Self {
         Self::new(10000, 3600, 60, 65535, true, true)
     }
-}
-
-/// Compression-aware DNS name skipper. Used by `detect_dnssec_signed`.
-/// Currently only reachable from the orphaned `sharded_cache.rs` module;
-/// retained for when that module is integrated.
-#[allow(dead_code)]
-fn skip_name(data: &[u8], mut offset: usize) -> Option<usize> {
-    loop {
-        if offset >= data.len() {
-            return None;
-        }
-        let octet = data[offset];
-        if octet == 0 {
-            return Some(offset + 1);
-        }
-        if octet >= 192 {
-            if offset + 1 >= data.len() {
-                return None;
-            }
-            return Some(offset + 2);
-        } else {
-            offset += 1 + octet as usize;
-        }
-    }
-}
-
-/// Detect whether a DNS response wire-format contains RRSIG records.
-/// Used by `sharded_cache.rs` (currently orphaned) and tests.
-#[allow(dead_code)]
-pub(crate) fn detect_dnssec_signed(data: &[u8]) -> bool {
-    if data.len() < 12 {
-        return false;
-    }
-
-    let qdcount = u16::from_be_bytes([data[4], data[5]]);
-    let ancount = u16::from_be_bytes([data[6], data[7]]);
-
-    let mut offset = 12;
-    for _ in 0..qdcount {
-        let Some(name_end) = skip_name(data, offset) else {
-            return false;
-        };
-        let Some(question_end) = name_end.checked_add(4) else {
-            return false;
-        };
-        offset = question_end;
-        if offset > data.len() {
-            return false;
-        }
-    }
-
-    for _ in 0..ancount {
-        if let Some(name_end) = skip_name(data, offset) {
-            offset = name_end;
-            if offset + 10 > data.len() {
-                return false;
-            }
-            let record_type = u16::from_be_bytes([data[offset], data[offset + 1]]);
-            if record_type == 46 {
-                return true;
-            }
-            offset += 8;
-            let rdlen = u16::from_be_bytes([data[offset], data[offset + 1]]) as usize;
-            offset += 2 + rdlen;
-            if offset > data.len() {
-                return false;
-            }
-        } else {
-            return false;
-        }
-    }
-
-    false
 }
 
 #[cfg(test)]
@@ -1880,71 +1789,6 @@ mod phase7_cache_tests {
 
         cache.invalidate_zone("other.example.com", InvalidationReason::ZoneLoad);
         assert_eq!(cache.metrics().invalidations, 2);
-    }
-}
-
-#[cfg(test)]
-mod dnssec_detection_tests {
-    use super::*;
-
-    #[test]
-    fn test_detect_dnssec_signed_with_rrsig() {
-        // ANCOUNT must be 2 for two records (A and RRSIG)!
-        let data = vec![
-            // Header: QDCOUNT=1, ANCOUNT=2
-            0x00, 0x00, 0x81, 0x80, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
-            // Question: root QNAME + QTYPE=A + QCLASS=IN
-            0x00, 0x00, 0x01, 0x00, 0x01,
-            // Answer A: root NAME + TYPE=A + CLASS + TTL + RDLENGTH + RDATA
-            0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
-            0x22,
-            // Answer RRSIG: root NAME + TYPE=RRSIG + CLASS + TTL + RDLENGTH + RDATA
-            0x00, 0x00, 0x2E, 0x00, 0x01, 0x00, 0x00, 0x03, 0x84, 0x00, 0x17, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ];
-        assert!(detect_dnssec_signed(&data));
-    }
-
-    #[test]
-    fn test_detect_dnssec_signed_without_rrsig() {
-        let data = vec![
-            0x00, 0x00, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x01, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
-            0x00, 0x00, 0x00, 0x22,
-        ];
-        assert!(!detect_dnssec_signed(&data));
-    }
-
-    #[test]
-    fn test_detect_dnssec_signed_with_compressed_question_name() {
-        let data = vec![
-            0x00, 0x00, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
-            // The pointer is the complete compressed QNAME.
-            0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01,
-            // RRSIG answer with an empty placeholder RDATA.
-            0x00, 0x00, 0x2E, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ];
-        assert!(detect_dnssec_signed(&data));
-    }
-
-    #[test]
-    fn test_detect_dnssec_signed_empty_answer() {
-        let data = vec![
-            0x00, 0x00, 0x81, 0x83, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x01, 0x00, 0x01,
-        ];
-        assert!(!detect_dnssec_signed(&data));
-    }
-
-    #[test]
-    fn test_detect_dnssec_signed_truncated_data() {
-        assert!(!detect_dnssec_signed(&[]));
-        assert!(!detect_dnssec_signed(&[0x00, 0x00, 0x00]));
-        assert!(!detect_dnssec_signed(&[0x00; 11]));
-        assert!(!detect_dnssec_signed(&[
-            0x00, 0x00, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00
-        ]));
     }
 }
 

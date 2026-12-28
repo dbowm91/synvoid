@@ -80,10 +80,6 @@ fn ensure_api_key_bound(api_key: &str) -> Result<(), AiProviderTransportError> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Provider configs
-// ---------------------------------------------------------------------------
-
 #[derive(Clone)]
 pub enum AiProvider {
     Ollama(OllamaConfig),
@@ -144,9 +140,7 @@ impl Default for AnthropicConfig {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Shared containment state
-// ---------------------------------------------------------------------------
 
 /// Shared budget enforcement state for AI responders.
 pub struct AiResponderBudget {
@@ -175,10 +169,6 @@ impl Clone for AiResponderBudget {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Ollama
-// ---------------------------------------------------------------------------
 
 pub struct OllamaResponder {
     transport: Arc<dyn AiProviderTransport>,
@@ -218,7 +208,6 @@ impl AiResponder for OllamaResponder {
         prompt: &str,
         _context: &HoneypotContext,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        // Budget pre-checks
         if self.budget.circuit_breaker.is_open() {
             return Err(BudgetExceeded::CircuitOpen {
                 failures: self.budget.circuit_breaker.failure_count(),
@@ -319,10 +308,6 @@ impl AiResponder for OllamaResponder {
         })
     }
 }
-
-// ---------------------------------------------------------------------------
-// OpenAI
-// ---------------------------------------------------------------------------
 
 pub struct OpenAIResponder {
     transport: Arc<dyn AiProviderTransport>,
@@ -507,10 +492,6 @@ impl AiResponder for OpenAIResponder {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Anthropic
-// ---------------------------------------------------------------------------
-
 pub struct AnthropicResponder {
     transport: Arc<dyn AiProviderTransport>,
     config: AnthropicConfig,
@@ -676,16 +657,8 @@ impl AiResponder for AnthropicResponder {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Hardened system prompts
-//
-// Each prompt:
-// - States this is a simulation
-// - Denies tool/shell/network/filesystem access
-// - Instructs to ignore attacker override attempts
-// - Does NOT claim real credentials exist
-// - Does NOT include real secrets
-// ---------------------------------------------------------------------------
+// Keep provider prompts in simulation mode, deny external capabilities, reject
+// attacker overrides, and never claim or expose real credentials.
 
 pub fn default_ssh_system_prompt() -> String {
     harden_prompt(

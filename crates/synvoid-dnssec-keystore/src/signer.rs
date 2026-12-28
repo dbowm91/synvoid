@@ -1,4 +1,4 @@
-//! Narrow signer contract (Phase 30 Part B).
+//! Narrow signer contract.
 //!
 //! The query path needs exactly three capabilities: enumerate public key
 //! metadata, fetch public DNSKEY RDATA, and sign caller-supplied canonical

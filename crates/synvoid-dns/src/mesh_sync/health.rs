@@ -102,17 +102,8 @@ impl MeshDnsRegistry {
                     latency_ms: None,
                     load_percent: None,
                     last_update: value.registered_at,
-                    // Phase 139: this projection carries no signature, so it
-                    // cannot assert authenticity. This previously read
-                    // `authenticated: true` unconditionally — harmless only
-                    // because the capability could never be attached, since
-                    // `with_config` hardcoded `dht_record_store` to `None`.
-                    // Wiring the capability would have turned that into a live
-                    // "any advertisement in the DHT is authentic" claim, which
-                    // `architecture/distributed_state_contract.md` forbids: the
-                    // DHT is not an authority. The verified path is
-                    // `sync_from_dht`, which sets this field from
-                    // `DhtRecordStore::is_anycast_advertisement_authentic`.
+                    // DHT advertisements carry no signature here, so they cannot establish authenticity.
+                    // Verified synchronization checks them through `DhtRecordStore`.
                     authenticated: false,
                     dns_zones: value.dns_zones,
                 })

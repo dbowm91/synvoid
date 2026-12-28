@@ -215,20 +215,13 @@ pub struct BlocklistSnapshotApplyResult {
     pub expired_records_ignored: u32,
 }
 
-/// A local, target-aware blocklist event staged for future distributed propagation.
+/// A local, target-aware blocklist event staged for distributed propagation.
 ///
-/// This type captures the semantic intent of a block or unblock operation,
-/// including provenance and targeting metadata. It is currently used for
-/// structured local logging only — distributed mesh propagation is future work.
-///
-/// # Design Notes
-///
-/// - `identifier` holds the IP address string or mesh ID string, matching `target_kind`.
-/// - `event_id` and `source_node` are reserved for future distributed idempotency
-///   and traceability; they are `None` in local-only usage.
-/// - Unblocks set `reason` to `None` since removal does not carry a reason.
-/// - `ttl_secs` is optional; block operations may carry a TTL, unblocks do not.
-/// - `version` is an optional monotonic sequence number when available from the source.
+/// Captures a block or unblock intent with provenance and targeting metadata.
+/// `identifier` matches `target_kind` (IP string or mesh ID). `event_id` and
+/// `source_node` are reserved for distributed idempotency and traceability.
+/// Unblocks have `reason: None`; `ttl_secs` applies to blocks only; `version`
+/// is an optional monotonic source sequence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlocklistEvent {
     pub operation: BlocklistOperation,
@@ -386,19 +379,12 @@ impl BlocklistEvent {
     }
 }
 
-/// Per-peer cursor record for persistent blocklist catchup state.
+/// Per-peer cursor record for persistent blocklist catchup.
 ///
-/// Tracks the last-applied sequence from a specific peer/source combination,
-/// enabling restart-safe incremental catchup without replaying all retained events.
-///
-/// # Design Notes
-///
-/// - `peer_id`: local identity for the remote peer connection
-/// - `source_node`: event source node whose sequence this cursor tracks
-/// - `last_sequence`: last applied source-local sequence from that peer/source
-/// - `last_timestamp`: wall-clock timestamp for diagnostics and fallback
-/// - `last_event_id`: optional tie-back for debugging and duplicate repair
-/// - Cursor is convergence metadata, not delivery acknowledgement
+/// Tracks the last-applied sequence from a peer/source pair so restarts catch
+/// up incrementally without replaying retained events. `last_timestamp` is for
+/// diagnostics and `last_event_id` helps debugging; this is convergence
+/// metadata, not delivery acknowledgement.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlocklistPeerCursorRecord {
     pub peer_id: String,

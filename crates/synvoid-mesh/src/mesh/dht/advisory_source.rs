@@ -1,24 +1,9 @@
-//! Advisory DHT record source seam (Iteration 16).
+//! Read-only interface for advisory DHT observations.
 //!
-//! Provides a read-only interface over DHT records for **advisory** observations
-//! only. Advisory DHT answers "what has been advertised?"; canonical/Raft answers
-//! "what is trusted?"; policy decides action.
-//!
-//! This seam is deliberately narrow: it exposes present/missing/expired/unavailable
-//! advisory records and prefix reads without mutation, replication, quorum, or
-//! canonical trust decisions. Service consumers should migrate to this trait
-//! rather than reading raw DHT records as authority.
-//!
-//! # Domain Distinction
-//!
-//! - **Advisory** (this module): threat intel observations, proxy metadata,
-//!   YARA/WASM manifests, behavioral fingerprints, capability hints.
-//! - **Canonical** (`canonical.rs`): Raft-derived trust state (global node
-//!   authorization, org key trust, revocations).
-//! - **Policy**: composes advisory + canonical to decide accept/reject/block/allow.
-//!
-//! This trait must not depend on `CanonicalTrustReader` or expose trust/authority
-//! language. Future policy code may compose both, but this seam stays advisory-only.
+//! Advisory records describe what has been advertised, not what is trusted.
+//! Canonical trust comes from Raft-backed state; policy composes both sources.
+//! This interface exposes record status and freshness without mutation or
+//! canonical trust decisions.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -112,20 +97,8 @@ pub enum AdvisoryRecordLookup {
 
 /// Read-only seam for advisory DHT observations.
 ///
-/// Consumers should depend on this trait (or a `&dyn AdvisoryRecordSource`)
-/// when they need advisory DHT data, rather than importing `RecordStoreManager`
-/// or raw DHT internals directly.
-///
-/// # Invariants
-///
-/// - This trait is read-only: no mutation, publish, store, announce, quorum,
-///   or sync operations.
-/// - This trait does not expose canonical trust decisions.
-/// - This trait does not depend on `CanonicalTrustReader`.
-/// - Future policy code may compose `AdvisoryRecordSource` + `CanonicalTrustReader`,
-///   but this trait must not know about canonical state.
-/// - All answers include freshness and status classification.
-/// - Implementations are synchronous and should avoid I/O in trait methods.
+/// Read-only synchronous access to advisory DHT observations. Implementations
+/// must not perform I/O or expose canonical trust decisions.
 pub trait AdvisoryRecordSource: Send + Sync {
     /// Look up a single advisory record by key.
     fn get_advisory_record(&self, key: &str) -> AdvisoryRecordLookup;

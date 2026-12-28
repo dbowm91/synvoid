@@ -1,4 +1,4 @@
-//! Residual Phase 03: mesh-approved YARA generations notify a delivery sink.
+//! Mesh-approved YARA generations notify a delivery sink.
 //!
 //! The supervisor registers a [`YaraRuleApplyListener`]; the manager calls it
 //! only when a **new generation** is stored (content changed), never for an

@@ -1,27 +1,12 @@
 //! # SynVoid — Multi-Process Web Application Firewall
 //!
 //! SynVoid is a high-performance WAF with a multi-process architecture:
-//! - **Supervisor**: Single control plane process
-//! - **Worker**: Handles HTTP requests via Unix domain sockets
+//! a Supervisor control plane and a Worker handling HTTP requests over Unix
+//! domain sockets.
 //!
-//! ## Key Modules
-//!
-//! - [`waf`] — Core WAF engine (rate limiting, bot detection, attack detection)
-//! - [`proxy`] — Reverse proxy and request forwarding
-//! - [`config`] — Configuration loading and validation
-//! - [`process`] — IPC communication and process management
-//! - [`supervisor`] — Process supervision and worker orchestration
-//! - [`mesh`] — Mesh networking and DHT-based peer discovery
-//! - [`tls`] — TLS termination, ACME certificate management
-//! - [`dns`] — DNS server with DNSSEC support (feature-gated)
-//!
-//! ## Feature Flags
-//!
-//! - `dns` — DNS server with DNSSEC signing and recursive resolution
-//! - `mesh` — Mesh networking for multi-node deployments
-//! - `socket-handoff` — Socket transfer between processes
-//! - `post-quantum` — Post-quantum TLS key exchange
-//! - `wireguard` — WireGuard VPN tunnel support
+//! Key modules: [`waf`], [`proxy`], [`config`], [`supervisor`], [`mesh`],
+//! [`tls`], and feature-gated [`dns`]. Feature flags: `dns`, `mesh`,
+//! `socket-handoff`, `post-quantum`, and `wireguard`.
 
 #![allow(
     elided_lifetimes_in_paths,
@@ -38,17 +23,15 @@
     clippy::unnecessary_cast
 )]
 
-// Root-owned application/runtime composition modules. These coordinate
-// processes, workers, supervisor state, sockets, startup, or app-level
-// integration. See architecture/root_module_ledger.md and
-// architecture/facade_disposition_matrix.md (Phase 03).
+// Root-owned application/runtime composition modules. See
+// architecture/root_module_ledger.md and
+// architecture/facade_disposition_matrix.md.
 pub mod admin;
 pub mod commands;
 pub mod common;
 pub mod drain;
-// Composition for the DNS country-lookup capability (Phase 135). The
-// `synvoid-geoip` provider is adapted to the DNS-owned `CountryLookup` here;
-// DNS itself depends only on the capability.
+// Composition for the DNS country-lookup capability: adapts `synvoid-geoip`
+// to the DNS-owned `CountryLookup`; DNS depends only on the capability.
 pub mod geo;
 pub mod http;
 pub mod log_controller;
@@ -66,13 +49,11 @@ pub mod utils;
 pub mod waf;
 pub mod worker;
 
-// Compatibility facades over dedicated crates. New domain code must import
-// the dedicated crate directly (see architecture/facade_disposition_matrix.md
-// for the canonical path per facade); these root paths remain as intentional
-// compatibility aliases for root composition, bins, and tests.
-// Adapters live here only where documented in the ledger: `config` compat
-// submodules, `proxy::ProxyServer` (root WAF bound), and
-// `http_client::quic_tunnel_dispatch` (root tunnel/QUIC infra).
+// Compatibility facades over dedicated crates. New domain code imports the
+// dedicated crate directly (see architecture/facade_disposition_matrix.md);
+// root paths remain intentional aliases for composition, bins, and tests.
+// Documented adapters stay here: `config` compat submodules,
+// `proxy::ProxyServer`, and `http_client::quic_tunnel_dispatch`.
 pub mod app_server;
 pub mod block_store;
 pub mod buffer {

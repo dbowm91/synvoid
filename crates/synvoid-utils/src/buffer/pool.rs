@@ -17,11 +17,11 @@ const JUMBO_POOL_CAP: usize = 32;
 const NUM_SHARDS: usize = 8;
 const TLS_CACHE_SIZE: usize = 16;
 
-/// Phase 54: buffers grown beyond this capacity are freed on drop instead of
+/// buffers grown beyond this capacity are freed on drop instead of
 /// retained in thread pools (retained-memory bound).
 const MAX_RETAINED_CAPACITY: usize = JUMBO_BUF_SIZE * 4;
 
-/// Phase 54 contract for `GLOBAL_ALLOCATED_BYTES`: the sum of pool-managed
+/// Contract for `GLOBAL_ALLOCATED_BYTES`: the sum of pool-managed
 /// capacities currently checked out through live `PooledBuf` handles. It is a
 /// soft backpressure indicator consumed by `try_acquire` — not total process
 /// RSS, and not free-list retained capacity (returned buffers are subtracted
@@ -38,7 +38,7 @@ enum BufferTier {
 }
 
 impl BufferTier {
-    /// Phase 54: reclassify by actual capacity so a buffer grown beyond its
+    /// reclassify by actual capacity so a buffer grown beyond its
     /// acquisition tier is never returned to a smaller-tier arena.
     fn for_capacity(cap: usize) -> BufferTier {
         if cap <= SMALL_BUF_SIZE {
@@ -135,7 +135,7 @@ impl TierArena {
     fn acquire(&self, requested_size: usize) -> (BytesMut, BufferTier) {
         if let Some(buf) = self.pop() {
             let mut buf = buf;
-            // Phase 54: zero-fill the requested range (see TLS path above).
+            // zero-fill the requested range (see TLS path above).
             buf.clear();
             buf.resize(requested_size, 0);
             return (buf, self.tier());
@@ -240,7 +240,7 @@ pub struct BufferPool {
     shards: Vec<Shard>,
     metrics: PoolMetrics,
     config: BufferPoolConfig,
-    /// Phase 54: the thread-local `POOL` instance is single-threaded by
+    /// the thread-local `POOL` instance is single-threaded by
     /// construction and skips shard hashing/fanout (shard 0). The shared
     /// `GLOBAL_POOL` keeps sharding.
     local: bool,
@@ -300,7 +300,7 @@ thread_local! {
 }
 
 thread_local! {
-    // Phase 54: per-thread cached shard index for the shared pool, so every
+    // per-thread cached shard index for the shared pool, so every
     // global arena access does not re-hash the thread id.
     static CACHED_SHARD_INDEX: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
@@ -349,7 +349,7 @@ impl BufferPool {
         GLOBAL_MEMORY_LIMIT.store(limit_bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Phase 54: current soft-accounted checkout capacity (live `PooledBuf`
+    /// current soft-accounted checkout capacity (live `PooledBuf`
     /// capacities). Test/observability accessor for the documented
     /// `GLOBAL_ALLOCATED_BYTES` contract.
     pub fn allocated_bytes() -> u64 {
@@ -417,7 +417,7 @@ impl BufferPool {
         let tls_result = TLS_CACHE.with(|cache| {
             if let Some(buf) = cache.pop(tier) {
                 let mut buf = buf;
-                // Phase 54: recycled buffers must be zero-filled for the
+                // recycled buffers must be zero-filled for the
                 // requested range. `resize` alone only fills growth beyond
                 // the recycled length, so same-size (or shrinking) reuse
                 // would otherwise expose the previous contents.
@@ -431,7 +431,7 @@ impl BufferPool {
                     allocated_size: 0,
                     global_origin: !self.local,
                 };
-                // Phase 54: track actual recycled capacity, not the tier size.
+                // track actual recycled capacity, not the tier size.
                 pooled.sync_capacity_accounting();
                 return Some(pooled);
             }
@@ -605,25 +605,25 @@ pub struct PooledBuf {
     buf: Option<BytesMut>,
     tier: BufferTier,
     requested_size: usize,
-    /// Phase 54: currently tracked checkout capacity for this handle (actual
+    /// currently tracked checkout capacity for this handle (actual
     /// `BytesMut` capacity, updated on growth). Subtracted exactly once at
     /// drop or `take_bytes` time.
     allocated_size: usize,
-    /// Phase 54: which pool this handle was acquired from. Global
+    /// which pool this handle was acquired from. Global
     /// acquisitions spill back to the shared pool; thread-local acquisitions
     /// reuse the TLS cache first.
     global_origin: bool,
 }
 
 impl PooledBuf {
-    /// Phase 54: reconcile soft accounting with actual capacity after any
+    /// reconcile soft accounting with actual capacity after any
     /// operation that can change it. Skipped (no atomic traffic) when
     /// capacity did not actually change. Saturating arithmetic: the counter
     /// can never underflow/overflow from pool bookkeeping.
     fn sync_capacity_accounting(&mut self) {
         if let Some(ref buf) = self.buf {
             let cap = buf.capacity();
-            // Phase 54: keep the return tier in step with actual capacity so
+            // keep the return tier in step with actual capacity so
             // grown buffers never land in a smaller-tier arena.
             self.tier = BufferTier::for_capacity(cap);
             if cap == self.allocated_size {
@@ -676,7 +676,6 @@ impl PooledBuf {
         if let Some(ref mut buf) = self.buf {
             buf.resize(new_len, 0);
             self.requested_size = new_len;
-            // Phase 54: growth across tiers updates soft accounting.
             self.sync_capacity_accounting();
         }
     }
@@ -703,7 +702,7 @@ impl PooledBuf {
             let split_amt = at.min(self.requested_size);
             let result = buf.split_to(split_amt);
             self.requested_size = self.requested_size.saturating_sub(split_amt);
-            // Phase 54: the split-off prefix leaves pool management; the
+            // the split-off prefix leaves pool management; the
             // retained suffix keeps its own capacity accounting.
             self.sync_capacity_accounting();
             result
@@ -712,7 +711,7 @@ impl PooledBuf {
         }
     }
 
-    /// Phase 54: ownership leaves the pool wrapper — release soft accounting
+    /// ownership leaves the pool wrapper — release soft accounting
     /// exactly once here so `Drop` (which sees `None`) cannot subtract again.
     pub fn take_bytes(&mut self) -> BytesMut {
         match self.buf.take() {
@@ -750,7 +749,6 @@ impl PooledBuf {
         if let Some(ref mut buf) = self.buf {
             buf.extend_from_slice(data);
             self.requested_size = buf.len();
-            // Phase 54: growth updates soft accounting.
             self.sync_capacity_accounting();
         }
     }
@@ -790,12 +788,12 @@ impl Drop for PooledBuf {
             );
             self.allocated_size = 0;
             let capacity = buf.capacity();
-            // Phase 54: pathological capacity is freed, never retained in
+            // pathological capacity is freed, never retained in
             // thread pools (bounds retained memory against transient growth).
             if capacity > MAX_RETAINED_CAPACITY {
                 return;
             }
-            // Phase 54: reclassify by actual capacity so grown buffers never
+            // reclassify by actual capacity so grown buffers never
             // land in a smaller-tier arena.
             let tier = self.tier;
             if self.global_origin {
@@ -1326,7 +1324,7 @@ mod tests {
         assert_eq!(live_count.load(AtomicOrdering::Relaxed), 0);
     }
 
-    /// Phase 54: `acquire(N)` is a writable-length API, NOT capacity-only.
+    /// `acquire(N)` is a writable-length API, NOT capacity-only.
     /// The first N bytes are zeroed logical bytes; appending after acquire
     /// without `resize(0)` produces a zero prefix (see the corrected
     /// acquire-then-append call sites).
@@ -1344,9 +1342,7 @@ mod tests {
         }
     }
 
-    /// Phase 54: recycled buffers are zero-filled even when reacquired at
-    /// the same size (regression test — TLS reuse previously returned the
-    /// previous contents because `resize` only fills growth).
+    /// Recycled buffers are zero-filled even when reacquired at the same size.
     #[test]
     fn test_recycled_buffer_is_zeroed_same_size() {
         for size in [64usize, 1024, 32 * 1024] {
@@ -1365,7 +1361,7 @@ mod tests {
         }
     }
 
-    /// Phase 54: shrinking reuse is also zero-clean.
+    /// shrinking reuse is also zero-clean.
     #[test]
     fn test_recycled_buffer_is_zeroed_shrinking() {
         {
@@ -1381,7 +1377,7 @@ mod tests {
         );
     }
 
-    /// Phase 54: `resize(0)` empties the logical buffer while retaining
+    /// `resize(0)` empties the logical buffer while retaining
     /// reusable capacity; `extend_from_slice` appends after the logical end.
     #[test]
     fn test_resize_zero_then_append_has_no_prefix() {
@@ -1396,7 +1392,7 @@ mod tests {
         assert_eq!(buf.len(), 5);
     }
 
-    /// Phase 54: `clear()` zeroizes in place and RETAINS logical length
+    /// `clear()` zeroizes in place and RETAINS logical length
     /// (pinned behavior — it is not an emptying operation). Callers that
     /// intend an empty buffer must use `resize(0)`.
     #[test]
@@ -1408,7 +1404,7 @@ mod tests {
         assert_eq!(buf.as_slice(), &[0, 0, 0, 0], "clear() zeroizes");
     }
 
-    /// Phase 54: split/advance/truncate keep length accounting consistent.
+    /// split/advance/truncate keep length accounting consistent.
     #[test]
     fn test_split_advance_truncate_consistency() {
         let mut buf = BufferPool::acquire(10);
@@ -1428,7 +1424,7 @@ mod tests {
         assert_eq!(buf.as_slice(), b"67");
     }
 
-    /// Phase 54: a buffer grown beyond its acquisition tier must not be
+    /// a buffer grown beyond its acquisition tier must not be
     /// returned to a smaller-tier arena.
     #[test]
     fn test_grown_buffer_not_returned_to_small_tier() {

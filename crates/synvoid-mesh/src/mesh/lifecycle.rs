@@ -1,19 +1,7 @@
-//! Mesh transport lifecycle types (Iteration 68, 70, 71, 73, 74).
+//! Mesh transport lifecycle types for startup, task supervision, and shutdown.
 //!
-//! Defines the state machine, task classification, startup staging,
-//! and shutdown reporting types used to manage mesh transport lifecycle
-//! transitions. These types decouple lifecycle policy from concrete
-//! transport implementations.
-//!
-//! Iteration 73 corrects semantic mismatches:
-//! - Non-empty task-group replacement is a hard failure (Phase 1)
-//! - Topology snapshots are captured before mutation (Phase 2-3)
-//! - DHT mutations are tracked explicitly, not inferred (Phase 4-6)
-//! - Recovery consumes its timeout and verifies all registries (Phase 7-9)
-//! - Cooperative deadline is separated from forced abort (Phase 10-12)
-//! - Steady-state preflight is transport-owned (Phase 13-14)
-//! - Peer-session completion is reaped (Phase 15-18)
-//! - Shutdown reports distinguish drained/aborted/failed sessions (Phase 17)
+//! These types separate lifecycle policy from concrete transport implementations
+//! and report task/session drainage and recovery outcomes.
 
 use std::fmt;
 use std::future::Future;
@@ -376,9 +364,9 @@ pub struct MeshAcceptLoopReport {
     pub generation: u64,
 }
 
-/// A tracked peer session task with its identity and handle (Iteration 73, Phase 18).
+/// A tracked peer session task with its identity and handle.
 ///
-/// `shutdown_tx` (Iteration 76, Phase 6) is a watch sender that the
+/// `shutdown_tx` is a watch sender used for cooperative cancellation.
 /// `peer_message_loop` selects on. Sending `true` requests cooperative
 /// cancellation: the loop stops accepting new streams and runs the normal
 /// child-handler drain path before returning. Rollback/recovery/shutdown
@@ -393,11 +381,11 @@ pub struct PeerSessionTask {
     pub handle: tokio::task::JoinHandle<()>,
     /// Generation counter to prevent stale completions from removing newer entries.
     pub generation: u64,
-    /// Watch sender for cooperative cancellation (Iteration 76, Phase 6).
+    /// Watch sender for cooperative cancellation.
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
 
-/// Outcome of stopping a single peer session task (Iteration 76, Phase 10).
+/// Outcome of stopping a single peer session task.
 ///
 /// Returned by `stop_peer_session_task()` so that rollback, recovery, and
 /// shutdown can distinguish cooperative cleanup (which proves child stream
@@ -432,7 +420,7 @@ pub struct StagedTopologySnapshot {
 }
 
 /// Records a single peer mutation created during startup, used for
-/// precise rollback (Iteration 73, Phases 1-6).
+/// precise rollback.
 #[derive(Debug, Clone)]
 pub struct StagedPeerResource {
     /// Session identifier for the peer connection.
@@ -452,7 +440,7 @@ pub struct StagedPeerResource {
     pub session_generation: u64,
 }
 
-/// Report from a startup rollback attempt (Iteration 73, Phases 10-12).
+/// Report from a startup rollback attempt.
 #[derive(Debug, Clone)]
 pub struct RollbackReport {
     /// Whether the rollback completed without errors.
@@ -522,9 +510,8 @@ pub struct MeshStartupStage {
     pub(crate) dht_init_snapshot: Option<DhtInitializationSnapshot>,
 }
 
-/// Snapshot of DHT routing initialization state captured before a startup
-/// attempt (Iteration 87, Phase 4). Enables rollback to restore prior state
-/// when initialization created a new routing table during a failed startup.
+/// Snapshot of DHT routing initialization state used to restore prior state
+/// after a failed startup.
 #[derive(Debug, Clone)]
 pub struct DhtInitializationSnapshot {
     /// Whether the routing table was initialized during this startup attempt
@@ -603,7 +590,7 @@ pub fn remaining(deadline: std::time::Instant) -> Duration {
 /// Describes the DHT mutation that occurred when a peer connected during startup.
 ///
 /// Used by `StagedPeerResource` to track exactly what DHT state was created or
-/// modified, enabling precise rollback (Iteration 73, Phase 4).
+/// modified, enabling precise rollback.
 #[derive(Debug, Clone)]
 pub enum DhtPeerMutation {
     /// No DHT mutation occurred (DHT disabled or peer already registered with same state).
@@ -611,45 +598,21 @@ pub enum DhtPeerMutation {
     /// A new routing entry was created for this peer.
     Created,
     /// The peer was present before; the previous contact is preserved for restoration.
-    /// Covers both replacement and in-place update semantics (Iteration 74).
+    /// Covers both replacement and in-place update semantics.
     Previous(Box<DhtPeerSnapshot>),
 }
 
-/// Complete snapshot of a DHT peer's routing state before mutation.
-///
-/// Stores the complete `PeerContact` for **logical** restoration on
-/// rollback (Iteration 76, Phase 17). The contact carries all persistent
-/// fields natively, avoiding lossy conversions.
-///
-/// **Snapshot contract (Iteration 76, Phase 17 — logical snapshot):**
-///
-/// Included logical fields:
-/// - `node_id`, `node_id_string` (identity)
-/// - `address`, `port` (network endpoint)
-/// - `geo` (country/region/coords)
-/// - `latency_ms` (operational metric, preserved)
-/// - `is_global`, `is_trusted` (capability flags)
-/// - `pow_nonce`, `public_key` (admission proof)
-/// - `last_pinged` (preserved as captured; routing policy decides refresh
-///   behavior — see `restore_peer`)
-/// - `mark_seen_called` / mark flags: see `PeerContact`
-///
-/// Excluded / intentionally refreshed fields:
-/// - `last_seen`: always set to `Instant::now()` on restore — recency is
-///   an operational observation, not a logical state. The captured
-///   `last_seen` is preserved on the snapshot for diagnostic purposes but
-///   is not written back through the restore path.
-///
-/// Restoration may rewrite `last_seen` to `Instant::now()` and
-/// `last_pinged` according to routing policy. Use the actual restored
-/// contact for verification, not the raw snapshot.
+/// Snapshot of the complete `PeerContact` before mutation, used for logical
+/// rollback without lossy field conversion. Restore may refresh `last_seen`
+/// and `last_pinged` according to routing policy; verify the restored contact
+/// rather than assuming every captured timestamp is written back.
 #[derive(Debug, Clone)]
 pub struct DhtPeerSnapshot {
     /// The complete DHT routing contact for logical restoration.
     pub contact: crate::dht::routing::contact::PeerContact,
 }
 
-/// Metadata for a peer session exit, used by the session reaper (Iteration 73, Phase 15-16).
+/// Metadata for a peer session exit, used by the session reaper.
 #[derive(Debug, Clone)]
 pub struct PeerSessionExit {
     /// Session identifier.
@@ -664,7 +627,7 @@ pub struct PeerSessionExit {
     pub stream_drain: PeerStreamDrainReport,
 }
 
-/// Classification of how a peer session exited (Iteration 73, Phase 16).
+/// Classification of how a peer session exited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerSessionExitReason {
     /// Session completed cleanly (connection closed by peer or local).
@@ -697,7 +660,7 @@ impl fmt::Display for PeerSessionExitReason {
     }
 }
 
-/// A running auxiliary task in the registry (Iteration 81).
+/// A running auxiliary task in the registry.
 ///
 /// The gated-start pattern (oneshot signal before user-future execution)
 /// is handled inside the spawned task itself; the registry only tracks
@@ -737,7 +700,7 @@ impl AuxiliaryRegistryEntry {
     }
 }
 
-/// An auxiliary (preflight/best-effort) task owned by the transport (Iteration 73, Phase 13-14).
+/// An auxiliary (preflight/best-effort) task owned by the transport.
 ///
 /// Auxiliary tasks are one-shot operations associated with peer connections
 /// (e.g., route preflight queries). They are owned by the transport and
@@ -759,7 +722,7 @@ pub struct AuxiliaryTask {
     pub dedup_key: Option<String>,
 }
 
-/// Classification of auxiliary tasks (Iteration 73, Phase 14).
+/// Classification of auxiliary tasks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuxiliaryTaskKind {
     /// Preflight route query for a newly connected peer.
@@ -795,7 +758,7 @@ pub enum MeshTransportState {
     Failed,
 }
 
-/// Error returned when `spawn_auxiliary_task` rejects a submission (Iteration 81, Phase 25).
+/// Error returned when `spawn_auxiliary_task` rejects a submission.
 ///
 /// Each variant identifies a specific rejection reason for diagnostics and metrics.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -821,7 +784,7 @@ impl std::fmt::Display for SpawnAuxiliaryError {
 
 impl std::error::Error for SpawnAuxiliaryError {}
 
-/// Exit event from an auxiliary task (Iteration 74, Phase 20).
+/// Exit event from an auxiliary task.
 ///
 /// Published to the auxiliary reaper when an auxiliary task completes,
 /// triggering removal from the `auxiliary_tasks` registry.
@@ -835,7 +798,7 @@ pub struct AuxiliaryTaskExit {
     pub reason: MeshTaskExitReason,
 }
 
-/// Retained metadata from an incomplete startup rollback (Iteration 73, Phase 8).
+/// Retained metadata from an incomplete startup rollback.
 ///
 /// When `rollback_and_return()` encounters errors, the `MeshStartupStage` is
 /// partially consumed. This residue is stored on `MeshTransport` so that
@@ -852,7 +815,7 @@ pub struct FailedStartupResidue {
     pub rollback_errors: Vec<String>,
 }
 
-/// Result of verifying recovery completeness (Iteration 73, Phase 20).
+/// Result of verifying recovery completeness.
 #[derive(Debug, Clone)]
 pub struct RecoveryVerification {
     /// Whether all owned task counts are zero.
@@ -880,7 +843,7 @@ impl RecoveryVerification {
     }
 }
 
-/// Report from draining per-stream message handlers before a peer session exits (Iteration 75).
+/// Report from draining per-stream message handlers before a peer session exits.
 ///
 /// Every stream handler spawned by `peer_message_loop` is drained cooperatively
 /// with a deadline, then forcibly aborted if the deadline is exceeded. This
@@ -895,7 +858,7 @@ pub struct PeerStreamDrainReport {
     pub failed: usize,
 }
 
-/// Internal report of recovery outcomes (Iteration 74, Phase 35).
+/// Internal report of recovery outcomes.
 ///
 /// Used for structured recovery accounting and testing. The public API
 /// (`recover_failed_state`) returns `Result<(), MeshTransportError>`.
@@ -1295,9 +1258,6 @@ mod tests {
 
     #[tokio::test]
     async fn peer_session_task_has_shutdown_tx() {
-        // Iteration 76, Phase 6: PeerSessionTask carries a watch sender
-        // for cooperative cancellation. Verify the field is present and
-        // the channel round-trips a `true` value.
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
         let task = PeerSessionTask {
             session_id: "s1".to_string(),
@@ -1309,26 +1269,19 @@ mod tests {
         assert_eq!(task.session_id, "s1");
         assert_eq!(task.generation, 1);
 
-        // Initially the receiver sees `false`.
         assert!(!*shutdown_rx.borrow());
 
-        // Send `true`; the receiver observes it.
         let _ = task.shutdown_tx.send(true);
-        // The watch channel delivers the new value to the receiver.
         assert!(*shutdown_rx.borrow_and_update());
     }
 
     #[test]
     fn peer_session_stop_outcome_variants() {
-        // Iteration 76, Phase 10: PeerSessionStopOutcome distinguishes
-        // cooperative drain from forced parent abort so rollback can
-        // surface incomplete cleanup.
         let drained =
             PeerSessionStopOutcome::Drained(crate::lifecycle::PeerSessionExitReason::Cancelled);
         let abort = PeerSessionStopOutcome::ForcedParentAbort;
         let failed = PeerSessionStopOutcome::Failed("boom".to_string());
 
-        // Just confirm Debug is implemented and variants are distinct.
         assert_ne!(format!("{drained:?}"), format!("{abort:?}"));
         assert_ne!(format!("{drained:?}"), format!("{failed:?}"));
         assert_ne!(format!("{abort:?}"), format!("{failed:?}"));

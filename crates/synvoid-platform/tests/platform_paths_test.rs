@@ -1,4 +1,4 @@
-//! Path-construction coverage for `synvoid-platform` (Phase 32, Part D).
+//! Path-construction coverage for `synvoid-platform`.
 //!
 //! - `PlatformPaths::new()` preserves the exact historical SynVoid layout.
 //! - `PlatformPaths::for_app(..)` parameterizes the layout per application.

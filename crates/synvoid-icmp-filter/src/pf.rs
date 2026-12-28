@@ -395,7 +395,7 @@ impl Drop for PfFilter {
     }
 }
 
-/// Native grammar evidence (Phase 88, Workstream C).
+/// Native grammar evidence.
 ///
 /// These tests run only on macOS hosts (`pfctl` is a base-system binary
 /// there) and feed REAL builder output to the platform parser
@@ -461,7 +461,6 @@ mod native_syntax_tests {
     fn builder_ruleset_parses_with_platform_pfctl() {
         let filter = syntax_test_filter();
         let ruleset = filter.build_rules();
-        // Cardinality the readback contract relies on.
         assert_eq!(filter.planned_rule_count(), 1 + 3 + 2);
         pfctl_check_syntax(&ruleset);
     }

@@ -8,27 +8,17 @@ use crate::services::ApiService;
 use crate::types::{ErrorPageResponse, ThemeResponse, UpdateThemeRequest};
 use yew::prelude::*;
 
-/// Custom error page editor.
+/// Editor for the supported custom error pages (400/403/404/429/500/502/503).
 ///
-/// Backs `GET /api/error-pages`, `GET /api/error-pages/{code}` and
-/// `PUT /api/error-pages/{code}` — a family the panel never touched, so a
-/// deployment could not author or even inspect its own error pages.
-///
-/// Two upstream constraints shape this UI:
-///
-/// * `list_error_pages` returns a **bare JSON array** (no envelope), and the
-///   catalogue is fixed at 400/403/404/429/500/502/503 — any other code 404s.
-/// * `html_preview` is hardcoded to `null` in both `list()` and `from_code()`,
-///   so there is **no read-back path** for the HTML that `PUT` writes. The
-///   editor therefore cannot show what is currently deployed; it can only
-///   overwrite it. The copy below says so rather than implying a preview.
+/// `list_error_pages` returns a bare JSON array. The API exposes no HTML
+/// read-back (`html_preview` is always `null`), so the editor can overwrite a
+/// page but cannot display its currently deployed contents.
 #[function_component]
 pub fn ErrorPages() -> Html {
     let pages = use_state(Vec::<ErrorPageResponse>::new);
     let loading = use_state(|| true);
     let error = use_state(|| None as Option<String>);
 
-    // Editing state
     let selected = use_state(|| None as Option<u16>);
     let content = use_state(String::new);
     let title = use_state(String::new);
@@ -191,7 +181,6 @@ pub fn ErrorPages() -> Html {
             } else {
                 <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
 
-                    // ── Catalogue ──────────────────────────────────────────
                     <section class="bg-secondary rounded-lg border border-default p-4">
                         <h2 class="text-lg font-semibold mb-3">{ "Status codes" }</h2>
                         <div class="space-y-2">
@@ -230,7 +219,6 @@ pub fn ErrorPages() -> Html {
                         </div>
                     </section>
 
-                    // ── Editor ─────────────────────────────────────────────
                     <section class="lg:col-span-2 bg-secondary rounded-lg border border-default p-4">
                         <div class="flex items-center gap-2 mb-3">
                             <h2 class="text-lg font-semibold">

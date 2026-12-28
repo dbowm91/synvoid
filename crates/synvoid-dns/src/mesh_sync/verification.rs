@@ -7,8 +7,6 @@ impl MeshDnsRegistry {
             return Err("Empty certificate chain".to_string());
         }
 
-        let _now = unix_timestamp_secs();
-
         for (i, cert_der) in chain.iter().enumerate() {
             if cert_der.len() < 4 {
                 return Err(format!(

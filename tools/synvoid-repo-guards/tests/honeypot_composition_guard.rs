@@ -1,15 +1,8 @@
-//! Residual Phase 06 guard: the honeypot controller is composed and stopped.
+//! Honeypot composition and shutdown must retain the controller lifecycle.
 //!
-//! Three seams have to stay attached or the feature silently regresses:
-//!
-//! * `src/server/listener_tasks.rs` hands the runtime to the admin state, so
-//!   `/honeypot/status` and `/honeypot/control` see the live controller;
-//! * the worker composition builds the controller from the runner (and the
-//!   mesh facade over the same `PortManager`) and starts the startup runner
-//!   through the controller, not as a `legacy_handles` entry;
-//! * worker shutdown stops the honeypot through the controller *before* the
-//!   abort-remaining-handles step, so a queued writer row is drained rather
-//!   than dropped.
+//! Listener tasks expose the live controller to admin state; worker composition
+//! starts the runner through it, not as a legacy handle. Shutdown stops the
+//! controller before aborting remaining tasks so queued writer rows drain.
 
 mod support;
 

@@ -1,42 +1,13 @@
-//! Internal eggfetch-backed transport lane (Phase 59).
+//! Internal eggfetch transport using SynVoid's neutral
+//! [`UpstreamTlsConfig`] policy.
 //!
-//! Production-capable eggfetch transport behind SynVoid's existing neutral
-//! policy model ([`UpstreamTlsConfig`]). This module is crate-`pub` so the
-//! hermetic differential suite (`tests/eggfetch_differential.rs`) and later
-//! Phase 60 consumer batches can drive both lanes against the same fixtures,
-//! but it is **internal**: it is NOT re-exported at the root
-//! (`src/http_client/mod.rs`), carries no stability promise, and must not be
-//! mistaken for the frozen compatibility surface inventoried in
-//! `architecture/eggfetch_0_2_compatibility_matrix.md` §4.
-//!
-//! Design rule (one policy model, two comparable lanes): retry, upstream
-//! selection/failover, WAF scanning, cache, auth, compression, redirect,
-//! QUIC-tunnel, and mesh policy stay above transport. This lane consumes
-//! exactly: [`UpstreamTlsConfig`], connect/pool/idle inputs, per-request
+//! Retry, routing, WAF, cache, auth, compression, tunnel, and mesh policy stay
+//! above transport. This lane owns connection setup, pool settings, per-request
 //! timeouts, and resolved-target/SNI hints.
 //!
-//! Intentional translation table (behavioral equivalence at the SynVoid
-//! contract, not field-for-field identity):
-//!
-//! | SynVoid input | Eggfetch translation |
-//! |---|---|
-//! | `connect_timeout` | client `Timeout { connect }` (pool/write/read/total unset at client level) |
-//! | `pool_max_idle_per_host` | `max_idle_connections_per_host` (physical idle cap) |
-//! | `pool_idle_timeout` | `idle_timeout` |
-//! | per-request `timeout` | `tokio::time::timeout` around execution (time-to-headers, exactly the legacy helper semantic); eggfetch `total` left unset so slow bodies keep legacy unbounded-completion behavior |
-//! | `UpstreamTlsConfig` | [`upstream_tls_to_eggfetch`](crate::eggfetch_policy::upstream_tls_to_eggfetch) + per-request SNI hint; `skip_verify_reason` logged SynVoid-side only |
-//! | `allow_plaintext` | pre-transport routing gate (http scheme rejected unless allowed; UDS exempt — no network plaintext involved) |
-//!
-//! Deliberately NOT set: any global/per-origin logical concurrency cap
-//! (`max_connections` / `max_in_flight_requests`). The legacy lane bounds
-//! only idle-pool state, so introducing an admission cap here would be a
-//! new backpressure behavior, not a translation.
-//!
-//! Timeout error parity: the buffered wrappers return `anyhow!("request timed
-//! out")` on expiry, byte-identical to the legacy helpers, so callers
-//! matching on that string keep working. [`EggfetchUpstreamClient::execute`]
-//! maps expiry to the typed [`eggfetch_core::Error::Timeout`] (`Total`
-//! phase) to preserve error provenance for streaming callers.
+//! Timeouts preserve legacy time-to-headers behavior. Buffered expiry keeps the
+//! `"request timed out"` error text; streaming execution retains typed timeout
+//! errors for provenance.
 
 use std::time::Duration;
 
@@ -470,18 +441,12 @@ pub fn sni_hint_for(tls: &UpstreamTlsConfig) -> Option<String> {
     eggfetch_sni_hint(tls)
 }
 
-/// Adapts a `Send`-only streaming body for `Sync`-requiring combinators.
+/// Adapts a `Send`-only native body for `Sync`-requiring combinators.
 ///
-/// The native [`eggfetch_core::NativeResponseBody`] is `Send` but not
-/// `Sync` (it owns a `Box<dyn Body + Send>` transport body, hence
-/// eggfetch's own `boxed_unsync` surface). SynVoid's zero-copy forward
-/// path (`swallow_body_errors` → `BoxBody::boxed`) requires `Sync`, so this
-/// adapter provides it with a per-poll mutex.
-///
-/// Soundness: the mutex is held only for the duration of a synchronous
-/// `poll_frame`/`size_hint` call, never across `.await`. Bodies are
-/// per-request, so the lock is uncontended in practice. Frames (including
-/// trailers) pass through untouched — no buffering, no re-framing.
+/// SynVoid's zero-copy boxed forwarding path requires `Sync`; this adapter
+/// provides it with a per-poll mutex. The lock covers only synchronous
+/// `poll_frame`/`size_hint` calls, never `.await`. Frames and trailers pass
+/// through unchanged without buffering or re-framing.
 pub struct SyncBody<B> {
     inner: std::sync::Mutex<B>,
 }

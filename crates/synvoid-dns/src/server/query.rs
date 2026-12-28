@@ -34,85 +34,43 @@ impl DnsServer {
         use crate::parsed_query::build_response_flags_full;
 
         // RFC 2308: NXDOMAIN responses MUST include SOA in authority section.
-        // Build SOA record before header so we know the authority count.
         let mut soa_rdata = Vec::new();
-        // MNAME: root label (.)
         soa_rdata.push(0);
-        // RNAME: root label (.)
         soa_rdata.push(0);
-        // SERIAL
         soa_rdata.extend_from_slice(&0u32.to_be_bytes());
-        // REFRESH
         soa_rdata.extend_from_slice(&3600u32.to_be_bytes());
-        // RETRY
         soa_rdata.extend_from_slice(&600u32.to_be_bytes());
-        // EXPIRE
         soa_rdata.extend_from_slice(&604800u32.to_be_bytes());
-        // MINIMUM
         soa_rdata.extend_from_slice(&60u32.to_be_bytes());
 
-        let flags = build_response_flags_full(true, false, false, false, false, false, 3); // NXDOMAIN
+        let flags = build_response_flags_full(true, false, false, false, false, false, 3);
 
-        // Build header with 1 question, 0 answer, 1 authority (SOA), 0 additional
         let mut response = Vec::with_capacity(12 + 64 + soa_rdata.len());
         response.extend_from_slice(&parsed.id.to_be_bytes());
         response.extend_from_slice(&flags.to_be_bytes());
-        response.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-        response.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-        response.extend_from_slice(&1u16.to_be_bytes()); // NSCOUNT (SOA in authority)
-        response.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&0u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&0u16.to_be_bytes());
 
-        // Copy entire question section from raw query
         response.extend_from_slice(&parsed.raw[12..parsed.question_end]);
 
-        // Append SOA record in authority section (owner = question name)
         response.extend_from_slice(&parsed.raw[12..parsed.qname_end]); // SOA owner name
         response.extend_from_slice(&6u16.to_be_bytes()); // type: SOA
         response.extend_from_slice(&1u16.to_be_bytes()); // class: IN
-        response.extend_from_slice(&0u32.to_be_bytes()); // TTL: 0
-        response.extend_from_slice(&(soa_rdata.len() as u16).to_be_bytes()); // RDLENGTH
+        response.extend_from_slice(&0u32.to_be_bytes());
+        response.extend_from_slice(&(soa_rdata.len() as u16).to_be_bytes());
         response.extend_from_slice(&soa_rdata);
 
         Some(Arc::new(response))
     }
 
-    /// Handle a single DNS query over TCP.
+    /// Handle sequential DNS-over-TCP queries (RFC 7766 §4), one outstanding
+    /// at a time without pipelining. AXFR/IXFR may send multiple frames.
     ///
-    /// # One-query-per-connection policy
-    ///
-    /// TCP mode is **one-query-per-connection** (RFC 7766 §4). The server reads
-    /// the 2-byte length prefix, processes exactly one query, writes the response,
-    /// and closes the connection. This matches the common DNS-over-TCP behavior
-    /// where clients open a new connection per query.
-    ///
-    /// This design is intentionally conservative: the server never reads a second
-    /// length-prefixed frame from the same TCP stream. The connection is dropped
-    /// after sending the single response (or error), which signals EOF to the
-    /// client.
-    ///
-    /// # AXFR/IXFR exception
-    /// Sequential persistent DNS-over-TCP (RFC 7766 §4 connection reuse).
-    ///
-    /// The connection serves multiple length-prefixed queries sequentially on
-    /// the same stream: at most one outstanding query at a time. Request
-    /// pipelining / multiplexed response reordering is explicitly NOT
-    /// supported — a client must wait for each response before sending the
-    /// next query. AXFR/IXFR transfers send multiple length-prefixed messages
-    /// over the same connection and then return to the query loop.
-    ///
-    /// Bounding policy (abuse resistance):
-    /// - maximum message size is enforced BEFORE allocation from
-    ///   `dns.limits.max_query_size` (capped at the 16-bit framing maximum);
-    /// - per-read idle timeout from `dns.limits.max_tcp_idle_time_secs`;
-    /// - per-query body timeout from `dns.limits.max_tcp_query_time_secs`;
-    /// - at most `MAX_TCP_QUERIES_PER_CONNECTION` queries per connection;
-    /// - the caller's TCP connection permit is held for the full connection
-    ///   lifetime (acquired in `startup.rs` before this call);
-    /// - graceful shutdown drains the loop at the next query boundary.
-    ///
-    /// A clean client close (EOF) or idle timeout ends the loop normally
-    /// (`Ok`); framing violations and I/O errors end it with `Err`.
-    /// Write one length-prefixed error response on a TCP connection.
+    /// Message size, idle time, query time, and queries per connection are
+    /// bounded; shutdown drains at a query boundary. EOF and idle timeout end
+    /// normally, while framing or I/O errors return `Err`.
     async fn write_tcp_error(
         stream: &mut tokio::net::TcpStream,
         query: &[u8],
@@ -228,10 +186,8 @@ impl DnsServer {
 
             queries_served += 1;
 
-            // One gate for every transport. A refusal is written as a DNS
-            // error response; a drop (QR=1 or a packet too short to answer)
-            // closes this connection without a response, which is the only
-            // safe action for a response message (D14).
+            // Every transport uses the same gate. Refusals receive a DNS error;
+            // response messages and unanswerable short packets are dropped.
             let admitted = match crate::server::admit(
                 &query,
                 client_ip,
@@ -260,8 +216,7 @@ impl DnsServer {
                 let parsed_query = admitted.parsed();
                 if parsed_query.is_axfr() || parsed_query.is_ixfr() {
                     if let Some(zt) = ctx.zone_transfer {
-                        // Cheap ACL rejection before the TSIG parser sees the
-                        // packet (phase 03 R3 / phase 07 R2).
+                        // Reject unauthorized transfers before TSIG parsing.
                         let origin = parsed_query.qname.trim_end_matches('.');
                         if !zt.network_and_zone_allowed(client_ip, origin) {
                             Self::write_tcp_error(&mut stream, &query, wire::RCODE_REFUSED).await?;
@@ -326,7 +281,6 @@ impl DnsServer {
             let response = Self::serve_admitted(&ctx, &admitted, &query, Some(client_ip)).await;
 
             if let Some(resp) = response {
-                // Apply RRL for TCP queries if enabled
                 if ctx.rrl_enabled {
                     if let Some(rl) = ctx.rate_limiter {
                         if !rl.should_respond(client_ip) {
@@ -347,7 +301,6 @@ impl DnsServer {
 
                         // Build a SERVFAIL that echoes the original question
                         // section (RFC 1035 §4.1.1). Admission guarantees the
-                        // query parsed, so the question is always available.
                         let parsed_q = admitted.parsed();
                         let question = &query[12..parsed_q.question_end];
                         let (query_id, rd, question_bytes) = (
@@ -356,20 +309,8 @@ impl DnsServer {
                             Some(question.to_vec()),
                         );
 
-                        // QR=1, AA=0, TC=0, RD=echoed, RA=0, AD=0, RCODE=2 (SERVFAIL)
-                        //
-                        // RA=0: We are returning SERVFAIL, not claiming recursion is
-                        // available. A SERVFAIL with RA=1 could mislead clients into
-                        // retrying via recursion when the real issue is response size.
-                        //
-                        // AD=0: We have not validated anything for this response, so
-                        // the Authentic Data bit must not be set.
-                        //
-                        // AA=0: We do not know whether this query is for an
-                        // authoritative zone at this point in the TCP handler, so we
-                        // omit the Authoritative Answer bit. A future enhancement
-                        // could check zone context and set AA=true for authoritative
-                        // SERVFAIL responses.
+                        // SERVFAIL has no RA or AD: recursion was not performed
+                        // and the response data is unvalidated.
                         let flags = crate::parsed_query::build_response_flags(
                             false, false, rd, false, false, 2,
                         );
@@ -381,9 +322,9 @@ impl DnsServer {
                         servfail.extend_from_slice(&query_id.to_be_bytes());
                         servfail.extend_from_slice(&flags.to_be_bytes());
                         servfail.extend_from_slice(&qdcount.to_be_bytes());
-                        servfail.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-                        servfail.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-                        servfail.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+                        servfail.extend_from_slice(&0u16.to_be_bytes());
+                        servfail.extend_from_slice(&0u16.to_be_bytes());
+                        servfail.extend_from_slice(&0u16.to_be_bytes());
                         if let Some(q) = question_bytes {
                             servfail.extend_from_slice(&q);
                         }
@@ -551,8 +492,6 @@ impl DnsServer {
         };
 
         if let Some(cached) = cache.get(&cache_key) {
-            // The cache stores a complete response, including the transaction
-            // ID of the query that produced it. A new query carries a new ID;
             // returning the cached bytes unchanged makes every client but the
             // first discard the datagram as a mismatched response. The key
             // binds qname (case included), qtype, qclass, DO, transport class
@@ -612,7 +551,7 @@ impl DnsServer {
         let mut pos = 12;
         for _ in 0..qdcount {
             pos = Self::skip_dns_name(buf, pos)?;
-            pos += 4; // QTYPE + QCLASS
+            pos += 4;
         }
         Ok(pos)
     }
@@ -640,7 +579,6 @@ impl DnsServer {
             if name_end + 10 > buf.len() {
                 return Err(TtlParseError::Truncated);
             }
-            // After name: type(2) + class(2) + TTL(4) + rdlength(2)
             let ttl = u32::from_be_bytes([
                 buf[name_end + 4],
                 buf[name_end + 5],
@@ -679,7 +617,6 @@ impl DnsServer {
             ]);
             let rdlength = u16::from_be_bytes([buf[name_end + 8], buf[name_end + 9]]) as usize;
             if rtype == 6 && rdlength >= 20 {
-                // SOA MINIMUM is the last 4 bytes of RDATA
                 let rdstart = name_end + 10;
                 let minimum_pos = rdstart + rdlength - 4;
                 if minimum_pos + 4 > buf.len() {
@@ -713,7 +650,6 @@ impl DnsServer {
             return 0;
         }
 
-        // Positive response: extract TTL from answer RRs.
         if ancount > 0 {
             if let Ok(Some(ttl)) = Self::first_answer_ttl(response) {
                 return ttl;
@@ -721,14 +657,12 @@ impl DnsServer {
             return 0;
         }
 
-        // NXDOMAIN (3) or NODATA (0 with no answers): try SOA negative TTL.
         if rcode == 3 || nscount > 0 {
             if let Ok(Some(soa_min_ttl)) = Self::negative_soa_ttl(response) {
                 return soa_min_ttl.min(negative_cache_ttl);
             }
         }
 
-        // No SOA found — for NXDOMAIN still apply negative cache.
         if rcode == 3 {
             return negative_cache_ttl;
         }
@@ -747,8 +681,6 @@ impl DnsServer {
             return None;
         }
 
-        // Skip past the SOA owner name in the authority section to find the serial.
-        // The SOA owner name starts at question_end (after the question section).
         let after_soa_owner = ParsedDnsQuery::skip_wire_name(query, parsed.question_end)?;
 
         if after_soa_owner + 4 <= query.len() {
@@ -778,12 +710,8 @@ impl DnsServer {
             return None;
         }
 
-        // R1: authenticity is a precondition for answering, not a score
-        // penalty. A registration that slipped into the map without the
-        // capability's verdict — or one admitted by any future path that skips
-        // `sync_from_dht` — must not answer. `calculate_origin_score` still
-        // penalizes unauthenticated nodes by 50 points; that is a tie-break,
-        // never an admission decision.
+        // Only authenticated origins may answer. Provider authenticity is an
+        // admission precondition; origin scoring is only a tie-breaker.
         let origins = mesh_registry.get_origin_nodes_for_domain(domain);
         if !origins.iter().any(|origin| origin.authenticated) {
             tracing::warn!(
@@ -856,18 +784,9 @@ impl DnsServer {
         Some(records)
     }
 
-    /// Largest response a transport can carry, given the client's EDNS state.
-    ///
-    /// This is the single place a response budget is decided; every builder
-    /// receives the result explicitly instead of re-deriving it from EDNS.
-    ///
-    /// * `Udp512` (no EDNS): 512 bytes (RFC 1035 §4.2.1).
-    /// * `UdpEdns(advertised)`: the advertised CLASS clamped to
-    ///   `[EDNS_MIN_UDP_PAYLOAD, EDNS_MAX_UDP_PAYLOAD]` (RFC 6891 §6.2.5). A
-    ///   client that asks for less than 4096 is never sent more, and a client
-    ///   that asks for 64 KiB is never sent a fragmented 64 KiB datagram.
-    /// * `Tcp`/`Http`/`Quic`: 65535. Stream transports are length-prefixed and
-    ///   must not inherit the UDP budget.
+    /// Select the response limit once for every builder: 512 bytes without
+    /// EDNS, the advertised UDP size clamped to configured bounds (RFC 6891
+    /// §6.2.5), or 65535 bytes for length-prefixed stream transports.
     pub(super) fn response_size_limit(transport: TransportClass) -> usize {
         match transport {
             TransportClass::Tcp | TransportClass::Http | TransportClass::Quic => {
@@ -921,11 +840,9 @@ impl DnsServer {
 
     /// Unadmitted dispatch entry: **not** for listeners.
     ///
-    /// Phase 03 moved every listener onto [`crate::server::admit`] followed by
-    /// [`Self::serve_admitted`], which is the only dispatch entry that has
-    /// admission's token. This function remains for tests and embedded callers
-    /// that already hold a query they trust; it performs no size, firewall, or
-    /// rate-limit check.
+    /// Listeners use [`crate::server::admit`] and [`Self::serve_admitted`].
+    /// This entry is for trusted embedded callers and performs no admission
+    /// size, firewall, or rate-limit checks.
     ///
     /// It applies the **stream** budget of 65535 bytes. Callers that need the
     /// UDP budget use [`Self::handle_query_with_transport`] with a
@@ -952,17 +869,10 @@ impl DnsServer {
         Self::handle_parsed_query(ctx, &parsed, query, client_ip, transport_class)
     }
 
-    /// RFC 7873 server-cookie enforcement for UDP.
-    ///
-    /// DoH/DoT/DoQ are exempt: a spoofed source cannot complete the
-    /// handshake, so cookies add nothing there. On UDP, when
-    /// `dns.settings.require_cookie` is on:
-    ///
-    /// - no OPT record: the cookie cannot be returned, so REFUSED;
-    /// - no valid server cookie: BADCOOKIE (extended RCODE 23) with a fresh
-    ///   server cookie;
-    /// - a valid cookie: the query proceeds and the response carries a
-    ///   refreshed cookie.
+    /// Enforce RFC 7873 cookies on UDP when required. DoH, DoT, and DoQ are
+    /// exempt because source spoofing cannot complete their handshakes.
+    /// Missing OPT is REFUSED; an invalid cookie gets BADCOOKIE with a fresh
+    /// cookie; a valid cookie proceeds and is refreshed.
     fn cookie_policy(
         ctx: &QueryContext,
         parsed: &ParsedDnsQuery<'_>,
@@ -1087,8 +997,6 @@ impl DnsServer {
         opt.extend_from_slice(&(cookie_option.len() as u16).to_be_bytes());
         opt.extend_from_slice(cookie_option);
 
-        // The low four bits of BADCOOKIE live in the header RCODE; the OPT
-        // TTL carries the upper eight (RFC 6891 §6.1.3).
         let header_rcode = (crate::edns::EXTENDED_RCODE_BADCOOKIE & 0x0F) as u8;
         wire::build_error_response_with_opt(parsed.raw, header_rcode, Some(&opt)).map(Arc::new)
     }
@@ -1190,7 +1098,6 @@ impl DnsServer {
 
         let query_id = parsed.id;
         let rd = parsed.flags.recursion_desired;
-        // The client's question section, echoed verbatim into every response.
         let question_bytes = &parsed.raw[12..parsed.question_end];
         let max_size = Self::response_size_limit(transport_class);
 
@@ -1220,8 +1127,6 @@ impl DnsServer {
             return None;
         }
 
-        // The OPT record was parsed once, when the query was parsed. No
-        // positional sniffing here: a second parse is a second assumption.
         let mut edns_options = parsed.edns.clone();
 
         if let Some(ref mut edns) = edns_options {
@@ -1232,29 +1137,26 @@ impl DnsServer {
 
         let qname_lower = parsed.qname.to_lowercase();
 
-        if parsed.qtype == 16 {
-            // TXT record query - check for ACME DNS-01 challenge
-            if qname_lower.starts_with("_acme-challenge.") {
-                if let Some(acme_challenges) = ctx.acme_dns_challenges {
-                    let domain = qname_lower
-                        .strip_prefix("_acme-challenge.")
-                        .unwrap_or(&qname_lower);
-                    if let Some(txt_value) = acme_challenges.txt_value(domain) {
-                        tracing::debug!(
-                            "Serving ACME DNS-01 challenge for {}: {}",
-                            domain,
-                            txt_value
-                        );
-                        let (resp, _report) = Self::build_acme_txt_response(
-                            query_id,
-                            &parsed.qname,
-                            &txt_value,
-                            edns_options.as_ref(),
-                            max_size,
-                            question_bytes,
-                        );
-                        return Some(resp);
-                    }
+        if parsed.qtype == 16 && qname_lower.starts_with("_acme-challenge.") {
+            if let Some(acme_challenges) = ctx.acme_dns_challenges {
+                let domain = qname_lower
+                    .strip_prefix("_acme-challenge.")
+                    .unwrap_or(&qname_lower);
+                if let Some(txt_value) = acme_challenges.txt_value(domain) {
+                    tracing::debug!(
+                        "Serving ACME DNS-01 challenge for {}: {}",
+                        domain,
+                        txt_value
+                    );
+                    let (resp, _report) = Self::build_acme_txt_response(
+                        query_id,
+                        &parsed.qname,
+                        &txt_value,
+                        edns_options.as_ref(),
+                        max_size,
+                        question_bytes,
+                    );
+                    return Some(resp);
                 }
             }
         }
@@ -1263,7 +1165,6 @@ impl DnsServer {
 
         let trie_guard = ctx.zone_trie.read();
 
-        // Use the trie for efficient zone lookup
         let best_match = trie_guard.find_zone(&qname_lower);
 
         let (origin_str, zone) = match best_match {
@@ -1342,7 +1243,6 @@ impl DnsServer {
         let origin_canonical = origin_str.clone();
         let origin_lower_for_strip = origin_canonical.trim_end_matches('.').to_lowercase();
 
-        // Reuse qname_lower instead of calling to_lowercase again
         let qname_lower_trimmed = qname_lower.trim_end_matches('.').to_string();
         let lookup_name = if qname_lower_trimmed == origin_lower_for_strip
             || parsed.qname.is_empty()
@@ -1357,13 +1257,8 @@ impl DnsServer {
             }
         };
 
-        // ── R1: one authoritative lookup, used by the signed and the
-        // unsigned path. The outcome describes what the zone holds; response
-        // construction, signing and phase-05 proof selection happen below.
         let outcome = zone.lookup(&parsed.qname, record_type);
 
-        // ANY is answered from every RRset at the owner, which is not an
-        // ordinary single-type lookup; it runs before the negative branches.
         if parsed.qtype == 255 {
             let mut all_records = Vec::new();
             let mut seen_cname = false;
@@ -1593,8 +1488,6 @@ impl DnsServer {
                     question_bytes,
                 ));
             }
-            // Negative outcomes are answered below, after the synthetic apex
-            // RRsets and the mesh/DNS64 fallbacks.
             LookupOutcome::NoData
             | LookupOutcome::EmptyNonTerminal
             | LookupOutcome::WildcardNoData { .. }
@@ -1734,7 +1627,6 @@ impl DnsServer {
             }
         }
 
-        // DNS64 synthesis: if AAAA query found no records, try synthesizing from A records
         if parsed.qtype == 28 {
             if let Some(translator) = ctx.dns64_translator {
                 if translator.should_synthesize(28, client_ip) {
@@ -1761,8 +1653,6 @@ impl DnsServer {
                                     aaaa_records.len(),
                                     parsed.qname
                                 );
-                                // The owner is built from (record.name, zone origin);
-                                // a suffix of the qname is not the origin.
                                 let origin = zone.origin.clone();
                                 let (resp, _report) = Self::build_response(
                                     query_id,
@@ -1917,9 +1807,9 @@ impl DnsServer {
         origin: &str,
         signing: Option<&ZoneSigningKeys<'_>>,
     ) -> bool {
-        use super::response_encoder::{encode_rr, DnsSection};
+        use super::response_encoder::encode_rr;
 
-        let Ok(mut encoded) = encode_rr(record, origin, None) else {
+        let Ok(encoded) = encode_rr(record, origin, None) else {
             tracing::error!(
                 owner = %record.name,
                 record_type = ?record.record_type,
@@ -1927,7 +1817,6 @@ impl DnsServer {
             );
             return false;
         };
-        encoded.section = DnsSection::Authority;
         envelope.authority_records.push(encoded);
 
         let Some(keys) = signing else {
@@ -1944,14 +1833,13 @@ impl DnsServer {
             ttl: record.ttl,
             priority: None,
         };
-        let Ok(mut encoded) = encode_rr(&rrsig_record, origin, None) else {
+        let Ok(encoded) = encode_rr(&rrsig_record, origin, None) else {
             tracing::error!(
                 owner = %record.name,
                 "DNS encode: RRSIG failed; refusing to serve the unsigned RRset"
             );
             return false;
         };
-        encoded.section = DnsSection::Authority;
         envelope.authority_records.push(encoded);
         true
     }
@@ -2015,7 +1903,6 @@ impl DnsServer {
             }
         }
 
-        // Additional section: OPT record
         if let Some(edns) = edns_options {
             envelope.additional_records.push(build_opt_encoded_record(
                 edns.udp_payload_size,
@@ -2103,7 +1990,6 @@ impl DnsServer {
             }
         }
 
-        // Additional section: OPT record
         if let Some(edns) = edns_options {
             envelope.additional_records.push(build_opt_encoded_record(
                 edns.udp_payload_size,
@@ -2118,7 +2004,6 @@ impl DnsServer {
             ));
         }
 
-        // NODATA: RCODE 0 (NOERROR), authoritative answer
         // Authoritative servers never set AD — AD is a recursive validation signal.
         let flags = build_response_flags(true, false, rd, false, false, 0);
         let packet = assemble_packet(&envelope, response_id, flags, question);
@@ -2204,7 +2089,6 @@ mod servfail_response_tests {
         let rd = parsed.flags.recursion_desired;
         let question_bytes = Some(query[12..parsed.question_end].to_vec());
 
-        // RA=false: we are returning SERVFAIL, not claiming recursion is available
         let flags = crate::parsed_query::build_response_flags(false, false, rd, false, false, 2);
         let qdcount: u16 = if question_bytes.is_some() { 1 } else { 0 };
 
@@ -2272,7 +2156,6 @@ mod servfail_response_tests {
 
     #[test]
     fn test_servfail_flags_bit_layout() {
-        // QR=1, AA=0, TC=0, RD=1, RA=0, AD=0, RCODE=2
         let flags = crate::parsed_query::build_response_flags(false, false, true, false, false, 2);
         assert_eq!(flags, 0x8102);
     }
@@ -2298,32 +2181,28 @@ mod servfail_response_tests {
         assert_eq!(u16::from_be_bytes([servfail[0], servfail[1]]), 0xDEAD);
     }
 
-    // --- TTL parsing helper tests ---
-
     fn build_positive_response(id: u16, answer_ttl: u32) -> Vec<u8> {
         let flags = crate::parsed_query::build_response_flags(true, true, false, true, false, 0);
         let mut r = Vec::new();
         r.extend_from_slice(&id.to_be_bytes());
         r.extend_from_slice(&flags.to_be_bytes());
-        r.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-        r.extend_from_slice(&1u16.to_be_bytes()); // ANCOUNT
-        r.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-        r.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
-                                                  // question: example.com IN A
+        r.extend_from_slice(&1u16.to_be_bytes());
+        r.extend_from_slice(&1u16.to_be_bytes());
+        r.extend_from_slice(&0u16.to_be_bytes());
+        r.extend_from_slice(&0u16.to_be_bytes());
         r.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e']);
         r.extend_from_slice(&[3, b'c', b'o', b'm']);
         r.push(0);
         r.extend_from_slice(&1u16.to_be_bytes()); // QTYPE A
         r.extend_from_slice(&1u16.to_be_bytes()); // QCLASS IN
-                                                  // answer: example.com IN A 300
         r.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e']);
         r.extend_from_slice(&[3, b'c', b'o', b'm']);
         r.push(0);
         r.extend_from_slice(&1u16.to_be_bytes()); // TYPE A
         r.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
-        r.extend_from_slice(&answer_ttl.to_be_bytes()); // TTL
-        r.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH
-        r.extend_from_slice(&[93, 184, 216, 34]); // RDATA
+        r.extend_from_slice(&answer_ttl.to_be_bytes());
+        r.extend_from_slice(&4u16.to_be_bytes());
+        r.extend_from_slice(&[93, 184, 216, 34]);
         r
     }
 
@@ -2332,17 +2211,16 @@ mod servfail_response_tests {
         let mut r = Vec::new();
         r.extend_from_slice(&id.to_be_bytes());
         r.extend_from_slice(&flags.to_be_bytes());
-        r.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-        r.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-        r.extend_from_slice(&1u16.to_be_bytes()); // NSCOUNT (SOA)
-        r.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
-                                                  // question
+        r.extend_from_slice(&1u16.to_be_bytes());
+        r.extend_from_slice(&0u16.to_be_bytes());
+        r.extend_from_slice(&1u16.to_be_bytes());
+        r.extend_from_slice(&0u16.to_be_bytes());
+
         r.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e']);
         r.extend_from_slice(&[3, b'c', b'o', b'm']);
         r.push(0);
         r.extend_from_slice(&1u16.to_be_bytes());
         r.extend_from_slice(&1u16.to_be_bytes());
-        // authority: SOA record
         r.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e']);
         r.extend_from_slice(&[3, b'c', b'o', b'm']);
         r.push(0);
@@ -2359,7 +2237,7 @@ mod servfail_response_tests {
         .chain(3600u32.to_be_bytes().iter().copied())
         .chain(600u32.to_be_bytes().iter().copied())
         .chain(604800u32.to_be_bytes().iter().copied())
-        .chain(300u32.to_be_bytes().iter().copied()) // MINIMUM = 300
+        .chain(300u32.to_be_bytes().iter().copied())
         .collect();
         r.extend_from_slice(&(soa_rdata.len() as u16).to_be_bytes());
         r.extend_from_slice(&soa_rdata);
@@ -2388,14 +2266,14 @@ mod servfail_response_tests {
 
     #[test]
     fn test_extract_ttl_servfail_returns_zero() {
-        let resp = build_response_with_rcode(0x1234, 2u8); // SERVFAIL
+        let resp = build_response_with_rcode(0x1234, 2u8);
         let ttl = super::DnsServer::extract_ttl_from_response(&resp, 60);
         assert_eq!(ttl, 0, "SERVFAIL must not be cached");
     }
 
     #[test]
     fn test_extract_ttl_refused_returns_zero() {
-        let resp = build_response_with_rcode(0x1234, 5u8); // REFUSED
+        let resp = build_response_with_rcode(0x1234, 5u8);
         let ttl = super::DnsServer::extract_ttl_from_response(&resp, 60);
         assert_eq!(ttl, 0, "REFUSED must not be cached");
     }
@@ -2415,10 +2293,10 @@ mod servfail_response_tests {
         let mut resp = Vec::new();
         resp.extend_from_slice(&0x1234u16.to_be_bytes());
         resp.extend_from_slice(&flags.to_be_bytes());
-        resp.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-        resp.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-        resp.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-        resp.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+        resp.extend_from_slice(&1u16.to_be_bytes());
+        resp.extend_from_slice(&0u16.to_be_bytes());
+        resp.extend_from_slice(&0u16.to_be_bytes());
+        resp.extend_from_slice(&0u16.to_be_bytes());
         resp.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e']);
         resp.extend_from_slice(&[3, b'c', b'o', b'm']);
         resp.push(0);
@@ -2445,7 +2323,7 @@ mod servfail_response_tests {
         r.extend_from_slice(&0xABCDu16.to_be_bytes());
         r.extend_from_slice(&flags.to_be_bytes());
         r.extend_from_slice(&1u16.to_be_bytes());
-        r.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT=0
+        r.extend_from_slice(&0u16.to_be_bytes());
         r.extend_from_slice(&0u16.to_be_bytes());
         r.extend_from_slice(&0u16.to_be_bytes());
         r.extend_from_slice(&[3, b'f', b'o', b'o']);
@@ -2459,7 +2337,6 @@ mod servfail_response_tests {
     #[test]
     fn test_skip_dns_name_simple() {
         let mut buf = Vec::new();
-        // example.com
         buf.extend_from_slice(&[7]);
         buf.extend_from_slice(b"example");
         buf.extend_from_slice(&[3]);
@@ -2477,9 +2354,7 @@ mod servfail_response_tests {
         buf.extend_from_slice(&[3]);
         buf.extend_from_slice(b"com");
         buf.push(0);
-        // pointer to offset 0
         buf.extend_from_slice(&[0xC0, 0x00]);
-        // Position 12 is the null terminator; the pointer is at position 13
         let end = super::DnsServer::skip_dns_name(&buf, 13).unwrap();
         assert_eq!(end, 15);
     }
@@ -2506,7 +2381,7 @@ mod servfail_response_tests {
         r.extend_from_slice(&flags.to_be_bytes());
         r.extend_from_slice(&1u16.to_be_bytes());
         r.extend_from_slice(&0u16.to_be_bytes());
-        r.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
+        r.extend_from_slice(&0u16.to_be_bytes());
         r.extend_from_slice(&0u16.to_be_bytes());
         r.extend_from_slice(&[3, b'f', b'o', b'o']);
         r.push(0);
@@ -2518,21 +2393,19 @@ mod servfail_response_tests {
 
     #[test]
     fn test_first_answer_ttl_chooses_minimum() {
-        // Build a response with ANCOUNT=2, TTLs 100 and 300
         let flags = crate::parsed_query::build_response_flags(true, true, false, true, false, 0);
         let mut r = Vec::new();
         r.extend_from_slice(&0xABCDu16.to_be_bytes());
         r.extend_from_slice(&flags.to_be_bytes());
-        r.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-        r.extend_from_slice(&2u16.to_be_bytes()); // ANCOUNT=2
+        r.extend_from_slice(&1u16.to_be_bytes());
+        r.extend_from_slice(&2u16.to_be_bytes());
         r.extend_from_slice(&0u16.to_be_bytes());
         r.extend_from_slice(&0u16.to_be_bytes());
-        // question
+
         r.extend_from_slice(&[3, b'f', b'o', b'o']);
         r.push(0);
         r.extend_from_slice(&1u16.to_be_bytes());
         r.extend_from_slice(&1u16.to_be_bytes());
-        // answer 1: foo A TTL=100
         r.extend_from_slice(&[3, b'f', b'o', b'o']);
         r.push(0);
         r.extend_from_slice(&1u16.to_be_bytes());
@@ -2540,7 +2413,6 @@ mod servfail_response_tests {
         r.extend_from_slice(&100u32.to_be_bytes());
         r.extend_from_slice(&4u16.to_be_bytes());
         r.extend_from_slice(&[1, 2, 3, 4]);
-        // answer 2: foo A TTL=300
         r.extend_from_slice(&[3, b'f', b'o', b'o']);
         r.push(0);
         r.extend_from_slice(&1u16.to_be_bytes());
@@ -2563,35 +2435,31 @@ mod servfail_response_tests {
 
     #[test]
     fn test_negative_soa_ttl_malformed_rdata() {
-        // Build NXDOMAIN response with SOA authority where rdlength < 20
         let flags = crate::parsed_query::build_response_flags(true, true, false, true, false, 3);
         let mut r = Vec::new();
         r.extend_from_slice(&0x1234u16.to_be_bytes());
         r.extend_from_slice(&flags.to_be_bytes());
-        r.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-        r.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-        r.extend_from_slice(&1u16.to_be_bytes()); // NSCOUNT (SOA)
-        r.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
-                                                  // question
+        r.extend_from_slice(&1u16.to_be_bytes());
+        r.extend_from_slice(&0u16.to_be_bytes());
+        r.extend_from_slice(&1u16.to_be_bytes());
+        r.extend_from_slice(&0u16.to_be_bytes());
+
         r.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e']);
         r.extend_from_slice(&[3, b'c', b'o', b'm']);
         r.push(0);
         r.extend_from_slice(&1u16.to_be_bytes());
         r.extend_from_slice(&1u16.to_be_bytes());
-        // authority: SOA with rdlength=10 (too short for SOA rdata which needs >= 20)
         r.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e']);
         r.extend_from_slice(&[3, b'c', b'o', b'm']);
         r.push(0);
         r.extend_from_slice(&6u16.to_be_bytes()); // TYPE SOA
         r.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
-        r.extend_from_slice(&120u32.to_be_bytes()); // TTL
-        r.extend_from_slice(&10u16.to_be_bytes()); // RDLENGTH (too short)
+        r.extend_from_slice(&120u32.to_be_bytes());
+        r.extend_from_slice(&10u16.to_be_bytes());
         r.extend_from_slice(&[0u8; 10]); // only 10 bytes of rdata
         let ttl = super::DnsServer::negative_soa_ttl(&r).unwrap();
         assert_eq!(ttl, None, "malformed SOA rdata should return None");
     }
-
-    // ── TCP hard-limit SERVFAIL tests ──────────────────────────────────
 
     /// Build a SERVFAIL using the same logic as the TCP hard-limit handler.
     /// Returns (wire_response, raw_query).
@@ -2607,7 +2475,6 @@ mod servfail_response_tests {
         let rd = parsed.flags.recursion_desired;
         let question_bytes = Some(query[12..parsed.question_end].to_vec());
 
-        // RA=false, AD=false (matching the updated hard-limit handler)
         let flags = crate::parsed_query::build_response_flags(false, false, rd, false, false, 2);
         let qdcount: u16 = if question_bytes.is_some() { 1 } else { 0 };
 
@@ -2615,9 +2482,9 @@ mod servfail_response_tests {
         servfail.extend_from_slice(&id.to_be_bytes());
         servfail.extend_from_slice(&flags.to_be_bytes());
         servfail.extend_from_slice(&qdcount.to_be_bytes());
-        servfail.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-        servfail.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-        servfail.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+        servfail.extend_from_slice(&0u16.to_be_bytes());
+        servfail.extend_from_slice(&0u16.to_be_bytes());
+        servfail.extend_from_slice(&0u16.to_be_bytes());
         if let Some(q) = question_bytes {
             servfail.extend_from_slice(&q);
         }
@@ -2633,12 +2500,10 @@ mod servfail_response_tests {
 
     #[test]
     fn test_hardlimit_servfail_preserves_rd_bit() {
-        // RD=1 query → SERVFAIL should echo RD=1
         let (servfail, _) = build_tcp_hardlimit_servfail(0x0001, 0x0100, "a.b", 1, 1);
         let flags = u16::from_be_bytes([servfail[2], servfail[3]]);
         assert_ne!(flags & 0x0100, 0, "RD should be echoed");
 
-        // RD=0 query → SERVFAIL should echo RD=0
         let (servfail2, _) = build_tcp_hardlimit_servfail(0x0002, 0x0000, "a.b", 1, 1);
         let flags2 = u16::from_be_bytes([servfail2[2], servfail2[3]]);
         assert_eq!(flags2 & 0x0100, 0, "RD=0 should be echoed");
@@ -2675,7 +2540,6 @@ mod servfail_response_tests {
     fn test_hardlimit_servfail_echoes_qtype_and_qclass() {
         let (servfail, query) = build_tcp_hardlimit_servfail(0xABCD, 0x0100, "example.com", 28, 1);
         let parsed = ParsedDnsQuery::parse(&query).unwrap();
-        // QTYPE and QCLASS are the last 4 bytes of the question section
         let q_section = &query[12..parsed.question_end];
         let qtype_bytes = &q_section[q_section.len() - 4..q_section.len() - 2];
         let qclass_bytes = &q_section[q_section.len() - 2..];
@@ -2689,15 +2553,12 @@ mod servfail_response_tests {
             1,
             "QCLASS=IN"
         );
-        // Verify they appear in the SERVFAIL
         let sf_q_section = &servfail[12..];
         assert_eq!(sf_q_section, q_section);
     }
 
     #[test]
     fn test_hardlimit_servfail_is_within_size_limits() {
-        // SERVFAIL with question section: 12 + question_len
-        // For "example.com" the question is 17 bytes (7+example + 3+com + 0 + 2+2)
         let (servfail, _) = build_tcp_hardlimit_servfail(0x0001, 0x0100, "example.com", 1, 1);
         assert!(servfail.len() <= 512, "SERVFAIL must fit in 512 bytes");
         assert!(servfail.len() > 12, "SERVFAIL must have question section");
@@ -2705,8 +2566,6 @@ mod servfail_response_tests {
 
     #[test]
     fn test_hardlimit_servfail_no_partial_oversized_response() {
-        // The SERVFAIL itself should be well under any reasonable limit.
-        // This test verifies the SERVFAIL is never truncated.
         let (servfail, _) = build_tcp_hardlimit_servfail(0xBEEF, 0x0100, "example.com", 1, 1);
         let flags = u16::from_be_bytes([servfail[2], servfail[3]]);
         assert_eq!(flags & 0x0200, 0, "TC=0: SERVFAIL must not be truncated");
@@ -2714,7 +2573,6 @@ mod servfail_response_tests {
 
     #[test]
     fn test_hardlimit_servfail_fallback_without_parsed_query() {
-        // When parsing fails (query too short), SERVFAIL has QDCOUNT=0
         let query = build_query_with_flags(0xDEAD, 0x0100, "bad", 1, 1);
         let short_query = &query[..8];
         let qid = u16::from_be_bytes([short_query[0], short_query[1]]);
@@ -2725,10 +2583,10 @@ mod servfail_response_tests {
         let mut servfail = Vec::with_capacity(12);
         servfail.extend_from_slice(&qid.to_be_bytes());
         servfail.extend_from_slice(&flags.to_be_bytes());
-        servfail.extend_from_slice(&0u16.to_be_bytes()); // QDCOUNT=0
-        servfail.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-        servfail.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-        servfail.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+        servfail.extend_from_slice(&0u16.to_be_bytes());
+        servfail.extend_from_slice(&0u16.to_be_bytes());
+        servfail.extend_from_slice(&0u16.to_be_bytes());
+        servfail.extend_from_slice(&0u16.to_be_bytes());
 
         assert_eq!(servfail.len(), 12);
         assert_eq!(u16::from_be_bytes([servfail[0], servfail[1]]), 0xDEAD);
@@ -2739,8 +2597,6 @@ mod servfail_response_tests {
         );
     }
 }
-
-// ── TCP persistent-connection lifecycle tests (Phase 45) ──────────────
 
 #[cfg(test)]
 mod tcp_lifecycle_tests {
@@ -2760,11 +2616,11 @@ mod tcp_lifecycle_tests {
     fn build_query(id: u16, qname: &str, qtype: u16) -> Vec<u8> {
         let mut q = Vec::with_capacity(12 + 256 + 4);
         q.extend_from_slice(&id.to_be_bytes());
-        q.extend_from_slice(&0x0100u16.to_be_bytes()); // RD=1
-        q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-        q.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-        q.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-        q.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+        q.extend_from_slice(&0x0100u16.to_be_bytes());
+        q.extend_from_slice(&1u16.to_be_bytes());
+        q.extend_from_slice(&0u16.to_be_bytes());
+        q.extend_from_slice(&0u16.to_be_bytes());
+        q.extend_from_slice(&0u16.to_be_bytes());
 
         if qname.is_empty() || qname == "." {
             q.push(0);
@@ -2893,34 +2749,27 @@ mod tcp_lifecycle_tests {
         addr
     }
 
-    /// Phase 45 (Workstream D): the connection stays open after one response
-    /// and serves a second sequential query on the same stream (RFC 7766
-    /// connection reuse; no pipelining — one outstanding query at a time).
+    /// The connection serves sequential queries, one outstanding at a time.
     #[tokio::test]
     async fn test_tcp_connection_reused_for_second_query() {
-        // Use a zone so we get a real response instead of REFUSED
         let zone = build_test_zone();
         let addr = start_test_server_with_zone(Some(zone), None).await;
 
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
 
-        // Send a valid DNS query over TCP (length-prefixed)
         let query = build_query(0x1234, "www.test.local", 1);
         let tcp_msg = wrap_tcp(&query);
         stream.write_all(&tcp_msg).await.unwrap();
 
-        // Read the response
         let mut len_buf = [0u8; 2];
         stream.read_exact(&mut len_buf).await.unwrap();
         let resp_len = u16::from_be_bytes(len_buf) as usize;
         let mut resp_buf = vec![0u8; resp_len];
         stream.read_exact(&mut resp_buf).await.unwrap();
 
-        // Response should be a valid DNS message
         assert!(resp_buf.len() >= 12);
         let resp_flags = u16::from_be_bytes([resp_buf[2], resp_buf[3]]);
         assert_ne!(resp_flags & 0x8000, 0, "QR=1 in response");
-        // NOERROR (0) since the zone has the record
         assert_eq!(
             resp_flags & 0x000F,
             0,
@@ -2942,8 +2791,7 @@ mod tcp_lifecycle_tests {
         );
     }
 
-    /// Phase 45 (Workstream D): service continues after an error response —
-    /// a query for a missing name does not poison the connection.
+    /// A missing-name response does not poison the persistent connection.
     #[tokio::test]
     async fn test_tcp_connection_survives_error_response() {
         let zone = build_test_zone();
@@ -2951,11 +2799,9 @@ mod tcp_lifecycle_tests {
 
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
 
-        // Send first query for a name that does not exist in the zone.
         let query1 = build_query(0x1111, "missing.test.local", 1);
         stream.write_all(&wrap_tcp(&query1)).await.unwrap();
 
-        // Read first response (NXDOMAIN or similar — must still be framed).
         let mut len_buf = [0u8; 2];
         stream.read_exact(&mut len_buf).await.unwrap();
         let resp_len = u16::from_be_bytes(len_buf) as usize;
@@ -2967,7 +2813,6 @@ mod tcp_lifecycle_tests {
             "error response must echo the query ID"
         );
 
-        // A second query on the same connection is still served.
         let query2 = build_query(0x2222, "www.test.local", 1);
         stream.write_all(&wrap_tcp(&query2)).await.unwrap();
         stream.read_exact(&mut len_buf).await.unwrap();
@@ -2988,38 +2833,24 @@ mod tcp_lifecycle_tests {
 
     #[tokio::test]
     async fn test_tcp_hardlimit_returns_servfail() {
-        // Set up a zone with a TXT record that produces a response > 40 bytes.
-        // The SERVFAIL with question section is ~32 bytes for "txt.test.local",
-        // so max_response_size=40 rejects the real response but allows the SERVFAIL.
         let zone = build_test_zone();
 
         let limits = Arc::new(ConnectionLimits::new(
-            100,   // max_tcp_connections
-            1000,  // max_concurrent_queries
-            65535, // max_query_size
-            40,    // max_response_size — rejects real responses (~48+ bytes)
-            // but allows SERVFAIL (~32 bytes)
-            1000, // max_records_per_response
-            300,  // max_tcp_idle_time_secs
-            30,   // max_tcp_query_time_secs
-            false,
+            100, 1000, 65535, 40, 1000, 300, 30, false,
         ));
         let addr = start_test_server_with_zone(Some(zone), Some(limits)).await;
 
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
 
-        // Query for the TXT record which should produce a large response
         let query = build_query(0xFACE, "txt.test.local", 16);
         stream.write_all(&wrap_tcp(&query)).await.unwrap();
 
-        // Read the length prefix
         let mut len_buf = [0u8; 2];
         stream.read_exact(&mut len_buf).await.unwrap();
         let resp_len = u16::from_be_bytes(len_buf) as usize;
         let mut resp_buf = vec![0u8; resp_len];
         stream.read_exact(&mut resp_buf).await.unwrap();
 
-        // Should be a SERVFAIL
         assert!(resp_buf.len() >= 12);
         let resp_flags = u16::from_be_bytes([resp_buf[2], resp_buf[3]]);
         assert_eq!(
@@ -3027,13 +2858,11 @@ mod tcp_lifecycle_tests {
             2,
             "RCODE must be SERVFAIL (2) when response exceeds hard limit"
         );
-        // RA must be 0
         assert_eq!(
             resp_flags & 0x0080,
             0,
             "RA must be 0 in hard-limit SERVFAIL"
         );
-        // AD must be 0
         assert_eq!(
             resp_flags & 0x0020,
             0,
@@ -3060,7 +2889,6 @@ mod tcp_lifecycle_tests {
         let mut resp_buf = vec![0u8; resp_len];
         stream.read_exact(&mut resp_buf).await.unwrap();
 
-        // Query ID must be preserved in the SERVFAIL
         let resp_id = u16::from_be_bytes([resp_buf[0], resp_buf[1]]);
         assert_eq!(resp_id, 0xCAFE, "SERVFAIL must preserve query ID");
     }
@@ -3084,11 +2912,9 @@ mod tcp_lifecycle_tests {
         let mut resp_buf = vec![0u8; resp_len];
         stream.read_exact(&mut resp_buf).await.unwrap();
 
-        // Parse the question section from the original query
         let parsed = ParsedDnsQuery::parse(&query).unwrap();
         let question = &query[12..parsed.question_end];
 
-        // SERVFAIL should have QDCOUNT=1 and echo the question section
         let qdcount = u16::from_be_bytes([resp_buf[4], resp_buf[5]]);
         assert_eq!(qdcount, 1, "SERVFAIL must have QDCOUNT=1");
         assert_eq!(

@@ -481,7 +481,6 @@ Submodules gated on features are conditionally compiled:
 | `transport_global` | `mesh` | Global node transport |
 | `transport_org` | `mesh` | Organization transport |
 | `transport_peer` | `mesh` | Peer-to-peer transport |
-| `transport_rate_limit` | `mesh` | Rate limiting for transport |
 | `transport_routing` | `mesh` | Routing-aware transport |
 | `transport_serverless` | `mesh` | Serverless function invocation transport |
 | `topology/types` | none | Topology types (always compiled) |
@@ -747,7 +746,6 @@ crates/synvoid-mesh/src/mesh/
 ├── transport_global.rs               [mesh]
 ├── transport_org.rs                  [mesh]
 ├── transport_peer.rs                 [mesh]
-├── transport_rate_limit.rs           [mesh]
 ├── transport_routing.rs              [mesh]
 ├── transport_serverless.rs          [mesh]
 ├── protocol_types.rs

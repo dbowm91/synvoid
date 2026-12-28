@@ -56,18 +56,7 @@ pub struct AnycastPacketInfo {
     pub dest_ip: IpAddr,
 }
 
-/// DNS-owned anycast socket input.
-///
-/// **This is not a runtime DTO setting.** Anycast activation is unsupported:
-/// `DnsServer::start()` fails closed when `AnycastRuntimeConfig::enabled` is
-/// set, so `AnycastSocketManager` is never constructed in production. The
-/// struct exists so the anycast socket implementation has a DNS-owned input
-/// type instead of a persistence DTO, and it is deliberately kept out of
-/// `runtime_config.rs` so no apparently-usable anycast setting is exposed
-/// (enforced by `runtime_config_absent_by_design`).
-///
-/// Retained for parity until provider inversion resolves anycast; see the
-/// Phase 128 closeout.
+/// DNS-owned anycast socket input, kept outside runtime settings because startup rejects activation.
 #[derive(Debug, Clone, Default)]
 pub struct AnycastSocketConfig {
     /// Bind addresses for the anycast VIPs.

@@ -1,17 +1,7 @@
-//! YARA jail execution service (child side).
-//!
-//! Canonical owner (Phase 29): `synvoid-jail-runtime`. The root
-//! `src/sandbox/yara_service.rs` is a pure re-export facade.
-//!
-//! Implements [`synvoid_jail_protocol::JailHandler`] for [`synvoid_jail_protocol::JailKind::Yara`]
-//! by compiling parent-approved rule text with the canonical
-//! `synvoid-yara` engine and scanning bounded buffers.
-//!
-//! Phase 26: imports the generic engine directly (never
-//! `synvoid-upload`). Trust model mirrors the WASM service: the parent
-//! validated rule provenance before sending; the jail verifies the content
-//! digest (constant-time) and enforces per-scan timeouts plus input/match
-//! bounds. Compilation and scan errors are typed and never terminate the jail.
+//! Child-side YARA jail service. It compiles bounded rule text with the
+//! `synvoid-yara` engine, verifies the content digest in constant time, and
+//! enforces scan timeouts and input/match limits. Errors remain typed and do
+//! not terminate the jail process.
 
 use std::collections::HashMap;
 

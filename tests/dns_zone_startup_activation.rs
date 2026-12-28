@@ -1,25 +1,7 @@
-//! Phase 132 — authoritative zone startup activation, proven end to end.
-//!
-//! Before this phase, `[[dns.zones.items]]` in `main.toml` was parsed,
-//! validated, converted record-by-record by the application adapter, handed to
-//! `DnsServer::new` — and then discarded by the `zones: _` destructure. Neither
-//! `load_zones` nor `load_zones_from_store` had a production caller, so an
-//! operator copying a shipped example got an authoritative server that served
-//! nothing for the zone it declared.
-//!
-//! These tests exercise the whole path and assert the *served answer*, not the
-//! projection. Asserting on `DnsRuntimeConfig.zones` would only re-prove the
-//! adapter, which the 43-fixture parity suite already covers.
-//!
-//! Coverage:
-//! - a shipped example's declared zone becomes a served authoritative zone;
-//! - a zone with no SOA fails config validation, and fails activation if it
-//!   somehow gets past validation;
-//! - no declared zones still starts and still answers.
-//!
-//! Wire format is hand-rolled on purpose: root has no hickory edge (0 root
-//! `src/` uses), and this mirrors the proven TCP framing in
-//! `crates/synvoid-dns/tests/dns_phase45_contract.rs`.
+//! End-to-end tests that declared DNS zones activate and serve answers, invalid
+//! zones fail closed, and a server with no zones still starts. The tests assert
+//! wire responses rather than only checking the runtime projection. DNS query
+//! framing is hand-rolled to avoid adding a root dependency on Hickory.
 
 #![cfg(feature = "dns")]
 
@@ -40,8 +22,8 @@ const BIND_ATTEMPTS: usize = 8;
 fn a_query(id: u16, name: &str) -> Vec<u8> {
     let mut q = Vec::new();
     q.extend_from_slice(&id.to_be_bytes());
-    q.extend_from_slice(&[0x01, 0x00]); // RD=1
-    q.extend_from_slice(&[0x00, 0x01]); // QDCOUNT=1
+    q.extend_from_slice(&[0x01, 0x00]);
+    q.extend_from_slice(&[0x00, 0x01]);
     q.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
     for label in name.split('.').filter(|s| !s.is_empty()) {
         q.push(label.len() as u8);
@@ -117,13 +99,8 @@ fn config_with_zone() -> DnsConfig {
     config
 }
 
-/// Convert, activate the declared zones, and start — exactly the sequence
-/// `src/server/resources.rs` performs at startup — returning the port actually
-/// bound.
-///
-/// Phase 131 established that a predicted port cannot be trusted: the server
-/// binds UDP and TCP itself, so the port is verified by the real bind and a new
-/// one is taken only when that bind is observed to have lost a race.
+/// Convert config, activate zones, and start the server; return the port that
+/// the real UDP/TCP binds successfully claim.
 async fn start_with_zones(config: &DnsConfig) -> (DnsServer, u16) {
     let mut last_conflict = String::new();
 
@@ -146,7 +123,7 @@ async fn start_with_zones(config: &DnsConfig) -> (DnsServer, u16) {
 
         let mut server = DnsServer::new(runtime, None, None);
 
-        // Phase 132: activate the declared zones, fail closed on error.
+        // Zone activation errors must fail startup.
         server
             .load_zones(zones)
             .expect("a valid config must activate cleanly");
@@ -186,7 +163,6 @@ async fn query(server_port: u16, id: u16, name: &str) -> Vec<u8> {
 /// loopback must override the firewall on the returned value rather than editing
 /// the shipped file — the file is the artifact under test, so it stays untouched.
 fn shipped_public_dns_config() -> DnsConfig {
-    // CARGO_MANIFEST_DIR is the repository root for the root crate.
     let path = format!(
         "{}/examples/dns/authoritative_public.toml",
         env!("CARGO_MANIFEST_DIR")
@@ -267,7 +243,6 @@ async fn shipped_example_zone_becomes_a_served_authoritative_zone() {
         ancount >= 1,
         "the A record declared for www.example.com must be answered, ancount={ancount}"
     );
-    // The declared A rdata, 192.0.2.1, packed into four bytes.
     assert!(
         response.windows(4).any(|w| w == [192, 0, 2, 1]),
         "the answer must carry the declared 192.0.2.1 rdata"
@@ -276,62 +251,49 @@ async fn shipped_example_zone_becomes_a_served_authoritative_zone() {
     server.shutdown_runtime();
 }
 
-/// P-2: the shipped public profile blocks loopback, and the symptom is *silence*.
-///
-/// `block_internal_ips = true` installs 8 `Subnet`/`Block` rules, two of which are
-/// `block_loopback` (`127.0.0.0/8`) and `block_ipv6_loopback` (`::1/128`). On a
-/// `Block` decision the TCP handler `continue`s **before writing anything**
-/// (`crates/synvoid-dns/src/server/query.rs`), so the client is not refused — it
-/// is left waiting. An operator sees a timeout, not a SERVFAIL. This is the
-/// operator-visible consequence the residual recorded, and the reason a doc note
-/// is the right remedy rather than a config knob.
+/// The public profile blocks loopback at firewall admission and answers with
+/// REFUSED on every transport rather than timing out.
 #[tokio::test]
-async fn the_public_profile_refuses_loopback_without_writing_a_response() {
+async fn the_public_profile_answers_loopback_with_refused() {
     let config = shipped_public_dns_config();
 
-    // Non-vacuity: both halves of this test depend on the shipped profile really
-    // enabling the firewall. If the file drifts to `false`, the "blocked"
-    // assertion below would stop testing anything.
+    // Non-vacuity: the shipped profile must enable the firewall and activate its
+    // zone, otherwise the REFUSED below could come from anything.
     assert!(
         config.firewall.enabled,
         "the shipped public profile must enable the DNS firewall"
     );
     assert!(
         config.firewall.block_internal_ips,
-        "the shipped public profile must enable internal-client blocking, \
-         otherwise this test proves nothing"
+        "the shipped public profile must enable internal-client blocking"
     );
 
     let (mut server, port) = start_with_zones(&config).await;
-
-    // Non-vacuity, second axis: the server really did load the zone. The block
-    // below must come from the firewall, not from a server serving nothing.
     assert!(
         server.get_zones().contains_key("example.com"),
-        "the shipped profile's zone must activate before its firewall can be \
-         blamed for the silence, got {:?}",
+        "the shipped profile's zone must activate before the firewall can be \
+         blamed for the refusal, got {:?}",
         server.get_zones().keys()
     );
 
-    // The blocked direction: no frame arrives at all within the window.
-    let answered = tokio::time::timeout(
-        Duration::from_millis(1_500),
-        query(port, 0x2b2b, "www.example.com"),
-    )
-    .await;
-    assert!(
-        answered.is_err(),
-        "a loopback client must be dropped at firewall admission without a \
-         response; the handler writes nothing on Block, so any reply here means \
-         the internal-IP block did not apply"
+    let id = 0x2b2b;
+    let response = query(port, id, "www.example.com").await;
+    assert_eq!(
+        u16::from_be_bytes([response[0], response[1]]),
+        id,
+        "the REFUSED response must echo the query ID"
+    );
+    let flags = u16::from_be_bytes([response[2], response[3]]);
+    assert_eq!(
+        flags & 0x000f,
+        5,
+        "a blocked loopback client must receive REFUSED, got flags {flags:#06x}"
     );
 
     server.shutdown_runtime();
 
-    // The paired direction: the *same* profile and the *same* zone data, with
-    // only an in-memory `block_internal_ips` override, answers normally. This is
-    // the pattern `docs/FEATURE_STATUS.md` documents for local verification, and
-    // it is what makes the assertion above attributable to the firewall.
+    // The same profile and zone data answer normally once the internal-IP block
+    // is overridden in memory, attributing the refusal to the firewall.
     let relaxed = DnsConfig {
         firewall: DnsFirewallConfig {
             block_internal_ips: false,

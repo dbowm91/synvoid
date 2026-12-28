@@ -88,8 +88,7 @@ pub async fn update_alert_config(
             StatusCode::BAD_REQUEST
         })?;
 
-    // Serialize first so a serialization failure surfaces as 500 instead of
-    // silently returning a null config (see H-05).
+    // Serialization failure returns 500 instead of a null config.
     let resulting_state =
         serde_json::to_value(&config).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 

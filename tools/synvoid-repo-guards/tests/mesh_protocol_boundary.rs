@@ -1,4 +1,4 @@
-//! Phase 27 mesh-protocol contract extraction guards.
+//! Mesh protocol contract boundary guards.
 //!
 //! Pins the low-capability boundary: `synvoid-mesh-protocol` must stay free of
 //! control-plane dependencies, `synvoid-mesh` must depend downward on it, and
@@ -44,9 +44,7 @@ fn manifest_declares(manifest: &str, needle: &str) -> bool {
     false
 }
 
-// ---------------------------------------------------------------------------
 // protocol crate dependency budget
-// ---------------------------------------------------------------------------
 
 const PROHIBITED_PROTOCOL_DEPS: &[&str] = &[
     "synvoid-mesh",
@@ -127,9 +125,7 @@ fn mesh_protocol_imports_stay_low_capability() {
     violations.assert_ok("mesh_protocol_imports_stay_low_capability");
 }
 
-// ---------------------------------------------------------------------------
 // dependency direction: mesh depends downward, never the reverse
-// ---------------------------------------------------------------------------
 
 #[test]
 fn mesh_depends_downward_on_protocol() {
@@ -145,9 +141,7 @@ fn mesh_depends_downward_on_protocol() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // consumer guard: protocol-only users must not pull full mesh for the signer
-// ---------------------------------------------------------------------------
 
 #[test]
 fn protocol_consumers_avoid_full_mesh_signer() {

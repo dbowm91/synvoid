@@ -1,15 +1,9 @@
-//! Phase 47 public-crate release policy guards.
+//! Public-crate release policy guards.
 //!
-//! Pins the class-3 promotion boundary from
-//! `architecture/public_crate_release_readiness_phase47.md`:
-//! - `synvoid-rate-limit` is the single externally supported crate and keeps
-//!   its release metadata (MSRV, readme, keywords, categories, docs URL),
-//!   consumer docs (README/CHANGELOG, slot-hashing decision), and leaf shape
-//!   (no `path =` workspace deps);
-//! - deferred/internal candidates carry no `rust-version` (no implied MSRV
-//!   or support promise);
-//! - `docs/releasing.md` and the root README record the external-support
-//!   order honestly (rate-limit only).
+//! `synvoid-rate-limit` is the only externally supported crate and retains its
+//! release metadata, consumer docs, and leaf dependency shape. Deferred/internal
+//! candidates carry no `rust-version` or implied support promise. Release docs
+//! state the external-support order honestly.
 
 use synvoid_repo_guards::workspace_root;
 
@@ -34,9 +28,7 @@ fn package_str(table: &toml::map::Map<String, toml::Value>, key: &str) -> Option
     table.get(key).and_then(|v| v.as_str()).map(str::to_string)
 }
 
-// ---------------------------------------------------------------------------
 // synvoid-rate-limit: release metadata (Workstreams A/B)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn rate_limit_release_metadata() {
@@ -75,10 +67,6 @@ fn rate_limit_release_metadata() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// synvoid-rate-limit: consumer docs exist and pin the slot decision
-// ---------------------------------------------------------------------------
-
 #[test]
 fn rate_limit_consumer_docs() {
     for rel in [
@@ -113,10 +101,6 @@ fn rate_limit_consumer_docs() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// synvoid-rate-limit: leaf shape (Workstream C)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn rate_limit_stays_leaf() {
     let src = read_repo("crates/synvoid-rate-limit/Cargo.toml");
@@ -140,9 +124,7 @@ fn rate_limit_stays_leaf() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Deferred/internal candidates: no rust-version, no implied promise
-// ---------------------------------------------------------------------------
 
 const NO_PROMISE_CRATES: &[&str] = &[
     "crates/synvoid-mesh-protocol/Cargo.toml",
@@ -176,9 +158,7 @@ fn deferred_crates_carry_no_msrv() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // releasing.md + root README: external-support order is rate-limit only
-// ---------------------------------------------------------------------------
 
 #[test]
 fn releasing_docs_external_order() {

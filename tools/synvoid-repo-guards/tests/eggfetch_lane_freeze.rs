@@ -1,24 +1,11 @@
-//! Phase 60-K: eggfetch compatibility-lane freeze guard.
+//! Guard against production drift back to the frozen legacy Hyper lane.
 //!
-//! The legacy hyper transport (`HttpClient`, `StreamingHttpClient`,
-//! `ErasedHttpClient`, `create_*`, `send_*`, erased pool/body types) is a
-//! frozen compatibility surface owned by `synvoid-http-client`. All
-//! production request paths run on the eggfetch lane
-//! (`eggfetch_transport::EggfetchUpstreamClient`). This guard fails if any
-//! production module outside `synvoid-http-client` drifts back to the
-//! legacy lane.
+//! `synvoid-http-client` owns legacy client/body APIs; production request paths
+//! use `eggfetch_transport::EggfetchUpstreamClient`.
 //!
-//! Intentionally out of scope (not violations):
-//! - `crates/synvoid-http-client/**` itself (owns the frozen surface);
-//! - integration tests under `*/tests/` (differential/parity harnesses
-//!   exercise both lanes by design; unit tests inside `src/` are stripped
-//!   via `prepare_for_scanning`);
-//! - `StreamingWafBody` (lane-compatible request-body adapter in
-//!   `synvoid-http`, not a transport);
-//! - `UpstreamTlsConfig`, `HttpResponse`, `is_quictunnel_url` (shared
-//!   policy/response vocabulary, transport-agnostic);
-//! - `crate::http_client::send_request_via_quic_tunnel` (tunnel infra, not
-//!   the legacy upstream lane).
+//! The owning crate, integration parity tests, lane-neutral body/policy types,
+//! and QUIC tunnel dispatch are not violations. Unit tests are stripped before
+//! scanning.
 
 use synvoid_repo_guards::{collect_source_files, prepare_for_scanning, workspace_root};
 
@@ -46,9 +33,8 @@ const FORBIDDEN_TOKENS: &[&str] = &[
 /// `EggfetchUpstreamClient` type).
 const FACADE_PATH: &str = "crate::http_client::";
 
-/// Facade uses that are not legacy-lane drift: tunnel dispatch plus the
-/// Phase 60 operator-lane adapter owned by `src/http_client` (the entitled
-/// composition module per `architecture/root_dependency_ownership.md`).
+/// Facade uses that are not legacy-lane drift: tunnel dispatch and the
+/// operator-lane adapter owned by the entitled `src/http_client` composition.
 fn is_allowed_facade_use(line: &str) -> bool {
     line.contains("quic_tunnel")
         || line.contains("operator_lane_client")

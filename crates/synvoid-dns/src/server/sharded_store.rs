@@ -7,17 +7,9 @@ use super::{SerialPolicy, Zone};
 
 const NUM_SHARDS: usize = 64;
 
-/// A sharded zone store that distributes zones across 64 independent
-/// RwLock<HashMap> shards.
+/// Sharded zone storage reduces lock contention across unrelated zones.
 ///
-/// This reduces lock contention by allowing concurrent reads and writes to
-/// different zones as long as they hash to different shards. The single-lock
-/// bottleneck of a monolithic `RwLock<HashMap<String, Zone>>` is eliminated.
-///
-/// Each zone is held as an `Arc<Zone>` (phase 09 R3): a reader clones one
-/// pointer, never the record map or the IXFR history, and a writer replaces
-/// the `Arc` on mutation (`Arc::make_mut`) so an in-flight query keeps serving
-/// the snapshot it started with.
+/// Readers clone an `Arc<Zone>` snapshot; writers replace the snapshot so in-flight queries remain stable.
 pub struct ShardedZoneStore {
     shards: Vec<RwLock<HashMap<String, Arc<Zone>>>>,
     suffix_index: RwLock<HashMap<String, String>>,
@@ -60,12 +52,7 @@ impl ShardedZoneStore {
         self.rebuild_suffix_index();
     }
 
-    /// Re-run the zone-state writer over a mutated zone, without touching the
-    /// serial.
-    ///
-    /// This is the store's last-writer safety net (phase 09 R2): every closure
-    /// that touched `records` ends with a normalized, deduplicated zone whose
-    /// owner index and denial chains match what is served.
+    /// Normalize and rebuild indexes after mutation without changing the serial.
     fn commit(zone: &mut Zone) {
         let records = zone.records.clone();
         if let Err(reason) = zone.commit_records(records, SerialPolicy::Keep) {
@@ -76,8 +63,6 @@ impl ShardedZoneStore {
             );
         }
     }
-
-    // ── Read operations (lock one shard) ────────────────────────────────
 
     /// Check if a zone exists (acquires read lock on one shard).
     pub fn contains_key(&self, origin: &str) -> bool {
@@ -215,15 +200,9 @@ impl ShardedZoneStore {
         None
     }
 
-    // ── Write operations (lock one shard) ───────────────────────────────
-
     /// Insert a zone (acquires write lock on one shard).
     ///
-    /// The store is the last writer, so the installed zone goes through the
-    /// single zone-state writer ([`Zone::commit_records`]): owner names are
-    /// normalized, records deduplicated, and the canonical owner index and
-    /// denial chains rebuilt. Tests, mesh apply and store reload insert a zone
-    /// directly; no insert can publish a stale chain.
+    /// Rebuilds the canonical owner index and denial chains before publishing the zone.
     pub fn insert(&self, origin: String, mut zone: Zone) {
         let records = zone.records.clone();
         if let Err(reason) = zone.commit_records(records, SerialPolicy::Keep) {
@@ -254,12 +233,7 @@ impl ShardedZoneStore {
 
     /// Update a zone with a closure (acquires write lock on one shard).
     ///
-    /// The closure receives a mutable reference to the zone if it exists.
-    /// Afterwards the zone is re-committed with [`SerialPolicy::Keep`], so a
-    /// closure that changes `records` cannot leave a stale owner index behind;
-    /// a caller that needs a serial bump calls
-    /// [`Zone::commit_records`] with [`SerialPolicy::Bump`] inside the closure
-    /// (the trailing commit is then idempotent).
+    /// Rebuilds the owner index and denial chains after the closure, preserving the serial.
     pub fn update_zone<F: FnOnce(&mut Zone)>(&self, origin: &str, f: F) {
         let idx = Self::shard_index(origin);
         if let Some(zone) = self.shards[idx].write().get_mut(origin) {

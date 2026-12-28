@@ -23,7 +23,7 @@ pub fn start_waf_background_tasks(unified_server: &Arc<UnifiedServer>) {
 /// Build the [`UploadValidator`] from main config defaults and register it
 /// as the WAF's upload validator.
 ///
-/// Phase 02/03: this fails worker startup (returned to the caller) when
+/// This fails worker startup (returned to the caller) when
 /// scanning is requested but the validator or the selected execution backend
 /// cannot be built or cannot load its initial rules. There is no silent
 /// in-process fallback — `yara_execution` selects the lane explicitly.

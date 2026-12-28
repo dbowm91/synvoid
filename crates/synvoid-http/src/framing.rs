@@ -1,54 +1,16 @@
-//! Canonical HTTP/1 framing and authority policy (Phase 20).
+//! Fail-closed HTTP/1 transfer-framing and authority validation.
 //!
-//! This module is the single fail-closed owner of transfer-framing and
-//! host/authority validation for the HTTP/1 request path. Every protocol
-//! frontend that evaluates equivalent HTTP semantics must call these helpers
-//! (or prove equivalent policy with differential tests) before routing and
-//! WAF evaluation see the request.
-//!
-//! Canonical order (see `architecture/http_ownership_convergence.md`):
-//!
-//! 1. `is_tls_client_hello` / `is_valid_http_request_start` — listener-level
-//!    protocol sniffing (re exported here so `src/http` and `src/tls` share
-//!    one implementation).
-//! 2. `validate_transfer_framing` — `Content-Length` / `Transfer-Encoding`
-//!    ambiguity rejects the request (duplicate `Content-Length`,
-//!    `Content-Length` + `Transfer-Encoding`, unsupported codings, malformed
-//!    lengths).
-//! 3. `validate_host_authority` — duplicate `Host` and absolute-form vs
-//!    origin-form authority conflicts reject the request.
-//! 4. Downstream stages (`request_parse::extract_request_metadata`,
-//!    routing, body policy, WAF) consume the single validated representation.
-//!
-//! Wire-level details owned elsewhere and intentionally not duplicated here:
-//!
-//! - obs-fold / header whitespace: rejected by hyper (HTTP/1 service) and by
-//!   httparse (`early_parse::EarlyHttpParser` returns `None`) before policy
-//!   runs.
-//! - malformed chunk sizes / terminators: owned by hyper's `Incoming` body
-//!   state machine; decode errors surface as `hyper::Error` and fail the
-//!   request.
-//! - request `Content-Encoding`: rejected here unless absent or `identity`
-//!   (`validate_request_content_encoding`), so a compressed body can never
-//!   reach routing, the WAF body scan or the upstream as opaque bytes.
-//!   Request decompression is a documented non-goal; if it is ever added it
-//!   needs its own expansion bound, CPU budget and bomb guard.
-//! - upstream response content-encoding/expansion: owned by the proxy response
-//!   path, not by request framing.
-//! - HTTP/3 has no transfer-framing ambiguity (QUIC frames carry explicit
-//!   lengths); only the overlapping `Host` duplicate check applies there.
+//! Protocol frontends must validate framing and authority before routing or WAF
+//! evaluation. Request bodies accept only absent or `identity` content encoding;
+//! decompression requires separate expansion and CPU bounds. See
+//! `architecture/http_ownership_convergence.md`.
 
 use http::{HeaderMap, Uri, Version};
 
-// Phase 02: the canonical-authority rules live in one place
-// (`synvoid_config::listener`) so framing, routing and config validation
-// cannot disagree about what a host is.
+// Framing, routing, and config validation share one authority canonicalizer.
 use synvoid_config::listener::canonical_authority;
 
 /// Valid request-line methods for listener-level protocol sniffing.
-///
-/// Canonical home (Phase 20): previously duplicated in
-/// `src/http/server/connection_types.rs` and `src/tls/server.rs`.
 pub const HTTP_VALID_METHODS: &[&str] = &[
     "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "CONNECT", "TRACE",
 ];
@@ -259,23 +221,10 @@ pub fn validate_transfer_framing(headers: &HeaderMap) -> Result<Option<usize>, F
     Ok(None)
 }
 
-/// Validate request `Content-Encoding` (D-A3, fail closed).
-///
-/// The server does not decode request bodies. Only an absent header or a
-/// single `identity` token is accepted; every other value — `gzip`,
-/// `deflate`, `br`, `zstd`, an unknown token, or any list such as
-/// `gzip, identity` — is rejected with
-/// [`FramingError::UnsupportedContentEncoding`] (415).
-///
-/// Lists are rejected outright rather than parsed: a chained encoding would
-/// require decoding every layer to see the payload, and accepting
-/// `identity`-suffixed chains would let a client smuggle a compressed body
-/// past a naive per-token check.
-///
-/// This runs before body streaming starts, so a compressed upload never
-/// reaches the detector or the upstream. Decompression is a documented
-/// non-goal of the audit plan: adding it needs its own expansion bound, CPU
-/// budget and decompression-bomb guard.
+/// Rejects request content encodings other than absent or a single `identity`
+/// token. Lists and compressed encodings fail with 415 before body streaming;
+/// accepting them would let opaque payloads bypass inspection. Decompression
+/// requires separate expansion and CPU bounds.
 pub fn validate_request_content_encoding(headers: &HeaderMap) -> Result<(), FramingError> {
     let mut values = headers.get_all(http::header::CONTENT_ENCODING).iter();
     let Some(value) = values.next() else {
@@ -299,28 +248,18 @@ pub fn validate_request_content_encoding(headers: &HeaderMap) -> Result<(), Fram
 /// Validated authority for routing and logging.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedAuthority {
-    /// Canonical host (Phase 02): lowercase, no port, no IPv6 brackets, no
-    /// trailing dot. Sourced from the `Host` header, or from the
-    /// absolute-form URI authority when no `Host` header is present.
+    /// Lowercase host without port, IPv6 brackets, or trailing dot, sourced
+    /// from `Host` or the absolute-form URI authority.
     pub host: String,
     /// Port carried beside the canonical host (logs, redirects, alt-svc).
     pub port: Option<u16>,
 }
 
-/// Validate `Host` / absolute-form authority and canonicalize it once.
+/// Validate and canonicalize `Host` or absolute-form authority.
 ///
-/// - More than one `Host` header line rejects the request, even when the
-///   values are identical.
-/// - An absolute-form request target (`http://authority/path`) must agree
-///   with the `Host` header when both are present. The comparison runs on
-///   the canonical host/port pair, so `example.com:8443` agrees with
-///   `http://example.com:8443/` and `EXAMPLE.com.` agrees with
-///   `http://example.com/`.
-/// - A `Host` value that cannot be canonicalized (userinfo, unbalanced IPv6
-///   bracket, empty or non-numeric port) rejects the request.
-/// - HTTP/1.1 without any host information rejects the request; older
-///   versions and H2/H3-style requests without one pass through with an
-///   empty host (matching historical routing behavior).
+/// Duplicate Host lines, conflicting authorities, and malformed values reject
+/// the request. HTTP/1.1 requires host information; older versions may pass an
+/// empty host.
 pub fn validate_host_authority(
     headers: &HeaderMap,
     uri: &Uri,
@@ -438,8 +377,7 @@ mod tests {
 
     #[test]
     fn request_with_gzip_content_encoding_is_rejected_415() {
-        // W4: a compressed body would reach the detector as opaque bytes, so
-        // it is refused at framing instead of being scanned by accident.
+        // Compressed bodies are opaque to inspection and must fail at framing.
         for value in [
             "gzip",
             "deflate",
@@ -472,7 +410,6 @@ mod tests {
             let h = headers(&[("content-encoding", value)]);
             assert_eq!(validate_request_content_encoding(&h), Ok(()));
         }
-        // Absent header is the normal case.
         let h = headers(&[("host", "example.test")]);
         assert_eq!(validate_request_content_encoding(&h), Ok(()));
         // A repeated header is a list, not two tolerable values.
@@ -700,8 +637,7 @@ mod tests {
 
     #[test]
     fn host_header_is_canonicalized_once() {
-        // M1: the port is not part of the routing key, and the canonical
-        // form is lowercase with no trailing dot.
+        // Routing keys use lowercase hosts without ports or trailing dots.
         for raw in ["example.com:8443", "Example.COM:8443", "example.com.:8443"] {
             let h = headers(&[("host", raw)]);
             let uri: Uri = "/".parse().unwrap();

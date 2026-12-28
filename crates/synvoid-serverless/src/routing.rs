@@ -157,8 +157,7 @@ fn parse_method(method_part: &str) -> MethodMatch {
         .collect();
 
     if methods.len() == 1 {
-        // `len() == 1` guarantees `next()` is `Some`; `expect` documents the
-        // invariant instead of a bare `unwrap` (see M-04).
+        // A single element is guaranteed by the length check above.
         MethodMatch::Specific(methods.into_iter().next().expect("len checked to be 1"))
     } else if methods.len() > 1 {
         MethodMatch::Multiple(methods)
@@ -173,9 +172,7 @@ fn parse_path_match(path: &str) -> RouteMatch {
     }
 
     if let Some(pattern) = path.strip_prefix("regex:") {
-        // Fail closed on invalid regex (never matches) but surface the error
-        // at config load so operators get feedback via `--configtest`/logs
-        // instead of a silently dead route (see M-05).
+        // Invalid patterns fail closed and report an error during config load.
         let compiled = match regex::Regex::new(pattern) {
             Ok(re) => Some(Arc::new(re)),
             Err(e) => {

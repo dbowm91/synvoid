@@ -1,4 +1,4 @@
-//! Phase 03: authenticated peer identity.
+//! Authenticated peer identity.
 //!
 //! Every test here drives the same functions the accept and dial paths call
 //! (`authenticate_inbound_hello`, or the exported pieces it composes) with real
@@ -163,7 +163,6 @@ fn forged_hello_is_rejected_in_all_modes() {
             "{mode:?}: {error}"
         );
 
-        // Impersonating the node that owns the endpoint, with its role.
         let error = authenticate_as(
             &config,
             &origin.node_id,
@@ -294,7 +293,6 @@ fn missing_network_id_is_rejected_when_configured() {
     }
     assert!(verify_peer_network_id(Some("production"), Some("production"), peer).is_ok());
 
-    // End to end through the accept-path decision.
     let attacker = TestIdentity::generate(0x63);
     let mut config = config_granting(&[(&attacker.node_id, MeshPeerRoleGrant::Edge)]);
     config.network_id = Some("production".to_string());

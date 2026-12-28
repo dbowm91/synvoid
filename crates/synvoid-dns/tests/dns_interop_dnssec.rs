@@ -40,7 +40,6 @@ fn test_dnssec_do_bit_query() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // Query with DO bit set — server should still respond
     let query = build_query_with_do_bit(0x3001, "www.test.local", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for DO-bit query");
@@ -58,7 +57,7 @@ fn test_dnssec_nodata_response_shape() {
 
     // Query for AAAA on www — www has A but not AAAA... wait, it does have AAAA.
     // Query for MX on www — www has no MX, so NODATA
-    let query = build_query(0x3002, "www.test.local", 15); // MX
+    let query = build_query(0x3002, "www.test.local", 15);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for NODATA");
 
@@ -70,7 +69,6 @@ fn test_dnssec_nodata_response_shape() {
         "NODATA must include SOA in authority section"
     );
 
-    // Verify SOA in authority section
     let mut pos = skip_question_section(&resp);
     let nscount = response_nscount(&resp) as usize;
     let mut found_soa = false;
@@ -134,7 +132,6 @@ fn test_dnssec_empty_nsec_for_wildcard() {
 fn test_dnssec_zone_with_ds_record() {
     let (zones, zone_trie, ecs) = setup();
 
-    // Add a DS record at the zone apex
     zones.update_zone("test.local", |zone| {
         zone.records.insert(
             ("@".to_string(), RecordType::DS),
@@ -175,7 +172,6 @@ fn test_dnssec_zone_with_ds_record() {
 fn test_dnssec_dnskey_record_lookup() {
     let (zones, zone_trie, ecs) = setup();
 
-    // Add a DNSKEY record at the zone apex
     zones.update_zone("test.local", |zone| {
         zone.records.insert(
             ("@".to_string(), RecordType::DNSKEY),

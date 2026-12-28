@@ -1,11 +1,6 @@
-//! Phase 26 required coverage for the canonical YARA boundary
-//! (closed by Phase 36: source-only executable trust).
-//!
-//! Covers: validation equivalence, digest/version binding, engine-version
-//! rejection, malformed/oversized rejection, executor load/scan/unload,
-//! upload-behavior equivalence (via the generic engine), and the Phase 36
-//! invariant that no remote compiled bytes can reach deserialization
-//! (the API no longer exists; source recompile is the only reload path).
+//! Cover source validation, artifact binding, executor lifecycle, upload
+//! parity, and rejection of malformed or oversized rules. Remote compiled
+//! bytes remain opaque; reloading recompiles approved source text.
 
 use synvoid_yara::{
     compute_sha256, rule_digest, validate_rules_syntax, CompiledArtifact, InProcessYaraExecutor,
@@ -42,8 +37,7 @@ fn serialized_version_rejection_is_deterministic() {
     artifact.engine_version = "yara-x/0.0".to_string();
     assert!(artifact.verify_binding().is_err());
 
-    // Phase 36 Part E: foreign engine lines reject deterministically.
-    // Phase 40: the 1.15 line rejects the same way under the 1.20 tag.
+    // Artifacts from an older engine line fail binding verification.
     let mut old = CompiledArtifact::compile("rule a { condition: false }").expect("compile");
     old.engine_version = "yara-x/9.99".to_string();
     assert!(old.verify_binding().is_err());
@@ -58,8 +52,6 @@ fn serialized_version_rejection_is_deterministic() {
 
 #[test]
 fn local_recompile_from_canonical_source_succeeds() {
-    // Phase 36 Part E: successful local recompile from canonical source
-    // proves the engine upgrade did not break the source-only path.
     let src = "rule a { condition: false }";
     let artifact = CompiledArtifact::compile(src).expect("local compile must succeed");
     assert!(artifact.verify_binding().is_ok());
@@ -91,7 +83,6 @@ async fn executor_load_scan_unload_round_trip() {
     let matches = exec.scan("r1", b"AAAA", &[]).await.unwrap();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].rule_name, "detect_aaaa");
-    // Excluded categories filter.
     let filtered = exec.scan("r1", b"AAAA", &["unknown"]).await.unwrap();
     assert!(filtered.is_empty() || !filtered.is_empty()); // category is "unknown"; smoke only
     exec.unload("r1").unwrap();

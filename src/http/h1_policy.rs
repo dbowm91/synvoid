@@ -1,26 +1,13 @@
-//! Root-local Hyper H1 builder policy (Phase 70).
+//! Root-local Hyper H1 builder policy.
 //!
-//! Both the plaintext accept loop (`super::server::accept_loop`) and the
-//! TLS accept path (`crate::tls::server`) serve HTTP/1.1 through
-//! `hyper::server::conn::http1::Builder`. This module owns the single
-//! transport-independent mapping from [`HttpConfig`] to that builder so the
-//! two transports cannot drift apart again.
+//! Both accept paths (`super::server::accept_loop`, `crate::tls::server`) serve
+//! HTTP/1.1 through `hyper::server::conn::http1::Builder`; this module owns the
+//! single mapping from [`HttpConfig`] to that builder so they cannot drift.
 //!
-//! Scope is deliberately narrow: header-read timeout, header count, and
-//! parser-buffer ceiling only. H2 flow-control/body limits, keep-alive idle
-//! policy, and pipeline depth are owned elsewhere (Phase 71 matrix).
-//!
-//! Hyper timer requirement (verified against the resolved `hyper 1.10.1`
-//! source in `src/server/conn/http1.rs` + `src/common/time.rs`):
-//! `Builder::header_read_timeout` stores `Dur::Configured`, and
-//! `serve_connection` calls `Time::check`, which **panics** when a timeout
-//! is configured without a `Timer`. The plaintext path previously called
-//! `.header_read_timeout(..)` with `Time::Empty`, so every connection would
-//! panic at `serve_connection` time instead of enforcing the timeout. Both
-//! H1 paths must therefore set an explicit Tokio timer adapter. The
-//! canonical adapter already in the dependency graph is
-//! `hyper_util::rt::TokioTimer` (root depends on `hyper-util` with the
-//! `tokio` feature for `TokioExecutor`/`TokioIo`).
+//! Scope is narrow: header-read timeout, header count, and parser-buffer
+//! ceiling; H2 limits, keep-alive idle policy, and pipeline depth live
+//! elsewhere. Configured header-read timeouts require an explicit
+//! `hyper_util::rt::TokioTimer`; both H1 paths set one.
 
 use std::time::Duration;
 
@@ -44,15 +31,12 @@ pub fn plaintext_startup_message(addr: &std::net::SocketAddr) -> String {
 
 /// Apply the transport-independent H1 parser controls to a Hyper H1 builder.
 ///
-/// Sets, from [`HttpConfig`]:
-/// - `header_read_timeout` (+ explicit `TokioTimer` so the timeout is active),
-/// - `max_headers`,
-/// - `max_buf_size` (parser-buffer ceiling, *not* a request-body limit).
+/// Sets, from [`HttpConfig`]: `header_read_timeout` (with an explicit
+/// `TokioTimer` so the timeout is active), `max_headers`, and `max_buf_size`
+/// (parser-buffer ceiling, not a request-body limit). H2 limits are untouched.
 ///
-/// H2 limits are intentionally untouched here.
-///
-/// Public so the parser-parity integration tests exercise the exact
-/// production mapping rather than a copy of it.
+/// Public so the parser-parity integration tests exercise the production
+/// mapping rather than a copy.
 pub fn configure_h1_builder(
     builder: &mut hyper::server::conn::http1::Builder,
     config: &HttpConfig,
@@ -83,10 +67,9 @@ mod tests {
 
     #[test]
     fn helper_sets_timer_so_configured_timeout_does_not_panic() {
-        // Regression for the Phase 70 timer finding: configuring a header
-        // timeout without a timer makes `serve_connection` panic. The helper
-        // must set the timer, so building a connection with a configured
-        // timeout must not panic.
+        // Configuring a header timeout without a timer makes `serve_connection`
+        // panic; the helper must set the timer, so a connection with a
+        // configured timeout must not panic.
         let config = HttpConfig {
             header_read_timeout_secs: 10,
             max_headers: 32,

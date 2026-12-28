@@ -336,13 +336,11 @@ fn NavItem(props: &NavItemProps) -> Html {
 
 fn icon(name: &str) -> Html {
     match name {
-        // Clipboard list — the Audit Log trail.
         "list" => html! {
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9h6m-6 4h4" />
             </svg>
         },
-        // Document — the Error Pages catalogue.
         "file" => html! {
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V7l-4-4H7a2 2 0 00-2 2v14a2 2 0 002 2zM14 3v4a1 1 0 001 1h4M9 13h6M9 17h6" />

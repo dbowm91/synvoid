@@ -329,15 +329,9 @@ impl BotDetector {
         let ua = match user_agent {
             Some(ua) => ua,
             None => {
-                // A missing UA stays `Allowed` on purpose. The audit called
-                // this a fail-open, but a client that wants to lie sends a UA
-                // and the empty-UA tarpit already covers `Some("")`, so
-                // tarpitting headerless requests buys no enforcement and
-                // changes a whole class of real clients (internal health
-                // probes, minimal HTTP libraries) from allowed to stalled.
-                // The phase's own test list asked for the empty-UA path here;
-                // that item is deliberately not taken, and `docs/` records the
-                // distinction.
+                // Missing UAs stay allowed: a client that wants to lie can send
+                // one, while empty UAs already take the tarpit path. Tarpitting
+                // headerless health probes and minimal clients adds no enforcement.
                 return BotDetectionResult::Allowed {
                     reason: "no_user_agent".to_string(),
                 };
@@ -438,7 +432,6 @@ impl BotDetector {
         match verifier.verify(ip, ua_lower) {
             CrawlerIdentity::Verified(_) | CrawlerIdentity::Unknown => allowed,
             CrawlerIdentity::Unverified => match self.crawler_verification {
-                // Unreachable: `verification_enforced` excludes `Allow`.
                 CrawlerVerificationMode::Allow => allowed,
                 CrawlerVerificationMode::Challenge => BotDetectionResult::Allowed {
                     reason: UNVERIFIED_CRAWLER_REASON.to_string(),
@@ -716,7 +709,6 @@ mod tests {
             vec![],
             false, // global: AI blocking disabled
         );
-        // Site override: block AI crawlers
         let result = detector.check_with_override(Some("MyCustomApp/1.0"), Some(true));
         assert!(
             matches!(result, BotDetectionResult::Blocked { ref reason, .. }
@@ -734,7 +726,6 @@ mod tests {
             vec![],
             true, // global: AI blocking enabled
         );
-        // Site override: allow AI crawlers - should pass through
         let result = detector.check_with_override(Some("MyCustomApp/1.0"), Some(false));
         assert!(
             matches!(result, BotDetectionResult::Allowed { .. }),
@@ -751,7 +742,6 @@ mod tests {
             vec![],
             true, // global: AI blocking enabled
         );
-        // No override - should use global setting (block)
         let result = detector.check_with_override(Some("MyCustomApp/1.0"), None);
         assert!(
             matches!(result, BotDetectionResult::Blocked { ref reason, .. }
@@ -760,10 +750,6 @@ mod tests {
             result
         );
     }
-
-    // --------------------------------------------------------------------
-    // B1: the allowlist is a claim, not proof.
-    // --------------------------------------------------------------------
 
     #[test]
     fn spoofed_googlebot_from_an_unverified_ip_is_challenged() {
@@ -808,7 +794,6 @@ mod tests {
 
     #[test]
     fn resolver_failure_keeps_todays_behaviour() {
-        // Cold cache, saturated queue, resolver failure: all Unknown.
         let detector =
             detector_with_verifier(CrawlerVerificationMode::Challenge, CrawlerIdentity::Unknown);
         let result = detector.check_with_context(Some(GOOGLEBOT_UA), &context(None), None, None);
@@ -844,14 +829,8 @@ mod tests {
         );
     }
 
-    // --------------------------------------------------------------------
-    // B2/B3: per-site lists replace the global lists.
-    // --------------------------------------------------------------------
-
     #[test]
     fn site_bot_override_replaces_the_ai_list_and_scraper_list() {
-        // isbot is off: `curl` is in that heuristic list, and this test is
-        // about which *list* the detector consults, not about isbot.
         let detector = BotDetector::new(
             Vec::new(),
             vec!["globalonlyai".to_string()],
@@ -865,8 +844,6 @@ mod tests {
             ..SiteBotConfig::default()
         };
 
-        // The site list replaces, not extends: the global token no longer
-        // matches and the site token now does.
         assert!(
             matches!(
                 detector.check_with_context(Some("SiteOnlyAI/1.0"), &context(Some(&site)), None, None),
@@ -887,7 +864,6 @@ mod tests {
             "a site AI list must replace the shipped list, not extend it"
         );
 
-        // Same contract for the scraper list, including block_scrapers.
         assert!(
             matches!(
                 detector.check_with_context(
@@ -926,16 +902,8 @@ mod tests {
         );
     }
 
-    // --------------------------------------------------------------------
-    // B1: a missing UA stays allowed; only an empty UA is tarpitted.
-    // --------------------------------------------------------------------
-
     #[test]
     fn none_user_agent_stays_allowed_and_an_empty_one_tarpits() {
-        // Deliberate deviation from the phase's test list: a client that wants
-        // to lie sends a UA, so tarpitting headerless requests buys no
-        // enforcement and changes real clients (health probes, minimal HTTP
-        // libraries) from allowed to stalled. `Some("")` still tarpits.
         let enforced =
             detector_with_verifier(CrawlerVerificationMode::Challenge, CrawlerIdentity::Unknown);
         assert!(
@@ -953,7 +921,6 @@ mod tests {
             "an empty User-Agent header must still tarpit"
         );
 
-        // The rollback keeps the historical fail-open.
         let rollback =
             detector_with_verifier(CrawlerVerificationMode::Allow, CrawlerIdentity::Unknown);
         assert!(
@@ -964,10 +931,6 @@ mod tests {
             "the allow rollback must keep the old missing-UA behaviour"
         );
     }
-
-    // --------------------------------------------------------------------
-    // B1: isbot is a heuristic 403 with a kill switch.
-    // --------------------------------------------------------------------
 
     #[test]
     fn isbot_detection_can_be_disabled_without_disabling_the_ai_list() {
@@ -987,10 +950,6 @@ mod tests {
             "isbot keeps its default behaviour, got {result:?}"
         );
     }
-
-    // --------------------------------------------------------------------
-    // B3: path/method exemptions are per-site and class-scoped.
-    // --------------------------------------------------------------------
 
     #[test]
     fn exempt_paths_and_methods_are_segment_scoped() {

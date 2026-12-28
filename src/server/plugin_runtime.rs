@@ -84,17 +84,9 @@ impl PluginRuntimeOwner {
         PluginRuntimeReport { loaded, failed }
     }
 
-    /// Enable hot-reload for the given plugin directory.
+    /// Load plugins from a directory and start its owned hot-reload watcher.
     ///
-    /// Loads any existing plugins from the directory, then starts a file watcher
-    /// that automatically reloads modified `.wasm`/`.wat` files. The watcher is
-    /// owned by `self` and will be stopped when the `PluginRuntimeOwner` is
-    /// dropped.
-    ///
-    /// Under the `mesh` feature, per-file mesh-distributed bytes are preferred
-    /// over the on-disk file (same preference the pre-Phase-21 root
-    /// `PluginManager::load_wasm_plugin` applied), resolved through the
-    /// mesh-agnostic resolver hook so the runtime crate stays root-free.
+    /// With mesh enabled, the resolver may prefer distributed bytes over disk.
     pub fn enable_hot_reload_if_configured(&mut self, plugin_dir: &Path) -> Result<(), String> {
         if !plugin_dir.is_dir() {
             return Err(format!(

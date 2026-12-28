@@ -1,38 +1,8 @@
-//! Phase 133 Workstream A.6 — encrypted-transport startup and failure parity.
-//!
-//! Every string here is something Phase 134's provider capability has to
-//! reproduce: a composition root decides whether to fall back, fail startup, or
-//! surface the message, and it can only do that if the text is stable and
-//! attributable.
-//!
-//! **The three transports do not share an implementation.** DoT and DoH both
-//! sit on `SecureDnsServerBase` (via `DotRuntimeConfig` / `DohRuntimeConfig`,
-//! which implement `DnsServerConfig`). DoQ is QUIC and has its own
-//! `DoqServer::create_tls_config`, because `quinn` needs a
-//! `QuicServerConfig` rather than a `TlsAcceptor` and `DoqRuntimeConfig` does
-//! not implement `DnsServerConfig` at all.
-//!
-//! What the three *do* share is the provider seam — one method,
-//! `SecureTransportConfig::server_config()` — and, by duplication, the two error
-//! strings. That duplication is pinned at the source level by
-//! `encrypted_transport_error_contract_is_duplicated_consistently` in
-//! `tools/synvoid-repo-guards/tests/dns_dependency_edges.rs`.
-//!
-//! This suite uses a **DNS-owned stub**, not a real `synvoid-tls` resolver.
-//! Phase 134 removed the `synvoid-tls` edge from this crate, which is the point:
-//! the DNS-side contract must be testable without the provider present. What the
-//! *provider* does with certificates is proven separately in
-//! `crates/synvoid-tls/tests/cert_resolver_provider_evidence.rs`.
-//!
-//! Two behaviors are pinned here that are easy to lose in a refactor:
-//!
-//! 1. A provider error is propagated *verbatim* behind a fixed prefix, never
-//!    swallowed or restated. That is what makes a misconfigured mTLS CA
-//!    diagnosable from the DNS startup path.
-//! 2. The bind happens before the acceptor is built, so a transport with no
-//!    certificate binds, fails, and then **releases** the port. A regression
-//!    that leaked the listener would turn a retryable startup failure into a
-//!    permanent port conflict.
+//! Encrypted DNS transports share the `SecureTransportConfig` provider seam
+//! but use distinct DoT/DoH and DoQ implementations. These tests use a DNS-owned
+//! stub to verify stable startup errors and failure behavior without a TLS
+//! provider dependency. Provider errors remain verbatim behind a fixed prefix,
+//! and a failed startup releases the bound port for retry.
 
 mod support;
 
@@ -146,8 +116,6 @@ fn acceptor_error<C: DnsServerConfig>(
     }
 }
 
-// ---- A-6a: no resolver ------------------------------------------------------
-
 /// A-6a: DoT and DoH report the same message when no certificate resolver was
 /// supplied. "No resolver" is a configuration outcome, not a TLS failure, so it
 /// must not be dressed up as one. DoQ uses the identical literal, pinned at the
@@ -161,8 +129,6 @@ fn no_resolver_yields_the_same_message_on_every_stream_transport() {
     assert_eq!(doh, NO_RESOLVER, "DoH must report the absent resolver");
     assert_eq!(dot, doh, "and the two must be identical");
 }
-
-// ---- A-6b: provider failure is propagated verbatim --------------------------
 
 /// A-6b: a provider error crosses the boundary behind a fixed prefix with the
 /// provider's own text intact. A capability that wraps, rewords, or discards
@@ -210,8 +176,6 @@ fn a_different_provider_failure_produces_a_different_message() {
     );
 }
 
-// ---- A-6c: a succeeding provider still builds an acceptor -------------------
-
 /// A-6c: a provider that succeeds yields an acceptor. Certificate absence
 /// *inside* a real provider is a handshake-time condition, not a startup-time
 /// one, so a listener with such a provider must start and accept connections —
@@ -222,8 +186,6 @@ fn a_succeeding_provider_still_yields_an_acceptor() {
         .create_tls_acceptor(DOT_ALPN)
         .expect("acceptor construction succeeds when the provider succeeds");
 }
-
-// ---- A-6d: zero port and bind ordering -------------------------------------
 
 /// A-6d: a zero port is rejected before any socket is created and before the
 /// acceptor is consulted, so it is reported as a bind-address problem even when
@@ -274,8 +236,6 @@ async fn an_acceptor_failure_releases_the_bound_port() {
     std::net::TcpListener::bind(("127.0.0.1", port))
         .expect("the port must be released after an acceptor failure");
 }
-
-// ---- A-6f: transport shape --------------------------------------------------
 
 /// A-6f: DoT and DoH are one base with distinct names, and DoQ is deliberately
 /// not on it. Pinned so that a future "unify the transports" refactor notices

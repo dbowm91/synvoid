@@ -1,27 +1,7 @@
-//! Threat-intel policy composition (Iteration 18).
+//! Compose advisory DHT observations with canonical Raft trust to produce
+//! explicit threat-intel actionability decisions.
 //!
-//! Composes advisory DHT observations (`AdvisoryRecordSource`) with canonical
-//! Raft trust state (`CanonicalTrustReader`) to produce explicit actionability
-//! decisions for threat-intel records.
-//!
-//! # Domain Distinction
-//!
-//! - **Advisory** (`AdvisoryRecordSource`): "what has been advertised?"
-//! - **Canonical** (`CanonicalTrustReader`): "what is trusted?"
-//! - **Policy** (this module): "what may be acted on?"
-//!
-//! This module is a pure composition layer. It does not fetch from DHT, Raft,
-//! or `RecordStoreManager` directly. It does not mutate state. It does not
-//! decode service-specific payloads.
-//!
-//! # Key Convention
-//!
-//! Advisory DHT keys for threat intel follow the format:
-//! `threat_indicator:{indicator_id}:{threat_type}`
-//!
-//! The `intel_id` parameter to `evaluate_threat_intel_policy` corresponds to
-//! the `indicator_id` portion (e.g., `"intel-1"`, `"1.2.3.4"`). The
-//! `advisory_key` is the full DHT key used for advisory lookup.
+//! Advisory keys use `threat_indicator:{indicator_id}:{threat_type}`.
 
 use serde::{Deserialize, Serialize};
 
@@ -257,27 +237,14 @@ pub fn classify_shadow_disagreement(
     }
 }
 
-/// Compose advisory and canonical sources into an explicit threat-intel
-/// policy decision.
-///
-/// This is a pure, deterministic helper. It does not perform I/O, does not
-/// fetch from DHT or Raft, does not inspect `RecordStoreManager` directly,
-/// and does not mutate state.
-///
-/// # Arguments
-///
-/// * `canonical` — Canonical trust reader (Raft-derived snapshot).
-/// * `advisory` — Advisory DHT record source.
-/// * `intel_id` — The threat-intel indicator ID (e.g., `"intel-1"`).
-/// * `advisory_key` — The full advisory DHT key for lookup
-///   (e.g., `"threat_indicator:intel-1:IpBlock"`).
+/// Compose advisory and canonical observations into an explicit policy decision.
+/// This pure helper performs no I/O or state mutation.
 pub fn evaluate_threat_intel_policy(
     canonical: &dyn CanonicalTrustReader,
     advisory: &dyn AdvisoryRecordSource,
     intel_id: &str,
     advisory_key: &str,
 ) -> ThreatIntelPolicyDecision {
-    // Step 1: Look up advisory record.
     let advisory_lookup = advisory.get_advisory_record(advisory_key);
 
     match advisory_lookup {
@@ -295,7 +262,6 @@ pub fn evaluate_threat_intel_policy(
         }
         // Advisory present — continue to canonical check.
         AdvisoryRecordLookup::Present(record) => {
-            // Step 2: Check canonical trust.
             let canonical_decision = canonical.is_threat_intel_canonical(intel_id);
 
             match canonical_decision {
@@ -348,10 +314,6 @@ mod tests {
         AdvisoryFreshness, AdvisoryRecord, AdvisoryRecordLookup, AdvisoryRecordSource,
     };
     use std::collections::HashMap;
-
-    // ---------------------------------------------------------------------------
-    // Test-only static implementations
-    // ---------------------------------------------------------------------------
 
     #[derive(Debug, Default, Clone)]
     struct TestAdvisorySource {
@@ -494,10 +456,6 @@ mod tests {
 
     const KEY: &str = "threat_indicator:intel-1:IpBlock";
     const INTEL_ID: &str = "intel-1";
-
-    // ---------------------------------------------------------------------------
-    // Required tests from plan Phase 5
-    // ---------------------------------------------------------------------------
 
     #[test]
     fn advisory_present_canonical_trusted_actionable() {
@@ -683,7 +641,6 @@ mod tests {
         let decision = evaluate_threat_intel_policy(&canonical, &advisory, INTEL_ID, KEY);
         match decision {
             ThreatIntelPolicyDecision::Actionable(evidence) => {
-                // Actionable even though signature is invalid — canonical trust decides.
                 assert!(!evidence.record_signature_valid);
             }
             other => panic!("expected Actionable, got {:?}", other),
@@ -692,7 +649,6 @@ mod tests {
 
     #[test]
     fn no_dht_raft_or_networking_required() {
-        // Pure test with static sources only.
         let advisory = TestAdvisorySource::new().with_record(KEY, test_record(KEY));
         let canonical = TestCanonicalReader::new(CanonicalFreshness::Live).with_trust(
             INTEL_ID,
@@ -707,7 +663,6 @@ mod tests {
 
     #[test]
     fn advisory_only_not_actionable_without_canonical_trust() {
-        // Advisory present but canonical has no opinion — deferred, not actionable.
         let advisory = TestAdvisorySource::new().with_record(KEY, test_record(KEY));
         let canonical = TestCanonicalReader::new(CanonicalFreshness::Live);
 
@@ -739,7 +694,6 @@ mod tests {
 
     #[test]
     fn canonical_not_trusted_with_revoked_is_rejected() {
-        // Revoked is a hard rejection, not a defer.
         let advisory = TestAdvisorySource::new().with_record(KEY, test_record(KEY));
         let canonical = TestCanonicalReader::new(CanonicalFreshness::Live).with_trust(
             INTEL_ID,
@@ -785,10 +739,6 @@ mod tests {
         _assert_advisory(&a);
         _assert_canonical(&c);
     }
-
-    // ---------------------------------------------------------------------------
-    // Iteration 33: Shadow decision DTO and classifier tests
-    // ---------------------------------------------------------------------------
 
     #[test]
     fn iteration33_actionable_maps_to_actionable_class() {
@@ -886,7 +836,6 @@ mod tests {
             decision.as_ref(),
             Some(true),
         );
-        // Shadow DTO should not contain raw DHT record bytes or signatures
         let serialized = serde_json::to_string(&shadow).unwrap();
         assert!(!serialized.contains("record_signature"));
         assert!(serialized.contains("decision_class"));
@@ -897,9 +846,7 @@ mod tests {
     fn iteration33_shadow_decision_has_no_high_cardinality_labels() {
         let shadow = threat_intel_policy_shadow_decision("10.0.0.1", "IpBlock", None, None);
         let serialized = serde_json::to_string(&shadow).unwrap();
-        // Verify the indicator value is present (for admin/diagnostic use)
         assert!(serialized.contains("10.0.0.1"));
-        // Verify decision_class is a simple enum variant
         assert!(serialized.contains("not_configured"));
     }
 
@@ -952,7 +899,6 @@ mod tests {
 
     #[test]
     fn iteration33_shadow_helper_does_not_mutate_state() {
-        // Verify the helper is pure by calling it multiple times with same inputs
         let decision = Some(ThreatIntelPolicyDecision::Deferred(
             ThreatIntelPolicyDeferReason::CanonicalUnknown,
         ));
@@ -962,16 +908,10 @@ mod tests {
         assert_eq!(s1.reason, s2.reason);
     }
 
-    // ---------------------------------------------------------------------------
-    // Iteration 54: Consumer actionability audit tests
-    // ---------------------------------------------------------------------------
-
     use super::super::threat_intel::{
         classify_consumer_action, ThreatIntelConsumerAction, ThreatIntelConsumerKind,
         ThreatIntelDeferredMode,
     };
-
-    // --- Consumer classification tests ---
 
     #[test]
     fn test_enforcement_consumer_requires_permit_action() {
@@ -1247,8 +1187,6 @@ mod tests {
         );
     }
 
-    // --- Policy decision tests ---
-
     #[test]
     fn test_actionable_decision_with_valid_advisory_and_canonical() {
         let advisory = TestAdvisorySource::new().with_record(KEY, test_record(KEY));
@@ -1315,8 +1253,6 @@ mod tests {
             ThreatIntelPolicyDecision::Deferred(ThreatIntelPolicyDeferReason::CanonicalUnavailable)
         ));
     }
-
-    // --- Shadow decision tests ---
 
     #[test]
     fn test_shadow_decision_decision_class_matches() {
@@ -1401,27 +1337,11 @@ mod tests {
         assert_eq!(classify_shadow_disagreement(true, decision.as_ref()), None);
     }
 
-    // --- Provenance tests ---
-
     #[test]
     fn test_threat_intel_enforcement_uses_policy_gated_provenance() {
-        // Documentation/assertion test: handle_incoming_threat uses
-        // MeshThreatIntelPolicyGated provenance for enforcement mutations,
-        // not AdminManual or LegacyUnknown.
-        //
-        // This is enforced at compile time by the typed provenance APIs
-        // (block_ip_with_provenance, rate_limit_with_provenance, etc.)
-        // and verified in integration tests. The policy gate in
-        // evaluate_incoming_threat_policy() ensures that only PermitAction
-        // results reach the mutation path.
-        //
-        // Consumer classification ensures:
-        // - Enforcement + Actionable → PermitAction (mutations proceed)
-        // - Enforcement + non-Actionable → SuppressAction (mutations blocked)
-        // - ShadowOnly/RawCompatibility → never reaches mutation path
-        //
-        // The provenance kind is MeshThreatIntelPolicyGated (not
-        // AdminManual, SupervisorManual, or LegacyUnknown).
+        // Typed provenance APIs and the policy gate ensure that only actionable
+        // enforcement decisions can mutate block or rate-limit state. Shadow-only
+        // and raw-compatibility consumers never reach the mutation path.
         let actionable = Some(ThreatIntelPolicyDecision::Actionable(
             ThreatIntelPolicyEvidence {
                 intel_id: "intel-1".to_string(),
@@ -1434,7 +1354,6 @@ mod tests {
         ));
         let mode = ThreatIntelDeferredMode::FailOpenNoAction;
 
-        // Only Actionable + Enforcement yields PermitAction
         assert_eq!(
             classify_consumer_action(
                 actionable.as_ref(),
@@ -1444,7 +1363,6 @@ mod tests {
             ThreatIntelConsumerAction::PermitAction
         );
 
-        // ShadowOnly and RawCompatibility never yield PermitAction
         assert_ne!(
             classify_consumer_action(
                 actionable.as_ref(),

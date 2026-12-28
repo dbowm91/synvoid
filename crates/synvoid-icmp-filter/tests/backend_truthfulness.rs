@@ -1,5 +1,5 @@
-//! Phase 86 required tests: strict selection, manifest closure, NetBSD
-//! exclusion, and capability-table consistency.
+//! Backend tests cover strict selection, manifest closure, NetBSD exclusion,
+//! and capability-table consistency.
 
 use synvoid_icmp_filter::{select_backend_for_host, FilterBackend, FilterType, IcmpFilterError};
 
@@ -112,7 +112,6 @@ fn target_feature_manifest_closure() {
         manifest.contains("icmp-ebpf") && manifest.contains("dep:aya"),
         "icmp-ebpf must activate dep:aya"
     );
-    // Target-gated declarations exist for every Windows import the source uses.
     for dep in ["wfp", "windows_firewall", "windows-sys"] {
         assert!(
             manifest.contains(dep),
@@ -165,7 +164,6 @@ fn netbsd_excluded_from_pf_cfgs() {
 #[test]
 fn capability_docs_table_consistency() {
     use synvoid_icmp_filter::traits::BackendCapabilities;
-    // Code pins.
     assert!(BackendCapabilities::for_backend(FilterBackend::Wfp).supports_transactions);
     assert!(
         !BackendCapabilities::for_backend(FilterBackend::WindowsFirewall)
@@ -175,7 +173,6 @@ fn capability_docs_table_consistency() {
         !BackendCapabilities::for_backend(FilterBackend::WindowsFirewall).supports_transactions
     );
     assert!(BackendCapabilities::for_backend(FilterBackend::Nftables).supports_rate_limit_global);
-    // Docs pins.
     let root = workspace_root();
     let doc = std::fs::read_to_string(root.join("architecture/icmp_filter.md"))
         .expect("icmp arch doc must exist");

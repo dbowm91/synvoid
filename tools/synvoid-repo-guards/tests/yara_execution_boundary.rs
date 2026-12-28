@@ -1,7 +1,7 @@
-//! Phase 26 YARA execution-boundary guards.
+//! YARA execution-boundary guards.
 //!
-//! Pins the consolidation: one canonical `yara-x` owner (`synvoid-yara`),
-//! no compilation in mesh, jail uses the generic engine directly.
+//! `synvoid-yara` is the canonical `yara-x` owner; mesh does not compile rules,
+//! and the jail uses the generic engine directly.
 
 use std::fs;
 use synvoid_repo_guards::{prepare_for_scanning, workspace_root, Violations};
@@ -18,7 +18,6 @@ fn manifest_declares_yara_x(manifest: &str) -> bool {
         if t.starts_with('#') {
             continue;
         }
-        // Strip inline comments.
         let code = t.split('#').next().unwrap_or("").trim();
         if code.contains("yara-x") && code.contains('=') {
             return true;
@@ -32,7 +31,6 @@ fn only_approved_crates_declare_yara_x() {
     let repo = workspace_root();
     let mut violations = Violations::new();
     let approved = ["crates/synvoid-yara/Cargo.toml"];
-    // Walk all crate manifests.
     let crates_dir = repo.join("crates");
     if let Ok(entries) = fs::read_dir(&crates_dir) {
         for entry in entries.flatten() {
@@ -133,7 +131,6 @@ fn synvoid_yara_has_no_forbidden_reverse_deps() {
             }
         }
     }
-    // Root crate dep is `path = "."` or `name = "synvoid"`; forbid both.
     if manifest.contains("path = \".\"") || manifest.contains("name = \"synvoid\"") {
         violations.push("synvoid-yara must not depend on the root crate".to_string());
     }
@@ -142,14 +139,13 @@ fn synvoid_yara_has_no_forbidden_reverse_deps() {
 
 #[test]
 fn yara_jail_uses_generic_engine_directly() {
-    // Phase 29: canonical YARA jail service lives in `synvoid-jail-runtime`;
-    // the root path is a pure facade. Both layers must use the generic engine
-    // directly, never the upload domain.
+    // The canonical service lives in `synvoid-jail-runtime`; root is a facade.
+    // Both layers use the generic engine directly, never the upload domain.
     let service = read_repo("crates/synvoid-jail-runtime/src/yara_service.rs");
     let code = prepare_for_scanning(&service);
     assert!(
         code.contains("synvoid_yara"),
-        "jail-runtime yara_service.rs must import the generic synvoid-yara engine (Phase 26 Part E)"
+        "jail-runtime yara_service.rs must import the generic synvoid-yara engine"
     );
     assert!(
         !code.contains("synvoid_upload"),
@@ -181,13 +177,10 @@ fn upload_does_not_link_yara_x_directly() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Phase 38 Part D: compiled-byte boundary guards
+// Compiled-byte boundary guards.
 //
-// GHSA-2jx3-ff3v-j7jj: `yara_x::Rules::deserialize` on malformed serialized
-// bytes can cause memory corruption. Phase 36 removed every remote-bytes
-// path; these guards fail if one is reintroduced.
-// ---------------------------------------------------------------------------
+// GHSA-2jx3-ff3v-j7jj: deserializing malformed `yara_x::Rules` bytes can cause
+// memory corruption. Keep remote-byte execution paths absent.
 
 /// True if production code (comments/strings/tests stripped) calls the
 /// dangerous YARA deserializer. Narrow: matches only `Rules::deserialize`
@@ -250,11 +243,8 @@ fn upload_must_not_call_rules_deserialize() {
 
 #[test]
 fn synvoid_yara_has_no_remote_deserialize_path() {
-    // Phase 36 removed `reload_with_compiled_rules`,
-    // `CompiledArtifact::{deserialize_verified, from_bytes_with_binding}`, and
-    // every other remote-bytes constructor. If a local verified-artifact path
-    // is ever re-added, this guard forces an explicit allowlist update here —
-    // it must not silently reappear.
+    // Keep remote-byte constructors absent. Any verified-artifact exception
+    // requires an explicit allowlist update here.
     let repo = workspace_root();
     let mut violations = Violations::new();
     for path in collect_production_rs(&repo.join("crates/synvoid-yara/src")) {
@@ -272,8 +262,8 @@ fn synvoid_yara_has_no_remote_deserialize_path() {
 
 #[test]
 fn mesh_must_not_prefer_compiled_bytes_over_source() {
-    // Removed Phase 36 APIs must not return under new names. Production mesh
-    // code must never select compiled bytes as the executable input.
+    // Removed APIs must not return under new names. Production mesh must never
+    // select compiled bytes as executable input.
     let repo = workspace_root();
     let forbidden = [
         "reload_with_compiled_rules",
@@ -297,9 +287,8 @@ fn mesh_must_not_prefer_compiled_bytes_over_source() {
             }
         }
     }
-    // Same tokens must not reappear as an executable input in synvoid-yara.
-    // (Doc comments explaining the Phase 36 removal are stripped by
-    // `prepare_for_scanning`, so any remaining hit is real code.)
+    // The same tokens must not reappear as executable input in synvoid-yara.
+    // Documentation is stripped before scanning, so remaining hits are code.
     for path in collect_production_rs(&repo.join("crates/synvoid-yara/src")) {
         let content = fs::read_to_string(&path).unwrap_or_default();
         let code = prepare_for_scanning(&content);

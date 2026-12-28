@@ -172,7 +172,6 @@ mod tests {
             let platform = crate::platform::linux::LinuxAnycastSocket::new();
 
             let mut pktinfo_bytes = vec![0u8; std::mem::size_of::<nix::libc::in_pktinfo>()];
-            // Write s_addr directly at byte offset 8 (ipi_addr.s_addr within in_pktinfo on 64-bit)
             pktinfo_bytes[8..12].copy_from_slice(&[127u8, 0, 0, 1]);
 
             let result = platform.get_destination_ip(&pktinfo_bytes);

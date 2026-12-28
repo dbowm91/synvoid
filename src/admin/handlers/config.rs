@@ -95,7 +95,6 @@ pub async fn update_main_config(
     >,
     Json(req): Json<UpdateMainConfigRequest>,
 ) -> Result<Json<AdminMutationResult<String>>, StatusCode> {
-    // Save snapshot before making changes
     save_config_snapshot(&state, Some("Before update_main_config".to_string())).await?;
 
     let main_config: crate::config::main::MainConfig = serde_json::from_value(req.config.clone())
@@ -687,9 +686,9 @@ pub async fn update_process_manager_config(
     )
     .await?;
 
-    // Phase 41: fail closed before any dynamic mutation or file write.
-    // Validate the candidate section and the full config first so an
-    // invalid process update cannot persist or partially apply.
+    // Fail closed before any dynamic mutation or file write. Validate the
+    // candidate section and the full config first so an invalid process update
+    // cannot persist or partially apply.
     req.config.validate().map_err(|e| {
         tracing::error!("Process manager config validation failed: {}", e);
         StatusCode::BAD_REQUEST
@@ -860,8 +859,6 @@ pub async fn update_supervisor_config(
     )))
 }
 
-// --- TLS config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TlsConfigResponse {
     pub config: crate::config::tls::TlsConfig,
@@ -922,8 +919,6 @@ pub async fn update_tls_config(
     Ok(Json(config_mutation("TLS config updated.")))
 }
 
-// --- HTTP config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HttpConfigResponse {
     pub config: crate::config::http::HttpConfig,
@@ -976,11 +971,9 @@ pub async fn update_http_config(
         let mut config = state.process.config.write().await;
         config.main.http = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "HTTP config updated").await?;
     Ok(Json(config_mutation("HTTP config updated.")))
 }
-
-// --- ACME config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AcmeConfigResponse {
@@ -1034,11 +1027,9 @@ pub async fn update_acme_config(
         let mut config = state.process.config.write().await;
         config.main.tls.acme = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "ACME config updated").await?;
     Ok(Json(config_mutation("ACME config updated.")))
 }
-
-// --- HTTP/3 config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Http3ConfigResponse {
@@ -1100,8 +1091,6 @@ pub async fn update_http3_config(
     Ok(Json(config_mutation("HTTP/3 config updated.")))
 }
 
-// --- Security config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SecurityConfigResponse {
     pub config: crate::config::security::MainSecurityConfig,
@@ -1154,11 +1143,9 @@ pub async fn update_security_config(
         let mut config = state.process.config.write().await;
         config.main.security = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Security config updated").await?;
     Ok(Json(config_mutation("Security config updated.")))
 }
-
-// --- Static config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct StaticConfigResponse {
@@ -1215,8 +1202,6 @@ pub async fn update_static_config(
     persist_with_snapshot(&state, "Static config updated").await?;
     Ok(Json(config_mutation("Static config updated.")))
 }
-
-// --- Tunnel config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TunnelConfigResponse {
@@ -1278,11 +1263,9 @@ pub async fn update_tunnel_config(
         let mut config = state.process.config.write().await;
         config.main.tunnel = tunnel_config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Tunnel config updated").await?;
     Ok(Json(config_mutation("Tunnel config updated.")))
 }
-
-// --- Plugins config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PluginsConfigResponse {
@@ -1336,11 +1319,9 @@ pub async fn update_plugins_config(
         let mut config = state.process.config.write().await;
         config.main.plugins = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Plugins config updated").await?;
     Ok(Json(config_mutation("Plugins config updated.")))
 }
-
-// --- Logging config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct LoggingConfigResponse {
@@ -1394,11 +1375,9 @@ pub async fn update_logging_config(
         let mut config = state.process.config.write().await;
         config.main.logging = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Logging config updated").await?;
     Ok(Json(config_mutation("Logging config updated.")))
 }
-
-// --- Metrics config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct MetricsConfigResponse {
@@ -1456,8 +1435,6 @@ pub async fn update_metrics_config(
     Ok(Json(config_mutation("Metrics config updated.")))
 }
 
-// --- Tokio config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TokioConfigResponse {
     pub config: crate::config::http::TokioConfig,
@@ -1514,8 +1491,6 @@ pub async fn update_tokio_config(
     Ok(Json(config_mutation("Tokio config updated.")))
 }
 
-// --- Traffic shaping config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TrafficShapingConfigResponse {
     pub config: crate::config::traffic::TrafficShapingConfig,
@@ -1568,11 +1543,9 @@ pub async fn update_traffic_shaping_config(
         let mut config = state.process.config.write().await;
         config.main.traffic_shaping = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Traffic shaping config updated").await?;
     Ok(Json(config_mutation("Traffic shaping config updated.")))
 }
-
-// --- Threat level config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ThreatLevelConfigResponse {
@@ -1626,11 +1599,9 @@ pub async fn update_threat_level_config(
         let mut config = state.process.config.write().await;
         config.main.threat_level = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Threat level config updated").await?;
     Ok(Json(config_mutation("Threat level config updated.")))
 }
-
-// --- IP feeds config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct IpFeedsConfigResponse {
@@ -1684,11 +1655,9 @@ pub async fn update_ip_feeds_config(
         let mut config = state.process.config.write().await;
         config.main.ip_feeds = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "IP feeds config updated").await?;
     Ok(Json(config_mutation("IP feeds config updated.")))
 }
-
-// --- DNS config (feature-gated) ---
 
 /// A TSIG key as `GET /config/dns` exposes it.
 ///
@@ -1879,10 +1848,9 @@ pub async fn update_dns_config(
             tracing::error!("Failed to parse DNS config: {}", e);
             StatusCode::BAD_REQUEST
         })?;
-    // Phase 45 fail-closed contract: reject deferred/unsupported activation
-    // (RPZ, prefetch, transfers, dynamic update, ...) with 400 before
-    // persisting, so the admin surface cannot store a config the runtime
-    // would silently ignore.
+    // Fail-closed contract: reject deferred/unsupported activation (RPZ,
+    // prefetch, transfers, dynamic update, ...) with 400 before persisting, so
+    // the admin surface cannot store a config the runtime would silently ignore.
     if let Err(e) = dns_config.validate() {
         tracing::warn!("Rejected invalid DNS config via admin API: {}", e);
         return Err(StatusCode::BAD_REQUEST);
@@ -1910,8 +1878,6 @@ pub async fn update_dns_config(
     persist_with_snapshot(&state, "DNS config updated").await?;
     Ok(Json(config_mutation("DNS config updated.")))
 }
-
-// --- Rate limits config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RateLimitsConfigResponse {
@@ -2001,8 +1967,6 @@ pub async fn update_rate_limits_config(
     Ok(Json(config_mutation("Rate limits config updated.")))
 }
 
-// --- Bot detection config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BotDetectionConfigResponse {
     pub config: crate::config::defaults::BotDefaults,
@@ -2057,11 +2021,9 @@ pub async fn update_bot_detection_config(
         config.main.defaults.bot = req.config;
     }
 
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Bot detection config updated").await?;
     Ok(Json(config_mutation("Bot detection config updated.")))
 }
-
-// --- Mesh config ---
 
 #[allow(dead_code)]
 #[derive(Debug, Serialize, ToSchema)]
@@ -2082,6 +2044,7 @@ pub async fn get_mesh_config(
 }
 
 #[cfg(not(feature = "mesh"))]
+#[allow(dead_code)]
 pub async fn get_mesh_config(
     _: State<Arc<AdminState>>,
     _auth: OptionalAuth,
@@ -2090,6 +2053,7 @@ pub async fn get_mesh_config(
 }
 
 #[cfg(not(feature = "mesh"))]
+#[allow(dead_code)]
 pub async fn update_mesh_config(
     _: State<Arc<AdminState>>,
     _auth: OptionalAuth,
@@ -2121,11 +2085,9 @@ pub async fn update_mesh_config(
         config.main.mesh = Some(mesh_config);
     }
 
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Mesh config updated").await?;
     Ok(Json(config_mutation("Mesh config updated.")))
 }
-
-// --- Mime types config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct MimeTypesConfigResponse {
@@ -2179,11 +2141,9 @@ pub async fn update_mime_types_config(
         let mut config = state.process.config.write().await;
         config.main.mimes = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "MIME types config updated").await?;
     Ok(Json(config_mutation("MIME types config updated.")))
 }
-
-// --- TCP/UDP Defaults config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TcpUdpDefaultsConfigResponse {
@@ -2245,11 +2205,9 @@ pub async fn update_tcp_udp_defaults_config(
             config.main.udp = udp;
         }
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "TCP/UDP defaults config updated").await?;
     Ok(Json(config_mutation("TCP/UDP defaults config updated.")))
 }
-
-// --- Fallback config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct FallbackConfigResponse {
@@ -2303,11 +2261,9 @@ pub async fn update_fallback_config(
         let mut config = state.process.config.write().await;
         config.main.fallback = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Fallback config updated").await?;
     Ok(Json(config_mutation("Fallback config updated.")))
 }
-
-// --- Upgrade config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct UpgradeConfigResponse {
@@ -2361,11 +2317,9 @@ pub async fn update_upgrade_config(
         let mut config = state.process.config.write().await;
         config.main.upgrade = req.config;
     }
-    persist_with_snapshot(&state, "TLS config updated").await?;
+    persist_with_snapshot(&state, "Upgrade config updated").await?;
     Ok(Json(config_mutation("Upgrade config updated.")))
 }
-
-// --- Rule Feed config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RuleFeedConfigResponse {
@@ -2457,8 +2411,6 @@ pub async fn update_rule_feed_config(
     Ok(Json(config_mutation("Rule feed config updated.")))
 }
 
-// --- YARA Feed config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct YaraFeedConfigResponse {
     pub enabled: bool,
@@ -2545,8 +2497,6 @@ pub async fn update_yara_feed_config(
     Ok(Json(config_mutation("YARA feed config updated.")))
 }
 
-// --- Validate config ---
-
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ValidateConfigRequest {
     pub config: serde_json::Value,
@@ -2587,8 +2537,6 @@ pub async fn validate_config(
         })),
     }
 }
-
-// --- Bulk Config Bundle ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ConfigBundleResponse {
@@ -2718,8 +2666,6 @@ pub async fn update_config_bundle(
     }))
 }
 
-// --- Helper: persist MainConfig to TOML file ---
-
 async fn persist_main_config_and_notify(state: &Arc<AdminState>) -> Result<(), StatusCode> {
     let (main_config_path, toml_content, config_dir) = {
         let config = state.process.config.read().await;
@@ -2742,7 +2688,6 @@ async fn persist_main_config_and_notify(state: &Arc<AdminState>) -> Result<(), S
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
-    // Broadcast config reload to workers
     if let Some(ref pm) = state.process.process_manager {
         pm.broadcast_config_reload(config_dir).await;
     }
@@ -2779,8 +2724,6 @@ async fn persist_with_snapshot(
     save_config_snapshot(state, Some(description.to_string())).await?;
     persist_main_config_and_notify(state).await
 }
-
-// --- Config Versions ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ConfigVersionsResponse {
@@ -2865,7 +2808,6 @@ pub async fn rollback_config(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(_req): Json<RollbackRequest>,
 ) -> Result<Json<AdminMutationResult<String>>, StatusCode> {
-    // Save current config as a version before rolling back
     let current_content = {
         let config = state.process.config.read().await;
         toml::to_string_pretty(&config.main).map_err(|e| {
@@ -2891,7 +2833,6 @@ pub async fn rollback_config(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
-    // Reload config in memory
     {
         let mut cfg = state.process.config.write().await;
         if cfg.load_main(&main_config_path).is_ok() {
@@ -2899,7 +2840,6 @@ pub async fn rollback_config(
         }
     }
 
-    // Broadcast to workers
     if let Some(ref pm) = state.process.process_manager {
         let config_dir = state.process.config.read().await.config_dir.clone();
         pm.broadcast_config_reload(config_dir).await;
@@ -3024,12 +2964,6 @@ pub async fn diff_config_versions(
     }))
 }
 
-// ============================================================================
-// DefaultsConfig sub-config handlers
-// ============================================================================
-
-// --- Honeypot config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HoneypotDefaultsResponse {
     pub config: crate::config::defaults::HoneypotDefaults,
@@ -3085,8 +3019,6 @@ pub async fn update_honeypot_defaults(
     persist_with_snapshot(&state, "Honeypot defaults updated").await?;
     Ok(Json(config_mutation("Honeypot defaults updated.")))
 }
-
-// --- Honeypot Probe config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HoneypotProbingDefaultsResponse {
@@ -3144,8 +3076,6 @@ pub async fn update_honeypot_probing_defaults(
     Ok(Json(config_mutation("Honeypot probing defaults updated.")))
 }
 
-// --- Blocked defaults config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BlockedDefaultsResponse {
     pub config: crate::config::defaults::BlockedDefaults,
@@ -3201,8 +3131,6 @@ pub async fn update_blocked_defaults(
     persist_with_snapshot(&state, "Blocked defaults updated").await?;
     Ok(Json(config_mutation("Blocked defaults updated.")))
 }
-
-// --- Suspicious words config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SuspiciousWordsConfigResponse {
@@ -3260,8 +3188,6 @@ pub async fn update_suspicious_words_defaults(
     Ok(Json(config_mutation("Suspicious words defaults updated.")))
 }
 
-// --- Upstream errors config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct UpstreamErrorsConfigResponse {
     pub config: crate::config::defaults::UpstreamErrorsConfig,
@@ -3317,8 +3243,6 @@ pub async fn update_upstream_errors_defaults(
     persist_with_snapshot(&state, "Upstream errors defaults updated").await?;
     Ok(Json(config_mutation("Upstream errors defaults updated.")))
 }
-
-// --- Error pages config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ErrorPagesDefaultsResponse {
@@ -3376,8 +3300,6 @@ pub async fn update_error_pages_defaults(
     Ok(Json(config_mutation("Error pages defaults updated.")))
 }
 
-// --- CSS challenge config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CssChallengeDefaultsResponse {
     pub config: crate::config::defaults::CssChallengeDefaults,
@@ -3433,8 +3355,6 @@ pub async fn update_css_challenge_defaults(
     persist_with_snapshot(&state, "CSS challenge defaults updated").await?;
     Ok(Json(config_mutation("CSS challenge defaults updated.")))
 }
-
-// --- POW challenge config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PowChallengeDefaultsResponse {
@@ -3492,8 +3412,6 @@ pub async fn update_pow_challenge_defaults(
     Ok(Json(config_mutation("POW challenge defaults updated.")))
 }
 
-// --- Challenge priority config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ChallengeDefaultsResponse {
     pub config: crate::config::defaults::ChallengeDefaults,
@@ -3549,8 +3467,6 @@ pub async fn update_challenge_defaults(
     persist_with_snapshot(&state, "Challenge defaults updated").await?;
     Ok(Json(config_mutation("Challenge defaults updated.")))
 }
-
-// --- Auth defaults config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AuthDefaultsResponse {
@@ -3608,8 +3524,6 @@ pub async fn update_auth_defaults(
     Ok(Json(config_mutation("Auth defaults updated.")))
 }
 
-// --- Worker pool defaults config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct WorkerPoolDefaultsResponse {
     pub config: crate::config::defaults::WorkerPoolDefaults,
@@ -3665,8 +3579,6 @@ pub async fn update_worker_pool_defaults(
     persist_with_snapshot(&state, "Worker pool defaults updated").await?;
     Ok(Json(config_mutation("Worker pool defaults updated.")))
 }
-
-// --- Persistence config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PersistenceConfigResponse {
@@ -3724,8 +3636,6 @@ pub async fn update_persistence_defaults(
     Ok(Json(config_mutation("Persistence defaults updated.")))
 }
 
-// --- Tarpit defaults config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TarpitDefaultsResponse {
     pub config: crate::config::network::TarpitDefaults,
@@ -3781,8 +3691,6 @@ pub async fn update_tarpit_defaults(
     persist_with_snapshot(&state, "Tarpit defaults updated").await?;
     Ok(Json(config_mutation("Tarpit defaults updated.")))
 }
-
-// --- Upload defaults config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct UploadDefaultsResponse {
@@ -3840,8 +3748,6 @@ pub async fn update_upload_defaults(
     Ok(Json(config_mutation("Upload defaults updated.")))
 }
 
-// --- Traffic shaping defaults config ---
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TrafficShapingDefaultsResponse {
     pub config: crate::config::traffic::TrafficShapingDefaults,
@@ -3897,8 +3803,6 @@ pub async fn update_traffic_shaping_sub_defaults(
     persist_with_snapshot(&state, "Traffic shaping defaults updated").await?;
     Ok(Json(config_mutation("Traffic shaping defaults updated.")))
 }
-
-// --- ASN scraping defaults config ---
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AsnScrapingConfigResponse {
@@ -3974,8 +3878,6 @@ mod tests {
         }
     }
 
-    /// Phase 03's promised handler test: the local reload names the generation
-    /// it stored, and only a multi-worker deployment is told about `--rehash`.
     #[test]
     fn local_admin_reload_message_names_the_worker_and_direction() {
         let outcome = reload_outcome(7);

@@ -9,14 +9,11 @@ use axum::{
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-/// YARA requests that reached the limiter without a resolved `ClientIp`
-/// (audit finding S1).
+/// YARA requests that reached the limiter without a resolved `ClientIp`.
 ///
 /// Non-zero means the limiter ran before `extract_client_ip_middleware` and
-/// is therefore keying every peer on the literal `"unknown"`. Exported as
-/// both the metric `synvoid.admin_yara_missing_client_ip` and a
-/// process-local atomic, so a router-level test can assert it without a
-/// metrics recorder.
+/// keyed every peer on the literal `"unknown"`. Exported as metric
+/// `synvoid.admin_yara_missing_client_ip` and a process-local atomic for tests.
 static MISSING_CLIENT_IP: AtomicU64 = AtomicU64::new(0);
 
 /// Number of requests counted by [`MISSING_CLIENT_IP`] so far.

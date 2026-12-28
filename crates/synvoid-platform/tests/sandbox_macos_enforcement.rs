@@ -1,14 +1,8 @@
-//! Native macOS Seatbelt enforcement tests (Phase 46, Workstream E).
-//!
-//! Sandboxing the test process is irreversible, so every enforcement case
-//! runs in a child process (the test binary re-executed with
-//! `SYNVOID_SANDBOX_PROBE` set). The child applies the sandbox first, then
-//! attempts one operation and exits with a machine-readable code:
-//! 0 = enforced-as-expected, 2 = sandbox did NOT enforce, 1 = harness error.
-//!
-//! Linux CI compiles this file to an empty target (`#![cfg(target_os =
-//! "macos")]`); native evidence must come from a macOS host with
-//! `--features macos-sandbox`. Cross-compiling alone is not evidence.
+//! Native macOS Seatbelt enforcement tests run in re-executed child processes.
+//! Sandboxing the test runner is avoided because entry is irreversible. The child
+//! applies the sandbox, probes one operation, and returns an enforced, unenforced,
+//! or harness-error status. Linux CI compiles an empty target; native evidence
+//! requires a macOS host with `macos-sandbox`, since cross-compilation is not proof.
 
 #![cfg(target_os = "macos")]
 
@@ -47,8 +41,6 @@ fn run_probe(
     status.code().unwrap_or(1)
 }
 
-// --- child entrypoint (runs inside #[test] binary when env is set) ---
-
 fn child_main() -> i32 {
     let mode = std::env::var(PROBE_ENV).unwrap_or_default();
     let allowed = PathBuf::from(std::env::var(ALLOWED_ENV).unwrap_or_default());
@@ -73,8 +65,8 @@ fn child_main() -> i32 {
             }
             let target = denied.join("secret.txt");
             match std::fs::read(&target) {
-                Ok(_) => 2,  // NOT enforced
-                Err(_) => 0, // enforced
+                Ok(_) => 2, // NOT enforced
+                Err(_) => 0,
             }
         }
         "strict-allowed-write" => {
@@ -97,7 +89,7 @@ fn child_main() -> i32 {
                     let _ = std::fs::remove_file(&target);
                     2 // NOT enforced
                 }
-                Err(_) => 0, // enforced
+                Err(_) => 0,
             }
         }
         "strict-network" => {

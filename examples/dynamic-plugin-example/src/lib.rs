@@ -1,16 +1,5 @@
-//
-// Dynamic Axum Plugin for synvoid
-//
-// This example shows how to build an Axum app as a shared library
-// that can be loaded at runtime by synvoid.
-//
-// IMPORTANT: The ABI version must match synvoid's version for stability.
-// synvoid will log a warning if versions don't match.
-//
-// Required exports:
-// - synvoid_abi_version: C string pointer with version
-// - create_router: Function that returns pointer to Router
-//
+// Example dynamically loaded Axum plugin. The exported ABI version must
+// match SynVoid, and the host owns the router returned by `create_router`.
 
 use axum::{routing::get, Router};
 

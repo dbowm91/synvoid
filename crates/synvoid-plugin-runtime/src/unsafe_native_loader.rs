@@ -1,15 +1,9 @@
-//! Compatibility facade over `synvoid-native-extension` (Phase 28).
+//! Compatibility facade over `synvoid-native-extension`.
 //!
-//! Capability isolation: the sandboxed WASM plugin runtime no longer links a
-//! shared-library loader unconditionally.
-//!
-//! - With the `unsafe-native-extensions` feature enabled, this module
-//!   re-exports the canonical loader from `synvoid-native-extension` and
-//!   `load_plugin` executes the full gate chain before `Library::new`.
-//! - Without the feature, this module exposes compatible stubs whose load
-//!   path always returns [`UnsafeNativePluginError::Unsupported`] (after
-//!   still enforcing the production gate, so misconfiguration is explicit
-//!   rather than silent). There is no `Library::new` code path in that build.
+//! With `unsafe-native-extensions`, it re-exports the canonical loader and
+//! `load_plugin` runs the full gate chain before `Library::new`. Without the
+//! feature, stubs always return [`UnsafeNativePluginError::Unsupported`] while
+//! still enforcing the production gate, so no `Library::new` path exists.
 
 #[cfg(feature = "unsafe-native-extensions")]
 pub use synvoid_native_extension::{

@@ -14,18 +14,9 @@ static SCAN_TIMEOUT: AtomicU64 = AtomicU64::new(0);
 static RELOAD_SUCCESS: AtomicU64 = AtomicU64::new(0);
 static RELOAD_FAILURE: AtomicU64 = AtomicU64::new(0);
 
-/// Lane-keyed counters (Phase 05 residual corrective).
-///
-/// Operator-facing metric families, indexed by the realized
-/// [`YaraExecutionMode`] lane:
-///
-/// - `yara_full_mode_lane_windowed_total{lane}` — a `full`-mode scan above the
-///   lane's input bound was auto-windowed (coverage is partial and reported).
-/// - `yara_lane_input_rejected_total{lane}` — the input cannot be scanned even
-///   in bounded windows without exceeding `yara_max_window_count`.
-///
-/// `yara_window_clamped_total` is lane-independent: a configured window had to
-/// be split to fit the lane bound.
+/// Operator-facing counters for windowed and rejected scans, indexed by the
+/// realized [`YaraExecutionMode`] lane. `yara_window_clamped_total` is shared
+/// across lanes when a configured window is split to fit the lane bound.
 static FULL_MODE_LANE_WINDOWED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static LANE_INPUT_REJECTED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static WINDOW_CLAMPED: AtomicU64 = AtomicU64::new(0);

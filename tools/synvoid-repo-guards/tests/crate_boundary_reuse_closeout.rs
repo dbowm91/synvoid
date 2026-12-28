@@ -1,13 +1,7 @@
-//! Phase 35 crate-boundary reuse closeout guards.
+//! Crate-boundary guards keep reusable leaf crates independent of root policy.
 //!
-//! Pins the ownership contracts established by Phases 32-34:
-//! - `synvoid-rate-limit` stays a std-only mechanism leaf (no domain deps,
-//!   no WAF/policy vocabulary in code);
-//! - `synvoid-http-client` stays policy-free transport (no config/core/metrics
-//!   edges, no WAF body or site-TLS adapter reintroduction);
-//! - reusable leaf crates never import the root `synvoid` facade;
-//! - `src/utils/ratelimit` stays a thin compat re-export;
-//! - `src/utils` carries no second URL-decoding implementation.
+//! They preserve a std-only rate-limit mechanism, a policy-free HTTP client,
+//! thin compatibility facades, and one canonical URL-decoding implementation.
 
 use std::fs;
 use synvoid_repo_guards::{collect_rs_files, prepare_for_scanning, workspace_root, Violations};
@@ -44,9 +38,7 @@ fn manifest_declares(manifest: &str, needle: &str) -> bool {
     false
 }
 
-// ---------------------------------------------------------------------------
-// synvoid-rate-limit dependency budget (Phase 33, re-pinned Phase 35)
-// ---------------------------------------------------------------------------
+// synvoid-rate-limit dependency budget
 
 const PROHIBITED_RATE_LIMIT_DEPS: &[&str] = &[
     "synvoid-waf",
@@ -113,8 +105,7 @@ fn rate_limit_imports_stay_mechanism_only() {
 
 #[test]
 fn rate_limit_has_multiple_consumers() {
-    // Retention bar (Phase 35): the crate must have at least two production
-    // consumers (root WAF composition + mesh), not merely exist.
+    // Keep the crate only while it serves production consumers in WAF and mesh.
     let root_core = read_repo("src/waf/ratelimit/core.rs");
     let root_asn = read_repo("src/waf/asn_tracker.rs");
     let mesh_peer = read_repo("crates/synvoid-mesh/src/mesh/rate_limit.rs");
@@ -141,10 +132,6 @@ fn rate_limit_has_multiple_consumers() {
     }
     violations.assert_ok("rate_limit_has_multiple_consumers");
 }
-
-// ---------------------------------------------------------------------------
-// synvoid-http-client policy-free transport (Phase 34, re-pinned Phase 35)
-// ---------------------------------------------------------------------------
 
 const PROHIBITED_HTTP_CLIENT_DEPS: &[&str] = &[
     "synvoid-config",
@@ -204,9 +191,7 @@ fn http_client_has_no_waf_policy() {
     violations.assert_ok("http_client_has_no_waf_policy");
 }
 
-// ---------------------------------------------------------------------------
 // reusable leaf crates never import the root facade
-// ---------------------------------------------------------------------------
 
 const REUSABLE_LEAF_CRATES: &[&str] = &[
     "crates/synvoid-platform/src",
@@ -246,9 +231,7 @@ fn reusable_leaf_crates_do_not_import_root() {
     violations.assert_ok("reusable_leaf_crates_do_not_import_root");
 }
 
-// ---------------------------------------------------------------------------
 // compat facades stay thin
-// ---------------------------------------------------------------------------
 
 #[test]
 fn utils_ratelimit_compat_stays_thin() {
@@ -262,7 +245,6 @@ fn utils_ratelimit_compat_stays_thin() {
         );
     }
     for token in ["struct ", "enum ", "trait ", "impl ", "fn "] {
-        // `pub use` lines are re-exports; any other item is implementation.
         for (line_no, line) in code.lines().enumerate() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with("pub use ") || trimmed.starts_with("use ")
@@ -292,8 +274,7 @@ fn root_utils_has_no_second_url_implementation() {
                 .to_string(),
         );
     }
-    // A second `fn urlencoding_decode` or `fn url_decode_all` definition here
-    // would recreate the Phase 35 duplicate (the old copy dropped `%`).
+    // A second decoder definition would bypass the canonical URL implementation.
     for needle in ["fn urlencoding_decode", "fn url_decode_all"] {
         if code.contains(needle) {
             violations.push(format!(

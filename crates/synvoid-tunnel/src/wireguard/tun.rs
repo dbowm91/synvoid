@@ -526,7 +526,6 @@ mod macos_platform {
                 .trim_end_matches('\0')
                 .to_string();
 
-            // Open the TUN device for actual I/O
             let tun_fd = unsafe {
                 libc::open(
                     std::ffi::CString::new("/dev/tun").unwrap().as_ptr(),
@@ -621,7 +620,6 @@ mod macos_platform {
         pub async fn write_packet(&self, data: &[u8]) -> io::Result<usize> {
             let fd = self.fd;
 
-            // Determine address family from packet version
             let af_header = if !data.is_empty() {
                 let version = (data[0] >> 4) & 0x0F;
                 if version == 6 {

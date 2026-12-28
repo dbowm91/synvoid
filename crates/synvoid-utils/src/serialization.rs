@@ -1,27 +1,12 @@
-//! Serialization abstraction layer
-//!
-//! This module provides serialization using postcard for IPC and QUIC messages.
-//!
-//! ## Why Postcard?
-//!
-//! - Drop-in replacement for bincode with better maintenance
-//! - 30% smaller serialized output
-//! - No_std compatible
-//! - Actively maintained
-//!
-//! ## Usage
+//! Postcard serialization helpers for IPC and QUIC message payloads.
 //!
 //! ```rust
 //! use synvoid_utils::serialization::{serialize, deserialize};
-//! use serde::{Serialize, Deserialize};
 //!
-//! #[derive(Serialize, Deserialize, PartialEq, Debug)]
-//! struct MyMessage { field: i32 }
-//!
-//! let my_message = MyMessage { field: 42 };
-//! let data = serialize(&my_message).unwrap();
-//! let msg = deserialize::<MyMessage>(&data).unwrap();
-//! assert_eq!(msg, my_message);
+//! let value = 42u32;
+//! let data = serialize(&value).unwrap();
+//! let round_trip = deserialize::<u32>(&data).unwrap();
+//! assert_eq!(round_trip, value);
 //! ```
 
 use std::io::{self, ErrorKind};

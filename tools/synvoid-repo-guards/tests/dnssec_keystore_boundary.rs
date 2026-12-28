@@ -1,18 +1,12 @@
-//! Phase 30 DNSSEC key-custody boundary guards.
+//! DNSSEC key-custody boundary guards.
 //!
-//! Pins the one-way extraction: `synvoid-dnssec-keystore` owns private-key
-//! generation/sealed storage/rotation/signing/HSM backing behind a narrow
-//! contract, while `synvoid-dns` keeps wire/transport/resolver behavior,
-//! public-only validation, NSEC/NSEC3 proofs, and RFC 5011 trust anchors.
+//! `synvoid-dnssec-keystore` owns private-key generation, sealed storage,
+//! rotation, signing, and HSM backing. `synvoid-dns` retains wire and resolver
+//! behavior, public-only validation, proofs, and trust anchors.
 //!
-//! - The keystore must stay free of transport/control-plane dependencies
-//!   (no DNS impl, mesh, admin, Hickory, Hyper, Quinn, SQLite); `cryptoki`
-//!   is allowed only as an optional `pkcs11`-gated dependency.
-//! - `synvoid-dns` request-path code must never touch raw private key
-//!   material (`private_key` tokens) nor `cryptoki` directly.
-//! - Mesh trust anchors carry public metadata only (never private keys).
-//! - HSM-required zones fail closed: no silent software fallback strings.
-//! - Admin DTOs never carry private key material.
+//! The keystore stays free of transport/control-plane dependencies; `cryptoki`
+//! is optional. DNS request paths and admin DTOs never carry raw private keys,
+//! mesh anchors contain public metadata only, and HSM-required zones fail closed.
 
 use std::fs;
 use synvoid_repo_guards::{collect_rs_files, prepare_for_scanning, workspace_root, Violations};
@@ -49,9 +43,7 @@ fn manifest_declares(manifest: &str, needle: &str) -> bool {
     false
 }
 
-// ---------------------------------------------------------------------------
 // keystore dependency budget
-// ---------------------------------------------------------------------------
 
 const PROHIBITED_KEYSTORE_DEPS: &[&str] = &[
     "synvoid-dns",
@@ -144,9 +136,7 @@ fn dnssec_keystore_imports_stay_custody_only() {
     violations.assert_ok("dnssec_keystore_imports_stay_custody_only");
 }
 
-// ---------------------------------------------------------------------------
 // synvoid-dns side: no raw private-key reachability, no direct PKCS#11
-// ---------------------------------------------------------------------------
 
 #[test]
 fn dns_request_path_has_no_private_key_tokens() {
@@ -189,9 +179,7 @@ fn dns_hsm_backend_is_feature_gated() {
     }
 }
 
-// ---------------------------------------------------------------------------
 // mesh / admin: public metadata only
-// ---------------------------------------------------------------------------
 
 #[test]
 fn mesh_trust_anchors_carry_no_private_keys() {
@@ -203,10 +191,8 @@ fn mesh_trust_anchors_carry_no_private_keys() {
             .push("crates/synvoid-dns/src/mesh_dnssec.rs touches private key material".to_string());
     }
     if !code.contains("Vec<KeyMetadata>") {
-        violations.push(
-            "MeshTrustAnchor.dnskeys must be Vec<KeyMetadata> (public-only, Phase 30 Part F)"
-                .to_string(),
-        );
+        violations
+            .push("MeshTrustAnchor.dnskeys must be Vec<KeyMetadata> (public-only)".to_string());
     }
     violations.assert_ok("mesh_trust_anchors_carry_no_private_keys");
 }
@@ -233,9 +219,7 @@ fn admin_dtos_carry_no_private_key_material() {
     violations.assert_ok("admin_dtos_carry_no_private_key_material");
 }
 
-// ---------------------------------------------------------------------------
 // HSM fail-closed: no silent software fallback
-// ---------------------------------------------------------------------------
 
 #[test]
 fn hsm_has_no_silent_software_fallback() {

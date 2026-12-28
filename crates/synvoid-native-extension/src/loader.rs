@@ -22,7 +22,7 @@ const AXUM_ABI_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Maximum number of audit events retained in the ring buffer.
 const MAX_AUDIT_EVENTS: usize = 256;
 
-// ─── Structured audit events ────────────────────────────────────────────────
+// Structured audit events
 
 /// Structured audit event for unsafe native extension operations.
 ///
@@ -114,7 +114,7 @@ pub fn is_production_env() -> bool {
         .unwrap_or(false)
 }
 
-// ─── UnsafeNativeExtensionConfig ─────────────────────────────────────────────
+// UnsafeNativeExtensionConfig
 
 /// Runtime configuration for the unsafe native extension loader.
 ///
@@ -186,8 +186,6 @@ impl UnsafeNativeExtensionConfig {
     }
 }
 
-// ─── Global config and generation counter ────────────────────────────────────
-
 static GLOBAL_UNSAFE_NATIVE_CONFIG: LazyLock<parking_lot::Mutex<UnsafeNativeExtensionConfig>> =
     LazyLock::new(|| parking_lot::Mutex::new(UnsafeNativeExtensionConfig::default()));
 
@@ -213,7 +211,7 @@ fn next_generation() -> u64 {
     NATIVE_EXTENSION_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-// ─── UnsafeNativeExtension ───────────────────────────────────────────────────
+// UnsafeNativeExtension
 
 /// Represents a loaded unsafe native extension with retained library handle.
 ///
@@ -288,22 +286,8 @@ pub struct UnsafeNativeGlobalStatus {
     pub extensions: Vec<UnsafeNativeExtensionStatus>,
 }
 
-// ─── External-host seam (deliberately non-executing) ─────────────────────────
-//
-// Phase 28 does NOT implement out-of-process native hosting and does NOT
-// provide a generic remote-execution API. The previous `ExternalPluginClient`
-// placeholder claimed a `filter_request` execution method without an
-// implementation; that over-claim is removed here.
-//
-// The concrete follow-up seam lives in `crate::external_seam`: versioned
-// request/response DTOs, size/deadline/concurrency bounds, and explicit
-// non-goals (no inherited secrets, no arbitrary path/symbol operations).
-// Until an external host backend exists, in-process loading via `load_plugin`
-// is the only execution path, and it remains explicitly unsafe (see below).
-//
-// See `architecture/unsafe_native_extensions.md` for the full design.
-
-// ─── SHA-256 computation ─────────────────────────────────────────────────────
+// External execution is intentionally absent. `external_seam` defines bounded
+// DTOs and non-goals only; `load_plugin` remains the sole, unsafe execution path.
 
 fn compute_sha256(path: &Path) -> Result<String, UnsafeNativePluginError> {
     use std::io::Read;
@@ -323,8 +307,6 @@ fn compute_sha256(path: &Path) -> Result<String, UnsafeNativePluginError> {
     }
     Ok(format!("{:x}", hasher.finalize()))
 }
-
-// ─── Path validation ─────────────────────────────────────────────────────────
 
 fn validate_plugin_path(
     path: &Path,
@@ -458,8 +440,6 @@ fn validate_plugin_path(
     Ok(canonical_path)
 }
 
-// ─── Production gate ─────────────────────────────────────────────────────────
-
 /// Enforce the production gate before loading a native extension.
 ///
 /// This is called at the start of `load_plugin` and checks the global config
@@ -469,34 +449,21 @@ fn enforce_production_gate(caller_allowed_dirs: &[String]) -> Result<(), UnsafeN
     config.validate_for_load(caller_allowed_dirs)
 }
 
-// ─── Main load function ──────────────────────────────────────────────────────
-
 /// Load an unsafe native extension from a shared library file.
 ///
-/// The returned `UnsafeNativeExtension` retains the `Library` handle for the
-/// lifetime of the extension, preventing use-after-free of plugin-derived code.
-/// Additionally, every router derived from the extension carries its own
-/// `Arc<Library>` keep-alive inside its middleware layer, so cloned routers
-/// keep the library mapped even after the backend unloads the named
-/// generation (old generations drain via `Arc` reference counting).
-///
-/// Every path reaches all applicable gates (production gate → path validation
-/// → hash verification) before the first `Library::new` call.
+/// The extension and every derived router retain `Arc<Library>` handles, so
+/// unloading a generation cannot unmap code still in use. Production, path,
+/// and hash gates run before the first `Library::new` call.
 ///
 /// # Safety
 ///
-/// This function calls into native code via FFI. Rust panics in the native
-/// `create_router` function are caught via `catch_unwind` so a Rust panic
-/// does not unwind across the FFI boundary. `catch_unwind` is NOT a sandbox:
-/// it catches Rust panics only. Arbitrary undefined behavior, memory
-/// corruption, or process-aborting faults in native code can still corrupt or
-/// crash the host process. In-process native code is and remains unsandboxed.
+/// Native code runs unsandboxed. `catch_unwind` catches Rust panics only; it
+/// cannot contain undefined behavior, memory corruption, or process-aborting faults.
 pub fn load_plugin(
     path: &Path,
     allowed_dirs: &[String],
     expected_hash: Option<&str>,
 ) -> Result<UnsafeNativeExtension, UnsafeNativePluginError> {
-    // ── Production gate ──────────────────────────────────────────────────────
     if let Err(e) = enforce_production_gate(allowed_dirs) {
         record_audit_event(UnsafeNativeAuditEventKind::LoadRejectedGate {
             reason: e.to_string(),
@@ -504,7 +471,6 @@ pub fn load_plugin(
         return Err(e);
     }
 
-    // ── Path validation ──────────────────────────────────────────────────────
     let canonical_path = match validate_plugin_path(path, allowed_dirs) {
         Ok(p) => p,
         Err(e) => {
@@ -516,7 +482,6 @@ pub fn load_plugin(
         }
     };
 
-    // ── Hash verification ────────────────────────────────────────────────────
     let sha256 = compute_sha256(&canonical_path)?;
 
     if let Some(expected) = expected_hash {
@@ -539,7 +504,6 @@ pub fn load_plugin(
         .unwrap_or("unknown")
         .to_string();
 
-    // ── FFI calls with catch_unwind ──────────────────────────────────────────
     let gen = next_generation();
 
     let load_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
@@ -652,14 +616,8 @@ unsafe fn load_native_library(
         generation
     );
 
-    // Wrap the router with a request-counting middleware layer so that
-    // `synvoid_unsafe_native_extension_request_total` is emitted for every
-    // request that passes through this native extension's routes.
-    //
-    // The middleware also captures an `Arc<Library>` keep-alive clone, so
-    // every cloned router keeps the shared library mapped for as long as the
-    // router itself is alive (unload drops the backend's handle, but
-    // outstanding routers still hold the library via this layer).
+    // Count requests and retain a library handle in each router clone;
+    // outstanding routers keep the library mapped after unload.
     let extension_name = name.to_owned();
     let library_keep_alive = lib.clone();
     let metrics_layer = axum::Router::new().layer(axum::middleware::from_fn(
@@ -688,8 +646,6 @@ unsafe fn load_native_library(
     })
 }
 
-// ─── Example code ────────────────────────────────────────────────────────────
-
 pub fn create_plugin_library_example() -> &'static str {
     r#"
 use axum::{Router, routing::get};
@@ -705,8 +661,6 @@ pub extern "C" fn create_router() -> *mut Router<()> {
 }
 "#
 }
-
-// ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -729,15 +683,12 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
-    // ── WS2: Production gate tests ───────────────────────────────────────────
-
     #[test]
     fn test_production_default_rejects_native_loading() {
         let dir = temp_dir();
         let so_path = dir.join("test.so");
         fs::write(&so_path, b"fake library").unwrap();
 
-        // Default config: enabled=false, production mode=true
         let config = UnsafeNativeExtensionConfig {
             enabled: false,
             production_mode_override: Some(true),
@@ -866,8 +817,6 @@ mod tests {
 
         cleanup(&dir);
     }
-
-    // ── WS4: Path enforcement tests ──────────────────────────────────────────
 
     #[test]
     fn test_path_outside_allowed_dirs_rejected() {
@@ -1067,7 +1016,6 @@ mod tests {
         // Compute the actual hash first
         let actual_hash = compute_sha256(&so_path).unwrap();
 
-        // Verify hash passes (compute_sha256 matches itself)
         let recomputed = compute_sha256(&so_path).unwrap();
         assert_eq!(
             actual_hash, recomputed,
@@ -1088,15 +1036,11 @@ mod tests {
             Err(UnsafeNativePluginError::LoadFailed(msg)) if msg.contains("SHA-256 mismatch") => {
                 panic!("Hash should match, got mismatch error");
             }
-            _ => {
-                // Any other error is fine — hash check passed
-            }
+            _ => {}
         }
 
         cleanup(&dir);
     }
-
-    // ── WS6: Status tests ────────────────────────────────────────────────────
 
     #[test]
     fn test_status_contains_generation() {
@@ -1115,8 +1059,6 @@ mod tests {
         assert_eq!(status.name, "test");
     }
 
-    // ── Config defaults tests ────────────────────────────────────────────────
-
     #[test]
     fn test_config_defaults_disabled() {
         let config = UnsafeNativeExtensionConfig::default();
@@ -1134,7 +1076,7 @@ mod tests {
         assert!(gen2 > gen1);
     }
 
-    // ── 17: 744 permissions accepted ────────────────────────────────────────
+    // 17: 744 permissions accepted
 
     #[cfg(unix)]
     #[test]
@@ -1156,8 +1098,6 @@ mod tests {
         cleanup(&dir);
     }
 
-    // ── 18: Hot reload disabled by default ──────────────────────────────────
-
     #[test]
     fn test_hot_reload_disabled_by_default() {
         let config = UnsafeNativeExtensionConfig::default();
@@ -1167,7 +1107,7 @@ mod tests {
         );
     }
 
-    // ── 19: Native hot reload requires separate config ──────────────────────
+    // 19: Native hot reload requires separate config
 
     #[test]
     fn test_native_hot_reload_requires_separate_config() {
@@ -1187,7 +1127,7 @@ mod tests {
         assert!(config_with_reload.hot_reload_enabled);
     }
 
-    // ── 20: Production native hot reload requires config ────────────────────
+    // 20: Production native hot reload requires config
 
     #[test]
     fn test_production_native_hot_reload_requires_config() {
@@ -1203,7 +1143,6 @@ mod tests {
             ..Default::default()
         };
 
-        // Config validates for load (all production gates pass)
         let result = config.validate_for_load(&["/some/dir".to_string()]);
         assert!(result.is_ok(), "Config should validate for load");
 
@@ -1214,8 +1153,6 @@ mod tests {
         );
     }
 
-    // ── 21: Reload increments generation ────────────────────────────────────
-
     #[test]
     fn test_reload_increments_generation() {
         let gen1 = next_generation();
@@ -1224,8 +1161,6 @@ mod tests {
         assert!(gen2 > gen1);
         assert!(gen3 > gen2);
     }
-
-    // ── 22: Status reports generation ───────────────────────────────────────
 
     #[test]
     fn test_status_reports_generation() {
@@ -1241,7 +1176,7 @@ mod tests {
         assert_eq!(status.name, "my_ext");
     }
 
-    // ── 23: Last load error set on rejection ────────────────────────────────
+    // 23: Last load error set on rejection
 
     #[test]
     fn test_last_load_error_set_on_rejection() {
@@ -1268,21 +1203,19 @@ mod tests {
         cleanup(&dir);
     }
 
-    // ── 24: Load failure records metric ─────────────────────────────────────
+    // 24: Load failure records metric
 
     #[test]
     fn test_load_failure_records_metric() {
         crate::metrics::record_unsafe_native_extension_load_failed("test_metric_fail");
     }
 
-    // ── 25: Load success records metric ─────────────────────────────────────
-
     #[test]
     fn test_load_success_records_metric() {
         crate::metrics::record_unsafe_native_extension_loaded("test_metric_success");
     }
 
-    // ── 26: Factory panic returns safe error ────────────────────────────────
+    // 26: Factory panic returns safe error
 
     #[test]
     fn test_factory_panic_returns_safe_error() {
@@ -1307,8 +1240,6 @@ mod tests {
 
         cleanup(&dir);
     }
-
-    // ── 27: Null factory pointer returns error ──────────────────────────────
 
     #[test]
     fn test_null_factory_pointer_returns_error() {
@@ -1339,7 +1270,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    // ── 28: Unsafe native docs not sandboxed ────────────────────────────────
+    // 28: Unsafe native docs not sandboxed
 
     #[test]
     fn test_unsafe_native_docs_not_sandboxed() {
@@ -1353,8 +1284,6 @@ mod tests {
             "Example should mention synvoid_abi_version"
         );
     }
-
-    // ── 29: Global config snapshot ──────────────────────────────────────────
 
     #[test]
     fn test_global_config_snapshot() {
@@ -1377,8 +1306,6 @@ mod tests {
         assert_eq!(snapshot.production_mode_override, Some(true));
     }
 
-    // ── 30: validate_for_load enabled check ─────────────────────────────────
-
     #[test]
     fn test_validate_for_load_enabled_check() {
         let config = UnsafeNativeExtensionConfig {
@@ -1400,8 +1327,6 @@ mod tests {
         }
     }
 
-    // ── 31: validate_for_load production check ──────────────────────────────
-
     #[test]
     fn test_validate_for_load_production_check() {
         let config = UnsafeNativeExtensionConfig {
@@ -1416,8 +1341,6 @@ mod tests {
             UnsafeNativePluginError::ProductionDenied
         ));
     }
-
-    // ── 32: validate_for_load risk acknowledgement check ────────────────────
 
     #[test]
     fn test_validate_for_load_risk_acknowledgement_check() {
@@ -1434,8 +1357,6 @@ mod tests {
             UnsafeNativePluginError::RiskAcknowledgementRequired
         ));
     }
-
-    // ── 33: validate_for_load allowed dirs check ────────────────────────────
 
     #[test]
     fn test_validate_for_load_allowed_dirs_check() {
@@ -1457,8 +1378,6 @@ mod tests {
         ));
     }
 
-    // ── 34: validate_for_load development passes ────────────────────────────
-
     #[test]
     fn test_validate_for_load_development_passes() {
         let config = UnsafeNativeExtensionConfig {
@@ -1473,8 +1392,6 @@ mod tests {
             result.err()
         );
     }
-
-    // ── WS8 #21: Audit event tests ──────────────────────────────────────────
 
     #[test]
     fn test_audit_event_emitted_on_disabled_rejection() {
@@ -1661,7 +1578,6 @@ mod tests {
     fn test_audit_event_ring_buffer_evicts_oldest() {
         drain_audit_events();
 
-        // Manually fill the buffer beyond MAX_AUDIT_EVENTS
         for i in 0..=MAX_AUDIT_EVENTS {
             record_audit_event(UnsafeNativeAuditEventKind::LoadRejectedGate {
                 reason: format!("test {}", i),
@@ -1688,8 +1604,6 @@ mod tests {
             panic!("Expected LoadRejectedGate");
         }
     }
-
-    // ── Gap 4: Library handle retention test (WS8 #14) ────────────────────
 
     /// Verify that `UnsafeNativeExtension` struct retains `Arc<Library>`.
     ///

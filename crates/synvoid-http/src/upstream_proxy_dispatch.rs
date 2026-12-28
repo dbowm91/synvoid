@@ -58,10 +58,8 @@ where
     MarkImageRightsFut: std::future::Future<Output = Bytes>,
 {
     if let Some(streaming) = dispatch_plan.streaming {
-        // Phase 60: eggfetch lane. The lane returns a streaming
-        // `Response<EggfetchResponseBody>`; `handle_streaming_upstream_response`
-        // stays generic over the body type. Request-build failures flow
-        // through the same `Err` branch (→502) the legacy transport used.
+        // The lane streams its response body; request-build failures use the
+        // same upstream error path.
         let request_result: anyhow::Result<Response<EggfetchResponseBody>> = async {
             let uri: http::Uri = dispatch_plan.upstream_target.url.parse().map_err(|e| {
                 anyhow::anyhow!(

@@ -754,7 +754,6 @@ mod tests {
             Some("session-late".to_string())
         );
 
-        // Equal timestamps: the newly registered session is the tie-break.
         registry.register(session(
             &loopback.connection,
             "node-a",

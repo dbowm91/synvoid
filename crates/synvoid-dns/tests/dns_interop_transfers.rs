@@ -70,7 +70,6 @@ fn test_axfr_zone_serial_response() {
         "Zone serial must match expected value"
     );
 
-    // AXFR query on UDP returns NODATA
     let ctx = support::make_ctx(&zones, &zone_trie, &ecs);
     let query = support::build_axfr_query(0x4003, "test.local");
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))

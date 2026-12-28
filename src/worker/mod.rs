@@ -1,15 +1,6 @@
-//! Worker process implementation.
+//! Worker processes for request handling and CPU offload.
 //!
-//! Handles HTTP request processing, TLS termination, connection management,
-//! and WAF enforcement. Workers are spawned by the supervisor process and
-//! communicate via IPC.
-//!
-//! ## Module layout
-//!
-//! The CPU offload worker (`run_cpu_worker`) lives in
-//! the [`cpu_task`] subdirectory. The unified server worker
-//! (`run_unified_server_worker`) lives in the [`unified_server`]
-//! subdirectory.
+//! The supervisor starts workers and communicates with them over IPC.
 
 use crate::common::setup_panic_handler;
 
@@ -27,7 +18,6 @@ pub mod task_registry;
 pub mod traits;
 pub mod unified_server;
 
-mod connection;
 mod image_rights;
 mod response_builder;
 
@@ -538,9 +528,6 @@ mod minifier_tests {
         decoder.read_to_end(&mut decompressed).unwrap();
         assert_eq!(decompressed.as_slice(), input);
     }
-
-    // test_minifier_generator_brotli_compression removed — brotli moved to synvoid-static-files;
-    // the compression logic is tested in that crate's own test suite.
 
     #[test]
     fn test_minifier_generator_css_minification() {

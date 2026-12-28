@@ -27,12 +27,11 @@ use synvoid_proxy::{
 use synvoid_upstream::upstream_tls_from_site_config;
 
 use crate::http3_body::Http3RequestStream;
+use crate::BoxError;
 use synvoid_http::headers::generate_stealth_timestamp;
 use synvoid_http::response_helpers::apply_security_headers;
 use synvoid_http::shared_handler::StreamingWafScanner;
 use synvoid_http::streaming_waf_body::StreamingWafBody;
-
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug)]
 struct H3ChannelBody {
@@ -157,11 +156,8 @@ where
         .as_ref()
         .and_then(|u| u.tls.as_ref())
         .and_then(upstream_tls_from_site_config);
-    // Phase 62: eggfetch lane (fail-closed). Streaming keeps the verifying
-    // default when the site sets no TLS (legacy
-    // `create_upstream_streaming_client` with `UpstreamTlsConfig::default()`);
-    // site TLS always wins when present. An invalid requested policy fails
-    // before any I/O with a 502, never a substituted default.
+    // Streaming keeps the verifying default when site TLS is unset. Invalid
+    // policy fails before I/O with 502; no default is substituted.
     let lane_client = match upstream_client_registry.get_or_create_lane(
         &route_target.site_id,
         tls_config.as_ref().unwrap_or(&UpstreamTlsConfig::default()),

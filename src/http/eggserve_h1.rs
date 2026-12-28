@@ -1,10 +1,9 @@
-//! EggServe direct H1 adapter (Phase 75).
+//! EggServe direct H1 adapter.
 //!
 //! Root composition/transport only: projects SynVoid configuration onto the
-//! exact pinned EggServe runtime, adapts EggServe requests into the neutral
-//! [`synvoid_http::inbound`] boundary served by the shared
-//! [`super::service_core`] pipeline, and converts SynVoid responses back to
-//! EggServe canonical responses. No listener/TLS path switches here.
+//! pinned EggServe runtime, adapts EggServe requests into the neutral
+//! [`synvoid_http::inbound`] boundary served by the shared [`super::service_core`]
+//! pipeline, and converts responses back. No listener/TLS path switches here.
 
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -35,10 +34,6 @@ use synvoid_http::inbound::{
 use synvoid_proxy::ForwardedProtocol;
 
 use super::service_core::NeutralServiceContext;
-
-// ---------------------------------------------------------------------------
-// Track B — one configuration projector
-// ---------------------------------------------------------------------------
 
 /// Projected EggServe H1 runtime: validated config, shared connection
 /// policy, and one shared runtime state per owning server instance.
@@ -71,8 +66,8 @@ pub fn external_ownership_profile() -> (H1PolicyOwnership, AdmissionOwnership) {
 }
 
 /// Project `HttpConfig` onto the exact pinned EggServe runtime.
-/// Mandatory parser fields map exactly (Phase 73 range compatibility);
-/// externally-owned policies keep valid inert placeholders.
+/// Mandatory parser fields map exactly; externally-owned policies keep inert
+/// placeholders.
 pub fn project_eggserve_h1(
     http_config: &HttpConfig,
 ) -> Result<ProjectedEggserveH1, eggserve_server::errors::ServerError> {
@@ -111,10 +106,6 @@ pub fn project_eggserve_h1(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Phase 79 Finding D — truthful local-endpoint provenance
-// ---------------------------------------------------------------------------
-
 /// Build a truthful H1 connection context from observed socket endpoints.
 ///
 /// The local endpoint is recorded only when actually observed. A missing
@@ -136,26 +127,15 @@ pub fn h1_connection_context(
     eggserve_server::ConnectionContext::new(local_addr, Some(remote_addr), scheme, tls)
 }
 
-// ---------------------------------------------------------------------------
-// Phase 79 Finding A — signal-then-drain connection driving
-// ---------------------------------------------------------------------------
-
 /// Drive a constructed EggServe H1 connection future to its normal bounded
 /// completion.
 ///
-/// Worker/server shutdown signals the per-connection [`ConnectionShutdown`]
-/// token exactly once (idempotent, level-triggered) and the SAME connection
-/// future keeps being polled to completion. Returning early from the
-/// shutdown branch would drop the still-running driver future and truncate
-/// an active response or tunnel instead of letting the driver execute its
-/// shutdown/drain path.
-///
-/// There is no second idle/total/shutdown authority here and no new timeout
-/// constant: completion is bounded by the driver's own graceful-close path
-/// (the shared projector disables the total lifetime and keeps every
-/// deadline/admission authority SynVoid-owned/External). WAF `Drop`
-/// continues to signal the same connection token; it never creates a
-/// competing close path.
+/// Shutdown signals the per-connection [`ConnectionShutdown`] token exactly
+/// once and the same future keeps being polled to completion; returning early
+/// would drop the driver and truncate an active response or tunnel. Completion
+/// is bounded by the driver's own graceful-close path, with every
+/// deadline/admission authority SynVoid-owned or external. WAF `Drop` signals
+/// the same token, never a competing close path.
 pub async fn drive_h1_connection<F>(
     conn_future: F,
     conn_shutdown: &ConnectionShutdown,
@@ -177,10 +157,6 @@ where
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Track J — runtime rejection presenter
-// ---------------------------------------------------------------------------
 
 /// Presents genuinely pre-service EggServe runtime rejections with fixed
 /// SynVoid-styled bodies. No request data is reflected: status plus a fixed
@@ -216,10 +192,6 @@ fn reason_phrase(status: u16) -> &'static str {
         _ => "Error",
     }
 }
-
-// ---------------------------------------------------------------------------
-// Request conversion (Track E): EggServe request -> neutral InboundRequest
-// ---------------------------------------------------------------------------
 
 fn map_body_error(err: EggserveRequestBodyError) -> InboundBodyError {
     match err {
@@ -325,8 +297,8 @@ fn convert_request(
     if head.version() != eggserve_primitives::version::HttpVersion::Http11 {
         return Err(ServiceError::rejected(505, "version not supported"));
     }
-    // Origin-form only (Phase 75): absolute-form stays rejected even though
-    // the upstream capability exists.
+    // Origin-form only: absolute-form stays rejected even though the upstream
+    // capability exists.
     let raw_target = head.target().raw();
     if raw_target.starts_with("http://") || raw_target.starts_with("https://") {
         return Err(ServiceError::rejected(400, "absolute-form target rejected"));
@@ -348,10 +320,10 @@ fn convert_request(
         .into_parts()
         .0;
 
-    // Phase 79 Finding D: the peer address is read directly from the
-    // recorded remote endpoint. A missing local endpoint (truthful `None`
-    // from `h1_connection_context`) must not fail peer resolution and must
-    // never be back-filled with the peer address.
+    // Read the peer address directly from the recorded remote endpoint. A
+    // missing local endpoint (truthful `None` from `h1_connection_context`)
+    // must not fail peer resolution and must never be back-filled with the
+    // peer address.
     let client_ip = connection
         .remote_addr
         .ok_or_else(|| ServiceError::internal("missing peer address"))?
@@ -364,10 +336,6 @@ fn convert_request(
     });
     Ok((parts, inbound, client_ip, local_addr))
 }
-
-// ---------------------------------------------------------------------------
-// Tunnel conversion (Track G)
-// ---------------------------------------------------------------------------
 
 /// Neutral capability backed by the native EggServe `TunnelCapability`.
 struct EggserveUpgradeCapability {
@@ -405,10 +373,6 @@ impl synvoid_http::inbound::UpgradeCapability for EggserveUpgradeCapability {
         Ok(UpgradeHandshake { status, headers })
     }
 }
-
-// ---------------------------------------------------------------------------
-// Response conversion (Track F)
-// ---------------------------------------------------------------------------
 
 /// Responses that must not carry a body or trailers on the wire.
 fn is_body_forbidden_status(status: http::StatusCode) -> bool {
@@ -523,10 +487,9 @@ where
         builder = builder.push_header(n, v);
     }
     let exact = body.size_hint().exact();
-    // Phase 79 Finding B: HEAD and body-forbidden responses never carry a
-    // body or trailers. Suppress WITHOUT polling the application body:
-    // EggServe drops such streams unpolled, so dropping here is equivalent
-    // and discovers no impossible/irrelevant trailers.
+    // HEAD and body-forbidden responses never carry a body or trailers.
+    // Suppress without polling the application body; EggServe drops such
+    // streams unpolled, so this is equivalent and discovers no stray trailers.
     if is_head || is_body_forbidden_status(parts.status) {
         if let Some(equivalent) = head_length_hint {
             return builder
@@ -559,13 +522,11 @@ where
             let data = collected.to_bytes();
             match trailers {
                 Some(trailers) => {
-                    // Known DATA length plus trailers: a one-shot
-                    // known-length canonical stream plus trailer future
-                    // rather than degrading to `ResponseBody::Bytes`
-                    // (which cannot carry trailers). Duplicate legal
-                    // trailer fields survive via the canonical block; the
-                    // head-time declaration is what lets EggServe render
-                    // the terminal block on H1.
+                    // Known DATA length plus trailers: keep the one-shot
+                    // canonical stream plus trailer future instead of degrading
+                    // to `Bytes` (which cannot carry trailers). Duplicate legal
+                    // trailer fields survive; the head-time declaration lets
+                    // EggServe render the terminal block on H1.
                     let data_stream = futures::stream::once(async move {
                         Ok::<Bytes, EggserveResponseStreamError>(data)
                     });
@@ -612,8 +573,12 @@ where
     let declared_trailers = trailer_declaration_from_headers(&parts.headers);
     let bridge = ResponseBridge::wrap(body);
     let slot = bridge.trailers();
-    let trailer_future =
-        Box::pin(async move { Ok(slot.lock().unwrap().take()) }) as EggserveTrailersFuture;
+    let trailer_future = Box::pin(async move {
+        Ok(slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take())
+    }) as EggserveTrailersFuture;
     let stream = match (exact, declared_trailers) {
         (Some(len), Some(declaration)) => {
             EggserveResponseStream::with_known_length_and_declared_trailers(
@@ -693,7 +658,11 @@ where
                                 block.push(n, v);
                             }
                             if let Ok(trailers) = EggserveTrailers::new(block) {
-                                *this.trailers.lock().unwrap() = Some(trailers);
+                                *this
+                                    .trailers
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                    Some(trailers);
                             }
                         }
                         continue;
@@ -715,10 +684,6 @@ where
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tracks D, H, I — EggServe Service adapter around the shared pipeline
-// ---------------------------------------------------------------------------
-
 /// EggServe direct-H1 service driving the shared neutral pipeline.
 ///
 /// Construction is per connection (cheap clones of server-owned Arcs plus
@@ -734,8 +699,8 @@ pub struct EggserveH1Service<W, D> {
     forwarded_protocol: ForwardedProtocol,
     local_addr_fallback: Option<SocketAddr>,
     drain_guard_state: Option<Arc<crate::worker::drain_state::WorkerDrainState>>,
-    /// The handshake facts of the TLS connection that carries this service
-    /// (corrective phase 02, C2). `None` on a plaintext listener, which is
+    /// The handshake facts of the TLS connection that carries this service.
+    /// `None` on a plaintext listener, which is
     /// load-bearing: a site that requires client auth must fail closed there.
     tls_facts: Option<synvoid_http::request_preparation::ConnectionTlsFacts>,
 }
@@ -817,9 +782,9 @@ where
     ) -> Result<EggserveResponse, eggserve_server::service::ServiceError> {
         use eggserve_server::service::ServiceError;
         let (mut parts, inbound_body, client_ip, local_addr) = convert_request(request)?;
-        // Phase 02 (C2): the canonical preflight decides whether a
-        // `require = true` site may be served from this connection, so the
-        // negotiated facts must travel with every request on it.
+        // The canonical preflight decides whether a `require = true` site may
+        // be served from this connection, so negotiated facts travel with
+        // every request on it.
         if let Some(facts) = &self.tls_facts {
             parts.extensions.insert(facts.clone());
         }
@@ -918,8 +883,6 @@ mod tests {
     fn http_config_for_projection() -> HttpConfig {
         HttpConfig {
             header_read_timeout_secs: 7,
-            // Above the legacy 0.3.0 guidance maxima on purpose: the 0.3.1
-            // contract must accept the full valid SynVoid range.
             max_request_size: 5 * 1024 * 1024,
             max_headers: 20_000,
             ..Default::default()
@@ -934,7 +897,6 @@ mod tests {
         assert_eq!(projected.config.max_headers, 20_000);
         // Total lifetime disabled: current SynVoid has no total lifetime.
         assert!(projected.config.connection_total_timeout.is_zero());
-        // Origin-form only: never absolute-form.
         assert!(matches!(
             projected.config.http1_request_target_mode,
             Http1RequestTargetMode::OriginOnly
@@ -961,8 +923,6 @@ mod tests {
 
     #[test]
     fn inert_placeholders_validate_and_differ_only_inertly() {
-        // Two projections differing only in inert placeholder scalars must
-        // both validate; wire invariance is proven differentially.
         let base = project_eggserve_h1(&HttpConfig::default()).unwrap();
         let tweaked = RuntimeConfig::builder()
             .max_header_bytes(1024 * 1024)
@@ -1043,9 +1003,6 @@ mod tests {
 
     #[test]
     fn request_conversion_rejects_absolute_form() {
-        // Upstream `parse` already refuses absolute-form (OriginOnly
-        // runtime); build one via components to pin the adapter's own
-        // defense-in-depth rejection.
         let absolute =
             eggserve_primitives::request_target::RequestTarget::from_absolute_components(
                 "http",
@@ -1170,7 +1127,6 @@ mod tests {
     #[tokio::test]
     async fn response_conversion_preserves_shape() {
         use http_body_util::BodyExt as _;
-        // Empty stays empty.
         let resp = http::Response::builder()
             .status(204)
             .body(http_body_util::Empty::<Bytes>::new().boxed())
@@ -1182,7 +1138,6 @@ mod tests {
             Some(EggserveResponseBody::Empty)
         ));
 
-        // Fixed bytes with duplicates and cookies.
         let mut resp = http::Response::builder()
             .status(200)
             .header("set-cookie", "a=1")
@@ -1206,7 +1161,6 @@ mod tests {
     #[tokio::test]
     async fn head_empty_body_keeps_equivalent_get_length() {
         use http_body_util::BodyExt as _;
-        // Pipeline HEAD shape: empty body with explicit Content-Length.
         let resp = http::Response::builder()
             .status(200)
             .header("content-length", "14")
@@ -1218,8 +1172,6 @@ mod tests {
             Some(EggserveResponseBody::EmptyWithLength(14))
         ));
     }
-
-    // --- Phase 79 Finding A: signal-then-drain ---
 
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1298,15 +1250,10 @@ mod tests {
 
     #[tokio::test]
     async fn old_select_drop_pattern_cancels_driver_on_shutdown() {
-        // Negative control pinning the `2242e191` defect shape: racing the
         // driver against shutdown and exiting the `select!` on the shutdown
-        // branch drops the still-running driver future.
         let shutdown = eggserve_server::ConnectionShutdown::new();
         let (tx, mut rx) = tokio::sync::broadcast::channel(1);
         let (fut, completed, dropped_before_complete) = cancellable_driver(&shutdown);
-        // Box the driver so `drop` below destroys the future itself (a
-        // `tokio::pin!` shadow would only drop the pin wrapper, not the
-        // future, hiding the cancellation being pinned here).
         let mut fut = Box::pin(fut);
         tx.send(()).unwrap();
         tokio::select! {
@@ -1325,8 +1272,6 @@ mod tests {
             "old pattern must cancel the driver future on shutdown"
         );
     }
-
-    // --- Phase 79 Finding B: exact-body trailer preservation ---
 
     struct TrailerBody {
         data: Option<Bytes>,
@@ -1542,8 +1487,6 @@ mod tests {
             );
         }
     }
-
-    // --- Phase 79 Finding D: provenance ---
 
     #[test]
     fn connection_context_never_substitutes_peer_for_local() {

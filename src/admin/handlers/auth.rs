@@ -26,7 +26,7 @@ pub async fn create_session(
         .and_then(|v| v.strip_prefix("Bearer "));
 
     let Some(token) = bearer_token else {
-        // No token: one bounded dummy verify for constant work (Phase 43 D).
+        // No token: one bounded dummy verify for constant work.
         super::super::auth::verify_dummy_admin_token_async().await;
         return StatusCode::UNAUTHORIZED.into_response();
     };

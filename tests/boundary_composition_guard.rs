@@ -1,29 +1,10 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates composition boundary between request-path and root across WAF/proxy/HTTP
+//! Rationale: enforces composition boundaries between request paths and roots.
 //!
-//! Consolidated boundary and composition guard tests.
-//!
-//! This file merges the following guard tests into a single compilation unit:
-//!
-//! 1. `data_plane_composition_boundary_guard.rs` — Data-plane composition root
-//!    boundary preventing request-path modules from importing concrete mesh/DHT/Raft/
-//!    admin/block-store infrastructure.
-//! 2. `request_path_capability_boundary_guard.rs` — Request-path capability boundary
-//!    preventing request-path modules from importing concrete control-plane types
-//!    and performing raw threat-intel lookups.
-//! 3. `http_request_pipeline_boundary_guard.rs` — HTTP request pipeline boundary
-//!    preventing HTTP request dispatch code from importing worker lifecycle state.
-//! 4. `http3_waf_boundary_guard.rs` — HTTP/3 WAF boundary preventing concrete
-//!    app-service imports from leaking into `crates/synvoid-http3/`.
-//! 5. `manifest_authority_load_path_guard.rs` — Manifest authority load path guard
-//!    ensuring plugin load paths use `prepare_plugin_load` rather than direct
-//!    `WasmRuntime::load` calls.
+//! Covers request-path capabilities, HTTP dispatch, HTTP/3 WAF, manifest
+//! authority loading, and data-plane composition.
 
 use std::path::{Path, PathBuf};
-
-// ──────────────────────────────────────────────────────────────────────────────
-// Shared helpers
-// ──────────────────────────────────────────────────────────────────────────────
 
 fn workspace_root() -> PathBuf {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -230,14 +211,6 @@ fn strip_comments_and_strings(content: &str) -> String {
     result
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// ── Data-plane composition boundary ──
-// ══════════════════════════════════════════════════════════════════════════════
-
-// ---------------------------------------------------------------------------
-// Phase 1: Role-based classification
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, PartialEq)]
 enum BoundaryRole {
     CompositionRoot,
@@ -252,17 +225,14 @@ enum BoundaryRole {
 fn classify_path(path: &Path) -> BoundaryRole {
     let s = path.to_string_lossy().to_string();
 
-    // Test infrastructure
     if s.contains("/tests/") || s.contains("/test_") {
         return BoundaryRole::TestOnly;
     }
 
-    // Admin/Control-plane (may own concrete infra)
     if s.contains("/src/admin/") || s.contains("/src/supervisor/") {
         return BoundaryRole::Admin;
     }
 
-    // Mesh/DHT/Raft core crates (control-plane internals)
     if s.contains("/crates/synvoid-mesh/")
         || s.contains("/crates/synvoid-core/")
         || s.contains("/crates/synvoid-block-store/")
@@ -271,7 +241,6 @@ fn classify_path(path: &Path) -> BoundaryRole {
         return BoundaryRole::ControlPlane;
     }
 
-    // Documentation/plans/skills
     if s.contains("/architecture/")
         || s.contains("/plans/")
         || s.contains("/skills/")
@@ -285,12 +254,11 @@ fn classify_path(path: &Path) -> BoundaryRole {
         return BoundaryRole::CompositionRoot;
     }
 
-    // Unified server — individual file classification
     if s.contains("/src/worker/unified_server/") {
         return classify_unified_server_file(&s);
     }
 
-    if s.contains("/src/worker/connection.rs") || s.contains("/src/worker/cpu_task/") {
+    if s.contains("/src/worker/cpu_task/") {
         return BoundaryRole::CompositionRoot;
     }
 
@@ -310,12 +278,10 @@ fn classify_path(path: &Path) -> BoundaryRole {
 
 /// Classify individual files under src/worker/unified_server/
 fn classify_unified_server_file(path: &str) -> BoundaryRole {
-    // Pure re-exports — composition root
     if path.ends_with("init_runtime.rs") || path.ends_with("init_config.rs") {
         return BoundaryRole::CompositionRoot;
     }
 
-    // Bootstrap/setup — composition root
     if path.ends_with("mod.rs")
         || path.ends_with("state.rs")
         || path.ends_with("services.rs")
@@ -341,10 +307,6 @@ fn classify_unified_server_file(path: &str) -> BoundaryRole {
     // Fail closed: unknown unified_server files are unclassified, not implicitly privileged
     BoundaryRole::Unclassified
 }
-
-// ---------------------------------------------------------------------------
-// Phase 2: Broadened forbidden token coverage
-// ---------------------------------------------------------------------------
 
 /// Construction/Ownership tokens — concrete infrastructure construction
 const CONSTRUCTION_TOKENS: &[&str] = &[
@@ -397,10 +359,6 @@ fn all_concrete_tokens() -> impl Iterator<Item = &'static &'static str> {
         .chain(CONTROL_PLANE_OP_TOKENS.iter())
 }
 
-// ---------------------------------------------------------------------------
-// Phase 3: Structured BoundaryException table
-// ---------------------------------------------------------------------------
-
 struct BoundaryException {
     path_suffix: &'static str,
     token: &'static str,
@@ -423,11 +381,6 @@ const BOUNDARY_EXCEPTIONS: &[BoundaryException] = &[
         token: "MeshTransportManager",
         reason: "Pass-through: received from composition root for serverless routing, not owned",
     },
-    // Phase 76: `src/http/server/` no longer names these tokens (the
-    // EggServe-driven accept loop threads untyped handles into the shared
-    // neutral context); entries removed as stale by liveness.
-    // Phase 27: feed verification uses `synvoid-mesh-protocol` signer, not full
-    // mesh `MeshMessageSigner`. No exception needed for the signer anymore.
     // ThreatIntelligenceManager in WAF feed_client is used for feed management, not request-path
     BoundaryException {
         path_suffix: "src/waf/threat_intel/feed_client.rs",
@@ -471,13 +424,8 @@ fn boundary_scan_roots() -> Vec<&'static str> {
     roots
 }
 
-// ---------------------------------------------------------------------------
-// Data-plane composition boundary tests
-// ---------------------------------------------------------------------------
-
-// Phase 1: Mechanical source scan — role-based classification
-// Iteration 60: scans boundary_scan_roots() (including unified_server) and
-// fails immediately on Unclassified files.
+// Scan every boundary root, including unified_server, and fail on
+// unclassified files.
 #[test]
 fn request_path_no_concrete_infrastructure_imports() {
     let root = workspace_root();
@@ -542,7 +490,6 @@ fn request_path_no_concrete_infrastructure_imports() {
     }
 }
 
-// Phase 2: Classified paths exist
 #[test]
 fn classified_paths_exist() {
     let root = workspace_root();
@@ -561,7 +508,6 @@ fn classified_paths_exist() {
         "docs/",
         "src/server/mod.rs",
         "src/worker/unified_server/",
-        "src/worker/connection.rs",
         "src/worker/cpu_task/",
         "src/tls/",
     ];
@@ -571,7 +517,6 @@ fn classified_paths_exist() {
     }
 }
 
-// Phase 3: Denylist directories exist and contain .rs files
 #[test]
 fn denylist_directories_exist() {
     let root = workspace_root();
@@ -591,7 +536,6 @@ fn denylist_directories_exist() {
     }
 }
 
-// Phase 4: Helper correctness
 #[test]
 fn strip_test_modules_removes_cfg_test_content() {
     let input = r#"
@@ -610,7 +554,6 @@ fn more_real_code() {}
     assert!(!stripped.contains("test_fake"));
 }
 
-// Phase 5: Simulated violation detection — construction token
 #[test]
 fn simulated_violation_in_waf_is_detected() {
     let test_content = "fn foo() { BlockStore::new(); }";
@@ -622,7 +565,6 @@ fn simulated_violation_in_waf_is_detected() {
     );
 }
 
-// Phase 5b: Simulated type-import violation detection
 #[test]
 fn simulated_type_import_violation_in_waf_is_detected() {
     let test_content = "use crate::block_store::BlockStore;";
@@ -634,7 +576,6 @@ fn simulated_type_import_violation_in_waf_is_detected() {
     );
 }
 
-// Phase 5c: Simulated control-plane operation violation detection
 #[test]
 fn simulated_control_plane_op_violation_in_waf_is_detected() {
     let test_content = "fn foo() { export_blocklist_snapshot(); }";
@@ -646,7 +587,6 @@ fn simulated_control_plane_op_violation_in_waf_is_detected() {
     );
 }
 
-// Phase 6a: Request-path files must not have concrete BlockStore type imports
 #[test]
 fn request_path_no_concrete_blockstore_types() {
     let root = workspace_root();
@@ -702,7 +642,6 @@ fn request_path_no_concrete_blockstore_types() {
     }
 }
 
-// Phase 6b: Request-path files must not have ThreatIntelligenceManager type imports
 #[test]
 fn request_path_no_threat_intelligence_manager_types() {
     let root = workspace_root();
@@ -761,7 +700,6 @@ fn request_path_no_threat_intelligence_manager_types() {
     }
 }
 
-// Phase 6c: Request-path files must not import raft or DHT modules
 #[test]
 fn request_path_no_raft_or_dht_imports() {
     let root = workspace_root();
@@ -813,7 +751,6 @@ fn request_path_no_raft_or_dht_imports() {
     }
 }
 
-// Phase 6d: Unified server is in boundary scan roots
 #[test]
 fn unified_server_is_in_boundary_scan_roots() {
     let roots = boundary_scan_roots();
@@ -824,7 +761,6 @@ fn unified_server_is_in_boundary_scan_roots() {
     );
 }
 
-// Phase 6e: Every .rs file under unified_server has an explicit non-fallback classification
 #[test]
 fn every_unified_server_file_is_explicitly_classified() {
     let root = workspace_root();
@@ -847,7 +783,7 @@ fn every_unified_server_file_is_explicitly_classified() {
     }
 }
 
-// Phase 6f: Unknown unified_server file fails closed
+// Unknown unified-server files fail closed
 #[test]
 fn unknown_unified_server_file_fails_closed() {
     let fake_path = Path::new("src/worker/unified_server/new_unknown_feature.rs");
@@ -859,7 +795,6 @@ fn unknown_unified_server_file_fails_closed() {
     );
 }
 
-// Phase 6g: Simulated forbidden token in a request-path-classified unified-server file is caught
 #[test]
 fn simulated_unified_server_request_path_violation_is_detected() {
     // passthrough_validation.rs is classified SharedTypes, so a token there
@@ -874,7 +809,6 @@ fn simulated_unified_server_request_path_violation_is_detected() {
     );
 }
 
-// Phase 6h: Boundary exceptions have reasons
 #[test]
 fn boundary_exceptions_have_reasons() {
     for exc in BOUNDARY_EXCEPTIONS {
@@ -887,14 +821,12 @@ fn boundary_exceptions_have_reasons() {
     }
 }
 
-// Phase 7: Every BoundaryException's token appears in at least one matching file
 #[test]
 fn boundary_exceptions_are_live_and_audited() {
     let root = workspace_root();
     // Collect all .rs files once (shared across exceptions for performance)
     let all_files = collect_rs_files(&root);
     for exc in BOUNDARY_EXCEPTIONS {
-        // Find files matching the path_suffix
         let matching_files: Vec<&PathBuf> = all_files
             .iter()
             .filter(|p| p.to_string_lossy().contains(exc.path_suffix))
@@ -918,8 +850,6 @@ fn boundary_exceptions_are_live_and_audited() {
         );
     }
 }
-
-// Phase 8: Classification unit tests
 
 #[test]
 fn classification_known_composition_root_file() {
@@ -972,13 +902,6 @@ fn classification_admin_control_plane_files() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Iteration 98: Data-plane service boundary guards
-// ---------------------------------------------------------------------------
-
-/// RequestServices (context.rs) must not import worker startup, supervision,
-/// or shutdown modules. It is the narrow request-path handle and must remain
-/// free of lifecycle dependencies.
 #[test]
 fn request_services_must_not_import_worker_lifecycle_modules() {
     let root = workspace_root();
@@ -1017,9 +940,6 @@ fn request_services_must_not_import_worker_lifecycle_modules() {
     }
 }
 
-/// Startup plan must delegate data-plane cross-wiring through the builder's
-/// `build_and_cross_wire` method rather than manually calling
-/// `apply_threat_intel_policy_context` and `cross_wire_mesh_services` inline.
 #[test]
 fn startup_plan_delegates_data_plane_cross_wiring() {
     let root = workspace_root();
@@ -1029,20 +949,17 @@ fn startup_plan_delegates_data_plane_cross_wiring() {
     // Strip comments to avoid false positives from comment text
     let stripped = strip_comments(&source);
 
-    // Must use the centralized builder method
     let has_build_and_cross_wire = stripped.contains("build_and_cross_wire");
     assert!(
         has_build_and_cross_wire,
         "startup_plan.rs must use build_and_cross_wire() for centralized cross-wiring"
     );
 
-    // Must not manually call the individual cross-wiring methods inline
     let _has_inline_apply = stripped.contains("apply_threat_intel_policy_context");
     let _has_inline_cross_wire = stripped.contains("cross_wire_mesh_services");
 
     // These methods may appear in comments or in the builder module, but
     // startup_plan.rs should not call them directly on the data_plane instance.
-    // Check that they don't appear as method calls on `data_plane` or `services`.
     let has_manual_data_plane_wiring = stripped.contains("data_plane.apply_threat_intel_policy")
         || stripped.contains("data_plane.apply_threat_intel")
         || stripped.contains("services::cross_wire_mesh_services(&");
@@ -1055,8 +972,6 @@ fn startup_plan_delegates_data_plane_cross_wiring() {
     }
 }
 
-/// Mesh attachment must not import RequestServices or DataPlaneServices.
-/// It owns startup attachment only and must not have knowledge of request services.
 #[test]
 fn mesh_attachment_does_not_own_request_services() {
     let root = workspace_root();
@@ -1093,14 +1008,6 @@ fn mesh_attachment_does_not_own_request_services() {
     }
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// ── Request-path capability boundary ──
-// ══════════════════════════════════════════════════════════════════════════════
-
-// ---------------------------------------------------------------------------
-// Request-path scan roots and forbidden tokens
-// ---------------------------------------------------------------------------
-
 /// Directories that form the request path.
 fn request_path_scan_roots() -> Vec<&'static str> {
     vec![
@@ -1115,7 +1022,6 @@ fn request_path_scan_roots() -> Vec<&'static str> {
 
 /// Forbidden tokens for request-path modules.
 const FORBIDDEN_REQUEST_PATH_TOKENS: &[&str] = &[
-    // Concrete control-plane types
     "crate::mesh::transport",
     "crate::mesh::transports",
     "synvoid_mesh::mesh::transport",
@@ -1124,28 +1030,20 @@ const FORBIDDEN_REQUEST_PATH_TOKENS: &[&str] = &[
     "ThreatIntelligenceManager",
     "crate::block_store::BlockStore",
     "synvoid_block_store::BlockStore",
-    // Control-plane operations
     "lookup_threat_indicator_in_dht",
     "BlocklistCatchupRequest",
     "BlocklistSnapshotRequest",
     "BlocklistEventGossip",
-    // Supervisor/admin
     "openraft::",
     "crate::supervisor::",
     "verify_admin_token",
     "crate::admin::handlers",
-    // Worker lifecycle
     "UnifiedServerWorkerState",
     "WorkerTaskRegistry",
     "WorkerShutdownCause",
-    // Raw threat-intel lookups
     "lookup_local_indicator(",
     "lookup_local_indicator_by_ip(",
 ];
-
-// ---------------------------------------------------------------------------
-// Scoped exceptions (request-path capability)
-// ---------------------------------------------------------------------------
 
 struct CapabilityBoundaryException {
     path_suffix: &'static str,
@@ -1154,7 +1052,6 @@ struct CapabilityBoundaryException {
 }
 
 const CAPABILITY_BOUNDARY_EXCEPTIONS: &[CapabilityBoundaryException] = &[
-    // --- synvoid-http pass-throughs (received from composition root) ---
     CapabilityBoundaryException {
         path_suffix: "crates/synvoid-http/src/",
         token: "MeshTransportManager",
@@ -1175,7 +1072,6 @@ const CAPABILITY_BOUNDARY_EXCEPTIONS: &[CapabilityBoundaryException] = &[
         token: "GranianSupervisor",
         reason: "Pass-through: received from composition root for app-server dispatch",
     },
-    // --- src/http pass-throughs (received from composition root) ---
     CapabilityBoundaryException {
         path_suffix: "src/http/",
         token: "AsyncIpcStream",
@@ -1186,9 +1082,6 @@ const CAPABILITY_BOUNDARY_EXCEPTIONS: &[CapabilityBoundaryException] = &[
         token: "MeshTransportManager",
         reason: "Pass-through: received from composition root for upstream routing",
     },
-    // Phase 76: `src/http/server/` no longer names these tokens (the
-    // EggServe-driven accept loop threads untyped handles); entries removed
-    // as stale by liveness.
     CapabilityBoundaryException {
         path_suffix: "src/http/service_core.rs",
         token: "MeshTransportManager",
@@ -1199,7 +1092,6 @@ const CAPABILITY_BOUNDARY_EXCEPTIONS: &[CapabilityBoundaryException] = &[
         token: "verify_admin_token",
         reason: "Request-time admin auth check — HTTP endpoints verify tokens inline",
     },
-    // --- WAF pass-throughs / planned removals ---
     CapabilityBoundaryException {
         path_suffix: "src/waf/threat_intel/",
         token: "ThreatIntelligenceManager",
@@ -1228,10 +1120,6 @@ fn find_capability_exception(
         .find(|e| s.contains(e.path_suffix) && token == e.token)
 }
 
-// ---------------------------------------------------------------------------
-// Scan helper (request-path capability)
-// ---------------------------------------------------------------------------
-
 fn scan_request_path_for_tokens(tokens: &[&str], root: &Path) -> Vec<(String, String)> {
     let mut violations = Vec::new();
     for dir_name in request_path_scan_roots() {
@@ -1258,12 +1146,6 @@ fn scan_request_path_for_tokens(tokens: &[&str], root: &Path) -> Vec<(String, St
     violations
 }
 
-// ---------------------------------------------------------------------------
-// Request-path capability boundary tests
-// ---------------------------------------------------------------------------
-
-/// Request-path files must not import concrete control-plane types or
-/// construct infrastructure directly.
 #[test]
 fn request_path_no_concrete_control_plane_imports() {
     let root = workspace_root();
@@ -1284,9 +1166,6 @@ fn request_path_no_concrete_control_plane_imports() {
     }
 }
 
-/// Request-path files must not call raw threat-intel lookup APIs.
-/// Enforcement paths must use `lookup_*_policy_strict` or the narrow
-/// `ThreatIntelLookup` trait instead.
 #[test]
 fn request_path_no_raw_threat_intel_lookups() {
     let root = workspace_root();
@@ -1311,9 +1190,6 @@ fn request_path_no_raw_threat_intel_lookups() {
     }
 }
 
-/// Request-path files must not call `is_mesh_id_blocked`. Mesh-ID blocks
-/// are admin/control-plane only — `RequestContext` and `WafContext` lack
-/// mesh identity fields.
 #[test]
 fn request_path_no_mesh_id_blocks() {
     let root = workspace_root();
@@ -1332,9 +1208,6 @@ fn request_path_no_mesh_id_blocks() {
     }
 }
 
-/// RequestServices (context.rs) must not import worker startup, supervision,
-/// or shutdown modules. It is the narrow request-path handle and must remain
-/// free of lifecycle dependencies.
 #[test]
 fn request_services_does_not_import_worker_lifecycle() {
     let root = workspace_root();
@@ -1373,9 +1246,6 @@ fn request_services_does_not_import_worker_lifecycle() {
     }
 }
 
-/// The `ThreatIntelLookup` narrow trait must exist somewhere in the codebase.
-/// Request-path code consumes `Arc<dyn ThreatIntelLookup>` instead of the
-/// concrete `ThreatIntelligenceManager`.
 #[test]
 fn threat_intel_lookup_trait_exists() {
     let root = workspace_root();
@@ -1407,9 +1277,6 @@ fn threat_intel_lookup_trait_exists() {
     );
 }
 
-/// Each `CAPABILITY_BOUNDARY_EXCEPTION` token must be present in at least one file
-/// matching its `path_suffix`. Stale exceptions indicate dead code or
-/// wrong paths.
 #[test]
 fn capability_exception_liveness() {
     let root = workspace_root();
@@ -1439,10 +1306,6 @@ fn capability_exception_liveness() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Simulated violation detection (request-path capability)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn simulated_control_plane_import_in_waf_is_detected() {
@@ -1481,10 +1344,6 @@ fn simulated_mesh_id_block_in_waf_is_detected() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Exception table integrity (request-path capability)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn capability_boundary_exceptions_have_reasons() {
     for exc in CAPABILITY_BOUNDARY_EXCEPTIONS {
@@ -1515,10 +1374,6 @@ fn scan_roots_exist_and_contain_rs_files() {
         );
     }
 }
-
-// ══════════════════════════════════════════════════════════════════════════════
-// ── HTTP request pipeline boundary ──
-// ══════════════════════════════════════════════════════════════════════════════
 
 const FORBIDDEN_WORKER_LIFECYCLE_TOKENS: &[&str] = &[
     "UnifiedServerWorkerState",
@@ -1711,17 +1566,12 @@ fn http3_dispatch_signature_uses_context_structs() {
     assert!(fn_prefix.contains("deps: Http3DispatchDeps"));
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// ── HTTP/3 WAF boundary ──
-// ══════════════════════════════════════════════════════════════════════════════
-
 /// Tokens indicating a concrete app-service import inside `crates/synvoid-http3/`.
 /// These are forbidden because the HTTP/3 crate must depend only on narrow traits.
 ///
 /// Note: We use import-specific patterns (not bare type names) to avoid false
 /// positives on doc comments that mention excluded types as "things we exclude".
 const FORBIDDEN_IMPORTS: &[&str] = &[
-    // Root-owned concrete service paths (use/import patterns)
     "use crate::block_store",
     "crate::block_store::",
     "use crate::waf",
@@ -1732,7 +1582,6 @@ const FORBIDDEN_IMPORTS: &[&str] = &[
     "crate::geoip::",
     "use crate::mesh",
     "crate::mesh::",
-    // Concrete WAF type imports
     "use WafCore",
     "WafCore {",
     "WafCore::",
@@ -1741,7 +1590,6 @@ const FORBIDDEN_IMPORTS: &[&str] = &[
     "use GeoIpManager",
     "use ViolationTracker",
     "use ThreatIntelligenceManager",
-    // Concrete root-crate imports
     "use synvoid::",
     "synvoid::waf::",
     "synvoid::block_store",
@@ -1831,21 +1679,11 @@ fn http3_boundary_no_concrete_imports() {
     }
 }
 
-// ── Phase 2: Positive Boundary Tests ────────────────────────────────────────
-
-/// Verify that the `Http3WafBackend` trait is object-safe and can be used
-/// as `Arc<dyn Http3WafBackend>` without concrete type dependencies.
 #[test]
 fn http3_waf_backend_trait_is_object_safe() {
-    // This test verifies the trait definition compiles as object-safe.
-    // The actual object-safety tests live in the crate's own test suite.
-    // This is a cross-crate sanity check.
     let _trait_name = "Http3WafBackend";
-    // If this test compiles, the trait is accessible from integration tests.
 }
 
-/// Verify that `crates/synvoid-http3/Cargo.toml` does not list any
-/// root-crate or concrete service dependencies.
 #[test]
 fn http3_cargo_toml_has_no_root_or_concrete_deps() {
     let root = workspace_root();
@@ -1854,8 +1692,6 @@ fn http3_cargo_toml_has_no_root_or_concrete_deps() {
     let content = std::fs::read_to_string(&cargo_toml)
         .expect("Failed to read crates/synvoid-http3/Cargo.toml");
 
-    // The root crate is named "synvoid" in Cargo.toml.
-    // HTTP/3 should NOT depend on it directly.
     assert!(
         !content.contains("synvoid ="),
         "crates/synvoid-http3/Cargo.toml should not depend on the root `synvoid` crate. \
@@ -1863,7 +1699,6 @@ fn http3_cargo_toml_has_no_root_or_concrete_deps() {
     );
 }
 
-/// Confirm that a simulated concrete import into HTTP/3 would be caught.
 #[test]
 fn simulated_violation_in_http3_is_detected() {
     let fake_content = r#"
@@ -1881,7 +1716,6 @@ fn simulated_violation_in_http3_is_detected() {
     );
 }
 
-/// Verify that test modules within HTTP/3 source files are excluded from scanning.
 #[test]
 fn http3_strip_test_modules_removes_cfg_test_content() {
     let content = r#"
@@ -1915,14 +1749,6 @@ fn http3_strip_test_modules_removes_cfg_test_content() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// ── Manifest authority load path ──
-// ══════════════════════════════════════════════════════════════════════════════
-
-/// Test 1: All load paths in WasmPluginManager must go through prepare_plugin_load.
-///
-/// After manifest enforcement was introduced, no load path should call
-/// `WasmRuntime::load(path, self.default_limits.clone())` directly.
 #[test]
 fn all_load_paths_use_prepare_plugin_load() {
     let repo = workspace_root();
@@ -1935,7 +1761,6 @@ fn all_load_paths_use_prepare_plugin_load() {
     let text = std::fs::read_to_string(&wasm_file).expect("read wasm_runtime.rs");
     let cleaned = strip_comments_and_strings(&text);
 
-    // Find all methods in WasmPluginManager that look like load paths
     let load_methods = [
         "pub fn load_plugin(",
         "pub fn load_plugin_with_limits(",
@@ -1945,7 +1770,6 @@ fn all_load_paths_use_prepare_plugin_load() {
     ];
 
     for method_sig in &load_methods {
-        // Find the method body
         let lines: Vec<&str> = cleaned.lines().collect();
         let mut method_start = None;
         let mut brace_depth = 0u32;
@@ -1962,7 +1786,6 @@ fn all_load_paths_use_prepare_plugin_load() {
                 brace_depth += trimmed.matches('{').count() as u32;
                 brace_depth = brace_depth.saturating_sub(trimmed.matches('}').count() as u32);
                 if brace_depth == 0 && i > method_start.unwrap_or(0) {
-                    // Extract method body
                     let body: String = lines
                         .iter()
                         .skip(method_start.unwrap())
@@ -1989,9 +1812,6 @@ fn all_load_paths_use_prepare_plugin_load() {
     }
 }
 
-/// Test 2: prepare_plugin_load exists and returns PreparedPluginLoad.
-///
-/// The central enforcement method must exist and return the new type.
 #[test]
 fn prepare_plugin_load_exists_and_returns_prepared() {
     let repo = workspace_root();
@@ -2014,9 +1834,6 @@ fn prepare_plugin_load_exists_and_returns_prepared() {
     );
 }
 
-/// Test 3: limits_from_manifest function exists in policy module.
-///
-/// The manifest-to-runtime conversion helper must be available.
 #[test]
 fn limits_from_manifest_exists() {
     let repo = workspace_root();
@@ -2043,9 +1860,6 @@ fn limits_from_manifest_exists() {
     );
 }
 
-/// Test 4: WasmResourceLimits has Debug derive.
-///
-/// Required for EffectivePluginPolicy and PreparedPluginLoad to derive Debug.
 #[test]
 fn wasm_resource_limits_has_debug() {
     let repo = workspace_root();
@@ -2058,11 +1872,9 @@ fn wasm_resource_limits_has_debug() {
     let text = std::fs::read_to_string(&wasm_file).expect("read wasm_runtime.rs");
     let cleaned = strip_comments_and_strings(&text);
 
-    // Find the struct definition and check for Debug
     let lines: Vec<&str> = cleaned.lines().collect();
     for (i, line) in lines.iter().enumerate() {
         if line.contains("pub struct WasmResourceLimits") {
-            // Check the previous line for #[derive(Debug, Clone)]
             if i > 0 {
                 let prev = lines[i - 1];
                 assert!(
@@ -2076,9 +1888,6 @@ fn wasm_resource_limits_has_debug() {
     }
 }
 
-/// Test 5: PluginInfo has version and trust_tier fields.
-///
-/// Ensures introspection fields are present.
 #[test]
 fn plugin_info_has_introspection_fields() {
     let repo = workspace_root();

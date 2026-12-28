@@ -269,7 +269,7 @@ pub fn handle_configtest(config_path: &Option<PathBuf>) -> Result<(), Box<dyn st
             }
 
             // Two sites on one `[logging] path` would interleave lines
-            // through two writers (corrective phase 04, decision D-C4 = A).
+            // through two writers.
             if let Some(duplicate) =
                 synvoid_config::site_log_paths::first_duplicate_site_log_path(&loaded_sites)
             {

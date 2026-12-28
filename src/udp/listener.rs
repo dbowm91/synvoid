@@ -58,14 +58,6 @@ impl Default for UdpSocketOptions {
     }
 }
 
-fn format_bind_address(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct UdpListenerConfig {
     pub port: u16,
@@ -264,7 +256,8 @@ impl UdpListenerPool {
         let workers = self.config.worker_pool_size.max(1);
 
         for entry in registered {
-            let bind_addr = format_bind_address(&entry.config.bind_address, entry.config.port);
+            let bind_addr =
+                crate::utils::format_bind_address(&entry.config.bind_address, entry.config.port);
 
             #[cfg(unix)]
             let socket = {
@@ -370,7 +363,6 @@ impl UdpListenerPool {
 
         *self.bound.write() = bound;
         {
-            // Merge into the process-wide inventory; see the TCP pool.
             let mut registry = UDP_LISTENER_REGISTRY.write();
             for entry in registry_entries {
                 let existing = registry.iter_mut().find(|current| {
@@ -479,7 +471,7 @@ impl UdpListenerPool {
         rate_limiter: Arc<UdpRateLimiter>,
         buffer_size: usize,
     ) {
-        let bind_addr = format_bind_address(&config.bind_address, config.port);
+        let bind_addr = crate::utils::format_bind_address(&config.bind_address, config.port);
         let mut pooled_buf = BufferPool::acquire(buffer_size);
         let mut cleanup_counter: u32 = 0;
 

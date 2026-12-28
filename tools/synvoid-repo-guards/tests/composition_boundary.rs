@@ -89,10 +89,6 @@ fn find_exception(rel_str: &str, token: &str) -> Option<&'static BoundaryExcepti
         .find(|e| rel_str.contains(e.path_suffix) && e.token.contains(token))
 }
 
-// ---------------------------------------------------------------------------
-// data_plane_composition_boundary_guard
-// ---------------------------------------------------------------------------
-
 #[test]
 fn request_path_does_not_import_concrete_infrastructure() {
     let repo = workspace_root();
@@ -132,10 +128,6 @@ fn request_path_does_not_import_concrete_infrastructure() {
 
     violations.assert_ok("data_plane_composition_boundary_guard");
 }
-
-// ---------------------------------------------------------------------------
-// request_path_capability_boundary_guard
-// ---------------------------------------------------------------------------
 
 /// Forbidden control-plane imports in request-path code.
 const FORBIDDEN_CONTROL_PLANE_IMPORTS: &[&str] = &[
@@ -275,10 +267,6 @@ fn request_path_avoids_control_plane_imports() {
     violations.assert_ok("request_path_capability_boundary_guard");
 }
 
-// ---------------------------------------------------------------------------
-// http_request_pipeline_boundary_guard
-// ---------------------------------------------------------------------------
-
 /// Forbidden worker lifecycle tokens in HTTP handler code.
 const FORBIDDEN_WORKER_LIFECYCLE_TOKENS: &[&str] = &[
     "UnifiedServerWorkerState",
@@ -319,10 +307,6 @@ fn http_handlers_avoid_lifecycle_imports() {
 
     violations.assert_ok("http_request_pipeline_boundary_guard");
 }
-
-// ---------------------------------------------------------------------------
-// http3_waf_boundary_guard
-// ---------------------------------------------------------------------------
 
 #[test]
 fn http3_crate_avoids_forbidden_imports() {

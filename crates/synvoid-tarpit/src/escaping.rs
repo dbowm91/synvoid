@@ -131,7 +131,6 @@ pub fn sanitize_redirect_target(
         return Err(RedirectRejection::ControlCharacter);
     }
 
-    // Absolute URL check
     if let Some(rest) = target
         .strip_prefix("https://")
         .or_else(|| target.strip_prefix("http://"))
@@ -163,8 +162,6 @@ pub fn sanitize_redirect_target(
 mod tests {
     use super::*;
 
-    // --- HTML escaping ---
-
     #[test]
     fn html_escape_xss_script_tag() {
         let input = "<script>alert('xss')</script>";
@@ -190,8 +187,6 @@ mod tests {
         assert_eq!(html_escape("hello world"), "hello world");
     }
 
-    // --- Attribute escaping ---
-
     #[test]
     fn html_attr_escape_quotes_in_href() {
         let input = r#"page" onclick="alert(1)"#;
@@ -206,8 +201,6 @@ mod tests {
         let escaped = html_attr_escape(input);
         assert!(escaped.contains("it&#x27;s"));
     }
-
-    // --- JS string escaping ---
 
     #[test]
     fn js_string_escape_newlines() {
@@ -242,8 +235,6 @@ mod tests {
         // Each \ in input becomes \\ in output
         assert_eq!(escaped, "path\\\\to\\\\file");
     }
-
-    // --- URL path encoding ---
 
     #[test]
     fn url_path_encode_special_chars() {

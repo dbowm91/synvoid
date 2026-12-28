@@ -1,20 +1,12 @@
 // Each test binary compiles this module but uses only part of it.
 #![allow(dead_code)]
 
-//! DNS-owned runtime configuration fixtures (Phase 126+).
+//! DNS-owned runtime configuration fixtures.
 //!
-//! After the Phase 126 cutover, `DnsServer::new` takes
-//! [`AuthoritativeRuntimeConfig`] and [`DeferredDnsConfig`] — never a
-//! persistence DTO. These builders let tests exercise DNS runtime behavior
-//! without importing `synvoid-config` just to configure a server.
-//!
-//! Defaults mirror `synvoid_config::dns::DnsConfig::default()` for every value
-//! the authoritative runtime reads, so a fixture with no overrides behaves
-//! like a default server. Override exactly the group a test is about.
-//!
-//! Phase 128 removed the last persisted-shape fixture: this crate no longer
-//! links `synvoid-config` at all. Every fixture here is a DNS-owned runtime
-//! value.
+//! Builders exercise DNS runtime behavior without importing `synvoid-config`;
+//! `DnsServer::new` takes [`AuthoritativeRuntimeConfig`] and [`DeferredDnsConfig`],
+//! never a persistence DTO. Defaults mirror `DnsConfig::default()` for every
+//! value the authoritative runtime reads.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -456,17 +448,11 @@ pub fn dns_runtime() -> synvoid_dns::runtime_config::DnsRuntimeConfig {
     }
 }
 
-/// Ask the OS for an ephemeral loopback UDP port and report the number.
+/// Ask the OS for an ephemeral loopback UDP port.
 ///
-/// **This is a prediction, not a reservation.** The socket is released before
-/// this function returns, so the port may already be taken by the time a
-/// caller binds it. Code that actually starts a listener must use
-/// [`start_bound_dns_server`], which verifies the bind instead of trusting
-/// this number.
-///
-/// The prediction is still useful as a starting point, and it is correct for
-/// callers that never bind at all (for example a test asserting that startup
-/// fails validation before any listener is created).
+/// This is a prediction, not a reservation: the socket is released before
+/// returning, so callers that bind must use [`start_bound_dns_server`] instead.
+/// It is only suitable for tests that never bind a listener.
 pub fn free_port() -> u16 {
     std::net::UdpSocket::bind("127.0.0.1:0")
         .expect("bind ephemeral")
@@ -513,22 +499,13 @@ pub struct BoundServer {
     pub port: u16,
 }
 
-/// Start a `DnsServer` on a loopback ephemeral port without assuming any port
-/// is free.
+/// Start a `DnsServer` on a loopback ephemeral port without assuming it is free.
 ///
-/// `DnsServer::start` binds the authoritative UDP *and* TCP sockets itself, so
-/// a held reservation cannot protect the port — releasing it to let the server
-/// bind is exactly the race that made the DNS conformance lane intermittently
-/// red (Phase 130 F-3). Instead this helper removes the assumption:
-///
-/// 1. ask the OS for a candidate port ([`free_port`]);
-/// 2. let the server perform the real bind;
-/// 3. if that bind lost a race with another process, take a new candidate.
-///
-/// Nothing sleeps, and a conflict is distinguished from a genuine startup error,
-/// so a failing test still fails for its own reason. `configure` adjusts the
-/// runtime before the bind and is re-applied to every attempt, because the
-/// candidate port differs per attempt.
+/// `DnsServer::start` binds UDP and TCP itself, so a held reservation cannot
+/// protect the port. Instead, ask for a candidate port ([`free_port`]), let the
+/// server bind, and retry on a lost race while distinguishing that from a
+/// startup error. `configure` is re-applied to each attempt because the port
+/// may change.
 pub async fn start_bound_dns_server<F>(mut configure: F) -> BoundServer
 where
     F: FnMut(&mut synvoid_dns::runtime_config::DnsRuntimeConfig),
@@ -561,10 +538,8 @@ where
 
 /// A non-zero authoritative port for tests that never bind a listener.
 ///
-/// `DnsServer::start` rejects port 0 and a server that is never started never
-/// binds, so predicting an ephemeral port for such a test buys nothing and
-/// reintroduces the assumption Phase 131 removed. 59999 is in the dynamic range
-/// and is used only as a value the server must not act on.
+/// `DnsServer::start` rejects port 0; predicting an ephemeral port adds no value
+/// for a server that never starts. 59999 is in the dynamic range and is not acted on.
 pub const UNBOUND_TEST_PORT: u16 = 59999;
 
 /// A whole-DNS runtime bound to a concrete loopback port, for tests that call

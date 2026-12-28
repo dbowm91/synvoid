@@ -394,9 +394,7 @@ mod tests {
         assert_eq!(records[0].payload_hash, records[1].payload_hash);
     }
 
-    /// Phase 53: retention outputs identical across empty, small,
-    /// truncation-boundary, and large payloads. The in-place hash must equal
-    /// the digest of the original bytes (no clone involved).
+    /// Retention hashes the original bytes before truncating the payload.
     #[tokio::test]
     async fn test_retention_digests_match_original_bytes() {
         use sha2::{Digest, Sha256};
@@ -455,7 +453,7 @@ mod tests {
         }
     }
 
-    /// Phase 53: `shutdown()` alone drains queued records — no sleep needed.
+    /// Shutdown drains queued records without an external delay.
     #[tokio::test]
     async fn test_shutdown_drains_without_sleep() {
         let storage = test_storage();
@@ -484,8 +482,7 @@ mod tests {
         );
     }
 
-    /// Phase 53: concurrent clones calling shutdown converge on one drain;
-    /// writes racing shutdown fail closed once intake is closed.
+    /// Concurrent shutdown callers share one drain; racing writes fail closed.
     #[tokio::test]
     async fn test_concurrent_shutdown_and_racing_write() {
         let storage = test_storage();
@@ -532,7 +529,7 @@ mod tests {
         )
     }
 
-    /// Phase 56.1: one caller drains and completes under a bounded timeout.
+    /// One shutdown caller drains and completes within a bound.
     #[tokio::test]
     async fn test_phase56_shutdown_drains_bounded() {
         let storage = test_storage();
@@ -547,8 +544,7 @@ mod tests {
         assert_eq!(records.len(), 5, "drain must flush every queued record");
     }
 
-    /// Phase 56.2: three or more clones calling shutdown concurrently all
-    /// complete under a bounded timeout.
+    /// Concurrent shutdown callers all observe completion within a bound.
     #[tokio::test]
     async fn test_phase56_concurrent_shutdown_bounded() {
         let storage = test_storage();
@@ -573,7 +569,7 @@ mod tests {
         assert_eq!(records.len(), 6, "concurrent shutdown must drain all");
     }
 
-    /// Phase 56.3: a caller arriving after completion returns immediately.
+    /// A caller arriving after completion returns promptly.
     #[tokio::test]
     async fn test_phase56_late_shutdown_returns_immediately() {
         let storage = test_storage();
@@ -592,9 +588,7 @@ mod tests {
             .expect("second late shutdown must return immediately");
     }
 
-    /// Phase 56.4: callers racing writer completion repeatedly never hang.
-    /// Each iteration builds a fresh writer, queues one record, and races a
-    /// shutdown against completion with a tight timeout.
+    /// Callers racing writer completion do not miss the durable state.
     #[tokio::test]
     async fn test_phase56_racing_shutdown_never_hangs() {
         for _ in 0..25 {
@@ -612,7 +606,7 @@ mod tests {
         }
     }
 
-    /// Phase 56.5: writes racing closed intake fail cleanly.
+    /// Writes racing closed intake fail cleanly.
     #[tokio::test]
     async fn test_phase56_writes_after_shutdown_fail_cleanly() {
         let storage = test_storage();
@@ -631,8 +625,7 @@ mod tests {
         );
     }
 
-    /// Phase 56.6: the final queued partial batch is present immediately when
-    /// shutdown returns (no sleep after shutdown).
+    /// The final partial batch is present when shutdown returns.
     #[tokio::test]
     async fn test_phase56_final_partial_batch_immediate() {
         let storage = test_storage();

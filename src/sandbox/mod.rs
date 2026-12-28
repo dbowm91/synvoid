@@ -1,21 +1,12 @@
 //! Sandbox module: parent policy/composition for supervised jail processes.
 //!
-//! Canonical child execution owner (Phase 29): `synvoid-jail-runtime`
-//! (`crates/synvoid-jail-runtime/`). This root module retains only:
-//!
-//! - parent policy/composition (`policy::JailClient`, routing via
-//!   `synvoid_ipc::IsolationPolicy`);
-//! - compatibility facades re-exporting the child services
-//!   (`WasmJailService`, `YaraJailService`, `headers_to_guest_json`);
-//! - internal forwarding shims for the legacy `--wasm-jail` / `--yara-jail`
-//!   flags, which delegate to `synvoid-jail-runtime` entry sequencing.
-//!   Production spawns the dedicated `synvoid-wasm-jail` /
-//!   `synvoid-yara-jail` binaries (resolved via
-//!   `synvoid_ipc::resolve_jail_binary`, exe-dir only, no CWD/PATH search).
-//!   The legacy flags remain only as forwarding shims with no alternate
-//!   unisolated execution path. Removal target: require dedicated binaries
-//!   once installers ship them atomically (Part G).
-//!
+//! `synvoid-jail-runtime` owns child execution. This root module retains only
+//! parent policy/composition (`policy::JailClient`, routing via
+//! `synvoid_ipc::IsolationPolicy`), compatibility facades re-exporting the
+//! child services, and `--wasm-jail` / `--yara-jail` forwarding shims.
+//! Production spawns the dedicated `synvoid-wasm-jail` / `synvoid-yara-jail`
+//! binaries resolved via `synvoid_ipc::resolve_jail_binary` (exe-dir only, no
+//! CWD/PATH search).
 //! Normative spec: `architecture/sandbox_jail_protocol.md`.
 
 pub mod policy;

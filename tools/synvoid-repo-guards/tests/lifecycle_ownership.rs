@@ -5,10 +5,6 @@
 
 use synvoid_repo_guards::{prepare_for_scanning, workspace_root, Violations};
 
-// ---------------------------------------------------------------------------
-// background_task_ownership_guard
-// ---------------------------------------------------------------------------
-
 /// Directories to audit for background spawns (matching original guard scope).
 const SPAWN_AUDIT_DIRS: &[&str] = &["src/worker/unified_server/", "src/waf/threat_intel/"];
 
@@ -75,10 +71,6 @@ fn background_spawns_are_registered_or_documented() {
 
     violations.assert_ok("background_task_ownership_guard");
 }
-
-// ---------------------------------------------------------------------------
-// supervisor_task_ownership_guard
-// ---------------------------------------------------------------------------
 
 /// Approved (file, function) pairs under src/supervisor/.
 const SUPERVISOR_SPAWN_ALLOWLIST: &[(&str, &str)] = &[
@@ -159,10 +151,6 @@ fn supervisor_spawns_have_ownership() {
     violations.assert_ok("supervisor_task_ownership_guard");
 }
 
-// ---------------------------------------------------------------------------
-// unified_server_lifecycle_ownership_guard
-// ---------------------------------------------------------------------------
-
 #[test]
 fn no_memforget_in_lifecycle_code() {
     let repo = workspace_root();
@@ -205,17 +193,12 @@ fn no_memforget_in_lifecycle_code() {
     violations.assert_ok("unified_server_lifecycle_ownership_guard: no mem::forget without reason");
 }
 
-// ---------------------------------------------------------------------------
-// unified_worker_composition_root_guard
-// ---------------------------------------------------------------------------
-
 #[test]
 fn run_unified_server_worker_remains_thin() {
     let repo = workspace_root();
     let mod_file = repo.join("src/worker/unified_server/mod.rs");
     let source = std::fs::read_to_string(&mod_file).expect("read unified_server/mod.rs");
 
-    // Extract run_unified_server_worker body
     let start = source
         .find("pub async fn run_unified_server_worker")
         .expect("run_unified_server_worker function exists");
@@ -242,10 +225,6 @@ fn run_unified_server_worker_remains_thin() {
         "run_unified_server_worker must not map supervision outcome inline"
     );
 }
-
-// ---------------------------------------------------------------------------
-// cli_command_dispatch_guard
-// ---------------------------------------------------------------------------
 
 #[test]
 fn main_rs_is_thin_dispatch() {

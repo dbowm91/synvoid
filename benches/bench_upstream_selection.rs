@@ -1,4 +1,4 @@
-//! Phase 49: upstream-selection benchmarks.
+//! Upstream-selection benchmarks cover algorithm and pool-size combinations.
 //!
 //! Covers every `LoadBalanceAlgorithm` at 1/4/16/64 backends plus
 //! unhealthy mixes, backup fallback, protocol filtering, `select_next_backend`
@@ -63,7 +63,6 @@ fn benchmark_weighted_distribution(c: &mut Criterion) {
 fn benchmark_unhealthy_and_backup(c: &mut Criterion) {
     let mut group = c.benchmark_group("upstream/failover");
 
-    // Half the primaries unhealthy.
     let pool = make_pool(LoadBalanceAlgorithm::RoundRobin, 16);
     for (i, backend) in pool.get_backends().iter().enumerate() {
         if i % 2 == 0 {
@@ -89,7 +88,6 @@ fn benchmark_unhealthy_and_backup(c: &mut Criterion) {
         b.iter(|| criterion::black_box(with_backup.select_backend()));
     });
 
-    // Least-connections with skewed connection counts.
     let loaded = make_pool(LoadBalanceAlgorithm::LeastConnections, 16);
     {
         let backends = loaded.get_backends();

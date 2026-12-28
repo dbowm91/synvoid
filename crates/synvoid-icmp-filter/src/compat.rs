@@ -1,6 +1,5 @@
 //! Exhaustive typed adapter: enforcement DTO -> canonical policy.
 //!
-//! Phase 85 replaces serde-shape conversion with this explicit boundary.
 //! Every field is mapped or rejected with a typed error; no field is
 //! defaulted merely because the other struct lacks it.
 //!

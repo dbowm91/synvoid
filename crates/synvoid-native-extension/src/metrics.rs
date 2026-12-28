@@ -1,6 +1,6 @@
 //! Native-extension-specific metrics helpers.
 //!
-//! Phase 28: these counters live in `synvoid-native-extension` (the explicit
+//! These counters live in `synvoid-native-extension` (the explicit
 //! unsafe capability owner), not in the sandboxed WASM `wasm_metrics` module.
 //! Metric names are unchanged so existing dashboards keep working:
 //! `synvoid_unsafe_native_extension_{loaded,load_failed,reloaded,request}_total`.

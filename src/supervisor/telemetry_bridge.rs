@@ -1,48 +1,8 @@
-//! Eggbench Security Qualification M003 telemetry bridge.
+//! Aggregate worker and CPU-worker heartbeat snapshots into Prometheus metrics.
 //!
-//! This module owns the supervisor-side subject telemetry aggregation for
-//! the `synvoid.eggbench-telemetry.v2` contract. It bridges heartbeat
-//! snapshots from `ProcessManager` into a bounded set of stable Prometheus
-//! metrics, preserves supervisor-lifetime counter monotonicity across
-//! worker generations, and owns the loopback exporter lifecycle through
-//! `SupervisorTaskRegistry`.
-//!
-//! # Why this exists
-//!
-//! Eggbench Security Qualification M003 (cross-repo, external) needs a
-//! stable, versioned set of SynVoid-owned Prometheus metrics it can
-//! scrape during security-performance trials. SynVoid is multi-process:
-//! HTTP data-plane telemetry is produced in `UnifiedServerWorker`
-//! processes and delivered via `WorkerMetricsPayload` heartbeats; CPU
-//! offload telemetry is produced in the CPU worker and delivered via
-//! `CpuOffloadStats` heartbeats. A supervisor-local metrics recorder
-//! alone cannot observe child-process metrics, so this module is the
-//! composition-boundary owner that pulls both heartbeat snapshots into
-//! a single bridge.
-//!
-//! # Owner boundary
-//!
-//! The Prometheus listener for this contract is owned by the
-//! supervisor/root composition layer because that layer owns
-//! `ProcessManager` and therefore has authoritative cross-process
-//! heartbeat snapshots. Per the plan, no `synvoid-metrics -> synvoid-ipc`
-//! dependency cycle is introduced: this module lives at the root
-//! composition boundary where `ProcessManager` is already available.
-//!
-//! # What this module does *not* do
-//!
-//! - It does not change worker heartbeat cadence.
-//! - It does not lower any security limit or alter WAF semantics.
-//! - It does not export per-worker / per-site / per-request labels —
-//!   the v2 contract is bounded to aggregate / no-label inventory.
-//! - It does not push authority into `synvoid-config` or
-//!   `synvoid-config-model`. The runtime decides whether the exporter is
-//!   enabled; the materializer-driven config provides the loopback port.
-//!
-//! See `plans/eggbench_security_qualification_m003_telemetry_interop_corrective.md`
-//! for the binding corrective design. The v1 contract
-//! (`synvoid.eggbench-telemetry.v1`) is withdrawn/unqualified historical
-//! evidence; v2 is the sole current terminal authority.
+//! The supervisor owns this bridge because its `ProcessManager` has the
+//! authoritative cross-process snapshots. Metrics use bounded aggregate labels,
+//! monotonic counters across worker generations, and a loopback exporter.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -62,7 +22,7 @@ use crate::supervisor::product_telemetry_bridge::{
 
 /// Owner contract identifier (immutable; any incompatible owner metric
 /// change requires a new identifier). v2 advances from the withdrawn v1
-/// because the corrective fixes a declared unit (`body_buffering_bytes_total`
+/// because it fixes a declared unit (`body_buffering_bytes_total`
 /// `events` -> `bytes`, offload/reset counters `events` -> `count`) and
 /// clarifies source-aggregation vs trial-aggregation semantics.
 pub const CONTRACT_ID: &str = "synvoid.eggbench-telemetry.v2";
@@ -385,9 +345,8 @@ struct WorkerCounterState {
     last_absolute: HashMap<OwnerMetric, u64>,
 }
 
-/// Typed counter-observation vocabulary (corrective v2). First observation
-/// and reset/generation change are distinct states: a first nonzero
-/// observation seeds cumulative truth and is never counted as a reset.
+/// Distinguishes first observation from generation changes and resets.
+/// Initial nonzero values seed cumulative truth without counting a reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CounterObservation {
     /// First observation for this worker ID: seeds cumulative truth.
@@ -425,14 +384,10 @@ fn observe_counter(
     }
 }
 
-/// Bridge state: per-worker counter monotonicity plus running
-/// supervisor-lifetime cumulative counter values. Owned by the bridge
-/// task; not accessed concurrently.
+/// Per-worker counter tracking and supervisor-lifetime cumulative totals.
 ///
-/// `worker_metric_resets_total` (v2 semantics): counts worker
-/// generation-boundary + unexpected same-generation decrease events,
-/// exactly once per worker observation that contains such a boundary —
-/// never once per counter, never for first observations.
+/// Owned by the bridge task. Reset boundaries count once per worker
+/// observation, never per counter or on first observation.
 #[derive(Debug, Default)]
 struct BridgeState {
     worker_counter_state: HashMap<WorkerId, WorkerCounterState>,
@@ -445,17 +400,10 @@ struct BridgeState {
 }
 
 impl BridgeState {
-    /// Generation-aware per-worker application (corrective v2).
+    /// Apply worker deltas while preserving monotonic cumulative counters.
     ///
-    /// - first observation seeds cumulative with the current absolute and
-    ///   does not increment `total_resets`;
-    /// - same-generation increase contributes `current - previous`;
-    /// - explicit generation change re-baselines all bridged counters,
-    ///   contributes new absolutes, increments `total_resets` once;
-    /// - unexpected same-generation decrease re-baselines without a
-    ///   negative delta and increments `total_resets` once per worker
-    ///   observation (not once per counter);
-    /// - unchanged contributes zero; arithmetic is saturating.
+    /// Generation changes and unexpected decreases re-baseline once per worker
+    /// observation; unchanged values add zero and arithmetic saturates.
     fn apply_worker(
         &mut self,
         id: WorkerId,
@@ -582,7 +530,7 @@ impl BridgeState {
         deltas
     }
 
-    /// Production pruning (corrective v2): retain bridge state only for
+    /// Production pruning: retain bridge state only for
     /// worker IDs present in the authoritative `ProcessManager` snapshot.
     /// Called on every bridge refresh so retained state is bounded by live
     /// worker state with no historical FIFO.
@@ -787,8 +735,7 @@ impl BridgeAggregator {
     /// resulting Prometheus snapshot. Returns the published snapshot.
     pub fn refresh(&mut self, pm: &ProcessManager, handle: &PrometheusHandle) -> BridgeSnapshot {
         // Generation-aware authoritative snapshot: explicit worker generation
-        // identity from ProcessManager, never inferred from counter magnitude
-        // (corrective v2).
+        // identity from ProcessManager, never inferred from counter magnitude.
         let snapshots: Vec<UnifiedServerWorkerTelemetrySnapshot> =
             pm.get_all_unified_server_worker_metrics_with_generation();
         let cpu = if pm.is_cpu_worker_ready() {
@@ -798,7 +745,7 @@ impl BridgeAggregator {
         };
 
         // Production pruning: bound bridge state by live ProcessManager
-        // worker state on every refresh (corrective v2 §7).
+        // worker state on every refresh.
         let live_ids: HashSet<WorkerId> = snapshots.iter().map(|s| s.worker_id).collect();
         self.state.prune_to_live(&live_ids);
 
@@ -921,7 +868,7 @@ pub struct TelemetryBridgeParts {
     /// Bridge loop factory; the supervisor calls this with its own
     /// shutdown receiver and registers the resulting JoinHandle.
     pub bridge_loop: BridgeLoopFactory,
-    /// Handle returned for test/closeout introspection.
+    /// Prometheus handle for rendering the bridge's current metrics.
     pub handle: TelemetryHandle,
 }
 
@@ -931,8 +878,7 @@ pub struct TelemetryBridgeParts {
 /// alongside the other supervisor tasks.
 pub struct TelemetryHandle {
     handle: PrometheusHandle,
-    /// Last known bridge snapshot. Useful for tests and the closeout
-    /// evidence dump.
+    /// Last published bridge snapshot.
     pub snapshot: Arc<parking_lot::RwLock<BridgeSnapshot>>,
     /// Bridge still alive flag (set to false once the task returned).
     pub alive: Arc<std::sync::atomic::AtomicBool>,
@@ -1004,7 +950,6 @@ mod tests {
             .iter()
             .map(|m| m.prometheus_name())
             .collect();
-        // Pin order.
         assert_eq!(
             names,
             vec![
@@ -1144,7 +1089,6 @@ mod tests {
         payload.offload_fallbacks_total = 5;
         let _ = state.apply_worker(id, 1, &payload);
 
-        // Restarted process, generation 2, counters reset low.
         payload.body_buffering_bytes_total = 200;
         payload.offload_submissions_total = 30;
         payload.offload_timeouts_total = 2;
@@ -1208,7 +1152,6 @@ mod tests {
         let _ = state.apply_worker(WorkerId(1), 1, &payload);
         let _ = state.apply_worker(WorkerId(2), 1, &payload);
         assert_eq!(state.worker_counter_state.len(), 2);
-        // Simulate a ProcessManager snapshot where worker 2 disappeared.
         let mut live = HashSet::new();
         live.insert(WorkerId(1));
         state.prune_to_live(&live);
@@ -1282,8 +1225,6 @@ mod tests {
 
     #[test]
     fn source_aggregation_is_distinct_from_trial_aggregation() {
-        // Owner/source aggregation (supervisor across workers at one
-        // instant) vs trial aggregation (Eggbench across scrapes).
         assert_eq!(OwnerMetric::ActiveConnections.source_aggregation(), "sum");
         assert_eq!(
             OwnerMetric::ActiveConnections.trial_aggregation(),

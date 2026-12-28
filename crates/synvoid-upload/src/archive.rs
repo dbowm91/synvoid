@@ -194,26 +194,14 @@ struct CollectedEntry {
     content: Vec<u8>,
 }
 
-/// Inspect a ZIP archive from in-memory bytes.
+/// Inspect in-memory ZIP bytes without extracting to disk.
 ///
-/// This iterates ZIP entries without extracting to disk. For each entry:
-/// - Path is sanitized (reject traversal, absolute, UNC, symlinks)
-/// - Size limits are enforced
-/// - Content is scanned for malware via the provided scanner
-/// - Nested archive detection via filename extension
+/// Reject unsafe paths and enforce size limits, scan content for malware, and
+/// detect nested archives. Malformed archives and limit violations return `Err`.
 ///
-/// Returns `Err` for limits violations or malformed archives.
-///
-/// # Send safety
-///
-/// The `zip` crate's `ZipArchive` and `ZipFile` types are `!Send` (they
-/// contain `&mut dyn Read`). This function is split into two phases:
-/// 1. **Sync**: Read all entry metadata and content into owned `CollectedEntry`
-///    values, then drop the `ZipArchive`.
-/// 2. **Async**: Scan the collected content for malware.
-///
-/// This ensures no `ZipArchive`/`ZipFile` state is live across `.await`
-/// points, making the returned future `Send`-safe.
+/// `ZipArchive` and `ZipFile` are `!Send`, so metadata and content are collected
+/// synchronously before the archive is dropped; scanning then runs asynchronously
+/// without ZIP state crossing an `.await`, keeping the future `Send`-safe.
 #[allow(clippy::too_many_arguments)]
 pub async fn inspect_zip_archive(
     data: &[u8],
@@ -233,8 +221,7 @@ pub async fn inspect_zip_archive(
         });
     }
 
-    // ── Phase 1 (sync): Read all entries into owned data ──────────────
-    // This scope drops `archive` before we touch any `.await`.
+    // Collect owned entries synchronously and drop `archive` before any `.await`.
     let (collected, mut result, entry_count) = {
         let cursor = Cursor::new(data);
         let mut archive = ZipArchive::new(cursor)
@@ -297,14 +284,12 @@ pub async fn inspect_zip_archive(
                 continue;
             }
 
-            // Check for symlinks via Unix external attributes
             if let Some(mode) = entry.unix_mode() {
                 if mode & 0o170000 == 0o120000 {
                     return Err(ArchiveInspectionError::SymlinkRejected(entry_name));
                 }
             }
 
-            // Check individual entry size
             if uncompressed_size > config.max_entry_uncompressed_bytes {
                 return Err(ArchiveInspectionError::EntryTooLarge {
                     size: uncompressed_size,
@@ -312,7 +297,6 @@ pub async fn inspect_zip_archive(
                 });
             }
 
-            // Check compression ratio
             if compressed_size > 0 {
                 let ratio = uncompressed_size as f64 / compressed_size as f64;
                 if ratio > config.max_compression_ratio {
@@ -327,7 +311,6 @@ pub async fn inspect_zip_archive(
                 ));
             }
 
-            // Track totals
             result.total_uncompressed_bytes_seen = result
                 .total_uncompressed_bytes_seen
                 .saturating_add(uncompressed_size);
@@ -339,7 +322,6 @@ pub async fn inspect_zip_archive(
                 });
             }
 
-            // Detect nested archives by filename
             if is_nested_archive_filename(&entry_name) {
                 result.nested_archives_seen += 1;
                 if result.nested_archives_seen > config.max_nested_archives {
@@ -350,7 +332,6 @@ pub async fn inspect_zip_archive(
                 }
             }
 
-            // Read entry content into owned bytes
             let mut entry_content = Vec::new();
             if let Err(e) = std::io::Read::read_to_end(&mut entry, &mut entry_content) {
                 warn!(
@@ -364,7 +345,6 @@ pub async fn inspect_zip_archive(
                 continue;
             }
 
-            // Update max depth reached
             if current_depth > result.max_depth_reached {
                 result.max_depth_reached = current_depth;
             }
@@ -382,7 +362,7 @@ pub async fn inspect_zip_archive(
         (collected, result, entry_count)
     };
 
-    // ── Phase 2 (async): Scan collected entry content for malware ─────
+    // Scan the collected entry content after the archive is dropped.
     for ce in collected {
         let scan_context = ScanContext {
             filename: Some(ce.entry_name.clone()),
@@ -520,7 +500,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_inspect_zip_with_pe_entry() {
-        // Create a ZIP with a PE executable entry
         let pe_data = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff";
         let data = create_test_zip(&[("malware.exe", pe_data)]);
         let config = test_config();

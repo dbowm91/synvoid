@@ -1,14 +1,8 @@
 //! Root-test ownership: COMPOSITION
-//! Rationale: Phase 24 targeted concurrency verification for the
-//! highest-contention Track 3 state (rate-limiter windows, block-store
-//! read/update/remove paths, jail frame codec). Uses deterministic
-//! multithreaded stress on small synchronization components only — no Loom
-//! over Tokio/network stacks, per the phase constraints.
-//!
-//! Invariants: counters never underflow/overflow silently; release does not
-//! remove a concurrently reacquired entry; no stale state resurrects after
-//! remove/unblock; bounded maps enforce bounds under concurrency;
-//! restart/drain races do not leak (frame codec stays total under threads).
+//! Deterministic multithreaded checks cover rate-limit windows, block-store
+//! mutations, and jail-frame codecs without exercising Tokio or network stacks.
+//! Counters stay bounded, concurrent reacquisition survives release, removed
+//! entries do not reappear, and restart/drain races do not leak state.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
@@ -40,8 +34,6 @@ fn test_provenance() -> BlockProvenance {
 fn ip(n: u32) -> IpAddr {
     IpAddr::V4(Ipv4Addr::from(n))
 }
-
-// ─── Rate limiter ───────────────────────────────────────────────────────────
 
 #[test]
 fn atomic_bucket_window_counts_are_exact_under_threads() {
@@ -79,7 +71,6 @@ fn sliding_limiter_enforces_limit_and_bound_under_concurrency() {
     for t in 0..threads {
         let l = Arc::clone(&limiter);
         handles.push(std::thread::spawn(move || {
-            // Each thread hammers a small shared key set so entries contend.
             for i in 0..per_thread {
                 let key = format!("key-{}", (t as u32 + i) % 8);
                 let _ = l.check_and_increment(&key);
@@ -89,13 +80,11 @@ fn sliding_limiter_enforces_limit_and_bound_under_concurrency() {
     for h in handles {
         h.join().expect("worker panics fail the test");
     }
-    // Bounded map: at most the 8 contested keys exist; bound never exceeded.
     assert!(
         limiter.get_entry_count() <= 64,
         "bounded map must enforce max_entries under concurrency"
     );
     assert_eq!(limiter.get_entry_count(), 8);
-    // Counters never wrap: every key saw exactly threads*per_thread/8 hits.
     for k in 0..8 {
         let counts = limiter
             .get_count(&format!("key-{k}"))
@@ -135,7 +124,6 @@ fn sliding_limiter_remove_does_not_resurrect_stale_state() {
         0,
         "remove must drain all entries"
     );
-    // Reacquire after remove creates exactly one fresh entry (no stale counts).
     let _ = limiter.check_and_increment(&"victim-0".to_string());
     assert_eq!(limiter.get_entry_count(), 1);
     assert_eq!(
@@ -148,8 +136,6 @@ fn sliding_limiter_remove_does_not_resurrect_stale_state() {
         "reacquired entry must start fresh, not resurrect stale counts"
     );
 }
-
-// ─── Block store ────────────────────────────────────────────────────────────
 
 #[test]
 fn blockstore_concurrent_block_and_read_is_consistent() {
@@ -176,7 +162,6 @@ fn blockstore_concurrent_block_and_read_is_consistent() {
     for h in handles {
         h.join().expect("worker panics fail the test");
     }
-    // Every written entry reads back; the bound is enforced.
     let mut seen = HashSet::new();
     for t in 0..threads {
         for i in 0..per_thread {
@@ -250,8 +235,6 @@ fn blockstore_enforces_capacity_bound_under_concurrency() {
     );
 }
 
-// ─── Jail frame codec stays total under threads ─────────────────────────────
-
 #[test]
 fn jail_frame_round_trip_is_stable_under_threads() {
     use synvoid_ipc::{
@@ -285,7 +268,6 @@ fn jail_frame_round_trip_is_stable_under_threads() {
         let (rf, sf) = (req_frame.clone(), res_frame.clone());
         handles.push(std::thread::spawn(move || {
             for _ in 0..100 {
-                // Strip the 4-byte length prefix to obtain the payload.
                 let decoded_req = decode_request(&rf[4..]).expect("request decodes");
                 assert_eq!(decoded_req.id, 7);
                 let decoded_res = decode_response(&sf[4..]).expect("response decodes");

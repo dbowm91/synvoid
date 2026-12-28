@@ -1,9 +1,6 @@
-//! Phase 27 differential contract: old `synvoid-mesh` paths vs new
-//! `synvoid-mesh-protocol` primitives must agree byte-for-byte.
-//!
-//! Proves no authority-semantic change during extraction: Ed25519 verification,
-//! hybrid envelope encoding, replay classification, threat serde, and
-//! length-prefix framing behave identically through both import paths.
+//! Compatibility paths and `synvoid-mesh-protocol` primitives must agree on
+//! Ed25519 verification, hybrid encoding, replay classification, threat serde,
+//! and length-prefix framing.
 
 use synvoid_mesh::hybrid_signature::HybridSignature as MeshHybridSignature;
 use synvoid_mesh::protocol::{
@@ -27,7 +24,6 @@ fn ed25519_verify_differential() {
     let pk = mesh_signer.get_public_key_bytes();
     assert!(proto_signer.verify(content, &sig, &pk));
     assert!(mesh_signer.verify(content, &sig, &pk));
-    // And vice versa.
     let sig2 = proto_signer.sign(content);
     assert!(mesh_signer.verify(content, &sig2, &pk));
     assert!(!mesh_signer.verify(b"tampered", &sig, &pk));

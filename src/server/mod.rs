@@ -120,7 +120,6 @@ pub struct UnifiedServer {
     pub(crate) serverless_manager: Option<Arc<crate::serverless::manager::ServerlessManager>>,
     pub(crate) app_servers: Arc<RwLock<HashMap<String, Arc<crate::app_server::GranianSupervisor>>>>,
 
-    // DNS Server
     #[cfg(feature = "dns")]
     pub(crate) dns_mode: crate::config::dns::DnsMode,
     #[cfg(feature = "dns")]
@@ -149,7 +148,6 @@ impl UnifiedServer {
         _app_servers: Arc<RwLock<HashMap<String, Arc<crate::app_server::GranianSupervisor>>>>,
         worker_count: usize,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        // Build startup plan from config
         let plan = {
             let cfg = config.read().await;
             UnifiedServerStartupPlan::from_config_snapshot_with_sites(
@@ -160,7 +158,6 @@ impl UnifiedServer {
             .map_err(|e| format!("Startup plan validation failed: {}", e))?
         };
 
-        // Build resources from plan
         let resources = {
             let cfg = config.read().await;
             UnifiedServerResources::build(&cfg.main, &plan, config.clone())
@@ -436,25 +433,17 @@ impl UnifiedServer {
         self.app_servers.clone()
     }
 
-    /// Phase 04 orchestration: subsystem assembly order is visible here.
-    ///
-    /// Stages: tunnel → threat autoscale → plugin → router → HTTP context →
-    /// shared state → protocol listeners → aux pools → DNS → ACME → shutdown.
-    /// Each stage lives in `service_assembly` / `listener_tasks`; this method
-    /// only wires narrow bundles in order.
+    /// Assemble server resources and register their tasks before shutdown.
     pub async fn run(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let mut handles = UnifiedServerRuntimeHandles::new();
 
         let config = self.config.clone();
         let waf = self.waf.clone();
 
-        // ── QUIC tunnel ──────────────────────────────────────────────
         service_assembly::start_quic_tunnel(&self.tunnel_router, &self.tunnel_config).await?;
 
-        // ── Threat-level auto-scale (registered) ────────────────────
         service_assembly::spawn_threat_autoscale(&mut handles, &waf, &self.shutdown_tx);
 
-        // ── Plugin runtime (kept alive until after shutdown) ────────
         let plugin_owner = {
             let cfg = config.read().await;
             service_assembly::assemble_plugin_runtime(&cfg.main)
@@ -462,7 +451,6 @@ impl UnifiedServer {
 
         let plugin_manager = plugin_owner.manager().clone();
 
-        // ── Router ──────────────────────────────────────────────────
         let router = {
             let cfg = config.read().await;
             let main_config = cfg.main.clone();
@@ -474,7 +462,6 @@ impl UnifiedServer {
             ))
         };
 
-        // ── HTTP runtime context ────────────────────────────────────
         let http_runtime_context = service_assembly::assemble_http_runtime_context(
             &waf,
             &router,
@@ -501,10 +488,7 @@ impl UnifiedServer {
             _http_runtime_context: http_runtime_context,
         });
 
-        // M3 design A: open one access-log file per site that declares a
-        // `path` before any listener can serve a request, so the first line
-        // already lands in its own file. A site without a path is absent
-        // from the desired map and keeps writing through the global sink.
+        // Reconcile per-site log sinks before listeners can emit requests.
         {
             let cfg = config.read().await;
             let desired = crate::log_controller::desired_site_log_specs(&cfg.sites);
@@ -520,9 +504,7 @@ impl UnifiedServer {
             }
         }
 
-        // Bridge the stop-accepting signal into the server shutdown path.
-        // This turns the previously dropped-receiver channel into a real
-        // subscriber: listeners close before connection drain begins.
+        // Close listeners before connection draining begins.
         {
             let mut stop_rx = self.stop_accepting_tx.subscribe();
             let shutdown_tx = self.shutdown_tx.clone();
@@ -538,7 +520,6 @@ impl UnifiedServer {
             );
         }
 
-        // ── Protocol listener tasks (registered, in startup order) ──
         listener_tasks::spawn_http_listeners(
             &mut handles,
             &shared_state,
@@ -549,21 +530,15 @@ impl UnifiedServer {
         listener_tasks::spawn_aux_pools(&mut handles, self);
         listener_tasks::spawn_admin_service(&mut handles, &shared_state, self).await;
 
-        // ── DNS server (registered) ─────────────────────────────────
         #[cfg(feature = "dns")]
         {
             listener_tasks::spawn_dns_service(&mut handles, self);
         }
 
-        // ── ACME init/renewal (registered) ──────────────────────────
         #[cfg(feature = "dns")]
         {
             listener_tasks::spawn_acme_service(&mut handles, self);
         }
-
-        // ── ACME cert reload IPC notification (short-lived callback) ──
-        // This spawn is owned by the ACME renew_callback and is short-lived.
-        // It is exempt from handle registration per BoundedShortLived policy.
 
         Self::wait_for_shutdown_and_drain(handles, &self.shutdown_tx, plugin_owner).await
     }
@@ -575,7 +550,6 @@ impl UnifiedServer {
         shutdown_tx: &broadcast::Sender<()>,
         plugin_owner: PluginRuntimeOwner,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        // ── Wait for shutdown signal or critical task exit ───────────
         let mut shutdown_rx = shutdown_tx.subscribe();
         let (critical_tx, mut critical_rx) = tokio::sync::oneshot::channel::<String>();
 
@@ -591,15 +565,10 @@ impl UnifiedServer {
             }
         };
 
-        // Note: We monitor for shutdown signal here. The actual task join
-        // and drain happens in shutdown_and_join after the broadcast.
-        // If we wanted to detect critical task exits, we'd need the tasks
-        // to send on critical_tx. For now, we just wait for ctrl_c/signal.
-        let _ = critical_tx; // suppress unused warning — kept for future use
+        let _ = critical_tx;
         let shutdown_cause = shutdown_trigger.await;
         tracing::info!(cause = %shutdown_cause, "Shutdown trigger received, broadcasting shutdown");
 
-        // ── Broadcast shutdown and drain all tasks ───────────────────
         let _ = shutdown_tx.send(());
 
         let report = handles
@@ -695,10 +664,6 @@ impl UnifiedServer {
 
         server = server.with_app_servers(Some(state.app_servers.clone()));
 
-        // NOTE (eggbench qualification): the HTTP listener serves on all
-        // profiles. A `#[cfg(not(feature = "mesh"))] let _ = server;`
-        // stub here silently disabled the data plane on minimal builds;
-        // the accept loop carries no mesh dependency.
         server.serve().await
     }
 
@@ -724,13 +689,8 @@ impl UnifiedServer {
         } else {
             None
         };
-        // M3 designs B and C: materialize one `ServerConfig` per distinct
-        // per-site handshake policy and key it by canonical SNI, so a site
-        // that declares `[tls] client_auth` / `min_version` is served by that
-        // policy instead of the process-wide default. The ALPN list matches
-        // the one `HttpsServer::serve` uses for the same listener. An
-        // unreadable CA fails startup naming the site (design B forbids
-        // silently downgrading to "no client auth").
+        // Build TLS configs per canonical SNI; an unreadable client-auth CA
+        // must fail startup rather than silently disabling client auth.
         let alpn: &[&[u8]] = if plan.http2 {
             &[b"h2", b"http/1.1"]
         } else {
@@ -871,15 +831,10 @@ fn runtime_mesh_enabled(_cfg: &ConfigManager) -> bool {
     false
 }
 
-/// Reload configuration and rebuild the WAF policy served from `waf`.
+/// Reload configuration and rebuild the WAF policy.
 ///
-/// This is the single reload implementation for the unified server, the
-/// supervisor's IPC reload and the worker-local admin route: one place decides
-/// how config becomes policy, so they cannot diverge. The function re-reads
-/// `main.toml` and every site file, refuses at runtime when mesh is enabled,
-/// and reports what it could not apply. Listener sockets remain startup state —
-/// a startup-only change is reported through `restart_required` rather than
-/// silently ignored, while the policy part of the same edit is still applied.
+/// Listener changes require a restart and are reported separately; policy
+/// changes are applied from the reloaded configuration.
 pub async fn reload_waf_policy(
     waf: &crate::waf::WafHandle,
     config: &RwLock<ConfigManager>,
@@ -941,9 +896,7 @@ pub async fn reload_waf_policy(
         );
     }
 
-    // M3 design A: the same reload replaces the per-site access-log sinks.
-    // The specs are paths only, so they are built under the guard and applied
-    // below once the write lock is released (opening a file is I/O).
+    // Build path-only specs while locked; reconcile sinks after releasing the lock.
     let desired_site_logs = crate::log_controller::desired_site_log_specs(&cfg.sites);
 
     // Take an owned snapshot and release the config write lock before policy

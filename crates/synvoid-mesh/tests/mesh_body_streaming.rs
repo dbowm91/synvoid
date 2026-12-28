@@ -1,4 +1,4 @@
-//! Bounded body streaming for mesh forwarding (Phase 04).
+//! Bounded body streaming for mesh forwarding.
 //!
 //! The helpers copy request/response bodies incrementally with the same
 //! framing bytes the backend produced, so response transforms and framing are

@@ -1,10 +1,7 @@
 // Worker supervision loop.
 //
-// Runs the main select loop over lifecycle events, task exits, and mesh
-// supervision decisions. Extracted from run_unified_server_worker() in Iteration 93.
-//
-// This module must NOT perform ordered teardown — it only selects the
-// cause and returns.
+// Selects over lifecycle events, task exits, and mesh supervision decisions,
+// then returns the failure cause. Must not perform ordered teardown.
 
 #[cfg(all(feature = "mesh", feature = "dns"))]
 use std::time::Duration;
@@ -112,7 +109,6 @@ pub async fn run_worker_supervision(
                         }
                     }
                 }
-                // Task exits from the registry.
                 exit = exit_rx.recv() => {
                     match exit {
                         Ok(exit) => {
@@ -150,7 +146,6 @@ pub async fn run_worker_supervision(
                         }
                     }
                 }
-                // Mesh supervision decisions.
                 mesh_decision = mesh_decision_future => {
                     #[cfg(feature = "mesh")]
                     match mesh_decision {
@@ -197,7 +192,6 @@ pub async fn run_worker_supervision(
                         }
                         Some(crate::worker::mesh_supervision::MeshSupervisorDecision::NoAction) => {}
                         None => {
-                            // Mesh decision channel closed — observer exited.
                             tracing::debug!("Mesh supervision decision channel closed");
                         }
                     }

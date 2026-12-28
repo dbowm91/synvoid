@@ -1,15 +1,3 @@
-//! Black-box egress parity suite (Phase 34 Part G).
-//!
-//! Covers the required behaviors of the generic transport core without
-//! touching SynVoid policy layers: HTTP/1.1 keepalive + reuse, HTTP/2,
-//! TLS trust roots + invalid-certificate failure, timeouts, body size
-//! limits, streaming bodies, custom headers/auth helpers, Unix-socket HTTP,
-//! post-quantum feature compile behavior, closed-upstream errors, pool
-//! saturation/eviction, and error mapping.
-//!
-//! All fixtures are hermetic (loopback TCP / Unix sockets in a tempdir).
-//! No external network access.
-
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{
@@ -32,10 +20,6 @@ use synvoid_http_client::{
     send_request_with_timeout_and_headers, ErasedConnectionPool, HttpResponse, PoolKey,
     UpstreamTlsConfig,
 };
-
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
 
 struct H1Fixture {
     addr: SocketAddr,
@@ -86,10 +70,6 @@ fn ok_response(body: &'static str) -> Response<Full<Bytes>> {
         .unwrap()
 }
 
-// ---------------------------------------------------------------------------
-// HTTP/1.1 keepalive and connection reuse
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn h1_keepalive_reuses_single_connection() {
     let fx = spawn_h1(|_| ok_response("hello")).await;
@@ -111,10 +91,6 @@ async fn h1_keepalive_reuses_single_connection() {
         "keepalive must reuse one TCP connection"
     );
 }
-
-// ---------------------------------------------------------------------------
-// HTTP/2 + custom CA + invalid-certificate failure (local TLS, rcgen)
-// ---------------------------------------------------------------------------
 
 fn rcgen_self_signed() -> (String, Vec<u8>, Vec<u8>) {
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
@@ -221,14 +197,9 @@ async fn invalid_certificate_fails_closed() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Timeout expiration
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn configured_timeout_expires() {
     let fx = spawn_h1(|_| ok_response("slow")).await;
-    // Slow handler variant: sleep before responding.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -258,10 +229,6 @@ async fn configured_timeout_expires() {
         "expected timeout error, got: {err}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Body size limits + streaming behavior
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn response_size_limit_truncates_to_empty() {
@@ -311,10 +278,6 @@ async fn streaming_body_roundtrips_without_buffering_assumption() {
     let body = raw.collect().await.unwrap().to_bytes();
     assert_eq!(body.as_ref(), b"stream-me");
 }
-
-// ---------------------------------------------------------------------------
-// Custom headers + Basic-auth helpers
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn custom_headers_and_basic_auth_reach_upstream() {
@@ -366,10 +329,6 @@ async fn custom_headers_and_basic_auth_reach_upstream() {
     assert_eq!(head.status_code(), 200);
 }
 
-// ---------------------------------------------------------------------------
-// Unix-socket HTTP
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn unix_socket_request_roundtrips() {
     let dir = tempfile::tempdir().unwrap();
@@ -407,10 +366,6 @@ async fn unix_socket_request_roundtrips() {
     assert!(synvoid_http_client::is_unix_socket_url(&sock.to_string_lossy()).is_some());
 }
 
-// ---------------------------------------------------------------------------
-// Post-quantum feature compile behavior
-// ---------------------------------------------------------------------------
-
 #[cfg(feature = "post-quantum")]
 #[tokio::test]
 async fn post_quantum_feature_client_serves_plain_h1() {
@@ -422,10 +377,6 @@ async fn post_quantum_feature_client_serves_plain_h1() {
         .unwrap();
     assert_eq!(resp.body.as_ref(), b"pq");
 }
-
-// ---------------------------------------------------------------------------
-// Cancellation / closed upstream + error mapping
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn closed_upstream_maps_to_error_not_panic() {
@@ -449,15 +400,10 @@ async fn invalid_url_maps_to_error() {
     assert!(!err.is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// Pool saturation / eviction semantics
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn erased_pool_evicts_beyond_max_idle() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
-    // Keep the listener alive: checkout only needs TCP + client handshake.
     let pool = ErasedConnectionPool::new(1);
     let key = PoolKey {
         authority: addr.to_string(),
@@ -467,7 +413,6 @@ async fn erased_pool_evicts_beyond_max_idle() {
     let c2 = pool.checkout(key.clone()).await.unwrap();
     pool.checkin(key.clone(), c1).await;
     assert_eq!(pool.idle_count(&key).await, 1);
-    // Pool is full: the extra connection is dropped, not retained.
     pool.checkin(key.clone(), c2).await;
     assert_eq!(pool.idle_count(&key).await, 1);
 }
@@ -489,10 +434,6 @@ async fn erased_pool_reuses_checked_in_connection() {
     assert!(reused.is_connected());
     assert_eq!(pool.idle_count(&key).await, 0);
 }
-
-// ---------------------------------------------------------------------------
-// HttpResponse helpers
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn http_response_helpers_expose_status_and_headers() {

@@ -105,7 +105,7 @@ pub struct BlockEntryData {
     pub blocked_at: u64,
     pub ban_expire_seconds: u64,
     pub site_scope: String,
-    /// Iteration 50: Preserves original block provenance across IPC.
+    /// Preserves original block provenance across IPC.
     /// When absent (legacy messages), defaults to `SupervisorSync`.
     #[serde(default)]
     pub provenance_kind: Option<String>,
@@ -120,7 +120,7 @@ pub struct MeshBlockEntryData {
     pub blocked_at: u64,
     pub ban_expire_seconds: u64,
     pub site_scope: String,
-    /// Iteration 50: Preserves original block provenance across IPC.
+    /// Preserves original block provenance across IPC.
     /// When absent (legacy messages), defaults to `SupervisorSync`.
     #[serde(default)]
     pub provenance_kind: Option<String>,
@@ -208,12 +208,8 @@ pub enum CpuTaskPayload {
         body: Vec<u8>,
         excluded_categories: Vec<String>,
     },
-    /// Load (or replace) a parent-approved rule set in the CPU worker.
-    ///
-    /// Phase 03 wire addition. The child verifies `digest_sha256_hex`, enforces
-    /// the same rule-set/text bounds as the jail (`JAIL_MAX_RULESETS`,
-    /// `JAIL_MAX_RULES_BYTES`), compiles locally, and swaps atomically. A
-    /// compile failure keeps the previous generation.
+    /// Load a parent-approved rule set. The worker verifies its digest and
+    /// bounds, compiles locally, and keeps the previous generation on failure.
     YaraLoad {
         rules_id: String,
         /// Lowercase hex SHA-256 of `rules_text`, verified by the worker.
@@ -279,13 +275,7 @@ pub enum CpuTaskResult {
     PoisonImage {
         poisoned_body: Vec<u8>,
     },
-    /// Scan result carrying full match metadata.
-    ///
-    /// Phase 03 wire change: the legacy shape was `matches: Vec<String>` (rule
-    /// names only). It now uses the jail `YaraMatchDto` shape so every
-    /// execution mode returns structurally identical metadata; a decoder that
-    /// only understood names sees a type mismatch, so the protocol version
-    /// must move together with this change.
+    /// Scan result with match metadata shared by each execution mode.
     YaraScan {
         matches: Vec<crate::jail_protocol::YaraMatchDto>,
     },
@@ -502,66 +492,10 @@ pub struct ServerlessHandleResponse {
     pub error: Option<String>,
 }
 
-/// IPC messages exchanged between supervisor and worker processes.
+/// Messages exchanged between supervisor and worker processes.
 ///
-/// Messages are serialized as JSON over Unix domain sockets. Each variant
-/// IPC Message variants grouped by concern (documentation-level grouping).
-///
-/// The flat variant structure is maintained for postcard wire-format stability.
-/// Use these group names when adding new variants:
-///
-/// - **Worker Lifecycle**: WorkerStarted, WorkerReady, WorkerHeartbeat,
-///   WorkerRequestLog, WorkerShutdownComplete, WorkerError
-/// - **Supervisor Commands**: SupervisorShutdown, SupervisorConfigReload,
-///   MasterProcessConfigReload, MasterSupervisorConfigReload, MasterHealthCheck,
-///   MasterResizeThreadpool, MasterCertReload, HealthCheckAck, WorkerResizeAck
-/// - **Cpu Worker**: CpuWorkerStarted, CpuWorkerReady,
-///   CpuWorkerHeartbeat, CpuWorkerRequestLog, CpuWorkerShutdownComplete,
-///   CpuWorkerBackgroundTasksDone, CpuWorkerResizeAck, CpuWorkerScan,
-///   CpuWorkerCacheUpdate, CpuWorkerDrain, CpuWorkerDrained,
-///   CpuWorkerDrainStatus, MinifyRequest, MinifyResponse, MinifyError,
-///   PoisonImageRequest, PoisonImageResponse, PoisonImageError,
-///   GetCompressedRequest, GetCompressedResponse, CpuTaskRequest,
-///   CpuTaskCancel, CpuTaskResponse, CpuTaskError
-/// - **Threat Intel**: ThreatIndicatorAnnounce, ThreatIndicatorFromMesh,
-///   ThreatSyncRequest, ThreatSyncResponse, BlocklistRequest, BlocklistResponse
-/// - **Blocklist & Rules**: BlocklistUpdate,
-///   RulePatternsUpdate, BlocklistWriteComplete
-/// - **Legacy Static Content**: MinifyRequest, MinifyResponse, MinifyError,
-///   PoisonImageRequest, PoisonImageResponse, PoisonImageError,
-///   GetCompressedRequest, GetCompressedResponse
-/// - **App Server**: AppServerStarted, AppServerReady, AppServerHealth,
-///   AppServerStopped, AppServerRestarted, AppServerError
-/// - **Unified Server**: UnifiedServerWorkerStarted, UnifiedServerWorkerReady,
-///   UnifiedServerWorkerHeartbeat, UnifiedServerWorkerShutdownComplete,
-///   UnifiedServerWorkerError, UnifiedServerWorkerDrain,
-///   UnifiedServerWorkerDrained, UnifiedServerWorkerResize,
-///   UnifiedServerWorkerResizeAck
-/// - **Worker Drain**: WorkerDrain, WorkerDrained, WorkerConnectionCount,
-///   WorkerDrainComplete, WorkerReadyForTraffic
-/// - **Upgrade**: UpgradeReady, UpgradeFailed, SupervisorUpgradePrepare,
-///   SupervisorUpgradePrepareAck, SupervisorUpgradeCommit,
-///   SupervisorUpgradeCommitAck, SupervisorUpgradeRollback,
-///   SupervisorUpgradeRollbackAck, SupervisorCommitUpgrade,
-///   SupervisorCommitUpgradeAck
-/// - **Supervisor**: SupervisorDrainWorkers, SupervisorDrainWorkersAck,
-///   SupervisorGetStatus, SupervisorStatusResponse, SupervisorDualSupervisorPrepare,
-///   SupervisorDualSupervisorPrepareAck
-/// - **Supervisor Drain**: SupervisorDrainMode, SupervisorDrainModeAck,
-///   MasterReportConnections, MasterConnectionsReport, MasterStopAccepting,
-///   MasterStopAcceptingAck, MasterDrainStatus
-/// - **Drain Protocol**: DrainRequest, DrainStatusRequest, DrainStatusResponse,
-///   DrainComplete, StopAccepting, StopAcceptingAck, RestoreFromDrain,
-///   RestoreFromDrainAck
-/// - **Socket Handoff**: SocketHandoffRequest, SocketHandoffReady,
-///   SocketHandoffComplete, SocketHandoffFailed, WindowsSocketInfo
-/// - **Worker Restart**: RestartWorkerRequest, RestartWorkerResponse
-/// - **Plugin**: PluginStateSync, PluginExecuteRequest, PluginExecuteResponse,
-///   ServerlessHandleRequest, ServerlessHandleResponse
-/// - **YARA Delivery**: MasterYaraRulesUpdate (supervisor -> worker; source
-///   text only, the worker recompiles locally)
-/// - **Mesh Control**: MeshControlRequest, MeshControlResponse,
-///   MeshUpdateNotification, CanonicalTrustSnapshotUpdate
+/// Variants use Postcard framing. Keep existing order stable because the
+/// encoded variant index is part of the wire format.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "rkyv",
@@ -742,7 +676,7 @@ pub enum Message {
         mesh_blocks: Vec<MeshBlockEntryData>,
         version: u64,
     },
-    /// Iteration 46: Blocklist event propagation (unblock support)
+    /// Blocklist event propagation (unblock support)
     BlocklistEventUpdate {
         /// Serialized BlocklistEvent (JSON)
         event_json: String,
@@ -1115,14 +1049,9 @@ pub enum Message {
     },
     /// Mesh-approved YARA rule generation pushed by the supervisor.
     ///
-    /// Carries **source text only**: every worker recompiles locally in its
-    /// selected executor (`in_process` / `jail` / `cpu_offload`). A compiled
-    /// blob never crosses this boundary (Phase 36 / GHSA-2jx3-ff3v-j7jj).
-    /// `digest_sha256` binds `rules_text` so the worker can reject a
-    /// corrupted or mismatched generation before it reaches the compiler.
-    ///
-    /// Appended last so the postcard variant index of every existing
-    /// `Message` variant is unchanged.
+    /// Carries approved source text and its digest; each worker recompiles
+    /// locally. Compiled blobs never cross this boundary. Kept last to preserve
+    /// existing Postcard variant indices.
     MasterYaraRulesUpdate {
         version: String,
         rules_text: String,
@@ -1131,22 +1060,12 @@ pub enum Message {
     },
 }
 
-/// Maximum mesh-approved YARA rule-text bytes carried by **one** IPC frame.
+/// Maximum YARA source bytes carried in one signed IPC frame.
 ///
-/// The delivery transport is a single signed frame, so the rule text is
-/// bounded by what one frame can carry — `MAX_IPC_MESSAGE_SIZE` (1,048,576)
-/// minus `SIGNED_MESSAGE_OVERHEAD` (60: length + timestamp + nonce + HMAC),
-/// minus the postcard encoding of the other `MasterYaraRulesUpdate` fields (a
-/// version of at most [`MAX_YARA_RULES_VERSION_LEN`], a 64-char digest) and
-/// [`YARA_RULES_MESSAGE_ENCODING_RESERVE`] for their tags and length
-/// prefixes. Splitting a generation across frames is deliberately not done.
-///
-/// This bound is therefore **below** the compiler's jail limit
-/// (`synvoid_jail_protocol::JAIL_MAX_RULES_BYTES`, 2 MiB): a source the
-/// compiler would accept must still fit the transport that carries it to a
-/// running worker. `ProcessManager::broadcast_yara_rules` refuses anything
-/// larger with a log naming this bound and the signed frame payload limit, and
-/// increments its refusal counter — no partial frame is ever written.
+/// The bound subtracts signing overhead and the encoded update fields from
+/// [`crate::ipc_signed::MAX_IPC_MESSAGE_SIZE`]. Oversized generations are
+/// refused before writing, so workers never receive a partial update. The
+/// transport bound is smaller than the jail compiler's source limit.
 pub const MAX_YARA_RULES_TEXT_BYTES: usize = crate::ipc_signed::MAX_IPC_MESSAGE_SIZE
     - crate::ipc_signed::SIGNED_MESSAGE_OVERHEAD
     - MAX_YARA_RULES_VERSION_LEN
@@ -1198,7 +1117,6 @@ impl Message {
     /// Validate string field lengths to prevent memory exhaustion from
     /// maliciously large IPC messages.
     pub fn validate(&self) -> Result<(), IpcValidationError> {
-        // Helper: validate a single string field
         fn check_str(
             field: &'static str,
             value: &str,
@@ -1233,7 +1151,6 @@ impl Message {
             }
             Ok(())
         }
-        // Helper: validate an optional string field
         fn check_opt_str(
             field: &'static str,
             value: &Option<String>,
@@ -1245,7 +1162,6 @@ impl Message {
                 Ok(())
             }
         }
-        // Helper: validate an optional path field
         fn check_opt_path_str(
             field: &'static str,
             value: &Option<String>,
@@ -1379,7 +1295,6 @@ impl Message {
             | Message::RestartWorkerResponse { .. }
             | Message::CommandResponse { .. } => Ok(()),
 
-            // Variants with string fields that need validation
             Message::WorkerError { error, .. } => {
                 check_str("WorkerError.error", error, MAX_STRING_LENGTH)
             }
@@ -2595,37 +2510,11 @@ pub enum WorkerStatus {
     Failed,
 }
 
-/// Synchronous IPC stream for framed message passing.
+/// Blocking length-prefixed IPC stream for synchronous thread contexts.
 ///
-/// **COMPATIBILITY WARNING:** This is a legacy sync wrapper retained for
-/// `std::thread::spawn` contexts (static worker connections, supervisor IPC
-/// client) where tokio is not available. **New code should use
-/// [`crate::ipc_transport::IpcStream`] (the async transport) which
-/// supports message signing, `enforce_signing`, and proper framed I/O.**
-///
-/// This is a blocking wrapper around `UnixStream` (Unix) or `std::fs::File`
-/// (Windows named pipe) that provides length-prefixed framing via
-/// `send()` and `try_recv()`.
-///
-/// # Sync vs Async IpcStream
-///
-/// There are two IpcStream types with intentionally different APIs:
-///
-/// | Aspect | `ipc::IpcStream` (this) | `ipc_transport::IpcStream` |
-/// |--------|------------------------|---------------------------|
-/// | Runtime | Synchronous (std) | Async (tokio) |
-/// | Unix inner | `std::os::unix::net::UnixStream` | `tokio::net::UnixStream` |
-/// | Windows inner | `std::fs::File` | `tokio::net::windows::named_pipe::NamedPipeClient` |
-/// | Message signing | Partial (via `send_signed`) | Full (via `IpcSigner`, `enforce_signing`) |
-/// | Recv with timeout | Polling via `recv()` | Native `recv_with_timeout()` |
-/// | AsyncRead/Write | No | Yes |
-/// | Use case | Static worker threads, command handling | Supervisor↔Worker IPC, mesh transport |
-///
-/// The sync version is used from `std::thread::spawn` contexts (static worker
-/// connections) where tokio is not available. The async version is used from
-/// tokio tasks for the main worker IPC channel. Unifying these behind a single
-/// trait would add complexity without clear benefit, since the use sites have
-/// fundamentally different runtime constraints.
+/// New async code should use [`crate::ipc_transport::IpcStream`], which
+/// provides Tokio I/O and signing enforcement. This wrapper remains for
+/// `std::thread::spawn` users without an async runtime.
 pub struct IpcStream {
     #[cfg(unix)]
     stream: UnixStream,
@@ -3483,9 +3372,7 @@ mod tests {
 
     #[test]
     fn test_cpu_task_response_yara_scan_carries_metadata_golden() {
-        // Phase 03 golden: the YARA scan response must carry the full jail
-        // metadata shape, not just rule names. If this serialization changes,
-        // the wire contract changed and needs a protocol bump.
+        // Match metadata is part of the wire contract and requires a protocol bump if changed.
         let msg = Message::CpuTaskResponse {
             request_id: 11,
             task_kind: CpuTaskKind::YaraScan,
@@ -3604,10 +3491,6 @@ mod tests {
         };
         assert_eq!(msg.category(), MessageCategory::CpuWorker);
     }
-
-    // -----------------------------------------------------------------
-    // Residual Phase 03: MasterYaraRulesUpdate (source-only delivery)
-    // -----------------------------------------------------------------
 
     fn yara_update(version: &str, rules_text: &str) -> Message {
         Message::MasterYaraRulesUpdate {

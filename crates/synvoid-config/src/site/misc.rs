@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::validation::ConfigValidationError;
 
-/// How a per-site access log is rotated (audit finding M3, design A).
+/// Rotation policy for a per-site access log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SiteLogRotation {
     /// The file grows without bound; rotation is the operator's job (logrotate).
@@ -36,20 +36,15 @@ impl SiteLogRotation {
 
 /// `[logging]` — per-site access-log destination and retention.
 ///
-/// Root-level in the site file, like every other site table; the design note
-/// spells it `[site.logging]`, which names this same table.
-///
-/// Every field added for M3 is `#[serde(default)]` and resolves to today's
-/// behaviour: a site with no `path` keeps writing to the global sink, and a
-/// site that sets nothing else is never rotated by this process.
+/// This table is at the site-file root. Every field defaults to existing
+/// behavior: without `path`, logs use the global sink; rotation is not enabled.
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
 pub struct SiteLoggingConfig {
     #[serde(default)]
     pub enabled: Option<bool>,
     #[serde(default)]
     pub format: Option<String>,
-    /// Dedicated access-log file for this site. Absent means "use the global
-    /// sink", which is exactly the pre-M3 behaviour.
+    /// Dedicated access-log file for this site. Absent uses the global sink.
     #[serde(default)]
     pub path: Option<String>,
     /// `"none"` (default) | `"daily"` | `"size"`.

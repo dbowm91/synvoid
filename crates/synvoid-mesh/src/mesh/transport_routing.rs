@@ -758,7 +758,6 @@ impl MeshTransport {
         &self,
         peer_id: &str,
     ) -> Result<(), MeshTransportError> {
-        // Get frequently used upstreams from topology to request from new peer
         let upstreams_to_query = self.topology.get_frequently_used_upstreams(5).await;
 
         if upstreams_to_query.is_empty() {
@@ -778,7 +777,6 @@ impl MeshTransport {
                 uuid::Uuid::new_v4()
             );
 
-            // Create a one-shot channel to receive the response
             let (tx, rx) = tokio::sync::oneshot::channel();
             self.pending
                 .pending_queries
@@ -817,14 +815,12 @@ impl MeshTransport {
             return;
         }
 
-        // Get the top popular upstreams that aren't already cached
         let popular_upstreams = self.topology.get_frequently_used_upstreams(10).await;
 
         if popular_upstreams.is_empty() {
             return;
         }
 
-        // Get peers we can query
         let peers: Vec<String> = self.peers.node_ids();
 
         if peers.is_empty() {
@@ -838,7 +834,6 @@ impl MeshTransport {
                 continue;
             }
 
-            // Query a random peer for this route
             let peer_idx = if peers.len() > 1 {
                 let mut rng = rand::rng();
                 rng.random_range(0..peers.len())

@@ -4,21 +4,19 @@ use synvoid_dns::wire;
 
 fn build_test_query(name: &str, qtype: u16) -> Vec<u8> {
     let mut query = Vec::with_capacity(512);
-    // Header
-    query.extend_from_slice(&[0x12, 0x34]); // ID
-    query.extend_from_slice(&[0x01, 0x00]); // Flags: standard query, RD=1
-    query.extend_from_slice(&[0x00, 0x01]); // QDCOUNT=1
-    query.extend_from_slice(&[0x00, 0x00]); // ANCOUNT=0
-    query.extend_from_slice(&[0x00, 0x00]); // NSCOUNT=0
-    query.extend_from_slice(&[0x00, 0x00]); // ARCOUNT=0
-                                            // Question
+    query.extend_from_slice(&[0x12, 0x34]);
+    query.extend_from_slice(&[0x01, 0x00]);
+    query.extend_from_slice(&[0x00, 0x01]);
+    query.extend_from_slice(&[0x00, 0x00]);
+    query.extend_from_slice(&[0x00, 0x00]);
+    query.extend_from_slice(&[0x00, 0x00]);
     for label in name.trim_end_matches('.').split('.') {
         query.push(label.len() as u8);
         query.extend_from_slice(label.as_bytes());
     }
-    query.push(0); // root
+    query.push(0);
     query.extend_from_slice(&qtype.to_be_bytes());
-    query.extend_from_slice(&[0x00, 0x01]); // QCLASS=IN
+    query.extend_from_slice(&[0x00, 0x01]);
     query
 }
 

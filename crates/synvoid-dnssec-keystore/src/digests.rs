@@ -1,4 +1,4 @@
-//! DS digest helpers scoped to key-custody needs (Phase 30 Part G).
+//! DS digest helpers scoped to key-custody needs.
 //!
 //! Only the digests needed to derive DS/CDS from locally held public keys
 //! live here. Full validation/canonicalization stays in `synvoid-dns`.

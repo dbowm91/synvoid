@@ -9,9 +9,8 @@ description = "DNS server with DNSSEC and dual-mode architecture"
 [features]
 default = []
 mesh = ["dep:synvoid-mesh", "synvoid-mesh/mesh"]
-# Optional HSM/PKCS#11 backend via the keystore custody boundary (Phase 30).
-# Off by default so normal software-key builds carry no `cryptoki` in the
-# dependency graph and perform no dynamic provider loading.
+# Optional HSM/PKCS#11 backend via the keystore custody boundary; off by default
+# so software-key builds carry no cryptoki dependency or provider loading.
 hsm = ["synvoid-dnssec-keystore/pkcs11"]
 
 [dependencies]
@@ -54,11 +53,9 @@ lru_time_cache = "0.11"
 nix = { version = "0.29", features = ["socket", "uio", "net"] }
 moka = { version = "0.12", features = ["sync", "future"] }
 rand = "0.9"
-# Phase 30: `rsa` / `ed25519-dalek` / `sha1` / `sha2` remain for
-# verification-only and protocol uses (public-key verify, DS digests,
-# NSEC3 hashing). Private-key generation/signing lives in
-# `synvoid-dnssec-keystore`; `cryptoki`, `rand_core_06`, and `zeroize`
-# moved there with the custody boundary.
+# rsa/ed25519-dalek/sha1/sha2 serve verification-only and protocol uses
+# (public-key verify, DS digests, NSEC3 hashing). Private-key generation and
+# signing live in synvoid-dnssec-keystore.
 rsa = "0.9"
 rusqlite = { version = "0.41", features = ["bundled", "backup", "fallible_uint"] }
 subtle = "2"
@@ -68,24 +65,18 @@ uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 toml = "0.8"
 proptest = "1.5"
-# Phase 05: the key-rotation contract test uses paused tokio time to prove no
-# automatic rotation task runs (`start_paused`, `tokio::time::advance`).
+# Key-rotation contract test uses paused tokio time.
 tokio = { version = "1", features = ["test-util"] }
 criterion = { version = "0.5", features = ["html_reports"] }
-# Phase 137: the ALPN evidence suite performs real TLS handshakes against the
-# encrypted DNS listeners, which needs a certificate. `rcgen` generates it in
-# process, so no fixture PEM is checked in. Dev-only: it adds no normal edge, and
-# it is the same dependency `synvoid-tls`, `synvoid-mesh`, `synvoid-tunnel`, and
-# `synvoid-http-client` already use for their own handshake suites.
+# ALPN evidence suite generates certificates in-process; dev-only.
 rcgen = "0.13"
 
 [[bench]]
 name = "cache_bench"
 harness = false
 
-# Phase 08: the mesh trust contract is a `mesh`-feature suite. Declaring
-# `required-features` makes a run without the feature report the target as
-# skipped rather than building an empty, green binary.
+# Mesh trust contract is a mesh-feature suite; required-features skips it
+# cleanly when the feature is off.
 [[test]]
 name = "dns_mesh_trust_contract"
 required-features = ["mesh"]

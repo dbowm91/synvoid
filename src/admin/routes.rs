@@ -1,10 +1,9 @@
-//! Phase 04: admin route families for `build_router_from_state`.
+//! Admin route families for `build_router_from_state`.
 //!
 //! Each `*_routes()` helper registers one coherent route family and returns a
-//! narrow `Router<Arc<AdminState>>`. The final composition point in `mod.rs`
-//! only merges families, nests under `/api`, and applies middleware in one
-//! visible order. `AdminState` and middleware stacks are never duplicated per
-//! family. Feature gates live inside the relevant family builder.
+//! narrow `Router<Arc<AdminState>>`. `mod.rs` only merges families, nests under
+//! `/api`, and applies middleware in one visible order. Feature gates live
+//! inside the relevant family builder.
 
 use std::sync::Arc;
 
@@ -18,7 +17,6 @@ use super::state::AdminState;
 
 type AdminRouter = Router<Arc<AdminState>>;
 
-/// Core observability/diagnostics (always available).
 pub(crate) fn observability_routes() -> AdminRouter {
     Router::new()
         .route(
@@ -47,7 +45,6 @@ pub(crate) fn observability_routes() -> AdminRouter {
         )
 }
 
-/// Read-only stats/logs (always available).
 pub(crate) fn stats_routes() -> AdminRouter {
     Router::new()
         .route("/stats/summary", get(handlers::stats::get_summary))
@@ -59,7 +56,6 @@ pub(crate) fn stats_routes() -> AdminRouter {
         .route("/stats/requests", get(handlers::stats::get_request_logs))
 }
 
-/// Sites + upstreams (always available).
 pub(crate) fn sites_upstreams_routes() -> AdminRouter {
     Router::new()
         .route(
@@ -702,8 +698,6 @@ mod tests {
 
     #[test]
     fn observability_family_registers_security_summary() {
-        // Construction must not panic; route presence is covered by
-        // `tests/admin_router_composition.rs` characterization tests.
         let _ = observability_routes();
     }
 

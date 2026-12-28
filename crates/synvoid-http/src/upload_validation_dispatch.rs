@@ -12,10 +12,9 @@ use synvoid_upload::{
 
 /// Narrow capability consumed by upload-validation dispatch.
 ///
-/// Post-Phase 19 this trait carries only validator access and error rendering.
-/// Malware verdicts deny the immediate upload here; timed IP blocks are worker
-/// admission / control-plane authority (`block_ip_with_provenance`), never a
-/// WAF convenience write. See `architecture/waf_ownership_convergence.md`.
+/// Provides upload validation and error rendering. Malware verdicts deny the
+/// immediate upload; timed IP blocks belong to worker admission.
+/// See `architecture/waf_ownership_convergence.md`.
 pub trait UploadValidationWaf {
     fn get_upload_validator(&self) -> Option<Arc<UploadValidator>>;
 
@@ -104,8 +103,6 @@ pub async fn maybe_handle_upload_validation<W: UploadValidationWaf>(
                 | UploadDisposition::AllowUnavailable => return None,
             };
 
-            // Phase 19: deny the immediate upload here; timed blocks stay with
-            // worker admission / control-plane authority.
             let body = waf.render_upload_validation_error_page(status, Some(message));
             Some(crate::response_builder::build_response_with_alt_svc(
                 status,

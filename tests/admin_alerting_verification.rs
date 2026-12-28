@@ -1,18 +1,9 @@
-//! Alerting system verification tests — Phase 6 acceptance criteria.
-//!
-//! Validates:
-//! 1. Config-time SSRF protection (webhook URL validation)
-//! 2. Request-time SSRF protection (DNS resolution validation)
-//! 3. Truthful delivery status reporting
-//! 4. Email/SMTP removal verification
-//! 5. Delivery outcome aggregation
+//! Tests alerting URL validation and delivery-status contracts.
 
 use synvoid::admin::alerting::{validate_destination_at_request_time, validate_webhook_url};
 use synvoid::admin::alerting::{
     AlertCondition, AlertConfig, AlertRule, DeliveryOutcome, WebhookDeliveryResult,
 };
-
-// ── Config-time SSRF validation (supplement existing tests) ──────────────────
 
 #[test]
 fn ssrf_config_rejects_0_0_0_0() {
@@ -21,7 +12,6 @@ fn ssrf_config_rejects_0_0_0_0() {
 
 #[test]
 fn ssrf_config_rejects_100_64_0_0() {
-    // Carrier-grade NAT range
     assert!(validate_webhook_url("http://100.64.0.1/hook").is_err());
 }
 
@@ -32,19 +22,16 @@ fn ssrf_config_rejects_192_0_0_0() {
 
 #[test]
 fn ssrf_config_rejects_198_18_0_0() {
-    // Benchmarking range
     assert!(validate_webhook_url("http://198.18.0.1/hook").is_err());
 }
 
 #[test]
 fn ssrf_config_rejects_198_51_100_0() {
-    // Documentation range
     assert!(validate_webhook_url("http://198.51.100.1/hook").is_err());
 }
 
 #[test]
 fn ssrf_config_rejects_203_0_113_0() {
-    // Documentation range
     assert!(validate_webhook_url("http://203.0.113.1/hook").is_err());
 }
 
@@ -72,8 +59,6 @@ fn ssrf_config_allows_public_ip() {
 fn ssrf_config_allows_public_hostname() {
     assert!(validate_webhook_url("https://hooks.slack.com/test").is_ok());
 }
-
-// ── Request-time SSRF validation (DNS resolution) ────────────────────────────
 
 #[tokio::test]
 async fn ssrf_request_rejects_localhost_resolution() {
@@ -114,8 +99,6 @@ async fn ssrf_request_rejects_link_local() {
         "link-local should be rejected at request time"
     );
 }
-
-// ── Delivery outcome aggregation ─────────────────────────────────────────────
 
 #[test]
 fn delivery_all_success() {
@@ -170,8 +153,6 @@ fn delivery_no_urls_is_success() {
     };
     assert_eq!(result.outcome, DeliveryOutcome::Success);
 }
-
-// ── Config validation ────────────────────────────────────────────────────────
 
 #[test]
 fn config_validation_allows_empty_webhooks() {
@@ -257,8 +238,6 @@ fn config_validation_allows_all_supported_metrics() {
         );
     }
 }
-
-// ── Delivery outcome enum completeness ───────────────────────────────────────
 
 #[test]
 fn delivery_outcome_variants_exhaustive() {

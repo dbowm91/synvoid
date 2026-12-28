@@ -1,8 +1,4 @@
-//! Recursive DNS Server
-//!
-//! This module provides a recursive DNS resolver that can run alongside
-//! the authoritative DNS server. It uses the hickory-resolver crate for
-//! upstream recursive resolution.
+//! Recursive DNS resolver with cache and upstream policy.
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -296,7 +292,6 @@ impl RecursiveDnsServer {
         global_node_ips: &[IpAddr],
     ) -> RecursiveDnsResult<Arc<dyn DnsResolver>> {
         // Every branch either builds an explicit resolver or fails startup.
-        // There is no "empty list means the system resolver" path: that is what
         // silently moved an operator's queries to a different server.
         let resolver: Arc<dyn DnsResolver> = match &config.upstream {
             RecursiveUpstreamRuntime::Recursive {
@@ -585,8 +580,6 @@ impl RecursiveDnsServer {
         if let Some(ref firewall) = self.firewall {
             if let Ok(parsed_q) = ParsedDnsQuery::parse(packet) {
                 let fw = firewall.read();
-                // The qname argument is what a Domain rule matches; passing
-                // an empty string here made every qname rule a no-op.
                 if let Ok(decision) =
                     fw.evaluate_query(&parsed_q, client_addr.ip(), &parsed_q.qname)
                 {
@@ -835,10 +828,7 @@ impl RecursiveDnsServer {
         }
 
         let question = &query.queries[0];
-        // Presentation form is only a resolver and cache input.
         let qname = question.name().to_string();
-        // Parsed wire form of the question name: this is what the response
-        // echoes and what every cached owner name is built from.
         let qname_wire = question
             .name()
             .to_bytes()
@@ -868,7 +858,6 @@ impl RecursiveDnsServer {
         }
 
         // No ECS option is parsed from the request, so no subnet is forwarded
-        // and the key carries none. When forwarding lands, the subnet actually
         // sent upstream is what belongs in the key.
         let client_subnet = evaluate_ecs_forwarding_policy(&self.config.ecs.policy, &None)
             .map(|subnet| subnet.address);
@@ -880,7 +869,6 @@ impl RecursiveDnsServer {
             checking_disabled,
         );
 
-        // ANY has no upstream lookup of its own: an ANY query is answered from
         // data this resolver already holds, or with NOTIMP.
         if qtype == RecordType::ANY {
             return Ok(match self.cache.lookup(&cache_key) {
@@ -1147,7 +1135,6 @@ impl RecursiveDnsServer {
             .collect();
 
         // A recursive answer may carry aliases; the configured cap applies to
-        // the chain the client would have to follow.
         let aliases = records.iter().filter(|r| r.record_type == 5).count();
         if self.config.max_cname_depth > 0 && aliases > usize::from(self.config.max_cname_depth) {
             return Err(ResolveError::DepthExceeded);
@@ -1472,18 +1459,7 @@ fn next_client_tick() -> u64 {
 fn is_supported_qtype(record_type: u16) -> bool {
     matches!(
         record_type,
-        1     // A
-        | 2   // NS
-        | 5   // CNAME
-        | 6   // SOA
-        | 12  // PTR
-        | 15  // MX
-        | 16  // TXT
-        | 28  // AAAA
-        | 33  // SRV
-        | 35  // NAPTR
-        | 43  // DS
-        | 48 // DNSKEY
+        1 | 2 | 5 | 6 | 12 | 15 | 16 | 28 | 33 | 35 | 43 | 48
     )
 }
 
@@ -2063,14 +2039,14 @@ mod tests {
     fn test_parsed_question_name_matches_owner_encoder() {
         let mut query = Vec::new();
         query.extend_from_slice(&0x1234u16.to_be_bytes());
-        query.extend_from_slice(&0x0100u16.to_be_bytes()); // RD
+        query.extend_from_slice(&0x0100u16.to_be_bytes());
         query.extend_from_slice(&1u16.to_be_bytes());
         query.extend_from_slice(&0u16.to_be_bytes());
         query.extend_from_slice(&0u16.to_be_bytes());
         query.extend_from_slice(&0u16.to_be_bytes());
         query.extend_from_slice(&crate::wire::encode_owner("WwW", "example.com").unwrap());
-        query.extend_from_slice(&1u16.to_be_bytes()); // A
-        query.extend_from_slice(&1u16.to_be_bytes()); // IN
+        query.extend_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&1u16.to_be_bytes());
 
         let message = parse_dns_message(&query).expect("query must parse");
         let wire = message.queries[0]

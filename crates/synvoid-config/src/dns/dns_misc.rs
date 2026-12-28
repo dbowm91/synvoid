@@ -36,8 +36,8 @@ pub struct DnsRpzConfig {
 }
 
 impl DnsRpzConfig {
-    /// Phase 45 fail-closed contract: no RPZ rule engine exists, so the
-    /// section stays parseable but activation is rejected.
+    /// No RPZ rule engine exists, so the section remains parseable but cannot
+    /// be activated.
     pub fn validate(&self) -> Result<(), DnsConfigError> {
         if self.enabled {
             return Err(unsupported(
@@ -118,7 +118,7 @@ impl Default for DnsPrefetchConfig {
 }
 
 impl DnsPrefetchConfig {
-    /// Phase 45 fail-closed contract: no prefetch runtime consumer exists.
+    /// No runtime consumer exists, so prefetch cannot be activated.
     pub fn validate(&self) -> Result<(), DnsConfigError> {
         if self.enabled {
             return Err(unsupported(

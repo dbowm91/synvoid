@@ -131,8 +131,6 @@ pub fn global_edge_pair() -> GlobalEdgePair {
     let edge_id = edge.node_id.clone();
     let global_key = encode_public_key(&global.config);
 
-    // The global dials the edge; the edge resolves the global's claimed role
-    // to `GLOBAL` and authorizes its identity key.
     global.apply(global_pki, &edge_id, "edge");
     edge.apply(edge_pki, &global_id, "global");
 
@@ -259,8 +257,6 @@ impl TestCa {
     /// Issues a leaf for `node_id` and writes `ca.crt`, `node.crt`, `node.key`
     /// into `dir`.
     fn write_pki(&self, dir: &Path, node_id: &str) -> PkiPaths {
-        // `CertificateParams::new` turns a non-IP string into a DNS SAN; the
-        // loopback IP is added explicitly so rustls can also match `127.0.0.1`.
         let mut params =
             CertificateParams::new(vec![node_id.to_string()]).expect("leaf subject alt name");
         params

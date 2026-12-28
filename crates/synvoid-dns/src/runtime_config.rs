@@ -1,28 +1,9 @@
-//! DNS-owned runtime configuration vocabulary (Phases 125–130).
-//!
-//! This module is the **single DNS-owned home for runtime configuration
-//! values**. Persisted TOML/JSON schema stays in `synvoid-config`; the
-//! application-owned adapter (`src/server/dns_runtime_config.rs`) converts
-//! validated persisted config into the types below. Nothing here derives
-//! `Serialize`/`Deserialize`/`JsonSchema`/`ToSchema`: this is a runtime
-//! vocabulary, not a second persisted schema.
-//!
-//! # Disciplinary rules
-//!
-//! * Only values with a real runtime consumer appear here. Fields that are
-//!   persisted but unsupported, deferred, or unwired are **absent by design**
-//!   and are proven absent by `tests/runtime_config_absent_by_design.rs`.
-//! * Values are parsed as early as possible (`SocketAddr`, `Duration`,
-//!   `PathBuf`, `Ipv6Addr`, `ipnetwork::IpNetwork`, typed action enums) so
-//!   malformed input fails at conversion time, not on the request path.
-//! * Certificate/TLS material, GeoIP databases, and mesh/DHT handles are
-//!   **provider-owned** by composition and are not modeled here. Provider
-//!   inversion is explicitly out of scope for Phases 125–130.
-//! * DNSSEC private-key custody stays one-way through
-//!   [`crate::dnssec`]/`synvoid-dnssec-keystore`; no runtime type here
-//!   carries raw private key material.
+//! DNS-owned runtime configuration values projected by the application adapter from
+//! persisted `synvoid-config` settings. Only consumed values are represented; parsed
+//! addresses and durations fail early, providers stay composition-owned, and private keys
+//! remain behind the DNSSEC keystore boundary.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -31,35 +12,22 @@ use std::time::Duration;
 /// dependency.
 pub use hickory_proto::rr::RecordType;
 
-// ---------------------------------------------------------------------------
-// Top-level authoritative runtime configuration
-// ---------------------------------------------------------------------------
-
 /// Complete DNS-owned runtime configuration for one server instance.
 ///
-/// This is the whole-DNS projection. [`AuthoritativeRuntimeConfig`] is the
-/// subset `DnsServer` consumes directly (Phase 126 cutover); the remaining
-/// sections are consumed by the recursive runtime (Phase 127), zone/DNSSEC/
-/// TSIG/HSM wiring (Phase 128), and the time/net helpers (Phase 129).
+/// Includes the authoritative and recursive runtime values used by DNS composition.
 #[derive(Debug, Clone)]
 pub struct DnsRuntimeConfig {
     /// Top-level activation gate (`dns.enabled`). Composition checks this
     /// before building a server at all.
     pub enabled: bool,
-    /// Authoritative server and encrypted-transport runtime.
     pub authoritative: AuthoritativeRuntimeConfig,
-    /// Global DNSSEC policy and key custody wiring.
     pub dnssec: DnssecRuntimeConfig,
-    /// Zone input specs (authoritative zone data).
     pub zones: Vec<ZoneSpec>,
-    /// Runtime TSIG key material.
     pub tsig_keys: Vec<TsigRuntimeKey>,
-    /// Recursive resolver runtime subtree.
     pub recursive: RecursiveRuntimeConfig,
 }
 
 impl DnsRuntimeConfig {
-    /// Top-level authoritative runtime subset.
     pub fn authoritative(&self) -> &AuthoritativeRuntimeConfig {
         &self.authoritative
     }
@@ -74,37 +42,23 @@ impl DnsRuntimeConfig {
 pub struct AuthoritativeRuntimeConfig {
     /// Authoritative UDP/TCP bind socket, parsed once at conversion time.
     pub bind_address: SocketAddr,
-    /// Response TTL policy.
     pub ttl: TtlRuntimeConfig,
-    /// Authoritative answer cache.
     pub cache: CacheRuntimeConfig,
-    /// Connection/query/response limits.
     pub limits: LimitsRuntimeConfig,
-    /// DNS request rate limiting.
     pub rate_limit: DnsRateLimitRuntimeConfig,
-    /// Response-rate limiting.
     pub rrl: RrlRuntimeConfig,
-    /// Implemented DNS firewall controls.
     pub firewall: DnsFirewallRuntimeConfig,
-    /// EDNS Client Subnet filtering.
     pub ecs: EcsRuntimeConfig,
-    /// Duplicate-query coalescing.
     pub query_coalescing: QueryCoalescingRuntimeConfig,
     /// RFC 6147 DNS64 synthesis (`None` when disabled).
     pub dns64: Option<Dns64RuntimeConfig>,
-    /// DNS-over-TLS listener runtime.
     pub dot: DotRuntimeConfig,
-    /// DNS-over-HTTPS listener runtime.
     pub doh: DohRuntimeConfig,
-    /// DNS-over-Quic listener runtime.
     pub doq: DoqRuntimeConfig,
-    /// RFC 2136 dynamic update runtime.
     pub dynamic_update: DynamicUpdateRuntimeConfig,
-    /// Zone-transfer runtime policy.
     pub zone_transfer: ZoneTransferRuntimeConfig,
     /// Require a valid RFC 7873 server cookie on UDP queries.
     pub require_cookie: bool,
-    /// Anycast activation guard.
     pub anycast: AnycastRuntimeConfig,
 }
 
@@ -163,18 +117,11 @@ pub enum EncryptedTransport {
     Doq,
 }
 
-// ---------------------------------------------------------------------------
-// TTL / cache
-// ---------------------------------------------------------------------------
-
 /// Response TTL policy in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TtlRuntimeConfig {
-    /// Default TTL applied to records served from a zone.
     pub default_ttl: u32,
-    /// Floor applied to GeoIP-selected answers.
     pub min_geo_ttl: u32,
-    /// TTL used for synthesized/negative authoritative answers.
     pub negative_cache_ttl: u32,
 }
 
@@ -182,11 +129,8 @@ pub struct TtlRuntimeConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheRuntimeConfig {
     pub enabled: bool,
-    /// Maximum entry count.
     pub capacity: usize,
-    /// Upper clamp applied to every stored record.
     pub max_ttl: Duration,
-    /// Lower clamp applied to every stored record.
     pub min_ttl: Duration,
     /// Serve-stale window; `None` when serve-stale is disabled.
     pub serve_stale: Option<ServeStaleRuntimeConfig>,
@@ -208,17 +152,13 @@ pub struct ServeStaleRuntimeConfig {
     pub max_stale_count: usize,
 }
 
-// ---------------------------------------------------------------------------
-// Limits
-// ---------------------------------------------------------------------------
-
 /// Connection, query, and response bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitsRuntimeConfig {
     pub max_tcp_connections: usize,
     /// Cap on concurrently accepted connections per encrypted listener
     /// (DoT, DoH, DoQ). Unlike plain TCP, the encrypted listeners had no cap
-    /// before phase 03 (audit D33).
+    ///; each listener is capped to bound concurrent connections.
     pub max_encrypted_connections: usize,
     pub max_concurrent_queries: usize,
     pub max_query_size: usize,
@@ -232,17 +172,11 @@ pub struct LimitsRuntimeConfig {
     pub udp_buffer_size: usize,
 }
 
-// ---------------------------------------------------------------------------
-// Rate limiting / RRL
-// ---------------------------------------------------------------------------
-
 /// Whether DNS rate limiting uses the shared process limiter or a
 /// dedicated per-server limiter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsRateLimitModeRuntime {
-    /// Reuse the composition-owned shared limiter.
     Shared,
-    /// Build a limiter dedicated to this DNS server.
     Dedicated,
 }
 
@@ -261,10 +195,6 @@ pub struct RrlRuntimeConfig {
     pub enabled: bool,
 }
 
-// ---------------------------------------------------------------------------
-// Firewall
-// ---------------------------------------------------------------------------
-
 /// Implemented DNS firewall controls.
 ///
 /// `default_action` and `max_rules` are persisted but have no runtime
@@ -281,10 +211,6 @@ pub struct DnsFirewallRuntimeConfig {
     pub block_zone_transfers: bool,
 }
 
-// ---------------------------------------------------------------------------
-// EDNS / DNS64 / coalescing
-// ---------------------------------------------------------------------------
-
 /// EDNS Client Subnet filtering for the authoritative path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EcsRuntimeConfig {
@@ -297,9 +223,7 @@ pub struct EcsRuntimeConfig {
 /// RFC 6147 DNS64 runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dns64RuntimeConfig {
-    /// Well-known prefix `64:ff9b::/96` (or an operator-provided literal).
     pub prefix: Ipv6Addr,
-    /// Suppress AAAA synthesis so the AAAA answer passes through unchanged.
     pub exclude_aaaa_synthesis: bool,
 }
 
@@ -310,13 +234,8 @@ pub struct QueryCoalescingRuntimeConfig {
     pub max_wait: Duration,
     pub max_entries: usize,
     pub entry_ttl: Duration,
-    /// Background cleanup cadence for expired coalescer entries.
     pub cleanup_interval: Duration,
 }
-
-// ---------------------------------------------------------------------------
-// Encrypted transports
-// ---------------------------------------------------------------------------
 
 /// DoT listener runtime. Certificate material is composition/provider owned
 /// (`CertResolver`); persisted `tls_cert_path`/`tls_key_path`/
@@ -353,10 +272,6 @@ pub struct DoqRuntimeConfig {
     pub idle_timeout: Duration,
 }
 
-// ---------------------------------------------------------------------------
-// Update / transfer / anycast
-// ---------------------------------------------------------------------------
-
 /// RFC 2136 dynamic update runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DynamicUpdateRuntimeConfig {
@@ -390,10 +305,6 @@ pub struct AnycastRuntimeConfig {
     /// When `true`, `DnsServer::start()` must fail closed.
     pub enabled: bool,
 }
-
-// ---------------------------------------------------------------------------
-// DNSSEC / HSM / zones / TSIG
-// ---------------------------------------------------------------------------
 
 /// DNSSEC algorithm identifiers owned by DNS runtime. The persisted enum is
 /// mapped by the application adapter; this type is the runtime vocabulary.
@@ -456,9 +367,7 @@ pub struct DnssecRuntimeConfig {
 /// HSM backend selector owned by DNS runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HsmProviderRuntime {
-    /// Hardware PKCS#11 token.
     Pkcs11,
-    /// Software backend (test/dev only).
     Soft,
 }
 
@@ -469,7 +378,6 @@ pub enum HsmProviderRuntime {
 pub struct HsmRuntimeConfig {
     pub enabled: bool,
     pub provider: HsmProviderRuntime,
-    /// PKCS#11 module path.
     pub module_path: String,
     pub slot_id: Option<usize>,
     /// Never logged, never included in conversion errors.
@@ -533,10 +441,6 @@ pub struct ZoneRecordSpec {
     pub priority: Option<u32>,
 }
 
-// ---------------------------------------------------------------------------
-// TSIG
-// ---------------------------------------------------------------------------
-
 /// TSIG MAC algorithm identifiers owned by DNS runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TsigAlgorithmRuntime {
@@ -595,7 +499,6 @@ impl TsigAlgorithmRuntime {
 /// length-checked by the application adapter.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TsigRuntimeKey {
-    /// Key name (FQDN form, e.g. `transfer-key.`).
     pub name: String,
     /// Decoded shared secret. Never logged.
     pub secret: Vec<u8>,
@@ -612,10 +515,6 @@ impl std::fmt::Debug for TsigRuntimeKey {
             .finish()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Recursive runtime subtree
-// ---------------------------------------------------------------------------
 
 /// Parsed IP network used by recursive ACL and transfer allowlists.
 ///
@@ -886,7 +785,7 @@ impl RecursiveRuntimeConfig {
     /// the host resolver configuration). Google/Cloudflare addresses are not
     /// produced here because those modes construct their own resolver.
     ///
-    /// See the Phase 127 closeout finding on hostname-only upstream lists.
+    /// Hostname-only upstreams require an explicit resolver provider.
     pub fn upstream_ips(&self) -> Vec<IpAddr> {
         match &self.upstream {
             RecursiveUpstreamRuntime::CustomEndpoints(endpoints) => endpoints
@@ -901,10 +800,6 @@ impl RecursiveRuntimeConfig {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Disabled-transport constructors
-// ---------------------------------------------------------------------------
 
 /// A disabled DoT runtime: no bind address is fabricated for a transport that
 /// will never bind.
@@ -950,35 +845,13 @@ pub fn disabled_doq() -> DoqRuntimeConfig {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
-/// DNS-owned Unix-time helper (Phase 129 Workstream A).
-///
-/// Returns `0` for pre-epoch clocks instead of panicking, and installs no
-/// global clock singleton.
-///
-/// Phase 129 replaces the `synvoid_core::time` call sites with this helper.
-#[allow(dead_code)]
-pub(crate) fn dns_unix_timestamp_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-/// DNS-owned IPv4 prefix mask (Phase 129 Workstream C).
+/// DNS-owned IPv4 prefix mask.
 ///
 /// `/0` yields `0`. Out-of-range lengths return `u32::MAX` rather than
 /// shifting by the full word width, which would panic in debug builds.
 ///
-/// Parity note: this returns `u32::MAX` for lengths above `/32`, matching
-/// `synvoid_core::net::ipv4_prefix_mask`. An earlier revision of this helper
-/// returned `0` there, which would have masked a client subnet down to
-/// `0.0.0.0` instead of leaving it intact. The only call site (`edns.rs` ECS
-/// truncation) cannot reach an out-of-range length today, but the helper is
-/// `pub(crate)` and the divergence is not worth carrying.
+/// Lengths above `/32` return `u32::MAX`, preserving the address instead of
+/// masking it to `0.0.0.0`. The ECS caller currently supplies valid lengths.
 pub(crate) fn dns_ipv4_prefix_mask(prefix: u8) -> u32 {
     match prefix {
         0 => 0,
@@ -987,17 +860,10 @@ pub(crate) fn dns_ipv4_prefix_mask(prefix: u8) -> u32 {
     }
 }
 
-/// Private helper used by the conversion path to normalize an IPv4 literal
-/// into a `SocketAddr`-ready form. Kept private to this module so the public
-/// runtime API stays small.
-#[allow(dead_code)]
-pub(crate) fn socket_addr_v4(ip: Ipv4Addr, port: u16) -> SocketAddr {
-    SocketAddr::from((ip, port))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
 
     #[test]
     fn ip_network_contains_matches_cidr_semantics() {
@@ -1038,11 +904,6 @@ mod tests {
         assert_eq!(dns_ipv4_prefix_mask(33), u32::MAX);
         assert_eq!(dns_ipv4_prefix_mask(64), u32::MAX);
         assert_eq!(dns_ipv4_prefix_mask(255), u32::MAX);
-    }
-
-    #[test]
-    fn unix_timestamp_is_not_panicking() {
-        assert!(dns_unix_timestamp_secs() > 1_600_000_000);
     }
 
     #[test]
@@ -1282,12 +1143,6 @@ pub(crate) mod test_fixtures {
     impl RecursiveCacheBuilder {
         pub fn new() -> Self {
             Self::default()
-        }
-
-        #[allow(dead_code)]
-        pub fn capacity(mut self, capacity: usize) -> Self {
-            self.config.capacity = capacity;
-            self
         }
 
         pub fn negative_ttl_secs(mut self, secs: u64) -> Self {

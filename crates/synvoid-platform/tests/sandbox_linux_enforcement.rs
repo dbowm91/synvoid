@@ -1,18 +1,11 @@
-//! Native Linux Landlock + seccomp enforcement tests (Phase 81 Workstream C,
-//! Phase 83 Workstream B).
+//! Native Linux Landlock and seccomp enforcement tests.
 //!
-//! Never Landlocks/seccomps the test runner: every enforcement case runs in
-//! a child process (the test binary re-executed with `SYNVOID_SANDBOX_PROBE`
-//! set). The child applies the sandbox first, then attempts one operation
-//! and exits with a machine-readable code: 0 = enforced-as-expected,
-//! 2 = sandbox did NOT enforce, 1 = harness error.
-//!
-//! Non-Linux hosts compile this file to an empty target
-//! (`#![cfg(target_os = "linux")]`). The Linux CI host runs the enforcement
-//! test when its kernel advertises the required ABI; if the CI environment
-//! lacks Landlock, an explicit unsupported result is emitted (never a
-//! silent skip-as-success) and a native qualification host's successful
-//! enforcement is the release evidence.
+//! Every case runs in a re-executed child process, never the test runner. The
+//! child applies the sandbox and returns a machine-readable enforced, failed,
+//! or harness-error status. Non-Linux hosts compile an empty target.
+//! Linux CI reports unsupported when the kernel lacks the required ABI rather
+//! than silently succeeding; native qualification evidence requires actual
+//! enforcement on a supported host.
 
 #![cfg(target_os = "linux")]
 
@@ -52,7 +45,6 @@ fn child_main() -> i32 {
     let write_dir = PathBuf::from(std::env::var(WRITE_ENV).unwrap_or_default());
     match mode.as_str() {
         "probe-status" => {
-            // Reports the actual Landlock status: 0 = available, 3 = unsupported.
             use synvoid_platform::sandbox::{ProcessSandbox, SandboxLevel};
             if ProcessSandbox::new(SandboxLevel::Basic).is_supported() {
                 0
@@ -74,8 +66,8 @@ fn child_main() -> i32 {
                 return 1;
             }
             match std::fs::read(denied.join("secret.txt")) {
-                Ok(_) => 2,  // NOT enforced
-                Err(_) => 0, // enforced
+                Ok(_) => 2, // NOT enforced
+                Err(_) => 0,
             }
         }
         "allowed-write" => {
@@ -97,7 +89,7 @@ fn child_main() -> i32 {
                     let _ = std::fs::remove_file(denied.join("child_evil.txt"));
                     2 // NOT enforced
                 }
-                Err(_) => 0, // enforced
+                Err(_) => 0,
             }
         }
         "no-new-privs" => {
@@ -185,14 +177,6 @@ fn child_main() -> i32 {
             }
         }
         "seccomp-exec-denied" => {
-            // exec of a new program must fail: the exec-only guarantee
-            // request installs the seccomp category and no filesystem
-            // mechanism. Probe via a raw syscall to isolate exec-denial
-            // from clone-denial (a Command::spawn
-            // would conflate the two). Exit-code trick: on success the
-            // image is REPLACED and we never return, so the replacement
-            // must exit nonzero (/bin/false → 1) while denial returns to
-            // us (→ 0). A missing /bin/false is a harness error.
             if !std::path::Path::new("/bin/false").exists() {
                 return 1;
             }
@@ -250,8 +234,8 @@ fn child_main() -> i32 {
                 return 1;
             }
             match std::fs::read(denied.join("secret.txt")) {
-                Ok(_) => 2,  // NOT enforced
-                Err(_) => 0, // enforced
+                Ok(_) => 2, // NOT enforced
+                Err(_) => 0,
             }
         }
         "worker-required-unsupported-guarantee" => {
@@ -295,8 +279,7 @@ fn enter_guarantee(
         .map_err(|error| error.to_string())
 }
 
-/// The worker's production guarantee shape (Phase 08): filesystem policy only,
-/// no network/exec denial, calling thread plus future descendants.
+/// Worker guarantee shape: filesystem policy only, with no network/exec denial.
 fn worker_request(
     allowed: &std::path::Path,
     write: &std::path::Path,

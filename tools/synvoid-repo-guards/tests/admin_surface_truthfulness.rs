@@ -1,26 +1,7 @@
-//! B-3 — the admin HTTP control plane mount state.
-//!
-//! ## History
-//!
-//! `src/admin/` (~20k lines: router, middleware, handlers, OpenAPI, state,
-//! alerting, metrics publisher) plus `crates/synvoid-admin/` compiled into every
-//! worker while the single public entry point, `create_admin_router`
-//! (`src/admin/mod.rs`), had no production caller. The WAF/Admin
-//! deployment-truthfulness campaign mounted it
-//! (`src/server/listener_tasks.rs::spawn_admin_service`, per-worker listener
-//! on `[admin] bind_address:port`, drained via `shutdown_and_drain`).
-//! `start_metrics_publisher` still has no caller.
-//!
-//! The binding doc `architecture/admin_control_plane_authority.md` (and
-//! `AGENTS.md`) describe this API as *the* control plane, with authority,
-//! propagation and audit semantics.
-//!
-//! ## What this gate enforces
-//!
-//! The pairing, not a policy. Either the router is mounted (and this gate is
-//! updated/removed), or the binding doc says plainly that it is not. A
-//! behavioural test cannot express "this documented surface does not exist";
-//! what it can do is refuse to let the two drift apart silently.
+//! Checks that the admin-router mount state matches its operator-facing
+//! authority documentation. A behavioral test cannot establish that an
+//! unmounted documented surface is available, so this guard compares the
+//! production call sites with the documented shipping marker.
 
 use std::fs;
 use std::path::Path;
@@ -92,7 +73,7 @@ fn has_production_caller() -> (bool, String) {
     (mounted, callers.join(", "))
 }
 
-/// B-3: the mounted-admin marker and the code must agree.
+/// The mount state and the documented shipping marker must agree.
 #[test]
 fn admin_surface_mounting_pairing() {
     let root = workspace_root();

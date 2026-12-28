@@ -109,13 +109,12 @@ fn build_yara_rules_manager(
         node_id.to_string(),
         mesh_config.role,
         None, // signer handled inside YaraRulesManager typically
-        None, // feed_mgr
+        None,
         None, // data_dir (mirrors the control plane: no shared-directory fallback)
     ));
 
-    // Phase 26: inject the narrow execution-boundary validator. Mesh itself
-    // never links yara-x; this closure runs in the supervisor composition
-    // root, which owns `synvoid-yara`.
+    // Keep YARA compilation behind the supervisor-owned validator; mesh does
+    // not link the YARA engine.
     struct BoundaryValidator;
     impl synvoid_mesh::yara_rules::YaraSyntaxValidator for BoundaryValidator {
         fn validate(&self, rules: &str) -> Result<(), String> {
@@ -153,20 +152,11 @@ impl synvoid_mesh::yara_rules::YaraRuleApplyListener for YaraRuleDeliveryListene
     }
 }
 
-/// Bind mesh-approved YARA generations to worker IPC delivery.
+/// Deliver mesh-approved YARA source and digest to unified-server workers.
 ///
-/// Every unified-server worker receives `Message::MasterYaraRulesUpdate`
-/// `(version, source text, sha256(source))` and recompiles locally; the CPU
-/// worker is excluded because its executor already sends
-/// `CpuTaskPayload::YaraLoad` through its own path. No shared filesystem and
-/// no compiled bytes are involved.
-///
-/// The already-active generation (e.g. restored from disk) is delivered once
-/// on attach so a control plane created after startup does not wait for the
-/// next apply.
-///
-/// Returns the pump task handle; the caller owns it (the control plane aborts
-/// it on drop).
+/// Workers compile locally; no compiled bytes or shared filesystem are used.
+/// The active generation is delivered on attach, and the caller owns the pump
+/// task handle.
 #[cfg(feature = "mesh")]
 pub fn attach_yara_rule_delivery(
     manager: &Arc<YaraRulesManager>,
@@ -257,7 +247,6 @@ pub fn run_mesh_agent_mode(config_path: Option<PathBuf>, _foreground: bool) {
     rt.block_on(async {
         tracing::info!("Starting standalone Mesh Agent (Control Plane)");
 
-        // Initialize block store for threat intel
         let data_dir = main_config.persistence.data_dir.as_ref().map(PathBuf::from);
         let block_store = Arc::new(BlockStore::new(
             true,
@@ -492,7 +481,6 @@ pub async fn init_mesh_control_plane(
         }),
     ));
 
-    // threat_intel.set_raft_client(raft_client); // Removed: set_raft_client doesn't exist on ThreatIntelligenceManager
     threat_intel.start_background_tasks();
 
     let yara_rules_out = build_yara_rules_manager(&mesh_config, node_id.as_str());

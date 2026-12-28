@@ -58,10 +58,6 @@ pub fn runtime_config_from_persisted(
         persisted.protocols.clone()
     };
 
-    // Exact ports become PortManager's stable mode: simultaneous, no
-    // rotation, no random substitution. The protocol detector still chooses
-    // the per-connection banner, so the service label is only a responder
-    // hint.
     runtime.stable_ports = persisted
         .ports
         .iter()
@@ -380,17 +376,14 @@ impl HoneypotRuntime {
 
     /// Spawn this runtime's startup runner and hand the task to the controller.
     ///
-    /// `build_port_honeypot` must construct the runner before a controller can
-    /// exist, so the composition root starts it here, exactly once. The
-    /// controller then owns the only task: `PortHoneypotController::stop`
-    /// awaits the runner teardown and the writer drain, and worker shutdown
-    /// stops the honeypot through the controller instead of aborting a
+    /// `build_port_honeypot` constructs the runner before a controller exists,
+    /// so the composition root starts it here exactly once. The controller owns
+    /// the only task: `stop` awaits runner teardown and writer drain; worker
+    /// shutdown stops through the controller instead of aborting a
     /// `legacy_handles` entry (which could drop a queued connection row).
     ///
-    /// Returns `false` when there is no runner (disabled or failed startup) or
-    /// when a runner task is already owned, so a second call cannot start a
-    /// second runner. Must be called from inside the worker runtime; outside
-    /// one it logs an error and returns `false` rather than panicking.
+    /// Returns `false` when there is no runner or a task is already owned, so a
+    /// second call cannot start a second runner; outside the worker runtime it logs.
     pub fn spawn_owned_runner(&self) -> bool {
         let Some(runner) = self.runner.clone() else {
             return false;
@@ -466,10 +459,7 @@ mod tests {
         HoneypotControlSink, HoneypotControlSinkError,
     };
 
-    /// Loopback-only runtime config on a probed ephemeral port.
-    ///
     /// The runner publishes the *requested* port, so `0` must not be used: it
-    /// would be reported as-is and could not be connected to.
     fn loopback_runtime_config() -> (RuntimeHoneypotConfig, u16) {
         let probe =
             std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("probe bind");
@@ -511,7 +501,6 @@ mod tests {
         }
     }
 
-    /// The startup runner is started once and its task belongs to the
     /// controller, so worker shutdown (and admin disable) can await the drain.
     #[tokio::test]
     async fn startup_runner_is_owned_by_the_controller_exactly_once() {
@@ -555,15 +544,12 @@ mod tests {
         assert!(!runtime.is_running());
         assert!(runtime.active_ports().is_empty());
 
-        // Admin disable -> enable: the new runner starts after the old task
-        // exited, so the writers never overlap.
         controller.start().await.expect("restart after stop");
         assert!(controller.has_task());
         wait_until_realized(&runtime).await;
         controller.stop().await.expect("final stop drains");
     }
 
-    /// A disabled or failed runtime has no runner and never spawns a task.
     #[tokio::test]
     async fn disabled_runtime_does_not_spawn_a_runner() {
         let (config, _port) = loopback_runtime_config();
@@ -583,7 +569,6 @@ mod tests {
         assert!(runtime.active_ports().is_empty());
     }
 
-    /// Loopback-only controller with an ephemeral port and in-memory storage.
     #[cfg(feature = "mesh")]
     fn test_controller(mesh_control_enabled: bool) -> Arc<PortHoneypotController> {
         let config = RuntimeHoneypotConfig {

@@ -57,7 +57,6 @@ pub fn Logs() -> Html {
     let ws_connected = use_state(|| false);
     let ws_ref = use_mut_ref(|| None::<WebSocket>);
 
-    // Fetch initial logs from REST
     {
         let entries = entries.clone();
         let loading = loading.clone();
@@ -94,7 +93,6 @@ pub fn Logs() -> Html {
         });
     }
 
-    // WebSocket for real-time streaming
     {
         let entries = entries.clone();
         let ws_connected = ws_connected.clone();
@@ -172,7 +170,6 @@ pub fn Logs() -> Html {
         });
     }
 
-    // Auto-scroll to bottom when new entries arrive
     {
         let entries = entries.clone();
         let auto_scroll = auto_scroll.clone();

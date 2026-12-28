@@ -9,6 +9,7 @@ use synvoid_dns::transfer::{TransferAcl, ZoneTransfer, IXFR_QUERY_TYPE};
 use synvoid_dns::tsig::TsigVerifier;
 
 use support::query::encode_qname;
+use support::response::parse_axfr_messages;
 use support::zone::{update_soa_value, zone_with_records, zone_with_soa};
 
 fn build_axfr_query(zone_name: &str) -> Vec<u8> {
@@ -56,77 +57,6 @@ fn build_ixfr_query(zone_name: &str, serial: u32) -> Vec<u8> {
     let rdata_len = buf.len() - rdata_start;
     buf[rdata_pos..rdata_pos + 2].copy_from_slice(&(rdata_len as u16).to_be_bytes());
     buf
-}
-
-struct ParsedRecord {
-    record_type: u16,
-    #[allow(dead_code)]
-    rdata: Vec<u8>,
-}
-
-fn skip_name(buf: &[u8], pos: &mut usize) {
-    while *pos < buf.len() {
-        let b = buf[*pos];
-        if b == 0 {
-            *pos += 1;
-            return;
-        }
-        if b & 0xC0 == 0xC0 {
-            *pos += 2;
-            return;
-        }
-        *pos += 1 + b as usize;
-    }
-}
-
-#[allow(dead_code)]
-fn extract_soa_serial(rdata: &[u8]) -> u32 {
-    let mut pos = 0;
-    skip_name(rdata, &mut pos);
-    skip_name(rdata, &mut pos);
-    if pos + 4 <= rdata.len() {
-        u32::from_be_bytes(rdata[pos..pos + 4].try_into().unwrap())
-    } else {
-        0
-    }
-}
-
-fn parse_axfr_messages(messages: &[Vec<u8>]) -> Vec<Vec<ParsedRecord>> {
-    let mut all = Vec::new();
-    for buf in messages {
-        let mut records = Vec::new();
-        if buf.len() < 12 {
-            continue;
-        }
-        let qd = u16::from_be_bytes([buf[4], buf[5]]);
-        let an = u16::from_be_bytes([buf[6], buf[7]]);
-        let mut pos = 12;
-        for _ in 0..qd {
-            skip_name(buf, &mut pos);
-            pos += 4;
-        }
-        for _ in 0..an {
-            skip_name(buf, &mut pos);
-            if pos + 10 > buf.len() {
-                break;
-            }
-            let rtype = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
-            pos += 8;
-            let rdlen = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
-            pos += 2;
-            if pos + rdlen > buf.len() {
-                break;
-            }
-            let rdata = buf[pos..pos + rdlen].to_vec();
-            pos += rdlen;
-            records.push(ParsedRecord {
-                record_type: rtype,
-                rdata,
-            });
-        }
-        all.push(records);
-    }
-    all
 }
 
 fn test_verifier() -> Arc<TsigVerifier> {

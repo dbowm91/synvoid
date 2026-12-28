@@ -1,32 +1,9 @@
-//! The authoritative lookup state machine (phase 09 R1).
+//! Shared authoritative lookup for signed and unsigned answers.
 //!
-//! One algorithm, used by the signed and the unsigned answer path. It reads
-//! the phase-05 canonical owner index ([`ZoneDenial`]) rather than probing the
-//! record map for the exact question: the index already knows every
-//! authoritative owner, every empty non-terminal, and every delegation, so a
-//! wildcard, a referral and a name error are different outcomes of one walk
-//! instead of three unrelated blocks.
-//!
-//! Order of the walk (RFC 1034 §3.6.2, RFC 4592, RFC 6672 §3.2):
-//!
-//! 1. a zone cut at or above the qname is a **referral** — a parent never
-//!    answers a child's names from its own data. At the cut itself only `NS`
-//!    (the parent's delegation RRset) and `DS` (parent-side data) are answered
-//!    locally;
-//! 2. an exact owner answers the qtype, or follows a `CNAME` chain
-//!    (loop-guarded, in-zone targets only), or is `NODATA`;
-//! 3. the qname existing as an **empty non-terminal** is `NODATA`, and a
-//!    wildcard is never consulted for a name that exists;
-//! 4. a `DNAME` at the closest encloser synthesizes the CNAME and carries the
-//!    DNAME (RFC 6672 §3.1);
-//! 5. `*.<closest encloser>` answers the qname when it exists (RFC 4592),
-//!    including the CNAME-at-wildcard case and wildcard NODATA;
-//! 6. otherwise the name does not exist.
-//!
-//! The outcome is a description only — no wire encoding, no signing and no
-//! denial proof selection happen here. The query path builds the response and
-//! selects the phase-05 proof from the outcome (a wildcard answer needs the
-//! next-closer proof, a name error needs the covering proof, and so on).
+//! The walk uses [`ZoneDenial`] to distinguish referrals, exact owners, empty
+//! non-terminals, DNAME, wildcards, NODATA, and nonexistent names. RFC 1034 §3.6.2,
+//! RFC 4592, and RFC 6672 define these outcomes; response encoding and denial
+//! proof selection remain in the query path.
 
 use std::collections::HashSet;
 
@@ -157,7 +134,6 @@ impl Zone {
             return self.synthesize_dname(&qname, &encloser, dname);
         }
 
-        // Step 5: the wildcard at the closest encloser.
         let wildcard = format!("*.{encloser}");
         if self.denial.is_owner(&wildcard) {
             if let Some(records) = self.rrset(&wildcard, qtype) {
@@ -175,7 +151,6 @@ impl Zone {
             return LookupOutcome::WildcardNoData { wildcard };
         }
 
-        // Step 6.
         LookupOutcome::NxDomain
     }
 

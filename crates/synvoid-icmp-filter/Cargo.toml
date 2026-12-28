@@ -10,10 +10,9 @@ description = "ICMP filtering with eBPF and nftables fallback"
 default = []
 icmp-ebpf = ["dep:aya"]
 icmp-pf = []
-# Outcome A (Phase 86): WFP is the primary supported Windows enforcement
-# lane (typed protocol/ICMP conditions + engine transactions). The Windows
-# Firewall COM lane (icmp-winfw) is retained only as a documented
-# compatibility fallback (no transactions, no rate limiting, no readback).
+# WFP is the primary Windows enforcement lane (typed protocol/ICMP conditions
+# + engine transactions); icmp-winfw is a compatibility fallback with no
+# transactions, rate limiting, or readback.
 icmp-winfw = ["dep:windows_firewall"]
 icmp-wfp = ["dep:wfp", "dep:windows-sys"]
 
@@ -28,10 +27,9 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 aya = { version = "0.13", optional = true }
 
-# Windows enforcement backends (Phase 86: every retained backend feature
-# activates every dependency it requires; nothing is claimed by source
-# presence alone). wfp 0.2 (mullvad, MIT/Apache) supplies typed ICMP
-# conditions + transactions; windows_firewall 0.8 supplies the COM fallback.
+# Every retained Windows backend feature activates every dependency it
+# requires. wfp 0.2 supplies typed ICMP conditions + transactions;
+# windows_firewall 0.8 supplies the COM fallback.
 [target.'cfg(windows)'.dependencies]
 wfp = { version = "0.2", optional = true }
 windows_firewall = { version = "0.8", optional = true }

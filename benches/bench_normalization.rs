@@ -1,12 +1,6 @@
-//! Phase 49: WAF normalization + request benchmark truth.
+//! WAF normalization and request-path benchmarks.
 //!
-//! Methodology corrections (performance campaign Phase 49):
-//! - The Tokio runtime is constructed ONCE per benchmark case, outside the
-//!   Criterion timed loop. Previously `Runtime::new()` ran inside `b.iter`,
-//!   timing runtime construction/teardown as though it were detector latency.
-//! - All async `AttackDetector::check_request` benches execute under a real
-//!   multi-thread Tokio runtime, matching production scheduling (the detector
-//!   spawns Tokio tasks). A futures single-thread executor is not used.
+//! Async detector cases use a real multi-thread Tokio runtime, constructed once per case outside the timed loop.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use http::HeaderMap;
@@ -427,7 +421,7 @@ fn benchmark_concurrency(c: &mut Criterion) {
     group.finish();
 }
 
-/// Framing/body-policy common path (Phase 24 hot path).
+/// Common request framing and body-policy checks.
 ///
 /// Measures the canonical fail-closed validators on benign vs adversarial
 /// header sets: the per-request cost paid before routing/WAF evaluation.

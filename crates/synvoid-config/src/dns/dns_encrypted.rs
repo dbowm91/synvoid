@@ -30,7 +30,7 @@ fn default_dot_port() -> u16 {
     853
 }
 
-/// Phase 45: shared bind-address/port validation for encrypted transports.
+/// Validate bind address and port settings for encrypted transports.
 /// An enabled transport must name an explicit, parseable IP and a non-zero
 /// port so invalid addresses fail at validation time — before listener
 /// startup — with the same semantics as `dns.bind_address`/`dns.port`.

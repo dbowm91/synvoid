@@ -1,5 +1,5 @@
 # TEST FIXTURE - NOT FOR PRODUCTION
-# DNS disabled configuration for Phase 16 runtime operations drill
+# DNS disabled configuration for runtime operations test
 # Note: DNS is feature-gated (dns feature). This config explicitly disables it.
 
 [server]

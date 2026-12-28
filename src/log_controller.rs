@@ -51,14 +51,11 @@ pub fn set_log_level(level: &str) -> Result<String, String> {
     Ok(level_lower)
 }
 
-// ── Per-site access-log sinks (audit finding M3, design A) ───────────────
-//
-// One `BufWriter<File>` per site that declares a `[logging] path`, fed by a
-// bounded channel and drained by a dedicated writer task. The request path only
-// ever calls `try_send`: logging must never block a response, so a full channel
-// drops the line and counts it instead. A site with no `path` keeps today's
-// behaviour exactly — it has no sink here and the caller falls back to the
-// process-wide access-log sink.
+// Per-site access log sinks: one `BufWriter<File>` per site declaring a
+// `[logging] path`, fed by a bounded channel and drained by a writer task. The
+// request path only calls `try_send` so logging never blocks a response; a full
+// channel drops the line and counts it. A site with no `path` has no sink here
+// and falls back to the process-wide access-log sink.
 
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -106,10 +103,9 @@ pub struct SiteLogSink {
     state: Mutex<SinkState>,
     /// `None` once [`SiteLogSink::close`] has taken it.
     ///
-    /// The writer task holds an `Arc<Self>`, so while the sink also kept a
-    /// sender the task was an owner of the channel it reads from and
-    /// `recv()` could never observe closure. Putting the sender behind the
-    /// lock is what makes the explicit close possible (audit finding C5).
+    /// The writer task holds an `Arc<Self>`; if the sink also kept a sender,
+    /// the channel would never close. Keeping the sender behind the lock makes
+    /// the explicit close possible.
     tx: Mutex<Option<mpsc::Sender<String>>>,
     dropped: AtomicU64,
     write_errors: AtomicU64,
@@ -160,10 +156,9 @@ fn rotated_path(path: &Path, stamp_nanos: u128, sequence: u64) -> PathBuf {
 
 /// The first free name at or after `candidate`.
 ///
-/// `rename(2)` replaces its target on Unix, so a rotation that reused a name
-/// would silently destroy the previous segment (audit finding C10). The
-/// nanosecond stamp plus the sequence keeps two rotations distinct; this
-/// probe keeps them distinct even when that name is already taken on disk.
+/// `rename(2)` replaces its target on Unix, so rotation must never reuse a
+/// name. The nanosecond stamp plus the sequence keeps two rotations distinct;
+/// this probe keeps them distinct even when that name is already on disk.
 fn unique_rotated_path(candidate: PathBuf) -> PathBuf {
     if !candidate.exists() {
         return candidate;
@@ -211,8 +206,6 @@ impl SiteLogSink {
         tokio::spawn(async move {
             while let Some(line) = rx.recv().await {
                 sink.write_line(&line);
-                // Durability without per-line fsync: once the queue drains, push
-                // the buffered tail to the OS so a reader sees the line.
                 if rx.is_empty() {
                     sink.flush();
                 }
@@ -290,11 +283,8 @@ impl SiteLogSink {
 
     /// Stop accepting lines and let the writer task end.
     ///
-    /// Taking the sender is what unblocks `rx.recv()`: the task holds an
-    /// `Arc` of this sink, so while the sink also kept a sender the channel
-    /// could never close (audit finding C5) and the task plus its file
-    /// descriptor outlived the site. Lines already queued are still drained
-    /// and flushed by the task before it exits, so closing right after the
+    /// Taking the sender unblocks `rx.recv()`; lines already queued are still
+    /// drained and flushed before the task exits, so closing right after the
     /// last `enqueue` does not lose them.
     pub fn close(&self) {
         let sender = self.tx.lock().take();
@@ -328,8 +318,7 @@ impl SiteLogSink {
             .is_err()
         {
             // Keep the handle: the next line retries and counts again. Turning
-            // the sink off here discarded every later line with no metric
-            // (audit finding C10).
+            // the sink off here would discard every later line with no metric.
             self.record_write_error();
             return;
         }
@@ -464,10 +453,9 @@ impl SiteLogSink {
                 };
             }
             Err(error) => {
-                // Keep the previous handle: the lines still land in the file
-                // it points at, and the failure is counted. Setting the
-                // writer to `None` here turned every later line into a silent
-                // discard (audit finding C10).
+                // Keep the previous handle: lines still land in the file it
+                // points at, and the failure is counted. Setting the writer to
+                // `None` here turned later lines into a silent discard.
                 self.record_rotation_failure(&error, "site access log could not be reopened");
             }
         }
@@ -537,11 +525,9 @@ impl SiteLogRegistry {
 
     /// Open, close and swap sinks so the registry matches `desired`.
     ///
-    /// A changed path opens the replacement first and only then swaps, so a
-    /// failed open leaves the site on its previous file instead of losing it.
-    /// Superseded sinks are closed *after* the swap: removing the map entry
-    /// drops one owner and `close` drops the sender, so the writer task can
-    /// drain, exit and release its descriptor (audit finding C5).
+    /// A changed path opens the replacement before swapping, so a failed open
+    /// leaves the site on its previous file. Superseded sinks are closed after
+    /// the swap so the writer task can drain, exit, and release its descriptor.
     pub fn reconcile(&self, desired: &HashMap<String, SiteLogSpec>) -> ReconcileOutcome {
         let mut outcome = ReconcileOutcome::default();
         let mut open: HashMap<String, Arc<SiteLogSink>> = HashMap::new();
@@ -685,7 +671,6 @@ mod site_log_registry_tests {
             .collect()
     }
 
-    /// The writer task is asynchronous; poll the file rather than sleeping a
     /// fixed interval, so the test is fast on an idle machine and still bounded.
     async fn wait_for(path: &Path, needle: &str) {
         for _ in 0..400 {
@@ -703,8 +688,6 @@ mod site_log_registry_tests {
         );
     }
 
-    /// M3 design A: two sites with distinct paths produce two files, and neither
-    /// contains the other's lines.
     #[tokio::test]
     async fn site_with_a_path_writes_only_its_own_lines() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -733,8 +716,6 @@ mod site_log_registry_tests {
         assert!(!shop_text.contains("blog-only-line"), "{shop_text:?}");
     }
 
-    /// A site with no `path` keeps today's global sink: no spec, no file, and
-    /// `dispatch` tells the caller to fall through.
     #[tokio::test]
     async fn site_without_a_path_uses_the_global_sink() {
         let logging = crate::config::site::SiteLoggingConfig {
@@ -755,10 +736,6 @@ mod site_log_registry_tests {
     }
 
     /// A full channel drops and counts instead of blocking the caller.
-    ///
-    /// The test runs on a current-thread runtime and never awaits inside the
-    /// loop, so the writer task cannot drain the queue: every line past the
-    /// capacity must be dropped by `try_send`.
     #[tokio::test]
     async fn full_log_channel_drops_and_counts_without_blocking() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -781,7 +758,6 @@ mod site_log_registry_tests {
         assert_eq!(sink.write_errors(), 0);
     }
 
-    /// SIGHUP reopens the configured path after an external logrotate moved it.
     #[tokio::test]
     async fn sighup_reopens_site_logs() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -792,7 +768,6 @@ mod site_log_registry_tests {
         registry.dispatch("blog", "before-rotate");
         wait_for(&path, "before-rotate").await;
 
-        // What logrotate does: move the live file, then signal the process.
         let moved = dir.path().join("blog.access.log.1");
         std::fs::rename(&path, &moved).expect("move the live log aside");
         assert!(!path.exists());
@@ -810,8 +785,6 @@ mod site_log_registry_tests {
         assert!(!current_text.contains("before-rotate"), "{current_text:?}");
     }
 
-    /// A reload reconciles the registry: open new, keep unchanged, close removed,
-    /// and swap on a changed path.
     #[tokio::test]
     async fn reload_adds_and_removes_site_sinks() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -836,7 +809,6 @@ mod site_log_registry_tests {
         assert!(!registry.has_sink("blog"));
         assert_eq!(registry.len(), 1);
 
-        // A changed path opens the replacement before swapping.
         let mut fourth = HashMap::new();
         fourth.insert("shop".to_string(), spec(dir.path().join("shop-2.log")));
         let outcome = registry.reconcile(&fourth);
@@ -846,7 +818,6 @@ mod site_log_registry_tests {
         assert!(sink.path().ends_with("shop-2.log"), "{:?}", sink.path());
     }
 
-    /// Segments this process rotated aside, matching `<stem>.*`.
     fn rotated_segments(dir: &Path, stem: &str) -> Vec<PathBuf> {
         let prefix = format!("{stem}.");
         let mut segments: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -865,8 +836,6 @@ mod site_log_registry_tests {
         segments
     }
 
-    /// C5: removing a site must end its writer task, not just flush it. The
-    /// task holds an `Arc` of the sink, so only dropping the sink's sender can
     /// unblock `recv()` and release the descriptor.
     #[tokio::test]
     async fn removed_site_closes_its_sink_and_the_task_exits() {
@@ -899,8 +868,6 @@ mod site_log_registry_tests {
         );
     }
 
-    /// C5: a re-pathed site opens the replacement and closes the previous
-    /// file; the previous file keeps the lines written before the move.
     #[tokio::test]
     async fn replaced_sink_closes_the_previous_file() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -939,9 +906,6 @@ mod site_log_registry_tests {
         assert_eq!(previous_text, "before-the-path-changed\n");
     }
 
-    /// C5: reloading a re-pathed site must not accumulate descriptors. Only
-    /// descriptors pointing inside this test's temp directory are counted, so
-    /// tests that run in parallel in the same binary cannot skew the delta.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn reload_loop_does_not_grow_open_descriptors() {
@@ -986,9 +950,6 @@ mod site_log_registry_tests {
         );
     }
 
-    /// C10: two rotations inside one wall-clock second must produce two
-    /// segments. The old stamp was `unix_secs`, so the second rename replaced
-    /// the first segment.
     #[tokio::test]
     async fn rotation_stamp_is_unique_within_one_second() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1017,9 +978,6 @@ mod site_log_registry_tests {
         assert_eq!(sink.rotations(), 2);
     }
 
-    /// C10: a rotation must never rename over an existing segment. The test
-    /// reserves the name the rotation would pick first, then checks the live
-    /// file landed beside it instead of replacing it.
     #[tokio::test]
     async fn rotation_does_not_overwrite_an_existing_segment() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1058,9 +1016,6 @@ mod site_log_registry_tests {
         assert_eq!(sink.rotations(), 1);
     }
 
-    /// C10: a reopen that fails must keep the previous handle and count the
-    /// failure. The old code set `writer = None`, so every later line vanished
-    /// with no metric.
     #[tokio::test]
     async fn reopen_failure_keeps_writing_and_counts() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1068,8 +1023,6 @@ mod site_log_registry_tests {
         let moved = dir.path().join("blog.moved.access.log");
         let sink = SiteLogSink::open("blog", spec(path.clone())).expect("open sink");
 
-        // An operator moved the file and something else now occupies the
-        // configured path, so reopening it fails.
         std::fs::rename(&path, &moved).expect("move the live file aside");
         std::fs::create_dir(&path).expect("occupy the configured path");
 

@@ -1,4 +1,4 @@
-//! Integration tests for HTTP-over-mesh framing (Iteration 78).
+//! Integration tests for HTTP-over-mesh framing.
 //!
 //! Tests exercise the extracted `read_http_request_head` and
 //! `read_fixed_http_body` helpers via `tokio::io::duplex()`.
@@ -392,8 +392,6 @@ async fn invalid_content_length_rejected() {
     }
 }
 
-// ── Phase 10: Chunked rejection explicitly ─────────────────────────────────
-
 #[tokio::test]
 async fn chunked_transfer_encoding_only_is_parsed() {
     let req = b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n";
@@ -468,8 +466,6 @@ async fn unsupported_transfer_encoding_rejected() {
     }
 }
 
-// ── Phase 15: CONNECT/upgrade rejection explicitly ─────────────────────────
-
 #[tokio::test]
 async fn connect_method_first_byte_detected() {
     let req = b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n";
@@ -511,8 +507,6 @@ async fn upgrade_header_detected_in_framing() {
     assert!(header_str.to_lowercase().contains("upgrade:"));
 }
 
-// ── Phase 30: End-to-end proxy body test ───────────────────────────────────
-
 #[tokio::test]
 async fn end_to_end_request_bytes_preserved() {
     let headers = b"POST /api/data HTTP/1.1\r\nHost: example.com\r\nContent-Length: 13\r\n\r\n";
@@ -550,8 +544,6 @@ async fn end_to_end_request_bytes_preserved() {
     assert_eq!(request_bytes, full);
     assert_eq!(request_bytes.len(), headers.len() + body.len());
 }
-
-// ── Phase 34: Binary Request Body Test ─────────────────────────────────────
 
 #[tokio::test]
 async fn binary_request_body_parsing_succeeds() {
@@ -593,8 +585,6 @@ async fn binary_request_body_parsing_succeeds() {
     assert_eq!(body_bytes, body.as_slice());
 }
 
-// ── Phase 35: No-Body Trailing Bytes Test ──────────────────────────────────
-
 #[tokio::test]
 async fn no_body_request_trailing_bytes_detected() {
     let req = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\nEXTRA";
@@ -619,8 +609,6 @@ async fn no_body_request_trailing_bytes_detected() {
     assert_eq!(head.body_prefix, b"EXTRA");
     assert!(!head.body_prefix.is_empty());
 }
-
-// ── Phase 36: Exact Upgrade Parsing Tests ──────────────────────────────────
 
 #[test]
 fn parse_request_meta_upgrade_exact() {
@@ -674,8 +662,6 @@ fn parse_request_meta_upgrade_exact() {
         "mixed-case connection: Upgrade must be detected"
     );
 }
-
-// ── Phase 37: Response Framing Tests ───────────────────────────────────────
 
 #[tokio::test]
 async fn response_head_basic() {
@@ -787,7 +773,6 @@ async fn response_fixed_body_premature_eof() {
 
 #[tokio::test]
 async fn response_chunked_body() {
-    // 3-byte chunk "abc", 2-byte chunk "de", zero chunk, empty trailer
     let headers = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
     let body = b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
     let (mut client, mut server) = tokio::io::duplex(headers.len() + body.len());
@@ -804,7 +789,6 @@ async fn response_chunked_body() {
     assert!(head.chunked);
     assert!(head.body_prefix.is_empty());
 
-    // Now write the chunked body data
     client.write_all(body).await.unwrap();
     client.shutdown().await.unwrap();
 
@@ -885,8 +869,7 @@ async fn response_no_body_head() {
     assert_eq!(head.status_code, 200);
     assert_eq!(head.content_length, Some(42));
     assert!(head.body_prefix.is_empty());
-    // HEAD responses have no body even if Content-Length is present.
-    // The caller is responsible for not calling read_fixed_http_response_body for HEAD.
+    // HEAD has no body even when Content-Length is present.
 }
 
 #[tokio::test]
@@ -921,8 +904,6 @@ async fn response_no_body_304() {
     assert!(head.body_prefix.is_empty());
 }
 
-// ── Phase 38: Close-Delimited Response ─────────────────────────────────────
-
 #[tokio::test]
 async fn response_close_delimited_body() {
     // HTTP/1.0 without Content-Length -> close-delimited
@@ -940,8 +921,6 @@ async fn response_close_delimited_body() {
     // The body_prefix contains "data" which was coalesced with the headers.
     assert_eq!(head.body_prefix, b"data");
 }
-
-// ── Phase 39: Response Body Too Large ──────────────────────────────────────
 
 #[tokio::test]
 async fn response_body_too_large() {
@@ -975,13 +954,10 @@ async fn response_body_too_large() {
     }
 }
 
-// ── Close-Delimited Body Overflow Test (Criterion 5) ────────────────────
-
 #[tokio::test]
 async fn close_delimited_body_exceeds_limit_returns_body_too_large() {
     use tokio::io::AsyncWriteExt;
 
-    // Send body data exceeding max_body_bytes through a duplex stream.
     let max_body = 5;
     let body_data = b"this body is ten bytes";
 
@@ -1031,8 +1007,6 @@ async fn close_delimited_prefix_exceeds_limit_returns_body_too_large() {
     }
 }
 
-// ── Phase 40: Conflicting Content-Length in Response ────────────────────────
-
 #[tokio::test]
 async fn response_conflicting_content_length_rejected() {
     let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nContent-Length: 20\r\n\r\n";
@@ -1051,7 +1025,6 @@ async fn response_conflicting_content_length_rejected() {
     }
 }
 
-// ── Phase 37: Persistent Backend Fixed-Length Response Test ───────────────
 //
 // The most important regression test in the pass: a real TCP backend sends
 // a complete HTTP/1.1 response with Content-Length and keeps the connection
@@ -1092,12 +1065,10 @@ async fn persistent_backend_returns_without_waiting_for_eof() {
         tokio::time::sleep(Duration::from_secs(60)).await;
     });
 
-    // Client: connect and send a request.
     let mut stream = tokio::net::TcpStream::connect(&addr).await.unwrap();
     let request = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
     stream.write_all(request).await.unwrap();
 
-    // Read response using the framing helpers.
     let start = std::time::Instant::now();
     let head = read_http_response_head(
         &mut stream,
@@ -1130,12 +1101,10 @@ async fn persistent_backend_returns_without_waiting_for_eof() {
         "response should return immediately after Content-Length body, not wait for EOF (took {elapsed:?})"
     );
 
-    // Clean up.
     drop(stream);
     server_handle.abort();
 }
 
-// ── Phase 38: Chunked Backend Response — Keep-Alive Without EOF ────────────
 //
 // Verifies the chunked response parser returns the complete response
 // (including zero chunk and trailers) without waiting for TCP EOF.
@@ -1164,7 +1133,6 @@ async fn persistent_backend_chunked_response_returns_without_eof() {
         "body_prefix should be empty when headers read separately"
     );
 
-    // Write the chunked body.
     client.write_all(body).await.unwrap();
 
     // Do NOT close the client side — proving the parser returns after
@@ -1201,7 +1169,6 @@ async fn persistent_backend_chunked_response_returns_without_eof() {
     );
 }
 
-// ── Phase 38: Chunked Backend Response — Premature EOF Test ───────────────
 //
 // Backend sends a partial chunked response (missing zero chunk) and then
 // closes the connection. The parser must reject this as an error rather
@@ -1264,7 +1231,6 @@ async fn response_chunked_premature_eof() {
     }
 }
 
-// ── Iteration 80: Fragmented Chunked Body Tests (Criterion 2) ────────────
 //
 // Verify the prefix-aware chunked parser handles every prefix/socket split
 // of chunk-size lines, payloads, CRLFs, zero chunks, and trailers.
@@ -1278,7 +1244,6 @@ fn build_chunked_wire_body(chunks: &[(&str, &[u8])]) -> Vec<u8> {
         body.extend_from_slice(payload);
         body.extend_from_slice(b"\r\n");
     }
-    // Zero chunk + empty trailer
     body.extend_from_slice(b"0\r\n\r\n");
     body
 }
@@ -1491,7 +1456,6 @@ async fn chunked_trailer_terminator_split_between_prefix_and_socket() {
     assert!(result.windows(3).any(|w| w == b"abc"));
 }
 
-// ── Iteration 80: Informational Response Tests (Criterion 6) ────────────
 //
 // Verify read_http_response_sequence consumes informational responses
 // until a final response (>= 200) is obtained.
@@ -1582,7 +1546,6 @@ async fn informational_backend_closes_without_final_response() {
 
 #[tokio::test]
 async fn informational_coalesced_with_final_in_one_read() {
-    // All informational + final response in a single write (common case).
     let response = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n";
     let (mut client, mut server) = tokio::io::duplex(response.len());
     client.write_all(response).await.unwrap();
@@ -1596,7 +1559,6 @@ async fn informational_coalesced_with_final_in_one_read() {
     assert_eq!(head.status_code, 204);
 }
 
-// ── Iteration 80: Chunked Transform-Skip Test (Criterion 8) ────────────
 //
 // Verify that the response body encoding metadata correctly identifies
 // chunked encoding so transforms can be skipped.
@@ -1648,7 +1610,6 @@ async fn response_head_close_delimited_encoding() {
 
 #[tokio::test]
 async fn response_head_version_validated() {
-    // Valid HTTP/1.0
     let response = b"HTTP/1.0 200 OK\r\n\r\n";
     let (mut client, mut server) = tokio::io::duplex(response.len());
     client.write_all(response).await.unwrap();
@@ -1659,7 +1620,6 @@ async fn response_head_version_validated() {
     assert_eq!(head.http_version, HttpVersion::Http10);
     assert_eq!(head.status_code, 200);
 
-    // Valid HTTP/1.1
     let response = b"HTTP/1.1 200 OK\r\n\r\n";
     let (mut client, mut server) = tokio::io::duplex(response.len());
     client.write_all(response).await.unwrap();
@@ -1671,7 +1631,6 @@ async fn response_head_version_validated() {
     assert_eq!(head.status_code, 200);
 }
 
-// ── Iteration 80: Close-Delimited Rejection Test (Criterion 9) ─────────
 //
 // Verify HTTP/1.1 ambiguous close-delimited (no Content-Length, no chunked,
 // no Connection: close) is rejected immediately.
@@ -1747,11 +1706,6 @@ async fn response_version_malformed_rejected() {
     assert!(result.is_err(), "malformed HTTP version must be rejected");
 }
 
-// ── Phase 12: Trailer Limit Tests ──────────────────────────────────────
-//
-// Verify that `read_chunked_http_response_body` enforces
-// `max_trailer_bytes` independently of `max_body_bytes`.
-
 #[tokio::test]
 async fn trailer_empty_trailer_accepted() {
     let wire = build_chunked_wire_body(&[("3", b"abc")]);
@@ -1766,7 +1720,6 @@ async fn trailer_empty_trailer_accepted() {
     .await
     .unwrap();
 
-    // Parser includes raw wire bytes; chunk payloads are present.
     assert!(result.windows(3).any(|w| w == b"abc"));
 }
 
@@ -1949,13 +1902,8 @@ async fn trailer_oversized_slow_drip_bounded_by_total_deadline() {
     }
 }
 
-// ── Phase 16: Strict Status-Line Parser Tests ──────────────────────────
-//
-// Verify parse_http_response_status_line validates version and status code.
-
 #[tokio::test]
 async fn status_line_valid_100_200_599() {
-    // Valid HTTP/1.1 100 Continue
     let resp = b"HTTP/1.1 100 Continue\r\n\r\n";
     let (mut client, mut server) = tokio::io::duplex(resp.len());
     client.write_all(resp).await.unwrap();
@@ -1965,7 +1913,6 @@ async fn status_line_valid_100_200_599() {
         .unwrap();
     assert_eq!(head.status_code, 100);
 
-    // Valid HTTP/1.1 200 OK
     let resp = b"HTTP/1.1 200 OK\r\n\r\n";
     let (mut client, mut server) = tokio::io::duplex(resp.len());
     client.write_all(resp).await.unwrap();
@@ -1975,7 +1922,6 @@ async fn status_line_valid_100_200_599() {
         .unwrap();
     assert_eq!(head.status_code, 200);
 
-    // Valid HTTP/1.1 599
     let resp = b"HTTP/1.1 599 Unknown\r\n\r\n";
     let (mut client, mut server) = tokio::io::duplex(resp.len());
     client.write_all(resp).await.unwrap();
@@ -2042,7 +1988,6 @@ async fn status_line_four_digit_rejected() {
 
 #[tokio::test]
 async fn status_line_unsupported_version_rejected() {
-    // HTTP/2.0
     let resp = b"HTTP/2.0 200 OK\r\n\r\n";
     let (mut client, mut server) = tokio::io::duplex(resp.len());
     client.write_all(resp).await.unwrap();
@@ -2051,7 +1996,6 @@ async fn status_line_unsupported_version_rejected() {
         read_http_response_head(&mut server, IDLE_TIMEOUT, TOTAL_TIMEOUT, MAX_HEADER_BYTES).await;
     assert!(result.is_err(), "HTTP/2.0 must be rejected");
 
-    // HTTP/0.9
     let resp = b"HTTP/0.9 200 OK\r\n\r\n";
     let (mut client, mut server) = tokio::io::duplex(resp.len());
     client.write_all(resp).await.unwrap();

@@ -109,7 +109,7 @@ pub(crate) struct HttpsConnection {
     io: Mutex<Option<TokioIo<tokio_rustls::server::TlsStream<AdmittedTcpStream>>>>,
     drop_requested: RunningFlag,
     ja4_hash: Mutex<Option<String>>,
-    /// The handshake the peer actually completed (corrective phase 02, C2).
+    /// The handshake the peer actually completed.
     ///
     /// Snapshotted once, before the stream is handed to a driver, so both the
     /// H1 `TlsInfo` and the H2 request extension report the same negotiated
@@ -217,28 +217,18 @@ pub struct HttpsServer {
     listener_id: Option<String>,
     listener_http2: bool,
     alt_svc: Option<String>,
-    /// Per-site and per-listener handshake policies (M3 designs B and C).
-    ///
-    /// `None` means this listener never allocated anything new: it uses one
-    /// global `ServerConfig` exactly as before.
+    /// Per-site and per-listener handshake policies. `None` means this
+    /// listener uses one global `ServerConfig`.
     tenant_configs: Option<Arc<synvoid_tls::TenantServerConfigs>>,
 }
 
 /// Describe the TLS profile this listener actually offers, for the startup banner.
 ///
-/// Phase 140. The banner used to hardcode `"TLS 1.3"` and interpolate `"with"` /
-/// `"without"` from `config.prefer_post_quantum`. Both were over-claims:
-///
-/// - `prefer_post_quantum` is **telemetry** — it selects nothing. Hybrid key
-///   exchange is available because `synvoid-tls` unconditionally enables rustls's
-///   `prefer-post-quantum` cargo feature, so the meaningful fact is a compile-time
-///   one, not a per-listener setting.
-/// - the protocol range is chosen by `tls_1_3_only` /
-///   `enable_tls_12_fallback`, so printing "TLS 1.3" unconditionally was wrong on
-///   exactly the configurations that most needed a reader to know.
-///
-/// Hybrid PQ availability follows `synvoid-tls`'s unconditional rustls features,
-/// not the root `post-quantum` marker or `prefer_post_quantum` telemetry.
+/// `prefer_post_quantum` is telemetry only: hybrid key exchange is always
+/// available because `synvoid-tls` unconditionally enables rustls's
+/// `prefer-post-quantum` feature. The protocol range depends on `tls_1_3_only`
+/// and `enable_tls_12_fallback`, so the banner derives both facts from live
+/// state rather than the config marker.
 fn tls_profile_description(config: &InternalTlsConfig) -> String {
     let protocols = if config.tls_1_3_only {
         "TLS 1.3 only"
@@ -306,8 +296,8 @@ impl HttpsServer {
         self
     }
 
-    /// Install the deduplicated per-policy `ServerConfig` map (M3 designs B
-    /// and C). Without it this listener builds the single global config.
+    /// Install the deduplicated per-policy `ServerConfig` map. Without it this
+    /// listener builds the single global config.
     pub fn with_tenant_server_configs(
         mut self,
         configs: Arc<synvoid_tls::TenantServerConfigs>,
@@ -421,10 +411,10 @@ impl HttpsServer {
         } else {
             &[b"http/1.1"]
         };
-        // M3 designs B and C: when per-site or per-listener policies exist,
-        // startup already built one `ServerConfig` per distinct policy and this
-        // uses the global pointer. Otherwise build today's single config, so a
-        // deployment with no policy allocates nothing new.
+        // When per-site or per-listener policies exist, startup already built
+        // one `ServerConfig` per distinct policy and this uses the global
+        // pointer; otherwise build the single config, so a deployment with no
+        // policy allocates nothing new.
         let tenant_configs = match self.tenant_configs.take() {
             Some(configs) => configs,
             None => Arc::new(synvoid_tls::TenantServerConfigs::global_only(
@@ -480,11 +470,9 @@ impl HttpsServer {
         let alt_svc = self.alt_svc.clone();
 
         let h2_header_list_size = self.http_config.tls_h2_header_list_size();
-        // Phase 70: TLS-H1 parser controls are applied per-connection through
-        // the shared root-local H1 policy helper
-        // Phase 77: ALPN-selected TLS-H1 uses the same qualified EggServe
-        // projector as plaintext (constructed once per listener); H2 keeps
-        // the Hyper path below untouched.
+        // TLS-H1 parser controls are applied per-connection through the shared
+        // H1 policy helper; ALPN-selected TLS-H1 uses the same qualified
+        // EggServe projector as plaintext (constructed once per listener).
         let eggserve =
             crate::http::eggserve_h1::project_eggserve_h1(&self.http_config).map_err(|e| {
                 Box::new(std::io::Error::other(format!(
@@ -596,11 +584,10 @@ impl HttpsServer {
                             let app_servers_h2 = app_servers.clone();
                             let app_servers_h1 = app_servers.clone();
                             let upstream_client_registry = upstream_client_registry.clone();
-                            // Phase 01: capture the local socket address for
-                            // routing before the TLS handshake consumes the
-                            // stream. Previously the peer address was passed
-                            // as `local_addr`, breaking IP-based vhost
-                            // selection on the HTTPS path.
+                            // Capture the local socket address for routing
+                            // before the TLS handshake consumes the stream;
+                            // the peer address must not be passed as the local
+                            // address for IP-based vhost selection.
                             let local_addr = stream.local_addr().ok();
                             // Clone-once per accepted connection: the async
                             // task below moves these into the H1 branch.
@@ -757,14 +744,6 @@ impl HttpsServer {
                                         } else {
                                             counter!("synvoid.tls.alpn", "protocol" => "http1.1").increment(1);
 
-                                            // Phase 77: completed Rustls
-                                            // TlsStream goes directly to the
-                                            // EggServe direct H1 driver (no
-                                            // TokioIo wrap; EggServe owns its
-                                            // Hyper adapter internally). JA4
-                                            // is computed before transport
-                                            // ownership moves; H2 above is
-                                            // unchanged.
                                             let https_conn =
                                                 Arc::new(HttpsConnection::new(tls_stream));
                                             let ja4_hash = https_conn.get_ja4();
@@ -782,12 +761,7 @@ impl HttpsServer {
                                                 eggserve_server::ConnectionShutdown::new();
                                             let service_ctx = crate::http::service_core::NeutralServiceContext {
                                                 router: router.clone(),
-                                                // Seed the connection context; the service
-                                                // resolves each H1 request's WAF snapshot.
                                                 waf: waf.load(),
-                                                // Alt-Svc stays an
-                                                // HTTP-plane concern (None
-                                                // here, as before).
                                                 alt_svc: alt_svc.clone(),
                                                 main_config: main_config.clone(),
                                                 http_config: http_config.clone(),
@@ -818,9 +792,6 @@ impl HttpsServer {
                                                 drain_state_h1.clone(),
                                             )
                                             .with_waf_refresh(Arc::new(move || waf_refresh_handle.load()))
-                                            // Phase 02 (C2): the request path must
-                                            // see the handshake this connection
-                                            // actually completed.
                                             .with_tls_facts(https_conn.tls_facts());
                                             let policy = eggserve_policy_conn;
                                             let state = eggserve_state_conn;
@@ -836,14 +807,6 @@ impl HttpsServer {
                                                 shutdown_rx_h1.resubscribe();
                                             let https_conn_for_task = https_conn.clone();
                                             tokio::spawn(async move {
-                                                // Phase 79: signal-then-drain
-                                                // (same contract as the
-                                                // plaintext lane): worker
-                                                // shutdown signals
-                                                // `conn_shutdown` and the
-                                                // SAME EggServe driver
-                                                // future is polled to its
-                                                // normal bounded completion.
                                                 let conn_future = eggserve_server::serve_http1_connection_with_policy(
                                                     io,
                                                     service,
@@ -950,49 +913,12 @@ impl HttpsServer {
         upstream_client_registry: Arc<UpstreamClientRegistry>,
         request_log_sink: synvoid_http::RequestLogSinkHandle,
     ) -> Result<WireResponse, hyper::Error> {
-        // Phase 01 (TLS convergence): converged request policy.
-        //
-        // Transport-specific work stays in `serve()` above: TCP accept,
-        // L3/L4 flood protection, TLS handshake, ALPN negotiation,
-        // certificate/SNI selection, JA4 extraction, and connection
-        // lifecycle. Everything below is the same canonical composition as
-        // `HttpServer::handle_request`:
-        // `prepare_http_request_flow` (frontdoor + traffic control +
-        // preflight + streaming fast path + body policy + challenge paths)
-        // followed by `handle_http_request_postlude` (buffered WAF decision
-        // mapping + backend dispatch + accounting).
-        //
-        // Transport adaptations at the boundary (documented, tested):
-        // - `ForwardedProtocol::Https` so upstreams observe `X-Forwarded-Proto: https`;
-        // - `ja4_hash` from the TLS handshake threaded into both the
-        //   streaming fast-path header check (prelude) and the buffered WAF
-        //   check (postlude); plaintext HTTP passes `None`;
-        // - `alt_svc: None` (Alt-Svc advertisement remains an HTTP-plane
-        //   concern; the canonical builder simply omits the header);
-        // - `local_addr` captured before the handshake (previously the peer
-        //   address was mis-passed as local, breaking IP-based vhost
-        //   selection; now matches the HTTP accept-loop behavior);
-        // - `mesh_proxy` (the worker-local egress handle, installed by the
-        //   HTTPS server builder, so `BackendType::Mesh` works on TLS
-        //   listeners too).
-        //
-        // Intentional convergences (behavior changes vs the old HTTPS-local
-        // pipeline, each covered by the stage matrix in
-        // `architecture/http_request_pipeline.md`):
-        // - trusted-proxy client-IP resolution, internal drain endpoints,
-        //   connection limiting, trust-token bypass, transfer-framing
-        //   fail-closed validation, WebSocket upgrade validation/dispatch,
-        //   canonical streaming fast-path conditions, body-policy 413
-        //   fail-closed, canonical WAF-decision mapping/accounting, upload
-        //   validation, WASM filter, and response transforms now match HTTP.
-        // - The old per-site `ProxyServer` response-cache map is no longer
-        //   consulted (plaintext HTTP never used it). If shared response
-        //   caching returns, it must land in canonical `synvoid-http`
-        //   backend dispatch so both transports inherit it together.
-        // - Request byte/metric accounting uses the canonical
-        //   `WorkerMetrics`/`BandwidthProtocol::Http` path. TLS-handshake,
-        //   ALPN, and flood counters (`synvoid.tls.*`) remain
-        //   transport-specific above.
+        // Transport-specific work (accept, flood protection, handshake, ALPN,
+        // SNI/cert selection, JA4, lifecycle) stays in `serve()` above. Below is
+        // the canonical `HttpServer::handle_request` pipeline: frontdoor,
+        // traffic control, body policy, challenge paths, then postlude. Boundary
+        // adaptations (HTTPS proto, ja4, local_addr, mesh_proxy) and intentional
+        // convergences are specified in `architecture/http_request_pipeline.md`.
         let request_queue_started_at = Instant::now();
         let _permit = match crate::http::service_core::try_admit_request(&connection_limit) {
             Ok(p) => p,
@@ -1012,9 +938,9 @@ impl HttpsServer {
         }
 
         let start = Instant::now();
-        // Phase 02 (C2): hand the canonical request path the TLS facts this
-        // connection actually negotiated. The enforcement stays per request,
-        // because one HTTP/2 connection can coalesce several authorities.
+        // Hand the canonical request path the TLS facts this connection
+        // negotiated; enforcement stays per request because one HTTP/2
+        // connection can coalesce several authorities.
         req.extensions_mut().insert(http_conn.tls_facts());
         let ja4_hash = http_conn.get_ja4();
         let request_drop: Arc<dyn Fn() + Send + Sync> = {
@@ -1204,7 +1130,7 @@ async fn handshake_budget_releases_admission_on_success_deadline_or_shutdown() {
     assert_eq!(slots.available_permits(), 1);
 }
 
-/// Peek the ClientHello without consuming it and return the SNI name (M3).
+/// Peek the ClientHello without consuming it and return the SNI name.
 ///
 /// `TcpStream::peek` awaits readability and copies bytes without removing them,
 /// so the handshake that follows sees the same record. A bounded timeout keeps
@@ -1280,13 +1206,11 @@ pub async fn proxy_raw_tcp(
     let mut upstream = tokio::net::TcpStream::connect(upstream_addr).await?;
     counter!("synvoid.tls.passthrough.connection").increment(1);
 
-    // Forward the already-read ClientHello to upstream
     upstream.write_all(&client_hello_bytes).await?;
 
     let (mut client_read, mut client_write) = client_stream.split();
     let (mut upstream_read, mut upstream_write) = upstream.split();
 
-    // Bidirectional copy
     let client_to_upstream = async {
         let mut buf = vec![0u8; 65536];
         loop {
@@ -1329,9 +1253,6 @@ mod tests {
     use super::*;
     use synvoid_http::framing::{is_tls_client_hello, HTTP_VALID_METHODS};
 
-    // Behavior tests for the sniff helpers live canonically in
-    // `crates/synvoid-http/src/framing.rs`; this module only pins the
-    // canonical constant and root-local constants.
     #[test]
     fn test_is_tls_client_hello_spot_check() {
         assert!(is_tls_client_hello(&[0x16, 0x03, 0x01]));
@@ -1346,10 +1267,6 @@ mod tests {
 
     #[test]
     fn test_internal_paths_are_canonical() {
-        // Phase 01: internal health/ready/drain endpoints are handled by the
-        // canonical `synvoid-http` frontdoor (`request_parse::
-        // classify_internal_endpoint`), not by TLS-local constants. Pin the
-        // canonical paths here so a drift is caught at the transport edge.
         assert_eq!(
             synvoid_http::request_parse::classify_internal_endpoint(
                 "/__internal__/health",
@@ -1381,16 +1298,6 @@ mod tests {
         assert!(HTTP_VALID_METHODS.contains(&"CONNECT"));
         assert!(HTTP_VALID_METHODS.contains(&"TRACE"));
     }
-
-    // ------------------------------------------------------------------
-    // Corrective phase 02 (finding C2, decision D-C2 = A)
-    //
-    // Every test below completes a real rustls handshake and then hands the
-    // facts that handshake produced to the canonical preflight. None of them
-    // builds a TlsInfo or ConnectionTlsFacts literal: the finding was that
-    // the transport asserted "no SNI, unauthenticated" instead of reporting
-    // the handshake, so a literal would reproduce the bug rather than test it.
-    // ------------------------------------------------------------------
 
     use std::io::{Read, Write};
     use std::sync::mpsc;
@@ -1426,11 +1333,6 @@ mod tests {
         Arc::new(rustls::crypto::aws_lc_rs::default_provider())
     }
 
-    /// Accepts whatever certificate the listener presents.
-    ///
-    /// These tests assert on the client's authentication, not the server's, so
-    /// a pinned server chain would add fixture noise without covering anything
-    /// the certification suites do not already cover.
     struct AcceptAnyServerCert {
         provider: Arc<CryptoProvider>,
     }
@@ -1489,20 +1391,12 @@ mod tests {
         }
     }
 
-    /// A client identity: the DER the client presents and the PKCS#8 key.
     struct ClientIdentity {
         cert: CertificateDer<'static>,
         key: Vec<u8>,
     }
 
-    /// One CA plus one leaf it signed.
-    ///
-    /// The CA is written to disk because ca_cert_path is a path; the leaf stays
-    /// in DER because rustls takes it that way. Both halves come from the same
-    /// generation, so the handshake and the tenant builder agree by
-    /// construction.
     struct Phase02Pki {
-        /// Keeps the fixture directory alive for the whole test.
         _dir: tempfile::TempDir,
         server_cert_path: std::path::PathBuf,
         server_key_path: std::path::PathBuf,
@@ -1547,7 +1441,6 @@ mod tests {
         let (site_ca_pem, site_client) = ca_and_leaf("phase02-site-client.invalid");
         let site_ca_path = dir.path().join("ca.pem");
         std::fs::write(&site_ca_path, site_ca_pem).expect("write site CA");
-        // A second, unrelated CA signs the client that must be refused.
         let (foreign_ca_pem, foreign_client) = ca_and_leaf("phase02-foreign-client.invalid");
         std::fs::write(dir.path().join("foreign-ca.pem"), foreign_ca_pem)
             .expect("write foreign CA");
@@ -1584,8 +1477,6 @@ mod tests {
         }
     }
 
-    /// The tenant map the listener really builds: one policy per site, then the
-    /// process-wide default.
     fn tenant_configs(pki: &Phase02Pki, global: HandshakePolicy) -> TenantServerConfigs {
         let resolver = CertResolver::new(InternalTlsConfig {
             enabled: true,
@@ -1603,8 +1494,6 @@ mod tests {
             .expect("fixture certificate loads");
         let plan = TenantConfigPlan {
             global,
-            // The listener tier is deliberately empty: [[http.listeners]] tls
-            // is a bool, so no listener policy can be expressed (finding C3).
             listeners: Vec::new(),
             sites: vec![
                 (
@@ -1675,20 +1564,11 @@ mod tests {
     }
 
     struct Negotiated {
-        /// The facts the server derived from the completed handshake, or the
-        /// reason no handshake completed.
         facts: Result<HandshakeFacts, String>,
-        /// The client's own view, kept so a hang is reported as a failure.
         #[allow(dead_code)]
         client: Result<(), String>,
     }
 
-    /// Accept one connection, complete the server handshake, snapshot the
-    /// negotiated facts, then echo four bytes.
-    ///
-    /// The facts are snapshotted before the echo, mirroring
-    /// HttpsConnection::new, which snapshots before handing the stream to a
-    /// driver.
     fn drive_server(
         listener: &std::net::TcpListener,
         config: Arc<ServerConfig>,
@@ -1714,10 +1594,6 @@ mod tests {
         Ok(facts)
     }
 
-    /// Run one real handshake. The server side is driven on its own thread so
-    /// both termination paths - a server-side rejection and a client-side
-    /// success - are observable, which TLS 1.3 requires because the client's
-    /// certificate arrives after the client considers the handshake finished.
     fn negotiate(
         server_config: Arc<ServerConfig>,
         sni: Option<&str>,
@@ -1748,8 +1624,6 @@ mod tests {
                 .expect("the client identity is usable"),
             None => builder.with_no_client_auth(),
         };
-        // The load-bearing line for the omitted-SNI case: the name still
-        // verifies the server, but no SNI extension is sent.
         config.enable_sni = sni.is_some();
 
         let name = ServerName::try_from(sni.unwrap_or(MTLS_HOST).to_string()).expect("server name");
@@ -1764,7 +1638,6 @@ mod tests {
             match conn.complete_io(sock) {
                 Ok(_) => {
                     // Best effort: a rejected client certificate turns this
-                    // into an alert rather than a reply.
                     let _ = stream.write_all(b"ping");
                     let _ = stream.flush();
                     let mut buf = [0u8; 4];
@@ -1781,9 +1654,6 @@ mod tests {
         Negotiated { facts, client }
     }
 
-    /// The negotiated facts carried as the request extension the H2 lane
-    /// inserts. This mirrors HttpsConnection::tls_facts; each request gets its
-    /// own log gate, which is irrelevant to the decisions asserted here.
     fn facts_extension(facts: &HandshakeFacts) -> ConnectionTlsFacts {
         ConnectionTlsFacts::new(
             facts.server_name.clone(),
@@ -1933,8 +1803,6 @@ mod tests {
         }
     }
 
-    /// Drive the canonical preflight exactly as both TLS lanes do: an inbound
-    /// request whose parts carry the connection's TLS facts.
     async fn verdict_for(
         host: &str,
         facts: Option<ConnectionTlsFacts>,
@@ -1981,7 +1849,6 @@ mod tests {
         }
     }
 
-    /// Design A: the transport reports the handshake instead of asserting it.
     #[tokio::test]
     async fn tls_info_reports_the_negotiated_sni_and_client_certificate() {
         let pki = phase02_pki("tls-info");
@@ -1999,7 +1866,6 @@ mod tests {
             .facts
             .expect("the TLS 1.3 handshake must complete");
 
-        // H1 lane: the TlsInfo the EggServe service now reports.
         let info = tls_info_from_handshake(&facts);
         assert_eq!(info.server_name.as_deref(), Some(MTLS_HOST));
         assert!(info.client_authenticated);
@@ -2010,9 +1876,6 @@ mod tests {
             "the chain stays opt-in; SynVoid exposes no tls_expose_peer_chain surface"
         );
 
-        // H2 lane: the same facts travel as a request extension, which is what
-        // the preflight reads. Continue proves the extension decided the
-        // outcome, because the control below has no extension at all.
         assert_eq!(
             verdict_for(MTLS_HOST, Some(facts_extension(&facts)), &pki).await,
             Verdict::Continued,
@@ -2025,15 +1888,11 @@ mod tests {
         );
     }
 
-    /// C2: the trigger that made the requirement opt-in by the client.
     #[tokio::test]
     async fn mutual_tls_site_rejects_a_connection_that_omitted_sni() {
         let pki = phase02_pki("omitted-sni");
         let tenants = tenant_configs(&pki, HandshakePolicy::default());
 
-        // The bypass shape from the finding: no SNI selects the process-wide
-        // config, which requests no certificate, so the request arrives
-        // anonymous while its Host names the protected site.
         let global = tenants.select(None, None);
         assert!(
             !tenants.requires_client_auth(&global),
@@ -2055,8 +1914,6 @@ mod tests {
             "a matching Host must not be enough on its own"
         );
 
-        // The same shape with a certificate: even an authenticated client that
-        // sent no SNI must not be bound to a site by Host alone.
         let strict = tenant_configs(&pki, requiring_client_auth(&pki.site_ca_path));
         let negotiated = negotiate(strict.select(None, None), None, Some(&pki.site_client));
         let facts = negotiated
@@ -2077,7 +1934,6 @@ mod tests {
         );
     }
 
-    /// C2: domain fronting - authenticate elsewhere, then address this site.
     #[tokio::test]
     async fn mutual_tls_site_rejects_a_foreign_sni_with_a_matching_host() {
         let pki = phase02_pki("foreign-sni");
@@ -2107,14 +1963,12 @@ mod tests {
             Verdict::Rejected(421),
             "an authenticated name must not be reused for another site"
         );
-        // Control: the same connection facts serve the site they name.
         assert_eq!(
             verdict_for(OTHER_HOST, Some(facts_extension(&facts)), &pki).await,
             Verdict::Continued
         );
     }
 
-    /// Design B positive path.
     #[tokio::test]
     async fn mutual_tls_site_accepts_a_confirmed_client_certificate() {
         let pki = phase02_pki("confirmed");
@@ -2131,8 +1985,6 @@ mod tests {
             verdict_for(MTLS_HOST, Some(facts_extension(&facts)), &pki).await,
             Verdict::Continued
         );
-        // Both sides canonicalize: a Host carrying a port and a different case
-        // names the same site, because the SNI never carries either.
         assert_eq!(
             verdict_for("MTLS.Example.COM:8443", Some(facts_extension(&facts)), &pki).await,
             Verdict::Continued,
@@ -2140,7 +1992,6 @@ mod tests {
         );
     }
 
-    /// The site CA is enforced at the handshake, so no request exists to reject.
     #[tokio::test]
     async fn mutual_tls_site_rejects_a_certificate_from_another_ca() {
         let pki = phase02_pki("foreign-ca");
@@ -2156,13 +2007,8 @@ mod tests {
             "a certificate signed by another CA must fail the handshake"
         );
 
-        // No request exists on a failed handshake, so the 421 counter cannot
-        // fire. What a rejection would be labelled with is the site that owns
-        // the SNI, which is the label the counter carries.
         assert_eq!(tenants.site_for_sni(MTLS_HOST), Some("mtls"));
 
-        // Control: the CA the site declares admits the same client shape, so
-        // the refusal above is the CA and not the fixture.
         let admitted = negotiate(
             tenants.select(None, Some(MTLS_HOST)),
             Some(MTLS_HOST),
@@ -2174,14 +2020,11 @@ mod tests {
         );
     }
 
-    /// Regression: only require = true is gated.
     #[tokio::test]
     async fn site_without_client_auth_is_unaffected() {
         let pki = phase02_pki("unaffected");
         let tenants = tenant_configs(&pki, HandshakePolicy::default());
 
-        // A site that declares no client auth is served on every handshake
-        // shape, including the anonymous SNI-less one from the finding.
         let negotiated = negotiate(tenants.select(None, None), None, None);
         let facts = negotiated
             .facts
@@ -2195,8 +2038,6 @@ mod tests {
             Verdict::Continued
         );
 
-        // require = false still requests a certificate and still admits an
-        // anonymous client.
         let permissive = negotiate(
             tenants.select(None, Some(PERMISSIVE_HOST)),
             Some(PERMISSIVE_HOST),

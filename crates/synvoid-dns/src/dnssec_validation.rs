@@ -1,6 +1,4 @@
-// DNSSEC validation: signature verification, chain of trust, NSEC3 hashing, DS records.
-// Phase 30: public-only. These helpers touch algorithm/flags/public_key/key_tag
-// via the sealed-handle accessors; they never access private bytes.
+// DNSSEC validation uses public key metadata only; private bytes remain in the keystore.
 
 use sha2::{Digest, Sha256, Sha384};
 use subtle::ConstantTimeEq;
@@ -28,16 +26,9 @@ pub fn get_dnskey_record(key: &ZoneSigningKey) -> Vec<u8> {
     record
 }
 
-/// Canonical RDATA for one record, exactly as it is written to the wire.
+/// Return canonical RDATA using the encoder shared by response and signing paths.
 ///
-/// This is a compatibility wrapper over
-/// [`crate::server::rdata_wire`], the single encoder the response path and
-/// the signer share. There is deliberately no second, presentation-string
-/// based implementation: the previous TXT heuristic guessed a length prefix
-/// from the first byte and signed bytes that were not served (finding L1).
-///
-/// `_weight`/`_port` are retained for the documented signature; SRV is not
-/// encodable as RDATA today, so they carry no information.
+/// `_weight` and `_port` remain for signature compatibility; SRV RDATA is unsupported.
 pub fn canonical_rdata(
     record_type: u16,
     value: &str,
@@ -60,12 +51,8 @@ pub fn canonical_rdata(
 
 /// Canonical wire form of a **fully qualified** domain name (RFC 4034 §6.2).
 ///
-/// The input must be absolute: `"example.com."`, or `"."`/`""` for the root.
-/// A relative name (`"www"`) has no canonical form without its origin, so it
-/// is rejected rather than silently encoded as `\x03www\x00` — that silent
-/// guess is how a signature came to cover the wrong owner (finding D4).
-/// Callers holding a zone-relative storage name must build
-/// [`crate::wire::OwnerName`] first; this function is not a name joiner.
+/// The input must be absolute; relative names are rejected because their origin is unknown.
+/// Callers with zone-relative names must build [`crate::wire::OwnerName`] first.
 pub fn canonical_name(fqdn: &str) -> Result<Vec<u8>, NameError> {
     let name = fqdn.trim();
 
@@ -172,12 +159,8 @@ pub fn create_ds_record(
     ds_data.push(key.algorithm().to_u8());
     ds_data.push(digest_type.to_u8());
 
-    let canonical_dnskey = compute_dnskey_canonical(
-        key.flags(),
-        3, // protocol
-        key.algorithm().to_u8(),
-        key.public_key(),
-    );
+    let canonical_dnskey =
+        compute_dnskey_canonical(key.flags(), 3, key.algorithm().to_u8(), key.public_key());
 
     let digest = match digest_type {
         DsDigestType::Sha1 => {
@@ -318,7 +301,7 @@ mod tests {
     #[test]
     fn test_canonical_name_rejects_a_relative_name() {
         // A relative storage key has no canonical form without the origin.
-        // Encoding it as `\x03www\x00` is finding D4.
+        // A relative name cannot be encoded without its origin.
         assert_eq!(
             canonical_name("www"),
             Err(NameError::RelativeName {

@@ -165,13 +165,10 @@ pub async fn auth_middleware_with_state(
             }
             super::auth::AdminTokenResult::Invalid => {
                 // Only a presented-but-wrong bearer counts as a failed login:
-                // it is the brute-force vector against the bcrypt admin token.
-                // A missing or invalid session is not credential-guessing
-                // (session IDs are unguessable randoms; expiry is normal), so
-                // it must not consume the lockout budget — otherwise the
-                // panel's own logged-out boot traffic (theme, capabilities,
-                // session restore: 5 failures) locks the operator's IP out
-                // for 5 minutes before they can even log in.
+                // that is the brute-force vector against the bcrypt admin token.
+                // Missing/invalid sessions are not credential guessing and must
+                // not consume lockout budget, or the panel's own logged-out
+                // boot traffic would lock the operator's IP out before login.
                 super::auth::AUTH_RATE_LIMITER.record_failure(client_ip);
             }
         }

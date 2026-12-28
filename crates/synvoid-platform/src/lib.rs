@@ -1,19 +1,13 @@
 //! Platform detection, filesystem utilities, and sandbox primitives.
 //!
-//! Canonical owner (Phase 32) of reusable OS/platform primitives: platform
+//! Owner of reusable OS/platform primitives: platform
 //! detection, filesystem paths, IPC transports, process control, sockets,
 //! service management, and sandbox backends. The root `src/platform/` module
 //! is a compatibility facade over this crate; new code must import
 //! `synvoid_platform` directly.
 //!
-//! Dependency policy (Phase 32, Part C):
-//! - OS syscall wrappers own target-scoped deps (`nix`, `daemonize2` on unix;
-//!   `windows-sys`, `libloading`, `zip` for Wintun on Windows).
-//! - Metrics emission stays at the caller; this crate never depends on
-//!   `synvoid-metrics`.
-//! - SynVoid configuration types never become dependencies of this crate.
-//! - `synvoid-ipc` remains above `synvoid-platform`; this crate must never
-//!   depend on it (not even as a dev-dependency).
+//! OS syscall dependencies are target-scoped. Metrics and configuration stay
+//! at callers, and `synvoid-ipc` remains above this crate, including in tests.
 
 pub mod fs;
 pub mod ipc;

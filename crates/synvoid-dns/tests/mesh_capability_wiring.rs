@@ -1,35 +1,8 @@
-//! Phase 139 — the mesh DHT capability is inverted, wired, and observable.
+//! Mesh DHT capabilities remain substitutable and late-bound through the live server.
 //!
-//! ## The three things this suite exists to pin
-//!
-//! 1. **The inversion is real at the type boundary.** `MeshDnsRegistry` holds
-//!    `Arc<dyn DhtRecordStore>` / `Arc<dyn DhtGlobalLocator>`, both defined in
-//!    `synvoid-dns`, and a test double can be substituted. Before Phase 139 the
-//!    fields were concrete `synvoid-mesh` types, which is exactly what made
-//!    `with_config`'s hardcoded `None` unavoidable.
-//!
-//! 2. **The wiring is observable, not decorative.** `with_config` still leaves
-//!    the capabilities unset — a registry is not a DHT — but composition can
-//!    now attach one, and a bound registry reaches the query context that
-//!    `resolve_from_mesh` reads. Before Phase 139 that context was hardcoded
-//!    `None` in *both* the UDP and TCP transports, so no registry, attached or
-//!    not, could ever be observed.
-//!
-//! 3. **Late binding survives the `Arc`.** Composition holds `Arc<DnsServer>`
-//!    and the capability can only be attached after `DnsServer::new` has run,
-//!    because the mesh registry and the ACME manager do not exist yet. The
-//!    binding therefore has to be visible through the `Arc` the request path
-//!    holds — which is what `LateBinding` provides, and what a consuming
-//!    builder on a throwaway clone cannot.
-//!
-//! ## What this suite deliberately does not claim
-//!
-//! It does not claim a mesh-sourced DNS answer is reachable in production.
-//! `resolve_from_mesh` additionally needs the global registry to hold DHT
-//! state, which requires `synvoid-mesh`'s own `dns` feature — a latent reverse
-//! edge that does not compile and is recorded as residual in
-//! `architecture/dns_provider_inversion_phase139_closeout.md`. What is proven
-//! here is the seam and the binding, which is the part this phase changed.
+//! Tests cover provider delegation, set-once bindings shared by cloned servers,
+//! and query-context visibility. They do not claim mesh-sourced DNS answers are
+//! reachable in production, because `synvoid-mesh`'s DNS feature is unavailable.
 #![cfg(feature = "mesh")]
 
 mod support;
@@ -44,9 +17,7 @@ use synvoid_dns::server::DnsServer;
 
 use support::mesh_dht::CountingDht;
 
-// The DHT double is shared with `dns_mesh_trust_contract.rs`; Phase 08 added
-// the domain-registration half and a real Ed25519 verifier to it. Keeping one
-// copy is what stops the two mesh suites from drifting apart.
+// Shared DHT fixtures keep the mesh contract tests on the same provider double.
 
 struct FixedLocator;
 
@@ -77,11 +48,7 @@ fn dns_server() -> DnsServer {
     DnsServer::new(support::dns_runtime(), None, None)
 }
 
-// ── 1. the seam is substitutable ──────────────────────────────────────────────
-
-/// `with_config` leaves the DHT capabilities unset. This is correct — a
-/// registry is not a DHT — and it is the state Phase 139 changed from
-/// "unreachable by construction" to "unset until composition attaches one".
+/// A registry without a DHT capability must return no advertisements.
 #[test]
 fn a_default_registry_has_no_dht_capability() {
     let registry = MeshDnsRegistry::new("node-1".to_string(), true);
@@ -139,10 +106,7 @@ fn a_dht_zone_query_does_not_assert_authenticity() {
     );
 }
 
-/// Authenticity is the one question DNS must not answer for itself. The
-/// verified path is `sync_from_dht`, which asks the capability per record; this
-/// pins that an unsigned advertisement is rejected on that path rather than
-/// being admitted on `anycast_ips` alone.
+/// The verified path delegates advertisement authenticity to the provider.
 #[tokio::test]
 async fn advertisement_authenticity_is_asked_of_the_capability() {
     let dht = Arc::new(CountingDht::new(Vec::new()));
@@ -191,12 +155,7 @@ async fn advertisement_authenticity_is_asked_of_the_capability() {
     );
 }
 
-// ── 2. late binding reaches the live server ──────────────────────────────────
-
-/// The regression this pins is precise: a consuming builder called on a
-/// `DnsServer::clone()` rebinds the clone and discards it. Before Phase 139
-/// `setup_acme` did exactly that and dropped the result, so the capability was
-/// never attached — while logging that it was.
+/// Late-bound capabilities remain visible through cloned server handles.
 #[test]
 fn a_capability_bound_after_construction_reaches_the_query_context() {
     let server = Arc::new(dns_server());
@@ -308,8 +267,6 @@ impl synvoid_dns::secure_transport::AcmeTxtChallenges for FixedChallenges {
     }
 }
 
-// ── 3. the global locator ────────────────────────────────────────────────────
-
 /// The locator is the narrowest seam in the crate — one method. It must be
 /// reachable through a dyn object, because the only field holding it is an
 /// `Arc<dyn …>`.
@@ -318,8 +275,7 @@ async fn the_global_locator_is_reachable_through_the_registry() {
     let registry = MeshDnsRegistry::new("node-1".to_string(), true)
         .with_routing_manager(Arc::new(FixedLocator));
 
-    // Exercised through the capability's own signature, not through a private
-    // path: this is the exact question DNS asks.
+    // Query the provider through its public capability signature.
     let locator: Arc<dyn DhtGlobalLocator> = Arc::new(FixedLocator);
     assert_eq!(locator.find_closest_global(3).await.len(), 3);
 

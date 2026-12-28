@@ -1,5 +1,5 @@
-//! Phase 07 control-plane contract: TSIG, transfer ACL, IXFR, UPDATE,
-//! NOTIFY, and DNS cookies.
+//! Control-plane contracts for TSIG, transfer ACL, IXFR, UPDATE, NOTIFY,
+//! and DNS cookies.
 //!
 //! Every TSIG digest here is computed **independently** with `hmac`/`sha2`
 //! over the RFC 8945 byte layout. Nothing in this file calls `tsig.rs` to build
@@ -29,9 +29,7 @@ use support::query::{build_rr, build_update_header, build_zone_question, encode_
 use support::response::response_rcode;
 use support::zone::{zone_with_records, zone_with_soa};
 
-// ══════════════════════════════════════════════════════════════════════
 // Independent RFC 8945 wire construction (no calls into tsig.rs)
-// ══════════════════════════════════════════════════════════════════════
 
 const KEY_NAME: &str = "control-plane-key";
 const SECRET: &[u8] =
@@ -205,8 +203,8 @@ fn set_arcount(message: &mut [u8], count: u16) {
 fn base_query(id: u16, qname: &str, qtype: u16) -> Vec<u8> {
     let mut query = Vec::new();
     query.extend_from_slice(&id.to_be_bytes());
-    query.extend_from_slice(&0x0100u16.to_be_bytes()); // RD
-    query.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+    query.extend_from_slice(&0x0100u16.to_be_bytes());
+    query.extend_from_slice(&1u16.to_be_bytes());
     query.extend_from_slice(&0u16.to_be_bytes());
     query.extend_from_slice(&0u16.to_be_bytes());
     query.extend_from_slice(&0u16.to_be_bytes());
@@ -251,8 +249,6 @@ fn now_secs() -> u64 {
         .expect("clock")
         .as_secs()
 }
-
-// ── Independent RR parser ────────────────────────────────────────────
 
 fn read_name(buf: &[u8], start: usize) -> (String, usize) {
     let mut name = String::new();
@@ -417,10 +413,6 @@ fn tsig_verifier(algorithm: TestAlg) -> Arc<TsigVerifier> {
     )
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 1. Request MAC equals the independent RFC 8945 digest
-// ══════════════════════════════════════════════════════════════════════
-
 #[test]
 fn request_mac_matches_an_independently_computed_rfc8945_digest() {
     let algorithm = TestAlg::Sha256;
@@ -495,10 +487,6 @@ fn request_mac_matches_an_independently_computed_rfc8945_digest() {
     }
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 2. Response MAC includes the request MAC
-// ══════════════════════════════════════════════════════════════════════
-
 #[test]
 fn response_mac_includes_the_request_mac() {
     let verifier = tsig_verifier(TestAlg::Sha256);
@@ -544,10 +532,6 @@ fn response_mac_includes_the_request_mac() {
     assert_ne!(tsig.mac, unbound);
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 3. A signed transfer response is a complete RR and verifies
-// ══════════════════════════════════════════════════════════════════════
-
 #[test]
 fn signed_transfer_response_is_a_complete_rr_and_verifies() {
     let zones = Arc::new(ShardedZoneStore::new());
@@ -564,9 +548,9 @@ fn signed_transfer_response_is_a_complete_rr_and_verifies() {
         false,
         true,
         true,
-        true, // require_tsig
-        true, // axfr_enabled
-        true, // tcp_only
+        true,
+        true,
+        true,
     )
     .expect("require_tsig with a verifier constructs");
 
@@ -617,10 +601,6 @@ fn signed_transfer_response_is_a_complete_rr_and_verifies() {
     }
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 4. Rejections carry the RFC's error code
-// ══════════════════════════════════════════════════════════════════════
-
 #[test]
 fn truncated_mac_is_rejected_as_badsig() {
     let verifier = tsig_verifier(TestAlg::Sha256);
@@ -637,7 +617,6 @@ fn truncated_mac_is_rejected_as_badsig() {
     );
     assert_eq!(mac.len(), 32);
 
-    // Rewrite the TSIG with a 4-byte MAC and consistent lengths.
     let tsig = find_tsig(&query);
     let truncated_mac = mac[..4].to_vec();
     let rr = build_tsig_rr(
@@ -706,7 +685,6 @@ fn mac_longer_than_the_algorithm_output_is_a_format_error() {
         None,
     );
 
-    // Rewrite the TSIG with a 64-byte MAC: longer than HMAC-SHA256's output.
     let tsig = find_tsig(&query);
     let mut oversized = mac.clone();
     oversized.extend_from_slice(&[0u8; 32]);
@@ -794,10 +772,6 @@ fn replayed_mac_is_rejected() {
     assert_eq!(error.tsig_error_code(), Some(16), "replay is BADSIG");
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 5. require_tsig without a verifier fails construction
-// ══════════════════════════════════════════════════════════════════════
-
 #[test]
 fn require_tsig_without_a_verifier_fails_construction() {
     let zones = Arc::new(ShardedZoneStore::new());
@@ -810,7 +784,7 @@ fn require_tsig_without_a_verifier_fails_construction() {
         false,
         true,
         true,
-        true, // require_tsig
+        true,
         true,
         true,
     );
@@ -821,10 +795,6 @@ fn require_tsig_without_a_verifier_fails_construction() {
     let error = update.err().expect("must refuse to construct");
     assert!(error.contains("TSIG"), "error must name TSIG: {error}");
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// 6. Transfer ACL matrix
-// ══════════════════════════════════════════════════════════════════════
 
 fn acl_transfer(
     acl: TransferAcl,
@@ -863,8 +833,7 @@ fn transfer_acl_requires_network_and_zone_jointly() {
     assert!(cidr_only.is_transfer_allowed(client, "other.test"));
     assert!(!cidr_only.is_transfer_allowed(other, "example.test"));
 
-    // Zone only, no client network: nobody is authorized (fail closed). This
-    // is the D20 grant that used to authorize every client.
+    // A zone-only entry authorizes no client; authorization fails closed.
     let zone_only = acl_transfer(
         TransferAcl::from_entries(&["example.test".to_string()]),
         false,
@@ -887,7 +856,6 @@ fn transfer_acl_requires_network_and_zone_jointly() {
     assert!(!both.is_transfer_allowed(client, "other.test"));
     assert!(!both.is_transfer_allowed(other, "example.test"));
 
-    // Wildcard honours the policy bit.
     let wildcard_allowed = acl_transfer(
         TransferAcl::from_entries(&["*".to_string()]),
         true,
@@ -923,10 +891,6 @@ fn transfer_acl_requires_network_and_zone_jointly() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 7. IXFR obeys AXFR: UDP truncation and the AXFR-enabled fallback
-// ══════════════════════════════════════════════════════════════════════
-
 fn ixfr_transfer(zones: Arc<ShardedZoneStore>, axfr_enabled: bool) -> ZoneTransfer {
     ZoneTransfer::with_security_config(
         zones,
@@ -934,8 +898,8 @@ fn ixfr_transfer(zones: Arc<ShardedZoneStore>, axfr_enabled: bool) -> ZoneTransf
         None,
         false,
         false,
-        true, // ixfr_enabled
-        true, // fallback
+        true,
+        true,
         false,
         axfr_enabled,
         true,
@@ -954,7 +918,6 @@ fn build_ixfr_request(zone: &str, serial: u32) -> Vec<u8> {
     buf.extend_from_slice(&encode_qname(zone));
     buf.extend_from_slice(&IXFR_QUERY_TYPE.to_be_bytes());
     buf.extend_from_slice(&1u16.to_be_bytes());
-    // Authority: the client's SOA.
     buf.extend_from_slice(&encode_qname(zone));
     buf.extend_from_slice(&6u16.to_be_bytes());
     buf.extend_from_slice(&1u16.to_be_bytes());
@@ -1073,10 +1036,6 @@ fn transfer_byte_cap_refuses_an_oversized_zone() {
     assert!(error.message.contains("byte limit"), "got {error}");
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 8. UPDATE: metavalue matrix, NOTZONE, apex guards, RRset add/delete
-// ══════════════════════════════════════════════════════════════════════
-
 const CLASS_IN: u16 = 1;
 const CLASS_NONE: u16 = 254;
 const CLASS_ANY: u16 = 255;
@@ -1141,7 +1100,6 @@ fn update_prerequisite_metavalue_matrix() {
     zones.insert("example.test".to_string(), zone);
     let handler = update_handler(zones.clone());
 
-    // ANY+ANY on an existing name: "name is in use" holds.
     assert_eq!(
         send_update(
             &handler,
@@ -1152,7 +1110,6 @@ fn update_prerequisite_metavalue_matrix() {
         wire::UPDATE_RCODE_NOERROR
     );
 
-    // ANY+ANY on a missing name: NXDOMAIN.
     assert_eq!(
         send_update(
             &handler,
@@ -1163,7 +1120,6 @@ fn update_prerequisite_metavalue_matrix() {
         wire::UPDATE_RCODE_NXDOMAIN
     );
 
-    // ANY+type on an existing RRset holds; on a missing one it is NXRRSET.
     assert_eq!(
         send_update(
             &handler,
@@ -1183,7 +1139,6 @@ fn update_prerequisite_metavalue_matrix() {
         wire::UPDATE_RCODE_NXRRSET
     );
 
-    // NONE+ANY on a missing name holds; on an existing name it is YXDOMAIN.
     assert_eq!(
         send_update(
             &handler,
@@ -1203,7 +1158,6 @@ fn update_prerequisite_metavalue_matrix() {
         wire::UPDATE_RCODE_YXDOMAIN
     );
 
-    // NONE+type on a missing RRset holds; on an existing one it is YXRRSET.
     assert_eq!(
         send_update(
             &handler,
@@ -1302,7 +1256,6 @@ fn update_apex_guards_protect_soa_and_last_ns() {
     zones.insert("example.test".to_string(), zone);
     let handler = update_handler(zones.clone());
 
-    // Delete the SOA RRset (ANY + SOA + TTL 0 + RDLENGTH 0).
     let response = send_update(
         &handler,
         "example.test",
@@ -1311,7 +1264,6 @@ fn update_apex_guards_protect_soa_and_last_ns() {
     );
     assert_eq!(response, wire::UPDATE_RCODE_NOERROR);
 
-    // Delete the last NS by value (NONE + NS + target RDATA).
     let ns_rdata = encode_qname("ns1.example.test");
     let response = send_update(
         &handler,
@@ -1321,7 +1273,6 @@ fn update_apex_guards_protect_soa_and_last_ns() {
     );
     assert_eq!(response, wire::UPDATE_RCODE_NOERROR);
 
-    // Delete the NS RRset wholesale.
     let response = send_update(
         &handler,
         "example.test",
@@ -1419,7 +1370,6 @@ fn update_malformed_update_class_is_formerr_and_atomic() {
     zones.insert("example.test".to_string(), zone_with_soa("example.test", 1));
     let handler = update_handler(zones.clone());
 
-    // Class 3 is neither the zone class, ANY, nor NONE.
     let response = send_update(
         &handler,
         "example.test",
@@ -1440,10 +1390,6 @@ fn update_malformed_update_class_is_formerr_and_atomic() {
         "the first update must not survive a later prescan failure"
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// 9. Concurrent updates serialize on the zone writer
-// ══════════════════════════════════════════════════════════════════════
 
 #[test]
 fn concurrent_updates_serialize_and_both_land() {
@@ -1505,10 +1451,6 @@ fn concurrent_updates_serialize_and_both_land() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 10. NOTIFY: bad MAC and non-allowlisted source
-// ══════════════════════════════════════════════════════════════════════
-
 fn notify_query(id: u16, zone: &str) -> Vec<u8> {
     let mut query = Vec::new();
     query.extend_from_slice(&id.to_be_bytes());
@@ -1548,7 +1490,6 @@ fn notify_rejects_bad_mac_and_non_allowlisted_source() {
     let allowed: IpAddr = "10.0.0.1".parse().unwrap();
     let outsider: IpAddr = "192.0.2.66".parse().unwrap();
 
-    // A valid signature from the allowlisted source is accepted.
     let mut good = notify_query(0x6001, "example.test");
     sign_message(
         &mut good,
@@ -1607,7 +1548,6 @@ fn notify_rejects_bad_mac_and_non_allowlisted_source() {
         "a non-allowlisted source must be dropped"
     );
 
-    // An unknown zone is NOTAUTH and leaves the known zone's cache alone.
     let mut unknown = notify_query(0x6004, "unknown.test");
     sign_message(
         &mut unknown,
@@ -1626,18 +1566,14 @@ fn notify_rejects_bad_mac_and_non_allowlisted_source() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 11. DNS cookies: BADCOOKIE, acceptance, tamper
-// ══════════════════════════════════════════════════════════════════════
-
 /// Build an EDNS query with an optional COOKIE option.
 fn edns_query(id: u16, qname: &str, cookie: Option<(&[u8], &[u8])>) -> Vec<u8> {
     let mut query = base_query(id, qname, 1);
     set_arcount(&mut query, 1);
     query.push(0); // root name
-    query.extend_from_slice(&41u16.to_be_bytes()); // OPT
-    query.extend_from_slice(&1232u16.to_be_bytes()); // payload
-    query.extend_from_slice(&0u32.to_be_bytes()); // TTL
+    query.extend_from_slice(&41u16.to_be_bytes());
+    query.extend_from_slice(&1232u16.to_be_bytes());
+    query.extend_from_slice(&0u32.to_be_bytes());
     let mut options = Vec::new();
     if let Some((client_cookie, server_cookie)) = cookie {
         options.extend_from_slice(&10u16.to_be_bytes());
@@ -1721,7 +1657,6 @@ fn cookie_flow_requires_a_valid_server_cookie_on_udp() {
     let ctx = cookie_context(&zones, &zone_trie, &ecs, &cookie_server);
     let client: IpAddr = "203.0.113.7".parse().unwrap();
 
-    // 1. No COOKIE option: BADCOOKIE (extended RCODE 23) plus a fresh cookie.
     let query = edns_query(0x7001, "www.test.local", None);
     let response = DnsServer::handle_query_with_transport(
         &ctx,
@@ -1745,7 +1680,6 @@ fn cookie_flow_requires_a_valid_server_cookie_on_udp() {
     let cookie = cookie_option_bytes(&options).expect("a COOKIE option is returned");
     assert_eq!(cookie.len(), 16, "8-byte client + 8-byte server cookie");
 
-    // 2. A valid cookie lets the query through, with a refreshed cookie.
     let client_cookie = [0x11u8; 8];
     let server_cookie = cookie_server.generate_server_cookie(client, &client_cookie);
     let query = edns_query(
@@ -1782,7 +1716,6 @@ fn cookie_flow_requires_a_valid_server_cookie_on_udp() {
     );
     assert_eq!(ext_rcode, 0);
 
-    // 3. A tampered server cookie is BADCOOKIE again.
     let mut tampered = server_cookie.clone();
     tampered[0] ^= 0xFF;
     let query = edns_query(0x7003, "www.test.local", Some((&client_cookie, &tampered)));
@@ -1797,21 +1730,18 @@ fn cookie_flow_requires_a_valid_server_cookie_on_udp() {
     let (ext_rcode, _, _) = response_opt(&response);
     assert_eq!((u16::from(ext_rcode) << 4) | 7, 23);
 
-    // 4. No EDNS at all: the cookie cannot be returned, so REFUSED.
     let plain = base_query(0x7004, "www.test.local", 1);
     let response =
         DnsServer::handle_query_with_transport(&ctx, &plain, Some(client), TransportClass::Udp512)
             .expect("a refusal is a response");
     assert_eq!(response_rcode(&response), wire::RCODE_REFUSED);
 
-    // 5. TCP is exempt: the handshake already proves the source.
     let query = edns_query(0x7005, "www.test.local", None);
     let response =
         DnsServer::handle_query_with_transport(&ctx, &query, Some(client), TransportClass::Tcp)
             .expect("TCP is answered");
     assert_eq!(response_rcode(&response), wire::RCODE_NOERROR);
 
-    // 6. With enforcement off the query is answered as before.
     let lenient = Arc::new(DnsCookieServer::new());
     let ctx = cookie_context(&zones, &zone_trie, &ecs, &lenient);
     let query = edns_query(0x7006, "www.test.local", None);

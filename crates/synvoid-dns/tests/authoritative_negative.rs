@@ -13,7 +13,6 @@ use support::context::{make_ctx, setup};
 use support::query::build_query;
 use support::response::*;
 
-/// Build the test zone: test.local with standard records.
 fn build_test_zone() -> Zone {
     let mut zone = Zone::new("test.local".to_string());
     zone.serial = 2026070201;
@@ -86,34 +85,25 @@ fn build_test_zone() -> Zone {
         }],
     );
 
-    // Phase 09: the lookup reads the canonical owner index. Production paths
-    // build it in `Zone::commit_records`; a zone constructed by hand (this
-    // fixture, never inserted) must build it too or it has no owners at all.
+    // Hand-built fixtures must rebuild the owner index used by lookup.
     zone.rebuild_denial();
 
     zone
 }
 
-// ── Response parsing helpers ────────────────────────────────────────────
-
-/// Skip past the question section in a DNS response.
-/// Returns the byte offset of the first answer record (after the header).
 fn skip_question_section(resp: &[u8]) -> usize {
     let mut pos = 12; // skip header
     pos = skip_wire_name(resp, pos);
-    pos += 4; // qtype + qclass
+    pos += 4;
     pos
 }
 
-/// Find the first answer record's type field in the response.
-/// Returns the u16 record type of the first answer record, or None if absent.
 fn first_answer_rr_type(resp: &[u8]) -> Option<u16> {
     let ancount = response_ancount(resp) as usize;
     if ancount == 0 {
         return None;
     }
     let mut pos = skip_question_section(resp);
-    // Skip answer record name
     pos = skip_wire_name(resp, pos);
     if pos + 10 > resp.len() {
         return None;
@@ -121,10 +111,6 @@ fn first_answer_rr_type(resp: &[u8]) -> Option<u16> {
     Some(u16::from_be_bytes([resp[pos], resp[pos + 1]]))
 }
 
-/// Every A record in the answer section, in wire order.
-///
-/// Phase 09 answers a CNAME chain with the CNAME **and** the in-zone target's
-/// records (RFC 1034 §3.6.2), so a test needs to look past the first RR.
 fn answer_a_records(resp: &[u8]) -> Vec<std::net::Ipv4Addr> {
     let ancount = response_ancount(resp) as usize;
     let mut pos = skip_question_section(resp);
@@ -150,7 +136,6 @@ fn answer_a_records(resp: &[u8]) -> Vec<std::net::Ipv4Addr> {
     records
 }
 
-/// Parse the first answer record's A record RDATA as an Ipv4Addr.
 fn first_answer_a_rdata(resp: &[u8]) -> Option<std::net::Ipv4Addr> {
     let ancount = response_ancount(resp) as usize;
     if ancount == 0 {
@@ -177,7 +162,6 @@ fn first_answer_a_rdata(resp: &[u8]) -> Option<std::net::Ipv4Addr> {
     ))
 }
 
-/// Parse the first answer record's CNAME RDATA as a label-encoded name string.
 fn first_answer_cname_rdata(resp: &[u8]) -> Option<String> {
     let ancount = response_ancount(resp) as usize;
     if ancount == 0 {
@@ -193,11 +177,9 @@ fn first_answer_cname_rdata(resp: &[u8]) -> Option<String> {
     if rdata_start + rdlength > resp.len() {
         return None;
     }
-    // Decode the CNAME wire-format name from rdata
     decode_wire_name(resp, rdata_start)
 }
 
-/// Decode a wire-format DNS name starting at `start` into a dotted string.
 fn decode_wire_name(resp: &[u8], start: usize) -> Option<String> {
     let mut parts = Vec::new();
     let mut pos = start;
@@ -217,7 +199,6 @@ fn decode_wire_name(resp: &[u8], start: usize) -> Option<String> {
             break;
         }
         if (len & 0xC0) == 0xC0 {
-            // Compression pointer
             if pos + 1 >= resp.len() {
                 return None;
             }
@@ -249,25 +230,17 @@ fn response_qdcount(resp: &[u8]) -> u16 {
     u16::from_be_bytes([resp[4], resp[5]])
 }
 
-// ── RCODE constants ────────────────────────────────────────────────────
-
 const RCODE_NOERROR: u8 = 0;
 const RCODE_SERVFAIL: u8 = 2;
 const RCODE_NXDOMAIN: u8 = 3;
 const RCODE_REFUSED: u8 = 5;
 
-// ── Tests ──────────────────────────────────────────────────────────────
-
-/// Test 1: Query for a name with no matching zone returns REFUSED (RCODE=5).
-///
-/// The trie only contains "test.local", so querying "nonexistent.example.com"
-/// should yield REFUSED.
 #[test]
 fn no_matching_zone_returns_refused() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    let query = build_query(0xAAAA, "nonexistent.example.com", 1); // A record
+    let query = build_query(0xAAAA, "nonexistent.example.com", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for valid query");
 
@@ -291,15 +264,10 @@ fn no_matching_zone_returns_refused() {
     );
 }
 
-/// Test 2: Query for a CNAME loop returns REFUSED (RCODE=5).
-///
-/// A CNAME record pointing to itself is detected as a loop and the server
-/// returns REFUSED rather than generating a response.
 #[test]
 fn cname_loop_returns_refused() {
     let (zones, zone_trie, ecs_filter_config) = setup();
 
-    // Add a self-referencing CNAME record for "loop.test.local"
     zones.update_zone("test.local", |zone| {
         zone.records.insert(
             ("loop".to_string(), RecordType::CNAME),
@@ -315,7 +283,6 @@ fn cname_loop_returns_refused() {
 
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    // Query type A — triggers CNAME path (qtype == A)
     let query = build_query(0xBBBB, "loop.test.local", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for CNAME loop");
@@ -335,9 +302,6 @@ fn cname_loop_returns_refused() {
     );
 }
 
-/// Test 3: Positive query for an existing A record returns NOERROR with answer.
-///
-/// Querying "www.test.local" type A should return the A record 192.0.2.10.
 #[test]
 fn positive_a_record_returns_noerror_with_answer() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -366,7 +330,6 @@ fn positive_a_record_returns_noerror_with_answer() {
         "question section must be present"
     );
 
-    // Verify the answer contains the expected A record
     let rr_type = first_answer_rr_type(&resp).expect("answer record must exist");
     assert_eq!(rr_type, 1, "answer record type must be A (1)");
 
@@ -378,16 +341,11 @@ fn positive_a_record_returns_noerror_with_answer() {
     );
 }
 
-/// Test 4: Query for an existing name but wrong type returns NODATA with SOA in authority.
-///
-/// "www.test.local" has an A record but no MX record. Querying type MX should
-/// return NOERROR with 0 answers and SOA in the authority section.
 #[test]
 fn existing_name_wrong_type_returns_nodata_with_soa() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    // MX = 15
     let query = build_query(0x2222, "www.test.local", 15);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for NODATA");
@@ -410,10 +368,7 @@ fn existing_name_wrong_type_returns_nodata_with_soa() {
         "authority section must contain at least SOA record"
     );
 
-    // Verify the authority section contains a SOA record.
     let mut pos = skip_question_section(&resp);
-    // Skip answer records (ancount = 0)
-    // Now at authority section: look for SOA (type 6)
     let nscount = response_nscount(&resp) as usize;
     let mut found_soa = false;
     for _ in 0..nscount {
@@ -432,10 +387,6 @@ fn existing_name_wrong_type_returns_nodata_with_soa() {
     assert!(found_soa, "authority section must contain SOA record");
 }
 
-/// Test 5: Query for a non-existent name under the zone returns NXDOMAIN with SOA in authority.
-///
-/// "nonexistent.test.local" does not exist. Querying it should return NXDOMAIN
-/// with SOA in the authority section per RFC 2308.
 #[test]
 fn nonexistent_name_returns_nxdomain_with_soa() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -463,9 +414,7 @@ fn nonexistent_name_returns_nxdomain_with_soa() {
         "authority section must contain at least SOA record"
     );
 
-    // Verify SOA in authority section
     let mut pos = skip_question_section(&resp);
-    // Skip answer records (ancount = 0)
 
     let nscount = response_nscount(&resp) as usize;
     let mut found_soa = false;
@@ -488,10 +437,6 @@ fn nonexistent_name_returns_nxdomain_with_soa() {
     );
 }
 
-/// Test 6: CNAME resolution returns the target's A record.
-///
-/// "alias.test.local" has a CNAME to "www.test.local", which has A 192.0.2.10.
-/// Querying alias for type A should resolve through the CNAME.
 #[test]
 fn cname_resolution_returns_target_a_record() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -509,19 +454,15 @@ fn cname_resolution_returns_target_a_record() {
         RCODE_NOERROR,
         "RCODE must be NOERROR for CNAME resolution"
     );
-    // RFC 1034 §3.6.2 / phase 09 R1: the answer is the CNAME **and** the
-    // in-zone target's records.
     assert_eq!(
         response_ancount(&resp),
         2,
         "answer count must be 2 (CNAME + target A)"
     );
 
-    // Verify the answer starts with a CNAME record (type 5)
     let rr_type = first_answer_rr_type(&resp).expect("answer record must exist");
     assert_eq!(rr_type, 5, "first answer record type must be CNAME (5)");
 
-    // Verify the CNAME target
     let cname = first_answer_cname_rdata(&resp).expect("CNAME RDATA must be present");
     assert_eq!(
         cname, "www.test.local",
@@ -534,15 +475,12 @@ fn cname_resolution_returns_target_a_record() {
     );
 }
 
-/// Test 7: Query for the zone origin returns the SOA record.
-///
-/// Querying "test.local" type SOA should return the SOA record.
 #[test]
 fn zone_origin_soa_query_returns_soa() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    let query = build_query(0x5555, "test.local", 6); // SOA = 6
+    let query = build_query(0x5555, "test.local", 6);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for SOA query");
 
@@ -560,18 +498,16 @@ fn zone_origin_soa_query_returns_soa() {
         "answer count must be 1 (SOA record)"
     );
 
-    // Verify the answer is a SOA record (type 6)
     let rr_type = first_answer_rr_type(&resp).expect("answer record must exist");
     assert_eq!(rr_type, 6, "answer record type must be SOA (6)");
 }
 
-/// Test 8: TXT record query returns NOERROR with TXT answer.
 #[test]
 fn txt_record_query_returns_noerror() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    let query = build_query(0x6666, "_txt.test.local", 16); // TXT = 16
+    let query = build_query(0x6666, "_txt.test.local", 16);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for TXT query");
 
@@ -589,16 +525,13 @@ fn txt_record_query_returns_noerror() {
         "answer count must be 1 (TXT record)"
     );
 
-    // Verify the answer is a TXT record (type 16)
     let rr_type = first_answer_rr_type(&resp).expect("answer record must exist");
     assert_eq!(rr_type, 16, "answer record type must be TXT (16)");
 
-    // Verify TXT RDATA contains "hello"
     let ancount = response_ancount(&resp) as usize;
     assert!(ancount >= 1);
     let mut pos = skip_question_section(&resp);
     pos = skip_wire_name(&resp, pos); // skip owner name
-                                      // type(2) + class(2) + ttl(4) + rdlength(2)
     pos += 10;
     if pos < resp.len() {
         let chunk_len = resp[pos] as usize;
@@ -614,13 +547,12 @@ fn txt_record_query_returns_noerror() {
     }
 }
 
-/// Test 9: NS record query for the zone origin returns NOERROR.
 #[test]
 fn ns_record_query_returns_noerror() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    let query = build_query(0x7777, "test.local", 2); // NS = 2
+    let query = build_query(0x7777, "test.local", 2);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for NS query");
 
@@ -638,21 +570,16 @@ fn ns_record_query_returns_noerror() {
         "answer count must be 1 (NS record)"
     );
 
-    // Verify the answer is an NS record (type 2)
     let rr_type = first_answer_rr_type(&resp).expect("answer record must exist");
     assert_eq!(rr_type, 2, "answer record type must be NS (2)");
 }
 
-/// Test 10: Query for the zone origin A record returns NODATA (origin has no direct A).
-///
-/// "test.local" has SOA and NS but no A record at the origin. Querying type A
-/// should return NOERROR with SOA in authority (NODATA).
 #[test]
 fn zone_origin_a_query_returns_nodata() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    let query = build_query(0x8888, "test.local", 1); // A = 1
+    let query = build_query(0x8888, "test.local", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for NODATA");
 
@@ -675,7 +602,6 @@ fn zone_origin_a_query_returns_nodata() {
     );
 }
 
-/// Test 11: Query ID is always preserved in responses.
 #[test]
 fn query_id_preserved_in_all_responses() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -695,7 +621,6 @@ fn query_id_preserved_in_all_responses() {
     }
 }
 
-/// Test 12: REFUSED response for a completely unrelated domain.
 #[test]
 fn unrelated_domain_returns_refused() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -711,8 +636,6 @@ fn unrelated_domain_returns_refused() {
     assert_eq!(response_ancount(&resp), 0);
 }
 
-/// Test 13: Subdomain query for a name under the zone but not in records
-/// returns NXDOMAIN.
 #[test]
 fn subdomain_not_in_records_returns_nxdomain() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -736,28 +659,20 @@ fn subdomain_not_in_records_returns_nxdomain() {
     );
 }
 
-// ── Phase D tests ────────────────────────────────────────────────────────
-
-/// Phase D: Negative response section counts match emitted authority records.
-///
-/// NSCOUNT in the header must exactly equal the number of authority RRs
-/// written to the wire. We verify this for both NODATA and NXDOMAIN.
 #[test]
 fn nodata_nscount_matches_authority_records() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
     // www exists but has no MX → NODATA
-    let query = build_query(0xD1A0, "www.test.local", 15); // MX
+    let query = build_query(0xD1A0, "www.test.local", 15);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
 
     let nscount = response_nscount(&resp) as usize;
     assert!(nscount >= 1, "NSCOUNT must be ≥1 for NODATA (SOA)");
 
-    // Walk the authority section and count actual RRs
     let mut pos = skip_question_section(&resp);
-    // Skip answer records
     for _ in 0..response_ancount(&resp) as usize {
         pos = skip_wire_name(&resp, pos);
         if pos + 10 > resp.len() {
@@ -820,33 +735,24 @@ fn nxdomain_nscount_matches_authority_records() {
     );
 }
 
-/// Phase D: Negative response TTL policy is deterministic.
-///
-/// The negative cache TTL is taken from ctx.negative_cache_ttl (300 in test setup).
-/// Both NODATA and NXDOMAIN SOA authority records must carry a TTL equal to
-/// the SOA minimum, which the zone defines as 300.
 #[test]
 fn negative_response_ttl_is_deterministic() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    // NODATA: www exists, MX absent
     let query_nodata = build_query(0xD1A2, "www.test.local", 15);
     let resp_nodata =
         DnsServer::handle_query(&ctx, &query_nodata, Some(IpAddr::from([127, 0, 0, 1])))
             .expect("handle_query should return Some for NODATA");
 
-    // NXDOMAIN: nonexistent name
     let query_nxdomain = build_query(0xD1A3, "nonexistent.test.local", 1);
     let resp_nxdomain =
         DnsServer::handle_query(&ctx, &query_nxdomain, Some(IpAddr::from([127, 0, 0, 1])))
             .expect("handle_query should return Some for NXDOMAIN");
 
-    // Verify SOA TTL is present and deterministic for both
     for (label, resp) in [("NODATA", &resp_nodata), ("NXDOMAIN", &resp_nxdomain)] {
         let nscount = response_nscount(resp) as usize;
         let mut pos = skip_question_section(resp);
-        // skip answers
         for _ in 0..response_ancount(resp) as usize {
             pos = skip_wire_name(resp, pos);
             if pos + 10 > resp.len() {
@@ -878,11 +784,6 @@ fn negative_response_ttl_is_deterministic() {
     }
 }
 
-/// Phase D: `.example` does not receive synthetic NXDOMAIN treatment in production.
-///
-/// When no zone for `.example` is loaded, querying `foo.example` returns
-/// REFUSED (no matching zone), not a synthetic NXDOMAIN. This confirms the
-/// `.example` shortcut was removed from the production query flow.
 #[test]
 fn example_domain_not_loaded_returns_refused_not_synthetic_nxdomain() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -903,15 +804,10 @@ fn example_domain_not_loaded_returns_refused_not_synthetic_nxdomain() {
     assert_eq!(response_ancount(&resp), 0);
 }
 
-/// Phase D: `.example` receives proper treatment when a test zone IS loaded.
-///
-/// Loading a zone for `example` allows normal NXDOMAIN/NODATA for names
-/// under that zone, confirming the zone-based path works.
 #[test]
 fn example_domain_with_loaded_zone_returns_nxdomain() {
     let (zones, zone_trie, ecs_filter_config) = setup();
 
-    // Insert a zone for "example" with SOA
     let mut example_zone = Zone::new("example".to_string());
     example_zone.serial = 2026070301;
     example_zone.records.insert(
@@ -939,7 +835,6 @@ fn example_domain_with_loaded_zone_returns_nxdomain() {
 
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    // nonexistent.example → NXDOMAIN with SOA (zone is loaded)
     let query = build_query(0xD1A5, "nonexistent.example", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
@@ -958,10 +853,6 @@ fn example_domain_with_loaded_zone_returns_nxdomain() {
     );
 }
 
-/// Phase D: CNAME owner queried for A returns CNAME (not NODATA/NXDOMAIN).
-///
-/// "alias.test.local" has a CNAME record. Querying it for type A should
-/// return the CNAME record in the answer section.
 #[test]
 fn cname_owner_queried_for_a_returns_cname() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -978,8 +869,6 @@ fn cname_owner_queried_for_a_returns_cname() {
         RCODE_NOERROR,
         "CNAME owner queried for A must return NOERROR"
     );
-    // RFC 1034 §3.6.2 / phase 09 R1: the answer is the CNAME **and** the
-    // in-zone target's records, so a resolver does not have to chase it.
     assert_eq!(
         response_ancount(&resp),
         2,
@@ -1000,10 +889,6 @@ fn cname_owner_queried_for_a_returns_cname() {
         "the in-zone CNAME target's A record must be appended"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Phase 5: lookup_authoritative unit tests
-// ---------------------------------------------------------------------------
 
 use synvoid_dns::server::AuthoritativeLookupOutcome;
 
@@ -1176,13 +1061,6 @@ fn lookup_authoritative_positive_records_cloned_independently() {
     }
 }
 
-// ── SOA defense-in-depth tests ───────────────────────────────────────
-
-/// Zone without SOA triggers SERVFAIL via defense-in-depth check.
-///
-/// A zone loaded without a SOA record violates RFC 1035, but the server
-/// must handle this gracefully by returning SERVFAIL rather than an
-/// invalid NODATA/NXDOMAIN response.
 #[test]
 fn zone_without_soa_returns_servfail() {
     let zones = Arc::new(ShardedZoneStore::new());
@@ -1236,7 +1114,6 @@ fn zone_without_soa_returns_servfail() {
     );
 }
 
-/// Zone without SOA returns SERVFAIL for NXDOMAIN-style queries too.
 #[test]
 fn zone_without_soa_nxdomain_query_returns_servfail() {
     let zones = Arc::new(ShardedZoneStore::new());
@@ -1275,9 +1152,6 @@ fn zone_without_soa_nxdomain_query_returns_servfail() {
     );
 }
 
-// ── Flag regression tests ──────────────────────────────────────────────
-
-/// Bit helpers for flag assertions.
 fn flag_ra(resp: &[u8]) -> bool {
     response_flags(resp) & 0x0800 != 0
 }
@@ -1286,22 +1160,15 @@ fn flag_ad(resp: &[u8]) -> bool {
     response_flags(resp) & 0x0020 != 0
 }
 
-#[allow(dead_code)]
-fn flag_tc(resp: &[u8]) -> bool {
-    response_flags(resp) & 0x0200 != 0
-}
-
 fn flag_rd(resp: &[u8]) -> bool {
     response_flags(resp) & 0x0100 != 0
 }
 
-/// Positive authoritative: AA=true, RD echoed, RA=false, AD=false.
 #[test]
 fn flag_positive_authoritative() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    // Query with RD=1
     let query = build_query(0xF001, "www.test.local", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
@@ -1313,7 +1180,6 @@ fn flag_positive_authoritative() {
     assert!(!flag_ad(&resp), "AD must be false for authoritative");
 }
 
-/// Unsigned NODATA: AA=true, RA=false, AD=false.
 #[test]
 fn flag_unsigned_nodata() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -1331,7 +1197,6 @@ fn flag_unsigned_nodata() {
     assert_eq!(response_rcode(&resp), RCODE_NOERROR);
 }
 
-/// Unsigned NXDOMAIN: AA=true, RA=false, AD=false.
 #[test]
 fn flag_unsigned_nxdomain() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -1348,7 +1213,6 @@ fn flag_unsigned_nxdomain() {
     assert_eq!(response_rcode(&resp), RCODE_NXDOMAIN);
 }
 
-/// REFUSED no-zone: RA=false, AD=false.
 #[test]
 fn flag_refused_no_zone() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -1365,13 +1229,11 @@ fn flag_refused_no_zone() {
     assert_eq!(response_rcode(&resp), RCODE_REFUSED);
 }
 
-/// RD=0 query: authoritative still responds with RD=0 echoed, AA=true, RA=false.
 #[test]
 fn flag_rd_zero_query_rd_echoed() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    // Build query with RD=0
     let mut q = build_query(0xF005, "www.test.local", 1);
     q[2] &= !0x01; // Clear RD bit (byte 2, bit 0)
     let resp = DnsServer::handle_query(&ctx, &q, Some(IpAddr::from([127, 0, 0, 1])))

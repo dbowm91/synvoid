@@ -1,17 +1,11 @@
-// DNSSEC signing facade: narrow signing entry + NSEC/NSEC3 proof construction.
-// Phase 30: private-key signing lives in `synvoid-dnssec-keystore` behind
-// `SealedSigningKey::sign` (no raw private bytes cross this module).
-// NSEC/NSEC3/RRSIG wire construction stays here: it needs only public
-// metadata (algorithm, key tag) plus caller-supplied signatures.
+// Signing uses sealed key handles; DNSSEC proof and wire construction uses public key metadata only.
 
 use crate::time::unix_timestamp_secs;
 use sha2::{Digest, Sha256};
 
 use super::dnssec::{Nsec3Config, ZoneSigningKey};
 
-/// Sign caller-supplied canonical bytes with the sealed key handle.
-/// Compat wrapper over [`SealedSigningKey::sign`]; the query path should
-/// prefer `key.sign(canonical)` directly.
+/// Sign caller-supplied canonical bytes with a sealed key handle.
 pub fn sign_data(data: &[u8], key: &ZoneSigningKey) -> Result<Vec<u8>, String> {
     key.sign(data).map_err(|e| e.to_string())
 }
@@ -111,16 +105,9 @@ pub fn get_nsec_type_bitmap() -> Vec<u16> {
     vec![1, 2, 5, 6, 15, 16, 28, 33, 46, 47, 50]
 }
 
-/// The canonical successor of `current_name` in `zone`.
+/// Return the canonical RFC 4034 §6.1 successor of `current_name` in `zone`.
 ///
-/// Kept as a compatibility helper for callers that hold only a `Zone`; the
-/// authoritative path selects proofs from the precomputed index instead
-/// ([`ZoneDenial`](super::denial::ZoneDenial)). The ordering is RFC 4034 §6.1
-/// canonical order, not `String` order (finding L5): an ancestor sorts before
-/// its descendants and the last owner wraps to the apex.
-///
-/// A zone built by hand (not yet inserted into a store) has an empty denial
-/// index, so one is built on demand for this call only.
+/// Builds a denial index on demand when the zone has not been inserted into a store.
 pub fn find_next_name_in_zone(zone: &super::server::Zone, current_name: &str) -> Option<String> {
     if !zone.denial().is_empty() {
         return zone.denial().successor(current_name).map(str::to_string);
@@ -134,14 +121,9 @@ pub fn find_next_name_in_zone(zone: &super::server::Zone, current_name: &str) ->
     denial.successor(current_name).map(str::to_string)
 }
 
-/// RFC 5155 §5 hash of an owner name.
+/// Hash a canonical, fully qualified owner name as specified by RFC 5155 §5.
 ///
-/// The input is the canonical wire form: fully qualified, lowercase, no
-/// compression, wildcard label kept unexpanded (RFC 5155 §5, RFC 4034 §6.2).
-/// Iteration zero is a hash too — `IH(salt, x, 0) = H(x || salt)` — so one
-/// hash is always applied before the loop (finding D5). `iterations` is
-/// clamped by [`Nsec3Config::sanitized`]-adjacent policy; an unencodable name
-/// yields an empty hash that cannot match any chain member.
+/// Iteration zero still applies `H(x || salt)`; unencodable names return an empty hash.
 pub fn hash_name_nsec3(name: &str, config: &Nsec3Config) -> Vec<u8> {
     let canonical = canonical_wire_name(name);
     let Some(wire) = canonical else {
@@ -210,12 +192,7 @@ fn canonical_wire_name(name: &str) -> Option<Vec<u8>> {
     crate::dnssec::canonical_name(&fqdn).ok()
 }
 
-/// NSEC3 RDATA (RFC 5155 §3.2).
-///
-/// `next_hash` is the **next hashed owner name in hash order**, as raw octets
-/// taken from the sorted chain — never an owner name and never re-hashed
-/// (finding D38). The hash-length byte is the hash length (20 for SHA-1), not
-/// the length of its base32 spelling.
+/// Encode NSEC3 RDATA (RFC 5155 §3.2); `next_hash` is the next raw hash in chain order.
 pub fn create_nsec3_record(config: &Nsec3Config, next_hash: &[u8], type_bitmap: &[u16]) -> Vec<u8> {
     let mut nsec3 = Vec::new();
 
@@ -294,8 +271,6 @@ mod tests {
     use crate::dnssec::Algorithm;
 
     fn ed25519_test_key() -> ZoneSigningKey {
-        // Sealed handle via the custody boundary: generate in a temp
-        // keystore, clone the handle out, and drop the dir.
         let dir = tempfile::Builder::new()
             .prefix("dnssec_signing_test_")
             .tempdir()
@@ -380,7 +355,6 @@ mod tests {
         };
         let next_hash = [0x11u8; 20];
         let nsec3 = create_nsec3_record(&config, &next_hash, &[1, 2, 28]);
-        // algorithm, flags, iterations(2), salt length, salt, hash length.
         assert_eq!(nsec3[0], 1);
         assert_eq!(nsec3[1], 0);
         assert_eq!(u16::from_be_bytes([nsec3[2], nsec3[3]]), 0);

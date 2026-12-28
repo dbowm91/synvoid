@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time;
 
-// Phase 27: verification primitives come from the low-capability
+// Verification primitives come from the low-capability
 // `synvoid-mesh-protocol` crate, not full `synvoid-mesh`. `ThreatIndicator`
 // value types are protocol vocabulary; only `ThreatIntelligenceManager`
-// (runtime service) still requires the mesh control plane.
+// (runtime service) requires the mesh control plane.
 use crate::mesh::safe_unix_timestamp;
 use crate::mesh::threat_intel::ThreatIntelligenceManager;
 use synvoid_mesh_protocol::signer::verify_ed25519;
@@ -102,7 +102,6 @@ impl ThreatFeedClient {
         config: ThreatFeedConfig,
         threat_manager: Option<Arc<ThreatIntelligenceManager>>,
     ) -> Arc<Self> {
-        // Phase 60: operator-plane lane via the entitled facade.
         let http_client = crate::http_client::operator_lane_client();
         let (shutdown_tx, _) = tokio::sync::watch::channel(false);
 
@@ -164,7 +163,6 @@ impl ThreatFeedClient {
                 interval.as_secs()
             );
 
-            // Initial fetch
             self_clone.fetch_and_process().await;
 
             let mut interval_timer = time::interval(interval);
@@ -312,10 +310,10 @@ impl ThreatFeedClient {
         let Some(signer_pk) = signer_public_key else {
             return false;
         };
-        // M-05: Fold without short-circuit to avoid leaking signer count / match position
-        // via timing. `ct_eq` on slices of different length returns 0 quickly, but
-        // trusted signer keys are fixed-length base64 (43 chars for 32 bytes), so length
-        // is constant and the fold provides constant-time selection over the set.
+        // Fold without short-circuit to avoid leaking signer count or match
+        // position via timing. Trusted signer keys are fixed-length base64
+        // (43 chars for 32 bytes), so length is constant and the fold is a
+        // constant-time selection over the set.
         let mut matched = Choice::from(0u8);
         for pk in &self.config.trusted_signers {
             matched |= pk.as_bytes().ct_eq(signer_pk.as_bytes());

@@ -1,16 +1,7 @@
-//! Typed one-shot command outcome and error boundary.
+//! Typed outcomes and errors for one-shot CLI commands.
 //!
-//! This module owns the boundary between CLI command execution and
-//! one-shot command handlers. It converts typed one-shot commands
-//! into structured outcomes rather than ad-hoc strings or raw exit codes.
-//!
-//! ## Boundary Model
-//!
-//! ```text
-//! OneShotCommand -> execute_one_shot_command()
-//!     -> Result<OneShotOutcome, OneShotError>
-//!     -> exit code
-//! ```
+//! Command handlers return structured data so the CLI boundary can format
+//! output and map results to exit codes consistently.
 
 use std::path::PathBuf;
 
@@ -185,19 +176,7 @@ impl OneShotError {
     }
 }
 
-/// Execute a one-shot command and return a typed outcome.
-///
-/// This adapter function dispatches to existing handler functions and
-/// wraps their results in structured types. It centralizes the execution
-/// boundary for all one-shot commands.
-///
-/// # Arguments
-///
-/// * `command` - A typed one-shot command from the planning layer.
-///
-/// # Returns
-///
-/// A typed outcome on success, or a typed error on failure.
+/// Execute a one-shot command and return its typed outcome or error.
 pub fn execute_one_shot_command(command: OneShotCommand) -> Result<OneShotOutcome, OneShotError> {
     match command {
         OneShotCommand::ConfigTest { config_path } => execute_config_test(config_path),
@@ -255,9 +234,8 @@ fn execute_config_test(config_path: Option<PathBuf>) -> Result<OneShotOutcome, O
         }
     }
 
-    // Two sites on one `[logging] path` would interleave lines through two
-    // writers; per-site validation cannot see the collision, so the assembled
-    // table is checked here (corrective phase 04, decision D-C4 = A).
+    // Separate writers to one log path can interleave output; validate after
+    // assembling all site configurations.
     if let Some(duplicate) =
         synvoid_config::site_log_paths::first_duplicate_site_log_path(&loaded_sites)
     {
@@ -813,8 +791,6 @@ mod tests {
             assert_eq!(e.exit_code(), 1);
         }
     }
-
-    // --- Output contract tests (Iteration 109) ---
 
     #[test]
     fn openapi_outcome_stdout_is_json_only() {

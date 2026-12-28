@@ -54,7 +54,7 @@ cargo test --test static_file_manager_ownership_guard
 cargo test --test facade_disposition_guard
 cargo test --test admin_plugin_boundary_guard
 echo ""
-echo "=== Phase 24 closure suites ==="
+echo "=== Architecture guard suites ==="
 cargo test --test track3_invariant_closure
 cargo test --test http_differential_closure
 cargo test --test track3_concurrency_closure
@@ -63,7 +63,7 @@ cargo test --test composition_root_behavioral --features mesh,dns
 cargo test --test worker_supervision_control_flow --features mesh,dns
 
 echo ""
-echo "=== Phase 05 admin contract (route/capability/discovery/auth) ==="
+echo "=== Admin contract (route/capability/discovery/auth) ==="
 cargo test --test admin_route_contract --features mesh,dns,icmp-filter
 cargo test --test admin_router_composition --features mesh,dns,icmp-filter
 cargo test --test admin_smoke_flow --features mesh,dns,icmp-filter

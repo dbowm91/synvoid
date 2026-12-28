@@ -1,16 +1,9 @@
-//! Phase 06 of the WAF security audit follow-up corrective (finding C7).
+//! Reload reporting for `[defaults.bot]` challenge settings.
 //!
-//! Four `[defaults.bot]` keys feed the startup-assembled challenge engine and
-//! cannot be applied by a reload, so a change to one of them must appear in the
-//! restart-required report instead of being dropped silently. The rest of the
-//! table feeds the bot detector, which a reload rebuilds, so it must not appear
-//! in that report.
-//!
-//! The fixtures go through `MainConfig::from_toml_str` rather than struct
-//! literals: unknown keys are ignored by design, so a renamed key would
-//! silently not bind, the two configurations would compare equal, and the test
-//! would assert nothing. Each test therefore binds its override before it
-//! diffs.
+//! Four fields feed a startup-assembled challenge engine and must be reported
+//! as restart-required; the detector is rebuilt on reload. Fixtures parse TOML
+//! through `MainConfig::from_toml_str` so ignored or misspelled keys cannot
+//! make the assertions pass without binding.
 
 use std::path::PathBuf;
 

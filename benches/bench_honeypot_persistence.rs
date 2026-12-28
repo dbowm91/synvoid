@@ -1,9 +1,6 @@
-//! Phase 49: honeypot persistence baseline.
+//! Honeypot persistence benchmarks measure enqueue/flush throughput by payload-retention mode.
 //!
-//! Database creation/schema initialization happens OUTSIDE the timed loop.
-//! Alongside enqueue/flush throughput per payload-retention mode, an
-//! event-loop heartbeat measures Tokio scheduler fairness while synchronous
-//! SQLite flushes occur (the Phase 53 target).
+//! Database initialization stays outside timed loops; an event-loop heartbeat measures scheduler fairness during synchronous flushes.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use synvoid_honeypot::config::{PayloadRetentionMode, StorageConfig, StorageWriterConfig};

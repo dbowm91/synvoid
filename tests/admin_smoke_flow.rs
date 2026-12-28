@@ -1,5 +1,4 @@
 //! Admin panel integrated smoke flow — exercises the 15-step acceptance criteria
-//! from Phase 6 of the admin panel corrective roadmap.
 //!
 //! Uses `create_admin_router` with `tower::ServiceExt::oneshot` to exercise the
 //! real admin router composition (not a mock), covering auth, CSRF, session lifecycle,
@@ -17,8 +16,6 @@ use synvoid::admin::create_admin_router;
 use synvoid::config::admin::{AdminCorsConfig, AdminRateLimitConfig};
 use synvoid::config::{ConfigManager, ThreatLevelConfig};
 use synvoid::waf::ThreatLevelManager;
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 const TEST_TOKEN: &str = "test_admin_token_that_is_at_least_32_chars_long";
 
@@ -45,15 +42,15 @@ async fn build_router_with_dir(
             default_cors(),
             disabled_rate_limit(),
             vec![],
-            None, // probe_tracker
-            None, // suspicious_word_tracker
-            None, // upstream_error_tracker
+            None,
+            None,
+            None,
             threat_level_manager,
-            None, // rule_feed_manager
+            None,
             #[cfg(feature = "mesh")]
-            None, // mesh_transport
+            None,
             #[cfg(feature = "icmp-filter")]
-            None, // icmp_filter
+            None,
         )
     })
     .await
@@ -112,8 +109,6 @@ async fn session_login(router: &Router) -> (String, String) {
     (session_cookie, csrf_token)
 }
 
-// ── Step 1: Health endpoint (stand-in for "app shell loads") ─────────────────
-
 #[tokio::test]
 async fn smoke_01_health_endpoint_responds() {
     let router = build_router().await;
@@ -128,8 +123,6 @@ async fn smoke_01_health_endpoint_responds() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
-
-// ── Step 2: SPA fallback for unauthenticated browser navigation ──────────────
 
 #[tokio::test]
 async fn smoke_02_spa_fallback_unauthenticated() {
@@ -152,8 +145,6 @@ async fn smoke_02_spa_fallback_unauthenticated() {
     );
 }
 
-// ── Step 3: Deep SPA route not auth-gated ────────────────────────────────────
-
 #[tokio::test]
 async fn smoke_03_deep_spa_route_not_auth_gated() {
     let router = build_router().await;
@@ -175,8 +166,6 @@ async fn smoke_03_deep_spa_route_not_auth_gated() {
     );
 }
 
-// ── Step 4: Unauthenticated protected API is rejected ────────────────────────
-
 #[tokio::test]
 async fn smoke_04_unauthenticated_api_rejected() {
     let router = build_router().await;
@@ -195,8 +184,6 @@ async fn smoke_04_unauthenticated_api_rejected() {
         "Protected API without auth should return 401"
     );
 }
-
-// ── Step 5: Invalid login is rejected without leaking token detail ───────────
 
 #[tokio::test]
 async fn smoke_05_invalid_login_rejected() {
@@ -223,14 +210,11 @@ async fn smoke_05_invalid_login_rejected() {
         !body.contains("wrong-token-value-here"),
         "Error response must not reflect the invalid token"
     );
-    // Must not leak the invalid token in the response
     assert!(
         !body.contains("wrong-token-value-here"),
         "Error response must not reflect the invalid token"
     );
 }
-
-// ── Step 6: Valid token creates HttpOnly session ─────────────────────────────
 
 #[tokio::test]
 async fn smoke_06_valid_token_creates_session() {
@@ -269,8 +253,6 @@ async fn smoke_06_valid_token_creates_session() {
     );
 }
 
-// ── Step 7: No long-lived bearer token in response ──────────────────────────
-
 #[tokio::test]
 async fn smoke_07_no_long_lived_token_in_response() {
     let router = build_router().await;
@@ -288,14 +270,11 @@ async fn smoke_07_no_long_lived_token_in_response() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(&mut resp).await;
-    // The response body should be an AdminMutationResult, not contain a raw bearer token
     assert!(
         !body.contains(TEST_TOKEN),
         "Response must not contain the raw bearer token"
     );
 }
-
-// ── Step 8: Authenticated API read by session ───────────────────────────────
 
 #[tokio::test]
 async fn smoke_08_authenticated_session_read() {
@@ -318,8 +297,6 @@ async fn smoke_08_authenticated_session_read() {
         "Authenticated session should access /api/system/info"
     );
 }
-
-// ── Step 9: CSRF-protected mutation succeeds ─────────────────────────────────
 
 #[tokio::test]
 async fn smoke_09_csrf_protected_mutation() {
@@ -344,8 +321,6 @@ async fn smoke_09_csrf_protected_mutation() {
         resp.status()
     );
 }
-
-// ── Step 10: WebSocket endpoint rejects unauthenticated ──────────────────────
 
 #[tokio::test]
 async fn smoke_10_ws_endpoint_rejects_unauthenticated() {
@@ -375,8 +350,6 @@ async fn smoke_10_ws_endpoint_rejects_unauthenticated() {
     }
 }
 
-// ── Step 11: Threat level endpoint returns real data ─────────────────────────
-
 #[tokio::test]
 async fn smoke_11_threat_level_returns_data() {
     let router = build_router().await;
@@ -392,7 +365,6 @@ async fn smoke_11_threat_level_returns_data() {
         )
         .await
         .unwrap();
-    // Threat level endpoint returns 200 when manager is wired, 404 when not.
     // Both are acceptable in a test router without full infrastructure.
     assert!(
         resp.status() == StatusCode::OK || resp.status() == StatusCode::NOT_FOUND,
@@ -426,14 +398,11 @@ async fn smoke_11_threat_level_status_exposes_enforcement_and_auto_scale() {
     assert!(json.get("is_manual").is_some());
 }
 
-// ── Step 12: Feature-gated route behavior ────────────────────────────────────
-
 #[tokio::test]
 async fn smoke_12_feature_gated_routes() {
     let router = build_router().await;
     let (session_cookie, _csrf) = session_login(&router).await;
 
-    // Test ICMP route (may or may not be compiled in)
     #[cfg(feature = "icmp-filter")]
     {
         let resp = router
@@ -454,7 +423,6 @@ async fn smoke_12_feature_gated_routes() {
         );
     }
 
-    // Test DNS route (may or may not be compiled in)
     #[cfg(feature = "dns")]
     {
         let resp = router
@@ -476,14 +444,11 @@ async fn smoke_12_feature_gated_routes() {
     }
 }
 
-// ── Step 13: Logout invalidates session ──────────────────────────────────────
-
 #[tokio::test]
 async fn smoke_13_logout_invalidates_session() {
     let router = build_router().await;
     let (session_cookie, csrf_token) = session_login(&router).await;
 
-    // Logout (DELETE requires CSRF or bearer)
     let resp = router
         .clone()
         .oneshot(
@@ -499,7 +464,6 @@ async fn smoke_13_logout_invalidates_session() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "Logout should succeed");
 
-    // Session cookie should be expired
     let cookie_header = resp
         .headers()
         .get_all("set-cookie")
@@ -515,14 +479,11 @@ async fn smoke_13_logout_invalidates_session() {
     }
 }
 
-// ── Step 14: API access fails after logout ───────────────────────────────────
-
 #[tokio::test]
 async fn smoke_14_api_fails_after_logout() {
     let router = build_router().await;
     let (session_cookie, csrf_token) = session_login(&router).await;
 
-    // Logout (DELETE requires CSRF or bearer)
     let resp = router
         .clone()
         .oneshot(
@@ -538,7 +499,6 @@ async fn smoke_14_api_fails_after_logout() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    // Try to access protected API with the now-invalid session
     let resp = router
         .oneshot(
             Request::builder()
@@ -556,14 +516,11 @@ async fn smoke_14_api_fails_after_logout() {
     );
 }
 
-// ── Step 15: Post-logout navigation returns to login ─────────────────────────
-
 #[tokio::test]
 async fn smoke_15_post_logout_navigates_to_login() {
     let router = build_router().await;
     let (session_cookie, csrf_token) = session_login(&router).await;
 
-    // Logout (DELETE requires CSRF or bearer)
     let resp = router
         .clone()
         .oneshot(
@@ -579,7 +536,6 @@ async fn smoke_15_post_logout_navigates_to_login() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    // Navigate to a protected SPA route — should get shell (not auth-gated)
     let resp = router
         .oneshot(
             Request::builder()
@@ -598,8 +554,6 @@ async fn smoke_15_post_logout_navigates_to_login() {
     );
 }
 
-// ── CSRF enforcement ─────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn smoke_csrf_rejected_without_header() {
     let router = build_router().await;
@@ -611,7 +565,6 @@ async fn smoke_csrf_rejected_without_header() {
                 .method("POST")
                 .uri("/api/config/reload")
                 .header("cookie", format!("synvoid_session={}", session_cookie))
-                // Missing x-csrf-token header
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -648,8 +601,6 @@ async fn smoke_csrf_rejected_with_wrong_token() {
     );
 }
 
-// ── Bearer token bypasses CSRF ───────────────────────────────────────────────
-
 #[tokio::test]
 async fn smoke_bearer_bypasses_csrf() {
     let router = build_router().await;
@@ -660,7 +611,6 @@ async fn smoke_bearer_bypasses_csrf() {
                 .method("POST")
                 .uri("/api/config/reload")
                 .header("authorization", format!("Bearer {}", TEST_TOKEN))
-                // No CSRF header needed with bearer
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -672,8 +622,6 @@ async fn smoke_bearer_bypasses_csrf() {
         resp.status()
     );
 }
-
-// ── Security headers present ─────────────────────────────────────────────────
 
 #[tokio::test]
 async fn smoke_security_headers_present() {
@@ -708,8 +656,6 @@ async fn smoke_security_headers_present() {
     );
 }
 
-// ── API 404 must not serve SPA shell ─────────────────────────────────────────
-
 #[tokio::test]
 async fn smoke_api_404_not_spa_shell() {
     let router = build_router().await;
@@ -729,8 +675,6 @@ async fn smoke_api_404_not_spa_shell() {
     );
 }
 
-// ── OpenAPI spec available ───────────────────────────────────────────────────
-
 #[tokio::test]
 async fn smoke_openapi_spec_available() {
     let router = build_router().await;
@@ -749,8 +693,6 @@ async fn smoke_openapi_spec_available() {
         "OpenAPI spec should be publicly available"
     );
 }
-
-// ── TLS config validation (regression) ───────────────────────────────────────
 
 #[tokio::test]
 async fn tls_config_validation_rejects_enabled_without_cert() {
@@ -818,8 +760,6 @@ async fn tls_config_validation_accepts_disabled() {
     );
 }
 
-// ── HTTP/3 config validation (regression) ────────────────────────────────────
-
 #[tokio::test]
 async fn http3_config_validation_accepts_default() {
     let router = build_router().await;
@@ -849,8 +789,6 @@ async fn http3_config_validation_accepts_default() {
         resp.status()
     );
 }
-
-// ── Theme Halloy catalog + dual-scheme round-trip (Phase 04) ─────────────────
 
 async fn theme_get(router: &Router) -> serde_json::Value {
     let mut resp = router
@@ -913,8 +851,6 @@ async fn smoke_theme_halloy_catalog_round_trip() {
 
     let initial = theme_get(&router).await;
     assert_eq!(initial["preset"], "default");
-    // The out-of-box block theme is unstyled ("SynVoid default"): no
-    // Halloy pair is selected until the operator picks one.
     assert_eq!(initial["dark_theme"], "default");
     assert_eq!(initial["light_theme"], "default");
     assert_eq!(initial["scheme"], "system");

@@ -787,7 +787,6 @@ mod tests {
         let decayed = HoneypotSignalScore::apply_decay(score, half_life * 2, half_life);
         assert!((decayed - 0.25).abs() < 0.001);
 
-        // Zero half_life returns 0
         let decayed = HoneypotSignalScore::apply_decay(score, 100, 0);
         assert_eq!(decayed, 0.0);
     }
@@ -804,7 +803,6 @@ mod tests {
             0,
             false,
         );
-        // 0.1 * 0.5 (low confidence) + 0 + 0 + 0 = 0.05 -> Observe
         assert!((score - 0.05).abs() < 0.001);
         assert_eq!(action, IndicatorActionClass::Observe);
     }
@@ -821,7 +819,6 @@ mod tests {
             3,
             false,
         );
-        // 0.7 + 0.9 (repeat capped) + 0.2 (port capped) + 0.3 (pattern capped) = 2.1 -> clamped to 1.0
         assert_eq!(score, 1.0);
         assert_eq!(action, IndicatorActionClass::MeshBlockCandidate);
     }
@@ -880,7 +877,6 @@ mod tests {
             0,
             false,
         );
-        // Repeat bonus caps at 0.3
         assert!((score10 - score5).abs() < f64::EPSILON);
         assert!(score5 > score1);
     }

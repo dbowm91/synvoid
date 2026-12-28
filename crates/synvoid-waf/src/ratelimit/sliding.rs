@@ -383,7 +383,6 @@ mod tests {
         }
         assert_eq!(window.get_count(), 5);
 
-        // 1s window / 10 buckets = 100ms per bucket; sleep past two buckets.
         thread::sleep(std::time::Duration::from_millis(250));
 
         assert_eq!(window.get_count(), 0);

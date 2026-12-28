@@ -1,31 +1,13 @@
 //! Canonical request-enforcement decision contract.
 //!
-//! This module is the single shared vocabulary through which independent
-//! detectors (WAF attack detection, rate limiting, bot policy, flood
-//! protection, honeypot, endpoint policy, streaming body scan, block store)
-//! compose into one deterministic request disposition.
-//!
-//! # Design rules
-//!
-//! - Detectors keep their own domain-specific result types (they carry
-//!   evidence, not just actions). Each detector maps its outcome to an
-//!   [`EnforcementCandidate`] at the composition boundary.
-//! - The rich response directive (`synvoid_waf::WafDecision`, which carries
-//!   rendered HTML, cookies, status codes) is **not** replaced. It exposes a
-//!   lossless [`EnforcementClass`] mapping instead.
-//! - Transport-local adapters (e.g. `synvoid_proxy` protocol actions) map to
-//!   and from [`EnforcementClass`] with exhaustive, tested conversions.
-//! - [`EnforcementSource::as_str`] and [`EnforcementReason::as_str`] return
-//!   frozen `&'static str` codes suitable for bounded-cardinality metric
-//!   labels. Never put IPs, URLs, user agents, or rule text into labels.
-//! - The common allow path allocates nothing: an empty candidate set means
-//!   allow, and [`reduce_all`] returns `None` without touching the heap.
-//!
-//! Location rationale: this crate is the lowest-level crate that every
-//! request-path crate (`synvoid-waf`, `synvoid-proxy`, `synvoid-http`,
-//! `synvoid-http-client`) already depends on, so placing the contract here
-//! creates no dependency cycle and no new workspace crate.
-
+//! Shared vocabulary through which detectors (WAF, rate limit, bot policy,
+//! flood, honeypot, endpoint, streaming scan, block store) compose into one
+//! deterministic disposition. Detectors keep their own result types and map to
+//! [`EnforcementCandidate`] at the composition boundary; the rich response
+//! directive is not replaced. `EnforcementSource`/`EnforcementReason` `as_str`
+//! codes are bounded-cardinality labels — never put IPs, URLs, or rule text in
+//! labels. The allow path allocates nothing; an empty candidate set returns
+//! `None` without touching the heap.
 use serde::{Deserialize, Serialize};
 
 /// Transport-neutral enforcement class.

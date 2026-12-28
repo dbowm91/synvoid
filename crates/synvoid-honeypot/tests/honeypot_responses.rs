@@ -195,10 +195,6 @@ async fn read_at_least(stream: &mut TcpStream, wanted: usize, budget: Duration) 
     out
 }
 
-// ---------------------------------------------------------------------------
-// Metric recorder (per test, thread-local)
-// ---------------------------------------------------------------------------
-
 type CounterStore = Arc<parking_lot::Mutex<Vec<(String, Arc<AtomicU64>)>>>;
 
 #[derive(Clone)]
@@ -248,10 +244,6 @@ fn read_counter(store: &CounterStore, name: &str) -> u64 {
         .map(|(_, handle)| handle.load(Ordering::Relaxed))
         .unwrap_or(0)
 }
-
-// ---------------------------------------------------------------------------
-// Cases
-// ---------------------------------------------------------------------------
 
 /// 1. A configured responder's bytes are what a matching connection receives.
 #[tokio::test]
@@ -432,7 +424,6 @@ async fn close_and_follow_up_flags_change_connection_semantics() {
 
     let running = start_listener(test_config("responder"), bindings, None).await;
 
-    // `close_connection = true`: the server sends the response, then FIN.
     let mut closing = TcpStream::connect(("127.0.0.1", close_port))
         .await
         .expect("connect close port");
@@ -553,10 +544,6 @@ async fn slow_responder_times_out_to_the_banner_with_an_error_metric() {
         "the timeout fallback must be counted"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Registry wiring
-// ---------------------------------------------------------------------------
 
 /// The runner builds a real registry: exact `auto` ports resolve to the
 /// protocol-aware `default` responder, and service keys resolve to the

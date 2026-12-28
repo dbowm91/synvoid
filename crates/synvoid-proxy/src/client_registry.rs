@@ -9,23 +9,10 @@ use synvoid_http_client::UpstreamTlsConfig;
 
 use crate::site_proxy_cache::{build_site_proxy_cache, SiteProxyCacheHandle};
 
-/// Phase 62: policy-aware outer registry key.
-///
-/// The site lifecycle (invalidate on config change) is keyed by `site_id`,
-/// but transport identity must also include every transport-affecting TLS
-/// policy dimension. `UpstreamTlsConfig` already implements `Hash + Eq` and
-/// is the canonical policy type, so it is embedded directly. This is
-/// intentionally conservative: `skip_verify_reason` (audit-only) is included
-/// in the key and may fragment entries with identical transport behavior but
-/// different reason strings. Fragmentation is safe (never collapses distinct
-/// policies); collapsing would be unsound. Documented per Phase 62
-/// Workstream B.
-///
-/// Fixed registry connection settings (5s connect / 100 idle-per-host /
-/// 30s idle) stay out of the key only while genuinely invariant: every
-/// `get_or_create_lane` caller uses these constants. If callers begin
-/// supplying them, they become part of identity (the inner
-/// `EggfetchUpstreamClient::cached` key already includes them).
+/// Registry identity includes both site and TLS policy. The audit-only
+/// `skip_verify_reason` may split otherwise equivalent entries, which is safe;
+/// collapsing distinct policy values would not be. Fixed connection settings
+/// stay outside this key while all callers use the same constants.
 #[derive(Clone, Hash, PartialEq, Eq, Debug)]
 struct LaneRegistryKey {
     site_id: String,
@@ -33,14 +20,8 @@ struct LaneRegistryKey {
 }
 
 pub struct UpstreamClientRegistry {
-    // Phase 62 (corrective): policy-aware map. One entry per
-    // (site, TLS policy). The outer registry remains the site
-    // lifecycle/invalidation layer; eggfetch remains the physical
-    // connection-pool owner underneath via its own policy-keyed global
-    // cache. Buffered and streaming callers intentionally request different
-    // no-config defaults (buffered `allow_plaintext: true`, streaming
-    // `UpstreamTlsConfig::default()`), so they now resolve to distinct
-    // lanes instead of collapsing to whichever was inserted first.
+    // Keep one lane per site and TLS policy. Buffered and streaming callers
+    // use different no-config defaults, so these entries must remain distinct.
     lane_clients: DashMap<LaneRegistryKey, Arc<EggfetchUpstreamClient>>,
     /// Per-site upstream response caches for canonical buffered dispatch.
     site_proxy_caches: DashMap<String, Arc<SiteProxyCacheHandle>>,
@@ -70,20 +51,11 @@ impl UpstreamClientRegistry {
         )
     }
 
-    /// Phase 62: eggfetch lane handle for a (site, TLS policy).
+    /// Returns the lane for a site and explicit TLS policy.
     ///
-    /// Fail-closed: an invalid custom CA (or other lane-build failure)
-    /// returns `Err` with site/policy context. It never silently substitutes
-    /// a default verifying policy — a publicly trusted upstream must not
-    /// connect despite a broken configured custom CA path.
-    ///
-    /// Unlike the legacy accessors, the TLS policy is required (no silent
-    /// default): the legacy buffered and streaming paths disagree on the
-    /// no-config default (buffered permits plaintext via `https_or_http`;
-    /// streaming enforces `https_only` via the verifying default), so each
-    /// caller passes the default that matches its own legacy contract.
-    /// Buffered callers pass `allow_plaintext: true`; streaming callers pass
-    /// `UpstreamTlsConfig::default()`.
+    /// Lane construction fails closed with site/policy context; invalid
+    /// configuration never falls back to a default. Callers choose their own
+    /// no-config policy: buffered permits plaintext, streaming verifies TLS.
     pub fn get_or_create_lane(
         &self,
         site_id: &str,
@@ -124,9 +96,7 @@ impl UpstreamClientRegistry {
 
     /// Remove every policy variant for one site.
     ///
-    /// O(n) over total registry entries; acceptable because invalidation is
-    /// configuration/control-plane frequency, never hot request-path.
-    /// Documented per Phase 62 Workstream B.
+    /// Runs at configuration/control-plane frequency, not on the request path.
     pub fn invalidate(&self, site_id: &str) {
         self.lane_clients.retain(|k, _| k.site_id != site_id);
         self.site_proxy_caches.remove(site_id);
@@ -164,11 +134,8 @@ mod tests {
         UpstreamTlsConfig::default()
     }
 
-    // Phase 63: hermetic loopback fixture. Binds port 0 (proving the port is
-    // ours for the duration of the test), counts accepted TCP connections,
-    // and serves one minimal HTTP/1.1 200 response per connection. The hit
-    // counter is the I/O proof: zero hits means the lane failed before any
-    // network I/O; one hit means the request passed the policy gate.
+    // Hermetic loopback fixture; accepted-connection count proves whether
+    // the lane reached the network.
     struct LoopbackFixture {
         addr: std::net::SocketAddr,
         hits: Arc<std::sync::atomic::AtomicUsize>,

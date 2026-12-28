@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
-description = "Child-side WASM/YARA jail execution: services, sandbox-entry sequencing, and dedicated binaries (Phase 29)"
+description = "Child-side WASM/YARA jail execution: services, sandbox-entry sequencing, and dedicated binaries"
 
 [features]
 default = ["wasm", "yara"]

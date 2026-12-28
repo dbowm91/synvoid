@@ -1,15 +1,10 @@
-//! Narrow YARA execution contract (Phase 26 Part B, extended by Phase 03).
+//! Narrow execution contract for YARA orchestration and backends.
 //!
-//! Orchestration (upload policy, mesh distribution, jail transport) programs
-//! against [`YaraExecutor`]; only the execution boundary implements it with
-//! `yara-x`. No file paths, command execution, or Wasmtime handles cross this
-//! interface.
-//!
-//! Phase 03 makes this the single seam for the three selectable execution
-//! modes. [`YaraExecutionMode`] is introspection only: selecting a mode and
-//! constructing the backend belongs to composition (`src/sandbox/`), never to
-//! this crate, so `synvoid-yara` keeps no dependency on IPC or process
-//! supervision.
+//! Upload policy, mesh distribution, and jail transport use [`YaraExecutor`];
+//! only the execution boundary implements it with `yara-x`. No paths, command
+//! execution, or runtime handles cross the interface. Composition selects and
+//! constructs execution modes, keeping this crate independent of IPC and
+//! process supervision.
 
 use crate::engine::{YaraError, YaraMatch, YaraRuleProvenance, YaraScanLimits};
 use async_trait::async_trait;
@@ -360,8 +355,7 @@ mod tests {
 
     #[test]
     fn executor_load_without_version_matches_historical_init_tag() {
-        // Behavioral identity: the in-process executor must keep producing the
-        // `init-<hash16>` version tag the scanner used before Phase 03.
+        // The default version tag is derived from the rule digest.
         let exec = InProcessYaraExecutor::new();
         let rules = "rule t { condition: false }";
         let digest = crate::engine::compute_sha256(rules.as_bytes());

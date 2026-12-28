@@ -1,33 +1,7 @@
-//! Mesh Transport Layer
+//! QUIC-based mesh transport and peer lifecycle management.
 //!
-#![allow(clippy::type_complexity)]
-
-//! This module implements the QUIC-based mesh transport for inter-node communication.
-//!
-//! # Architecture
-//!
-//! The transport layer is split into two main components:
-//!
-//! - **`MeshTransport`** (this file): The implementation layer that manages QUIC connections,
-//!   peer sessions, message routing, and protocol handling. This struct owns the actual
-//!   connection state, peer maps, and message dispatch logic.
-//!
-//! - **`MeshTransportManager`** (in `transport_manager.rs`): The selection and caching layer
-//!   that wraps `MeshTransport` with peer selection strategies, connection pooling, and
-//!   health-check-based routing. `MeshTransportManager` delegates actual I/O to
-//!   `MeshTransport`.
-//!
-//! # Extension Files
-//!
-//! The implementation is split across several sibling files by concern:
-//!
-//! - `transport_peer.rs` — Per-peer session management, handshake, message handlers
-//! - `transport_dns.rs` — DNS record synchronization over mesh
-//! - `transport_proxy.rs` — Proxy request forwarding between mesh peers
-//! - `transport_manager.rs` — Transport manager with peer selection/caching
-//!
-//! All extension files use `use super::*` to access `MeshTransport` fields, which
-//! must be `pub(crate)` visibility.
+//! Per-peer sessions and protocol handlers are split across sibling modules;
+//! those extensions access `MeshTransport` fields with `pub(crate)` visibility.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -81,21 +55,11 @@ pub use crate::transport_core::{
 
 pub use crate::transport_types::{MeshGlobalRateLimiter, MeshPeerConnection};
 
-// SAFETY_REASON: Reserved for future protocol handling
-#[allow(dead_code)]
-pub(crate) const MAX_PENDING_CONNECTIONS: usize = 100;
 pub(crate) const CONNECTION_RATE_LIMIT_WINDOW_SECS: u64 = 60;
-// SAFETY_REASON: Reserved for future protocol handling
-#[allow(dead_code)]
-pub(crate) const MAX_MESSAGE_QUEUE_SIZE: usize = 1000;
-// SAFETY_REASON: Reserved for future protocol handling
-#[allow(dead_code)]
-pub(crate) const DEFAULT_MAX_PEER_MESSAGE_RATE: usize = 1000;
 /// Maximum size of a single mesh message, on the wire and on the receive path.
 pub const MAX_MESSAGE_SIZE: usize = 10 * 1024 * 1024;
 pub(crate) const MAX_BATCH_KEYS: usize = 10000;
 pub(crate) const MAX_HTTP_BODY_SIZE: usize = 50 * 1024 * 1024;
-pub(crate) const PEER_RATE_LIMIT_WINDOW_SECS: u64 = 60;
 pub(crate) const SNAPSHOT_REQUEST_RATE_LIMIT_WINDOW_SECS: u64 = 60;
 pub(crate) const MAX_SNAPSHOT_REQUESTS_PER_WINDOW: usize = 10;
 pub(crate) const MAX_SNAPSHOT_RECORDS: usize = 10000;
@@ -150,7 +114,6 @@ pub struct MeshTransport {
     pub(crate) connection_times: Arc<RwLock<Vec<Instant>>>,
     pub(crate) pending: MeshPendingRequests,
     pub(crate) auth_failures: Arc<RwLock<HashMap<String, Vec<Instant>>>>,
-    pub(crate) peer_message_times: Arc<RwLock<HashMap<String, Vec<Instant>>>>,
     pub(crate) snapshot_request_times: Arc<RwLock<HashMap<String, Vec<Instant>>>>,
     pub(crate) global_rate_limiter: Arc<MeshGlobalRateLimiter>,
     pub(crate) org_manager: Arc<RwLock<crate::organization::OrganizationManager>>,
@@ -228,13 +191,14 @@ pub(crate) struct MeshApplicationCapabilities {
     pub(crate) backend_pool: Option<Arc<crate::backend::MeshBackendPool>>,
     pub(crate) serverless_manager:
         Arc<RwLock<Option<Arc<synvoid_serverless::manager::ServerlessManager>>>>,
-    /// Residual Phase 02: late-bound peer honeypot control. A slot (rather
-    /// than a bare `Option`) because the honeypot runtime is composed after
-    /// the transport is shared as an `Arc`; the same pattern as
-    /// `serverless_manager`. Empty means a truthful `Unavailable`.
+    /// Late-bound because the honeypot runtime is composed after the shared
+    /// transport. An empty slot reports `Unavailable`.
     pub(crate) honeypot_control:
         Arc<RwLock<Option<Arc<dyn crate::honeypot_control::HoneypotControlSink>>>>,
 }
+
+type StartupFailureHook =
+    Arc<Mutex<Option<Box<dyn Fn(StartupFailurePoint) -> Result<(), String> + Send>>>>;
 
 /// Lifecycle and task ownership shared by the transport and its registered
 /// peer/background tasks. Task registration and shutdown remain transactional.
@@ -245,8 +209,7 @@ pub(crate) struct MeshTransportLifecycle {
     pub(crate) mesh_exit_tx: broadcast::Sender<MeshTaskExit>,
     pub(crate) peer_sessions:
         Arc<tokio::sync::Mutex<HashMap<String, crate::lifecycle::PeerSessionTask>>>,
-    pub(crate) startup_failure_hook:
-        Arc<Mutex<Option<Box<dyn Fn(StartupFailurePoint) -> Result<(), String> + Send>>>>,
+    pub(crate) startup_failure_hook: StartupFailureHook,
     pub(crate) lifecycle_op: tokio::sync::Mutex<()>,
     pub(crate) id_generator: Arc<MeshTaskIdGenerator>,
     pub(crate) running_projection: Arc<AtomicBool>,
@@ -510,7 +473,6 @@ impl Clone for MeshTransport {
                 pending_snapshot_transfers: self.pending.pending_snapshot_transfers.clone(),
             },
             auth_failures: self.auth_failures.clone(),
-            peer_message_times: self.peer_message_times.clone(),
             snapshot_request_times: self.snapshot_request_times.clone(),
             global_rate_limiter: self.global_rate_limiter.clone(),
             org_manager: self.org_manager.clone(),
@@ -575,25 +537,6 @@ impl Clone for MeshTransport {
             },
         }
     }
-}
-
-// SAFETY_REASON: Reserved for message queuing
-#[derive(Clone)]
-#[allow(dead_code)]
-pub(crate) struct QueuedMessage {
-    target_node: String,
-    message: Arc<MeshMessage>,
-    priority: MessagePriority,
-    enqueued_at: Instant,
-}
-
-// SAFETY_REASON: Reserved for priority handling
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(dead_code)]
-pub(crate) enum MessagePriority {
-    High = 2,
-    Normal = 1,
-    Low = 0,
 }
 
 #[derive(Debug)]
@@ -1062,7 +1005,6 @@ impl MeshTransport {
                 pending_snapshot_transfers: Arc::new(Mutex::new(HashMap::new())),
             },
             auth_failures: Arc::new(RwLock::new(HashMap::new())),
-            peer_message_times: Arc::new(RwLock::new(HashMap::new())),
             snapshot_request_times: Arc::new(RwLock::new(HashMap::new())),
             global_rate_limiter,
             org_manager: {
@@ -1913,11 +1855,8 @@ impl MeshTransport {
             if let Some(ref manager) = *transport_arc.edge_replica_manager.read() {
                 let rc = raft_client.clone();
                 let m = manager.clone();
-                // Phase 24: One-shot initialization — sets the edge replica
-                // manager on the raft client. Completes immediately; if it
-                // fails, the edge replica manager is simply not wired and
-                // subsequent raft operations log the absence. No lifecycle
-                // ownership needed.
+                // The one-shot binding is not lifecycle-owned; later Raft
+                // operations report an absent edge-replica manager.
                 tokio::spawn(async move {
                     rc.set_edge_replica_manager(m).await;
                 });
@@ -2057,16 +1996,10 @@ impl MeshTransport {
     }
 
     /// Fan a site configuration out to every other origin of `site_id`.
-    ///
-    /// State-bearing config never travels on a datagram: each origin gets a
-    /// stream carrying `SiteConfigSync` and must answer with `SiteConfigAck`
-    /// on that same stream. A missing ack, an undecodable ack, or
-    /// `accepted = false` is a delivery failure for that origin, reported in
-    /// the returned vector. A config larger than [`MAX_MESSAGE_SIZE`] is
-    /// rejected before any frame is written.
-    ///
-    /// Topology gate: only a node that is itself an origin for the site fans
-    /// out. Any other node returns an empty result (success trivially).
+    /// Each origin receives `SiteConfigSync` on a stream and must return a
+    /// `SiteConfigAck` on that stream. Missing, invalid, or rejected acks are
+    /// reported per origin. Oversized configs are rejected before writing.
+    /// Only a node that is itself an origin fans out; other nodes return empty.
     pub async fn broadcast_site_config_to_origins(
         &self,
         site_id: &str,
@@ -2481,7 +2414,6 @@ impl MeshTransport {
 
         let key_exchange_endpoint = self.get_key_exchange_endpoint();
 
-        // Include endpoint in signable message
         let endpoint_str = key_exchange_endpoint.clone().unwrap_or_default();
         let signable = format!(
             "{}:{}:{}:{}:{}",
@@ -2500,7 +2432,6 @@ impl MeshTransport {
             }
         };
 
-        // Update local DHT
         if let Some(ref record_store) = self.record_store {
             let key = format!("global_node_key:{}", self.config.node_id());
             let record = crate::dht::GlobalNodeKeyEndpointRecord {
@@ -2515,7 +2446,6 @@ impl MeshTransport {
             }
         }
 
-        // Broadcast update
         let msg = crate::protocol::MeshMessage::GlobalNodeAnnounce {
             node_id: self.config.node_id().into(),
             public_key: self
@@ -2554,17 +2484,6 @@ impl MeshTransport {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) async fn handle_pong(&self, from_peer: &str, _request_id: &str, node_id: &str) {
-        tracing::debug!("Received Pong from {}", from_peer);
-
-        let Some(ref routing_manager) = self.routing_manager else {
-            return;
-        };
-
-        routing_manager.update_peer_latency(node_id, 0).await;
-    }
-
     pub async fn start(&self) -> Result<(), MeshTransportError> {
         self.start_with_policy(MeshStartupPolicy::default())
             .await
@@ -2583,7 +2502,7 @@ impl MeshTransport {
     ) -> Result<MeshStartupReport, MeshTransportError> {
         let _lifecycle_guard = self.lifecycle.lifecycle_op.lock().await;
 
-        // Phase 1: Acquire lifecycle lock and validate state
+        // Validate the lifecycle state before starting.
         {
             let mut state = self.lifecycle.lifecycle_state.lock().await;
             if !state.can_start() {
@@ -2596,7 +2515,7 @@ impl MeshTransport {
             })?;
         }
 
-        // Phase 2: Create staged startup
+        // Stage resources so every post-spawn failure can roll back.
         let mut stage = MeshStartupStage::new(MeshTaskGroup::new_with_forward_and_id_gen(
             self.lifecycle.mesh_exit_tx.clone(),
             self.lifecycle.id_generator.clone(),
@@ -2606,7 +2525,6 @@ impl MeshTransport {
             .shutdown_started
             .store(false, Ordering::SeqCst);
 
-        // Reset accept loop report for this startup generation
         {
             let mut report = self.lifecycle.accept_loop_report.lock().await;
             let gen = self
@@ -2620,7 +2538,7 @@ impl MeshTransport {
             report.rejected_at_capacity = 0;
         }
 
-        // Phase 3-10: Run all startup phases, routing ALL failures through rollback
+        // Route every startup failure through rollback.
         let report = match self
             .run_startup_phases(&mut stage, &policy, &shutdown_rx)
             .await
@@ -2664,7 +2582,7 @@ impl MeshTransport {
     ) -> Result<MeshStartupReport, MeshTransportError> {
         let mut report = MeshStartupReport::default();
 
-        // Phase 3: Start critical transport loops
+        // Start critical transport loops before connecting peers.
         let config = self.config.clone();
         let topology = self.topology.clone();
         let peers = self.peers.clone();
@@ -2694,10 +2612,7 @@ impl MeshTransport {
         self.check_startup_failure_hook(StartupFailurePoint::AfterCriticalTasks)
             .await?;
 
-        // Phase 3.5: Initialize or restore DHT routing table BEFORE any peer
-        // connection. The routing table must exist before any seed or configured
-        // peer connection callback can mutate it via dht_on_peer_connected()
-        // (Iteration 88, Part A — Phase 1).
+        // Initialize the routing table before peer connections can mutate it.
         let mut dht_ready = false;
         if let Some(ref rm) = self.routing_manager {
             if rm.is_enabled() {
@@ -2725,13 +2640,10 @@ impl MeshTransport {
             }
         }
 
-        // Phase 3.75: Hook fires after DHT initialization but BEFORE any peer
-        // connection. This proves the "initialized-before-connect" invariant
-        // (Iteration 88, Part E).
+        // Verify DHT initialization before any peer connection.
         self.check_startup_failure_hook(StartupFailurePoint::AfterDhtInitialization)
             .await?;
 
-        // Phase 4: Bootstrap from seeds
         self.check_startup_failure_hook(StartupFailurePoint::DuringSeedBootstrap)
             .await?;
         if !self.config.seeds.is_empty() {
@@ -2750,7 +2662,6 @@ impl MeshTransport {
             }
         }
 
-        // Phase 5: Connect configured peers
         self.check_startup_failure_hook(StartupFailurePoint::DuringPeerConnect)
             .await?;
         if !self.config.peers.is_empty() {
@@ -2769,7 +2680,7 @@ impl MeshTransport {
             }
         }
 
-        // Phase 6: DHT bootstrap — only if routing table was initialized.
+        // Bootstrap the DHT only when its routing table is initialized.
         self.check_startup_failure_hook(StartupFailurePoint::DuringDhtBootstrap)
             .await?;
         if dht_ready {
@@ -2792,7 +2703,7 @@ impl MeshTransport {
             }
         }
 
-        // Phase 7: Start periodic background loops
+        // Start periodic background loops.
         // Register topology and DHT routing maintenance tasks under the task group.
         {
             let topo_shutdown = shutdown_rx.clone();
@@ -2932,7 +2843,6 @@ impl MeshTransport {
                 });
         }
 
-        // Phase 8: Role-specific tasks
         if self.config.role.is_global() {
             let transport_for_attest = Arc::new(self.clone_for_maintenance());
             let mut attest_shutdown = shutdown_rx.clone();
@@ -3039,7 +2949,6 @@ impl MeshTransport {
             });
         }
 
-        // Phase 9: Start QUIC accept loop
         self.check_startup_failure_hook(StartupFailurePoint::DuringRuntimeStart)
             .await?;
         if let Some(runtime) = self.runtime.get() {
@@ -3057,7 +2966,7 @@ impl MeshTransport {
             stage.mark_runtime_started();
         }
 
-        // Phase 10: Peer readiness. "Started" means a session exists, not that
+        // Peer readiness means a session exists, not that
         // the connect step returned. A node with configured seeds/peers and no
         // session cannot serve mesh-routed sites, so report that truth here
         // instead of counting configured addresses as connected.
@@ -3127,27 +3036,16 @@ impl MeshTransport {
         }
     }
 
-    /// Commit a successful startup: transfer staged resources to the transport
-    /// and transition lifecycle to `Running`.
-    ///
-    /// Commit order is race-safe:
-    /// 1. Validate lifecycle state is Starting (without mutating yet)
-    /// 2. Pre-commit failure injection (test only)
-    /// 3. Prepare compatibility shutdown sender
-    /// 4. Transfer staged task group into transport ownership
-    /// 5. Store staged runtime/listener handles (if any)
-    /// 6. Transition lifecycle state to Running
-    /// 7. Set running projection
-    /// 8. Mark stage committed
-    ///
-    /// If any step after task-group transfer fails, the task group is
-    /// restored to the stage so the caller can roll back.
+    /// Commit startup by transferring staged resources and moving the
+    /// lifecycle to `Running`. Validate state and prepare the shutdown sender
+    /// before transferring task ownership; then store handles, set `Running`,
+    /// publish the running projection, and mark the stage committed. If a
+    /// post-transfer step fails, restore the task group so the caller can roll back.
     async fn commit_startup(
         &self,
         stage: &mut MeshStartupStage,
         report: MeshStartupReport,
     ) -> Result<MeshStartupReport, MeshTransportError> {
-        // 1. Validate lifecycle state is Starting (without mutating yet)
         {
             let state = self.lifecycle.lifecycle_state.lock().await;
             if !matches!(*state, MeshLifecycleState::Starting) {
@@ -3157,18 +3055,15 @@ impl MeshTransport {
             }
         }
 
-        // 2. Pre-commit failure injection
         self.check_startup_failure_hook(StartupFailurePoint::BeforeLifecycleCommit)
             .await?;
 
-        // 3. Prepare compatibility shutdown sender
         {
             let (compat_tx, _) = broadcast::channel(1);
             let _ = compat_tx.send(());
             *self.shutdown_tx.write() = Some(compat_tx);
         }
 
-        // 4. Transfer staged task group into transport ownership
         let old_task_group = {
             let mut tg = self.lifecycle.task_group.lock().await;
             let (c, b, ch) = tg.active_count();
@@ -3179,19 +3074,12 @@ impl MeshTransport {
             }
             std::mem::replace(&mut *tg, std::mem::take(&mut stage.task_group))
         };
-        // old_task_group is dropped here (its tasks were already forwarded via exit_tx)
 
-        // 5. Store staged runtime/listener handles (if any)
-        // (runtime_started is tracked in the stage; the actual QUIC endpoint
-        //  is already bound by the accept loop task)
-
-        // 6. Transition lifecycle state to Running
         {
             let mut state = self.lifecycle.lifecycle_state.lock().await;
             match state.transition_to_running() {
                 Ok(()) => {}
                 Err(e) => {
-                    // Lifecycle transition failed — restore task group so caller can roll back
                     let mut tg = self.lifecycle.task_group.lock().await;
                     stage.task_group = std::mem::replace(&mut *tg, old_task_group);
                     return Err(MeshTransportError::StartupFailed(format!(
@@ -3201,20 +3089,16 @@ impl MeshTransport {
             }
         }
 
-        // 7. Set running projection
         self.lifecycle
             .running_projection
             .store(true, Ordering::SeqCst);
 
-        // 8. Mark stage committed
         self.lifecycle
             .shutdown_started
             .store(false, Ordering::SeqCst);
         stage.committed = true;
 
-        // 9. Spawn session reaper on the committed task group (Iteration 73, Phase 15-18)
         self.spawn_session_reaper().await;
-        // 10. Spawn auxiliary task reaper (Iteration 74, Phase 21)
         self.spawn_auxiliary_reaper().await;
 
         tracing::info!(
@@ -3225,15 +3109,12 @@ impl MeshTransport {
     }
 
     /// Spawn the session reaper task that watches for peer session completions
-    /// and removes entries from the peer_sessions registry (Iteration 73, Phase 15-18).
+    /// and removes completed entries from the peer session registry.
     ///
     /// The reaper is spawned as a critical background task on the transport's task group.
     /// It uses generation counters to prevent stale completions from removing newer entries.
     ///
-    /// The reaper is cancellation-aware: it selects on both the exit receiver and a
-    /// shutdown signal, ensuring it exits cleanly during shutdown (Iteration 74, Phase 14).
-    /// Removed handles are awaited outside the lock to avoid holding it during join
-    /// (Iteration 74, Phase 15).
+    /// The reaper exits on shutdown; removed handles are awaited after releasing the lock.
     async fn spawn_session_reaper(&self) {
         let transport = self.clone();
         let mut exit_rx = self.lifecycle.session_exit_tx.subscribe();
@@ -3273,7 +3154,7 @@ impl MeshTransport {
                                         crate::transport_types::DEFAULT_REPLAY_STATE_RETENTION,
                                     );
                                 }
-                                // Await the handle outside the lock (Iteration 74, Phase 15)
+                                // Await the handle after releasing the lock.
                                 if let Some(task) = removed {
                                     match task.handle.await {
                                         Ok(()) => {
@@ -3319,10 +3200,7 @@ impl MeshTransport {
         });
     }
 
-    /// Scan peer_sessions for completed handles and remove them (Iteration 74, Phase 17).
-    ///
-    /// This handles the case where the broadcast reaper lagged and missed exit events.
-    /// Finished handles are joined outside the lock to avoid holding it during await.
+    /// Remove completed sessions missed by the broadcast reaper; join handles outside the lock.
     async fn reap_finished_peer_sessions(&self) {
         let mut to_join = Vec::new();
         {
@@ -3365,33 +3243,13 @@ impl MeshTransport {
         }
     }
 
-    /// Spawn an auxiliary task with deduplication, capacity gating, and
-    /// proper exit publication (Iteration 80).
-    ///
-    /// Uses a gated-start pattern: the future is spawned but waits for a
-    /// oneshot signal before executing. The ownership record is inserted
-    /// before the gate is opened, ensuring completion cannot race ahead
-    /// of registration.
-    ///
-    /// Serialized by `auxiliary_submission_lock` so that deduplication,
-    /// capacity checking, state validation, stale-task teardown, and
-    /// insertion are atomic. Lifecycle state is rechecked under the lock
-    /// to prevent submissions after shutdown/recovery intent begins.
-    ///
-    /// # Lock ordering
-    ///
-    /// Submission acquires locks in this order (never reversed):
+    /// Spawn an auxiliary task with deduplication, capacity gating, and exit publication.
+    /// A gated start records ownership before execution, preventing completion from
+    /// racing registration. The submission lock serializes validation and insertion.
+    /// Lock order (never reversed):
     /// ```text
-    /// auxiliary_submission_lock
-    ///   -> lifecycle_state lock
-    ///   -> auxiliary_tasks lock
-    /// ```
-    ///
-    /// Shutdown/recovery acquires:
-    /// ```text
-    /// lifecycle operation lock (lifecycle_op)
-    ///   -> auxiliary_submission_lock
-    ///     -> auxiliary_tasks lock
+    /// submission: auxiliary_submission_lock -> lifecycle_state -> auxiliary_tasks
+    /// shutdown: lifecycle_op -> auxiliary_submission_lock -> auxiliary_tasks
     /// ```
     pub(crate) async fn spawn_auxiliary_task<F>(
         &self,
@@ -3416,7 +3274,7 @@ impl MeshTransport {
             }
         }
 
-        // Recheck lifecycle state under the lock (Phase 19).
+        // Recheck lifecycle state under the lock.
         {
             let state = self.lifecycle.lifecycle_state.lock().await;
             let transport_state = match *state {
@@ -3559,7 +3417,6 @@ impl MeshTransport {
             }
         }
 
-        // Signal the gate — future can now execute.
         let _ = start_tx.send(());
 
         Ok(task_id)
@@ -3605,10 +3462,8 @@ impl MeshTransport {
         Ok(stale)
     }
 
-    /// Spawn the auxiliary task reaper that watches for completed auxiliary tasks
-    /// and removes them from the auxiliary_tasks registry (Iteration 74, Phase 21).
-    ///
-    /// The reaper is cancellation-aware and handles broadcast lag gracefully.
+    /// Watch for completed auxiliary tasks and remove them from the registry.
+    /// The reaper exits on cancellation and tolerates broadcast lag.
     async fn spawn_auxiliary_reaper(&self) {
         let transport = self.clone();
         let mut exit_rx = self.lifecycle.auxiliary_exit_tx.subscribe();
@@ -3673,10 +3528,7 @@ impl MeshTransport {
         });
     }
 
-    /// Scan auxiliary_tasks for completed handles and remove them (Iteration 74, Phase 21).
-    ///
-    /// Handles the case where the broadcast reaper lagged and missed exit events.
-    /// Finished handles are joined outside the lock to avoid holding it during await.
+    /// Remove completed tasks missed by the broadcast reaper; join handles outside the lock.
     async fn reap_finished_auxiliary_tasks(&self) {
         let mut to_join = Vec::new();
         {
@@ -3723,34 +3575,23 @@ impl MeshTransport {
         }
     }
 
-    /// Restore a staged peer resource's topology and DHT state to pre-mutation
-    /// values (Iteration 74, Phase 1).
-    ///
-    /// Used by both `rollback_startup()` and `recover_failed_state()` to avoid
-    /// duplicated restoration logic. Idempotent: restoring an already-restored
-    /// entry is success.
+    /// Restore the peer's previous topology and DHT state. Reapplying an
+    /// already-restored snapshot succeeds.
     async fn restore_peer_logical_state(&self, peer: &StagedPeerResource) -> Result<(), String> {
-        // Restore topology state
         match &peer.previous_topology {
             None => {
-                // New peer - remove the entry entirely
                 self.topology.remove_peer(&peer.node_id).await;
             }
             Some(snapshot) => {
-                // Existing peer was overwritten - restore exact native state
                 self.topology
                     .restore_peer_state(snapshot.peer_state.clone())
                     .await;
             }
         }
 
-        // Restore DHT state
         match &peer.dht_mutation {
-            DhtPeerMutation::None => {
-                // No mutation to undo
-            }
+            DhtPeerMutation::None => {}
             DhtPeerMutation::Created => {
-                // Remove the new routing entry
                 if let Some(ref rm) = self.routing_manager {
                     rm.remove_peer(&peer.node_id).await;
                     tracing::debug!(
@@ -3760,7 +3601,6 @@ impl MeshTransport {
                 }
             }
             DhtPeerMutation::Previous(snapshot) => {
-                // Restore the previous routing entry
                 if let Some(ref rm) = self.routing_manager {
                     rm.restore_peer(snapshot)
                         .await
@@ -3783,10 +3623,8 @@ impl MeshTransport {
         &self,
         peer: &StagedPeerResource,
     ) -> Result<(), String> {
-        // Step 1: Restore
         self.restore_peer_logical_state(peer).await?;
 
-        // Step 2: Verify topology
         if let Some(ref snapshot) = peer.previous_topology {
             if !self.topology.topology_matches_snapshot(snapshot).await {
                 return Err(format!(
@@ -3795,7 +3633,6 @@ impl MeshTransport {
                 ));
             }
         } else {
-            // New peer — should be absent
             if !self.topology.peer_absent(&peer.node_id).await {
                 return Err(format!(
                     "New peer {} still present after restoration (expected absent)",
@@ -3804,7 +3641,6 @@ impl MeshTransport {
             }
         }
 
-        // Step 3: Verify DHT
         if let Some(ref rm) = self.routing_manager {
             match &peer.dht_mutation {
                 crate::lifecycle::DhtPeerMutation::Previous(ref snapshot) => {
@@ -3833,20 +3669,16 @@ impl MeshTransport {
     /// Rollback a failed startup: close connections, stop sessions and
     /// auxiliary tasks, then restore topology/DHT state.
     ///
-    /// The critical ordering guarantee (Iteration 75, Part C):
-    /// **Physical teardown (connections, sessions, auxiliary tasks) completes
-    /// BEFORE logical restoration (topology, DHT).** This prevents late peer
-    /// session writes from invalidating the restored state.
+    /// Physical teardown completes before logical restoration, preventing
+    /// late session writes from invalidating restored topology or DHT state.
     ///
     /// Returns a `RollbackReport` indicating whether cleanup completed cleanly.
     async fn rollback_startup(&self, stage: &mut MeshStartupStage) -> RollbackReport {
         tracing::warn!("Rolling back mesh startup");
         let mut report = RollbackReport::default();
 
-        // Phase 1: Signal shutdown to all staged tasks
         stage.task_group.begin_shutdown().await;
 
-        // Phase 2: Close attempt-created QUIC connections
         for peer in &stage.created_peers {
             if peer.connection_inserted {
                 // Only the session that is still current may be closed here: a
@@ -3858,24 +3690,16 @@ impl MeshTransport {
             }
         }
 
-        // Phase 3: Use a single deadline for all cleanup phases
         let rollback_timeout =
             Duration::from_secs(self.config.connection.startup_rollback_timeout_secs);
         let deadline = std::time::Instant::now() + rollback_timeout;
 
-        // Phase 4: Stop staged peer sessions and auxiliary tasks BEFORE logical
-        // restoration. This is the Iteration 75 invariant: no peer/session/auxiliary
-        // task that can mutate topology or DHT remains live before restoration begins.
         for peer in &stage.created_peers {
             self.stop_staged_peer_activity(peer, deadline, &mut report)
                 .await;
         }
 
-        // Phase 5: Always finalize staged tasks. A zero remaining budget changes
-        // cleanup from drain to forced abort, but it never permits skipping
-        // ownership finalization (Iteration 76, Part A). `join_all(ZERO)` takes
-        // its zero-budget branch internally: abort-and-await each task with
-        // synthetic `Aborted` exits.
+        // Always finalize task ownership; a zero budget aborts and awaits tasks.
         let exits = stage.task_group.join_all(remaining(deadline)).await;
         report.tasks_joined = exits.len();
 
@@ -3888,16 +3712,13 @@ impl MeshTransport {
             }
         }
 
-        // Count tasks that were forcibly aborted from the exit metadata
         let tasks_aborted_from_exits = exits
             .iter()
             .filter(|exit| matches!(exit.reason, MeshTaskExitReason::Aborted))
             .count();
         report.tasks_aborted += tasks_aborted_from_exits;
 
-        // Phase 6: Restore and verify logical state. Safe because all peer
-        // sessions and auxiliary tasks that could mutate this state have been
-        // stopped in Phase 4 (Iteration 75 invariant).
+        // Restore logical state only after all mutating tasks have stopped.
         for peer in &stage.created_peers {
             match self.restore_and_verify_peer_logical_state(peer).await {
                 Ok(()) => {
@@ -3915,7 +3736,6 @@ impl MeshTransport {
             }
         }
 
-        // Phase 8: Active runtime cleanup
         if stage.runtime_started {
             if let Some(runtime) = self.runtime.get() {
                 runtime.stop_server().await;
@@ -3924,9 +3744,6 @@ impl MeshTransport {
             }
         }
 
-        // Phase 8.5: Rollback DHT routing initialization if it was newly
-        // created during this startup attempt (Iteration 87, Phase 4).
-        // If the table was already initialized before this attempt, preserve it.
         if let Some(ref snapshot) = stage.dht_init_snapshot {
             if snapshot.was_initialized_this_attempt {
                 if let Some(ref rm) = self.routing_manager {
@@ -3938,13 +3755,11 @@ impl MeshTransport {
             }
         }
 
-        // Phase 9: Reset accept-loop report for diagnostics and future generations
         if stage.runtime_started {
             let mut ar = self.lifecycle.accept_loop_report.lock().await;
             ar.drained_handshakes = 0;
             ar.aborted_handshakes = 0;
             ar.rejected_at_capacity = 0;
-            // Don't increment generation here - that happens at next startup
         }
 
         report.clean = report.errors.is_empty();
@@ -3953,9 +3768,7 @@ impl MeshTransport {
 
     /// Stop all activity for a single staged peer during rollback.
     ///
-    /// Must be called BEFORE logical restoration (topology/DHT) to satisfy
-    /// the Iteration 75 invariant: no session or auxiliary task that can
-    /// mutate topology or DHT remains live before restoration begins.
+    /// Stop all peer activity before restoring topology or DHT state.
     ///
     /// This method:
     /// 1. Cancels session-bound auxiliary tasks (e.g., preflight queries)
@@ -3966,21 +3779,13 @@ impl MeshTransport {
         deadline: std::time::Instant,
         report: &mut RollbackReport,
     ) {
-        // Cancel auxiliary tasks for this session first — they may be
-        // performing topology/DHT reads or writes.
+        // Cancel children before restoring topology or DHT state.
         if let Some(ref _task_id) = peer.session_task_id {
             self.cancel_auxiliary_tasks_for_sessions(std::slice::from_ref(&peer.session_id))
                 .await;
         }
 
-        // Stop the peer session with deadline-bounded drain. A zero remaining
-        // budget changes cleanup from drain to forced abort, but it never
-        // permits skipping ownership finalization (Iteration 76, Part A/B).
-        //
-        // We always send the cooperative shutdown signal first; then we wait
-        // for the parent to return within the remaining budget. If the
-        // budget is exhausted before cooperative return, we abort the parent
-        // and surface that as incomplete cleanup (Phase 11).
+        // Signal cooperative shutdown first; abort the parent only if it misses the deadline.
         if peer.session_task_id.is_some() {
             let task = {
                 let mut sessions = self.lifecycle.peer_sessions.lock().await;
@@ -3988,8 +3793,7 @@ impl MeshTransport {
             };
             if let Some(task) = task {
                 // Signal cooperative cancellation so the session's loop can
-                // run its child stream handler drain path before parent
-                // return (Iteration 76, Phase 6-9).
+                // let the session drain child stream handlers before returning.
                 let _ = task.shutdown_tx.send(true);
 
                 let left = remaining(deadline);
@@ -4014,12 +3818,8 @@ impl MeshTransport {
         }
     }
 
-    /// Force-abort a peer session parent task and classify the outcome
-    /// (Iteration 77, Phase 12).
-    ///
-    /// Used for both zero-budget and cooperative-timeout paths to ensure
-    /// identical classification. A cancelled `JoinError` is the expected
-    /// result of `abort()` and maps to `ForcedParentAbort`, not `Failed`.
+    /// Force-abort and await a peer-session parent task. Cancellation maps
+    /// to `ForcedParentAbort`; a panic remains a `Failed` outcome.
     async fn force_abort_peer_session(
         handle: tokio::task::JoinHandle<()>,
     ) -> PeerSessionStopOutcome {
@@ -4034,13 +3834,11 @@ impl MeshTransport {
 
     /// Stop a single peer session task with cooperative cancellation, falling
     /// back to forced parent abort only if the cooperative return does not
-    /// complete within the supplied budget (Iteration 76, Phase 10).
+    /// complete within the supplied budget.
     ///
-    /// Invariant: `handle` is always awaited (cooperatively, on cancellation,
-    /// or after a forced abort). The returned `PeerSessionStopOutcome` lets
-    /// the caller distinguish a clean cooperative return from a forced
-    /// parent abort (which cannot prove the child stream-handler `JoinSet`
-    /// was drained through the normal path).
+    /// `handle` is always awaited. The outcome distinguishes cooperative
+    /// completion from a forced abort, which cannot prove child handlers
+    /// drained through the normal path.
     ///
     /// `report` may be `None` for callers that already maintain their own
     /// session accounting (e.g., recovery and shutdown paths).
@@ -4052,8 +3850,7 @@ impl MeshTransport {
         let mut handle = handle;
 
         if budget.is_zero() {
-            // No cooperative budget remaining — forced abort (Iteration 77,
-            // Phase 11). Use the shared helper for consistent classification.
+            // With no cooperative budget, use the shared abort classifier.
             if let Some(r) = report {
                 r.peer_sessions_aborted += 1;
                 r.tasks_aborted += 1;
@@ -4093,8 +3890,7 @@ impl MeshTransport {
             }
             Err(()) => {
                 // Cooperative return did not complete in the budget; forced
-                // parent abort (Iteration 77, Phase 12). Use the shared
-                // helper for consistent classification.
+                // parent abort; use the shared classifier.
                 if let Some(r) = report {
                     r.peer_sessions_aborted += 1;
                     r.tasks_aborted += 1;
@@ -4111,7 +3907,6 @@ impl MeshTransport {
     async fn verify_rollback_complete(&self, stage: &MeshStartupStage) -> Vec<String> {
         let mut issues = Vec::new();
 
-        // Check that all staged peer connections were removed
         for peer in &stage.created_peers {
             if peer.connection_inserted && self.peers.session_owner(&peer.session_id).is_some() {
                 issues.push(format!(
@@ -4136,7 +3931,6 @@ impl MeshTransport {
             }
         }
 
-        // Check that running projection is false
         if self.lifecycle.running_projection.load(Ordering::SeqCst) {
             issues.push("running_projection is still true after rollback".to_string());
         }
@@ -4155,7 +3949,7 @@ impl MeshTransport {
     /// Cancel auxiliary tasks associated with the given session IDs.
     ///
     /// Called during rollback to ensure auxiliary tasks (e.g., preflight route
-    /// queries) do not outlive the peer sessions they were spawned for (Phase 14).
+    /// queries) do not outlive their peer sessions.
     async fn cancel_auxiliary_tasks_for_sessions(&self, session_ids: &[String]) {
         let mut aux = self.lifecycle.auxiliary_tasks.lock().await;
         let to_remove: Vec<MeshTaskId> = aux
@@ -4222,36 +4016,29 @@ impl MeshTransport {
             timeout
         );
 
-        // Phase 1: Signal shutdown intent
+        // Signal shutdown intent before draining tasks.
         self.lifecycle
             .shutdown_started
             .store(true, Ordering::SeqCst);
 
-        // Phase 2: Signal the top-level MeshTaskGroup
         {
             let group = self.lifecycle.task_group.lock().await;
             group.begin_shutdown().await;
         }
 
-        // Signal session and auxiliary reapers to exit (Iteration 74, Phase 14/20)
         let _ = self.lifecycle.session_reaper_shutdown.send(true);
 
-        // Phase 3: Stop the QUIC runtime/endpoint
+        // Stop the QUIC runtime before closing peer sessions.
         if let Some(runtime) = self.runtime.get() {
             runtime.stop_server().await;
         }
 
-        // Phase 4: Close all peer connections
         for session in self.peers.snapshot() {
             session.connection.close(0u32.into(), b"Recovery cleanup");
         }
         self.peers.clear();
 
-        // Phase 5: Drain/abort/await peer sessions using the shared
-        // `stop_peer_session_task` helper (Iteration 76, Phase 10). A zero
-        // remaining budget changes cleanup to forced abort, but the
-        // JoinHandle is always awaited and forced parent abort is reported
-        // as incomplete cleanup.
+        // Drain peer sessions cooperatively, then abort on deadline; always await each handle.
         let mut session_errors: Vec<String> = Vec::new();
         {
             let mut sessions = self.lifecycle.peer_sessions.lock().await;
@@ -4261,8 +4048,7 @@ impl MeshTransport {
                     // Always signal cooperative cancellation first.
                     let _ = task.shutdown_tx.send(true);
 
-                    // Phase 14: capture generation and node_id before task
-                    // is consumed by stop_peer_session_task
+                    // Capture identity before consuming the task handle.
                     let session_gen = task.generation;
                     let session_node_id = task.node_id.clone();
 
@@ -4288,16 +4074,14 @@ impl MeshTransport {
             }
         }
 
-        // Phase 6: Drain/abort/await the top-level task group. A zero
-        // remaining budget is fine: join_all(ZERO) takes its zero-budget
-        // branch (abort + await + synthetic Aborted exit).
+        // Drain the task group; zero budget aborts and awaits tasks.
         {
             let task_remaining = remaining(deadline);
             let mut group = self.lifecycle.task_group.lock().await;
             let _exits = group.join_all(task_remaining).await;
         }
 
-        // Phase 7: Apply retained residue before clearing (Iteration 74, Phase 2-3)
+        // Retry retained rollback state before clearing it.
         let residue = {
             let mut guard = self.lifecycle.failed_startup_residue.lock().await;
             guard.take()
@@ -4350,8 +4134,7 @@ impl MeshTransport {
             }
         }
 
-        // Phase 8: Clear auxiliary tasks.
-        // Acquire submission lock first to prevent new submissions during drain.
+        // Prevent submissions while draining auxiliary tasks.
         {
             let _aux_submission_guard = self.lifecycle.auxiliary_submission_lock.lock().await;
             let mut aux = self.lifecycle.auxiliary_tasks.lock().await;
@@ -4362,7 +4145,6 @@ impl MeshTransport {
             }
         }
 
-        // Phase 9: Clear accept-loop report
         {
             let mut report = self.lifecycle.accept_loop_report.lock().await;
             report.drained_handshakes = 0;
@@ -4370,17 +4152,15 @@ impl MeshTransport {
             report.rejected_at_capacity = 0;
         }
 
-        // Clear running projection
         self.lifecycle
             .running_projection
             .store(false, Ordering::SeqCst);
 
-        // Phase 10: Full verification
+        // Verify shutdown completed.
         let mut issues = Vec::new();
         issues.extend(session_errors);
         issues.extend(remaining_errors);
 
-        // Verify task group is empty
         {
             let group = self.lifecycle.task_group.lock().await;
             let (c, b, ch) = group.active_count();
@@ -4391,7 +4171,6 @@ impl MeshTransport {
             }
         }
 
-        // Verify peer-session registry is empty
         {
             let sessions = self.lifecycle.peer_sessions.lock().await;
             if !sessions.is_empty() {
@@ -4399,7 +4178,6 @@ impl MeshTransport {
             }
         }
 
-        // Verify peer connections are empty
         if !self.peers.is_empty() {
             issues.push(format!(
                 "{} peer connections still present",
@@ -4407,7 +4185,6 @@ impl MeshTransport {
             ));
         }
 
-        // Verify auxiliary tasks are empty
         {
             let aux = self.lifecycle.auxiliary_tasks.lock().await;
             if !aux.is_empty() {
@@ -4423,7 +4200,6 @@ impl MeshTransport {
             }
         }
 
-        // Verify running projection is clear
         if self.lifecycle.running_projection.load(Ordering::SeqCst) {
             issues.push("running_projection is still true".to_string());
         }
@@ -4473,7 +4249,7 @@ impl MeshTransport {
         rollback.errors.extend(verification_issues);
         rollback.clean = rollback.errors.is_empty();
 
-        // Store failed-startup residue if rollback was incomplete (Phase 8)
+        // Store failed-startup residue when rollback is incomplete.
         if !rollback.clean {
             let residue = FailedStartupResidue {
                 peers: rollback.unresolved_peers.clone(),
@@ -4560,7 +4336,6 @@ impl MeshTransport {
                                 }
                             }
                         }
-                        // Publish accept loop report
                         {
                             let mut report = self.lifecycle.accept_loop_report.lock().await;
                             report.drained_handshakes = drained;
@@ -4870,7 +4645,7 @@ impl MeshTransport {
             .fetch_add(1, Ordering::SeqCst)
             + 1;
         let handle_gen = gen;
-        // Cooperative cancellation channel (Iteration 76, Phase 6).
+        // Cooperative cancellation lets the session drain child handlers.
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let handle = tokio::spawn(async move {
             let exit = transport
@@ -4914,10 +4689,8 @@ impl MeshTransport {
     pub async fn shutdown_with_timeout(&self, timeout: Duration) -> MeshShutdownReport {
         let deadline = std::time::Instant::now() + timeout;
 
-        // Serialize lifecycle transitions
         let _lifecycle_guard = self.lifecycle.lifecycle_op.lock().await;
 
-        // Transition to Stopping
         {
             let mut state = self.lifecycle.lifecycle_state.lock().await;
             if !state.can_stop() {
@@ -4930,7 +4703,6 @@ impl MeshTransport {
             state.transition_to_stopping().ok();
         }
 
-        // Clear running projection
         self.lifecycle
             .running_projection
             .store(false, Ordering::SeqCst);
@@ -4949,18 +4721,15 @@ impl MeshTransport {
             let _ = tx.send(());
         }
 
-        // Signal session and auxiliary reapers to exit (Iteration 74, Phase 14/20)
         let _ = self.lifecycle.session_reaper_shutdown.send(true);
 
-        // Close all QUIC connections
         for session in self.peers.snapshot() {
             session.connection.close(0u32.into(), b"Mesh shutdown");
         }
         let peers_at_shutdown_start = self.peers.len();
         self.peers.clear();
 
-        // Drain auxiliary tasks (Iteration 73, Phase 13-14).
-        // Acquire submission lock first to prevent new submissions during drain.
+        // Prevent submissions while draining auxiliary tasks.
         {
             let _aux_submission_guard = self.lifecycle.auxiliary_submission_lock.lock().await;
             let mut aux = self.lifecycle.auxiliary_tasks.lock().await;
@@ -4977,10 +4746,7 @@ impl MeshTransport {
         let exits = group.join_all(task_timeout).await;
         drop(group);
 
-        // Drain peer sessions with the shared deadline (Iteration 76, Phase 10)
-        // using the shared `stop_peer_session_task` helper. Always signal
-        // cooperative cancellation first; only fall back to forced parent
-        // abort if the cooperative return does not complete in time.
+        // Signal cooperative cancellation before falling back to a deadline-bound abort.
         let mut sessions = self.lifecycle.peer_sessions.lock().await;
         let mut drained = 0;
         let mut aborted = 0;
@@ -5003,7 +4769,7 @@ impl MeshTransport {
         }
         drop(sessions);
 
-        // Include accept loop report in shutdown report (Iteration 74, Phase 29-30)
+        // Include the current accept-loop report when its generation is valid.
         let accept_report = self.lifecycle.accept_loop_report.lock().await.clone();
         let current_gen = self.lifecycle.startup_generation.load(Ordering::SeqCst);
         let report_is_fresh = if current_gen == 0 {
@@ -5020,7 +4786,6 @@ impl MeshTransport {
             false
         };
 
-        // Build report
         let mut report = MeshShutdownReport {
             peers_at_shutdown_start,
             remaining_peers: self.peers.len(),
@@ -5063,7 +4828,7 @@ impl MeshTransport {
             }
         }
 
-        // Phase 31: Reset accept-loop report counts after consuming
+        // Reset accept-loop counts after reading the report.
         if report_is_fresh {
             let mut ar = self.lifecycle.accept_loop_report.lock().await;
             ar.drained_handshakes = 0;
@@ -5072,7 +4837,6 @@ impl MeshTransport {
             // Retain generation for diagnostics but mark consumed
         }
 
-        // Transition to Stopped
         {
             let mut state = self.lifecycle.lifecycle_state.lock().await;
             state.transition_to_stopped();
@@ -5227,7 +4991,6 @@ impl MeshTransport {
             .clone()
             .ok_or_else(|| MeshTransportError::ConnectionFailed("No connection".to_string()))?;
 
-        // TOFU: Verify seed peer certificate fingerprint
         {
             let cert_mgr = self.cert_manager.read();
             if cert_mgr.is_tofu_enabled() {
@@ -5399,8 +5162,7 @@ impl MeshTransport {
             MeshTransportError::ReceiveFailed("Failed to decode response".to_string())
         })?;
 
-        // Capture topology state before mutation (Iteration 73, Phase 2-3)
-        // Defined before the match so it survives the HelloAck arm scope.
+        // Capture topology state before mutation; this must outlive the match arms.
         let topology_snapshot_before: Option<crate::topology::PeerState>;
 
         let (session_id, peer_info) = match response {
@@ -5527,7 +5289,6 @@ impl MeshTransport {
 
                 let upstreams: Vec<String> = upstreams.keys().cloned().collect();
 
-                // peer_capabilities already in scope
                 let dns_serving_healthy = peer_capabilities.can_serve_dns;
 
                 let peer_connection = Arc::new(MeshPeerConnection {
@@ -5584,7 +5345,7 @@ impl MeshTransport {
                     }
                 }
 
-                // Capture topology state before mutation (Iteration 73, Phase 2-3)
+                // Capture topology state before mutation.
                 topology_snapshot_before = if stage.is_some() {
                     self.topology.get_peer(&node_id).await
                 } else {
@@ -5629,7 +5390,7 @@ impl MeshTransport {
         let peer_role = peer_info.role;
         let peer_info_return = Arc::clone(&peer_info);
 
-        // Capture DHT state before mutation (Iteration 73, Phase 4-6)
+        // Capture DHT state before mutation.
         let dht_snapshot_before = if stage.is_some() {
             if let Some(ref rm) = self.routing_manager {
                 if rm.is_enabled() {
@@ -5658,11 +5419,7 @@ impl MeshTransport {
 
         // Preflight: query the new peer for their known routes to warm our cache
         //
-        // Preflight failure policy: nonfatal, best-effort.
-        // - Failure logs only; does not affect startup or connection success.
-        // - Task completion is owned (by task group during startup, detached otherwise).
-        // - Rollback cancellation is expected during startup.
-        // - Route/cache state is not mutated after rollback completion.
+        // Preflight is best-effort; startup owns it for rollback, while steady-state tracks it in the task registry.
         let preflight_node_id = peer_node_id.clone();
         let preflight_transport = self.clone();
         let preflight_future = async move {
@@ -5711,7 +5468,7 @@ impl MeshTransport {
             );
         }
 
-        // Use transport-global generation for every session (Iteration 74, Phase 25).
+        // Use the transport-global generation for each session.
         let session_generation_for_task = self
             .lifecycle
             .session_generation
@@ -5727,7 +5484,7 @@ impl MeshTransport {
         let session_id_key = session_id.to_string();
         let exit_tx = self.lifecycle.session_exit_tx.clone();
         let gen = session_generation_for_task;
-        // Cooperative cancellation channel (Iteration 76, Phase 6).
+        // Cooperative cancellation lets the session drain child handlers.
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let handle = tokio::spawn(async move {
             let exit = transport
@@ -5758,7 +5515,6 @@ impl MeshTransport {
             let previous_topology =
                 topology_snapshot_before.map(|ps| StagedTopologySnapshot { peer_state: ps });
 
-            // Derive DHT mutation from pre-mutation snapshot
             let dht_mutation = if let Some(ref rm) = self.routing_manager {
                 if rm.is_enabled() {
                     match dht_snapshot_before {
@@ -5926,7 +5682,6 @@ impl MeshTransport {
                 upstream_id
             );
 
-            // Re-register for the global node query
             let (tx, rx) = tokio::sync::oneshot::channel();
             self.pending
                 .pending_queries
@@ -5934,7 +5689,6 @@ impl MeshTransport {
                 .await
                 .register(query_id.clone(), tx);
 
-            // Use stream for reliable delivery to global node
             if self
                 .send_route_query_stream(&global_id, &query_id, upstream_id)
                 .await
@@ -5975,7 +5729,7 @@ impl MeshTransport {
             }
         }
 
-        // Check for local upstream as last resort
+        // Last resort: fall back to the local upstream.
         if let Some(local) = self.topology.get_upstream_info(upstream_id).await {
             if local.is_local {
                 return Ok(RouteQueryResult {
@@ -6123,7 +5877,6 @@ impl MeshTransport {
             return;
         }
 
-        // Validate: don't broadcast blocks with 0 or very small duration
         if blocked_duration_secs < 1 {
             tracing::warn!(
                 "Refusing to broadcast block with zero or negative duration: {}",
@@ -6688,23 +6441,13 @@ impl MeshTransport {
     ) -> Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<MeshMessage>>>> {
         self.pending.pending_consistent_read_responses.clone()
     }
-
-    #[allow(dead_code)]
-    pub(crate) async fn get_pending_snapshot_responses(
-        &self,
-    ) -> Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Vec<u8>>>>> {
-        self.pending.pending_snapshot_responses.clone()
-    }
 }
 
 impl crate::dht::routing::manager::FindNodeTransport for MeshTransport {
     fn send_find_node(&self, target: crate::dht::routing::node_id::NodeId, request_id: String) {
         let this = self.clone();
         let node_id = self.config.node_id();
-        // Phase 24: Fire-and-forget datagram send — the response arrives
-        // asynchronously as a separate datagram routed to pending queries
-        // in the DHT layer. The send completes or fails silently; DHT
-        // retry logic handles failures via timeout on the pending query.
+        // Responses arrive as separate datagrams; DHT retries after pending-query timeout.
         tokio::spawn(async move {
             let find_node = MeshMessage::FindNode {
                 request_id: request_id.into(),
@@ -6724,9 +6467,7 @@ impl crate::dht::routing::manager::PingTransport for MeshTransport {
         let this = self.clone();
         let node_id_owned = node_id.to_string();
         let _node_id = node_id;
-        // Phase 24: Fire-and-forget datagram send — same pattern as
-        // FindNode. Response arrives as a separate datagram routed to
-        // pending queries. DHT retry logic handles failures.
+        // Responses arrive as separate datagrams; DHT retries after pending-query timeout.
         tokio::spawn(async move {
             let ping = MeshMessage::Ping {
                 request_id: request_id.into(),
@@ -6981,7 +6722,7 @@ mod tests {
         );
     }
 
-    // ── Iteration 79, Phase 42: Edge refresh dedup behavioral test ────────
+    // Edge refresh deduplication test
 
     #[tokio::test]
     async fn dedup_removes_stale_before_capacity_check() {
@@ -7034,8 +6775,6 @@ mod tests {
             let _ = t.handle.await;
         }
     }
-
-    // ── Iteration 79, Phase 43: Edge refresh capacity behavioral test ──────
 
     #[tokio::test]
     async fn capacity_rejection_at_limit() {
@@ -7094,15 +6833,10 @@ mod tests {
         }
     }
 
-    // ── Iteration 79, Phase 41: Edge refresh normal completion test ────────
-
     #[tokio::test]
     async fn auxiliary_normal_completion_reaped_without_lag_recovery() {
         use super::*;
         use std::collections::HashMap;
-
-        // Phase 41 requires proving: task completes -> AuxiliaryTaskExit received
-        // -> reaper removes registry entry -> active count returns to zero.
 
         let (exit_tx, _) = tokio::sync::broadcast::channel(16);
         let mut exit_rx = exit_tx.subscribe();
@@ -7126,7 +6860,6 @@ mod tests {
             }
         });
 
-        // Register the task in the auxiliary registry.
         let mut aux: HashMap<MeshTaskId, AuxiliaryRegistryEntry> = HashMap::new();
         aux.insert(
             task_id,
@@ -7149,14 +6882,12 @@ mod tests {
             exit.reason
         );
 
-        // Step 2: Reaper removes entry from registry.
         let removed = aux.remove(&exit.task_id);
         assert!(
             removed.is_some(),
             "reaper must remove the task from registry"
         );
 
-        // Step 3: Active count returns to zero.
         assert_eq!(aux.len(), 0, "registry must be empty after reaping");
 
         // Step 4: Handle must be joinable (no zombie).
@@ -7170,7 +6901,7 @@ mod tests {
         );
     }
 
-    // ── Iteration 79, Phase 44: Auxiliary failure reason test ──────────────
+    // Auxiliary failure reason test
 
     #[tokio::test]
     async fn auxiliary_task_failure_carries_error_reason() {
@@ -7216,7 +6947,7 @@ mod tests {
         );
     }
 
-    // ── Iteration 80: Atomic auxiliary task registration tests ──────────────
+    // Atomic auxiliary task registration tests
 
     #[tokio::test]
     async fn immediate_completion_registry_entry_exists_before_reap() {
@@ -7333,7 +7064,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // ── Iteration 80: Barrier-based concurrent race tests ─────────────────
+    // Barrier-based concurrent race tests
 
     /// Prove the gated-start pattern prevents completion before registration.
     ///
@@ -7368,7 +7099,6 @@ mod tests {
             }
         });
 
-        // Register the task in the map.
         let mut map = HashMap::new();
         map.insert(
             id,
@@ -7394,7 +7124,6 @@ mod tests {
         // Release the barrier so the future can complete.
         gate.wait().await;
 
-        // Now wait for the future to finish.
         let entry = map.remove(&id).unwrap();
         let AuxiliaryRegistryEntry::Running(task) = entry;
         let exit = task.handle.await.unwrap();
@@ -7493,7 +7222,6 @@ mod tests {
         let capacity: usize = 3;
         let extras: usize = 5;
 
-        // Fill the map to capacity.
         let mut map = HashMap::new();
         for i in 0..capacity {
             let id = MeshTaskId(i as u64);
@@ -7525,7 +7253,6 @@ mod tests {
             let map = map.clone();
             let dedup_key = Some(format!("edge_refresh:ns:extra_{}", j));
             let handle = tokio::spawn(async move {
-                // Small delay to create overlap between tasks.
                 tokio::time::sleep(std::time::Duration::from_millis(2)).await;
 
                 let mut map = map.lock().await;
@@ -7590,13 +7317,11 @@ mod tests {
         // Spawn a future that waits for the gate, then waits forever
         // (proving it never executes the user body).
         let handle = tokio::spawn(async move {
-            // Simulate the gated-start pattern: wait for start_rx.
             let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
             // Immediately drop start_tx to simulate shutdown/cancellation.
             drop(start_tx);
 
             if start_rx.await.is_err() {
-                // Gate dropped — publish exit and return cancelled.
                 let reason = MeshTaskExitReason::Cancelled;
                 let _ = aux_exit_tx.send(crate::lifecycle::AuxiliaryTaskExit {
                     task_id: task_id_for_exit,
@@ -7614,7 +7339,6 @@ mod tests {
             panic!("user future executed after gate drop");
         });
 
-        // Register the task.
         let mut map = HashMap::new();
         map.insert(
             id,
@@ -7637,7 +7361,6 @@ mod tests {
         assert_eq!(exit.task_id, id);
         assert!(matches!(exit.reason, MeshTaskExitReason::Cancelled));
 
-        // Reaper removes the entry.
         let removed = map.remove(&exit.task_id);
         assert!(removed.is_some(), "reaper must remove cancelled entry");
 
@@ -7649,7 +7372,7 @@ mod tests {
         assert!(map.is_empty());
     }
 
-    // ── Phase 22: Production-Path Auxiliary Race Tests ──────────────────
+    // Production-path auxiliary race tests
     //
     // Exercise spawn_auxiliary_task on a real MeshTransport instance.
 
@@ -7771,7 +7494,7 @@ mod tests {
             .force_set_lifecycle_state(crate::lifecycle::MeshLifecycleState::Running)
             .await;
 
-        // MAX_CONCURRENT_EDGE_REPLICA_REFRESH = 8.
+        // One slot above the configured capacity must be rejected.
         for i in 0..9 {
             let key = Some(format!("edge_refresh:ns:cap_{i}"));
             let _result = transport
@@ -7844,7 +7567,6 @@ mod tests {
             )
             .await;
 
-        // Give the gated task time to process the cancellation.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         assert!(
@@ -7872,7 +7594,7 @@ mod tests {
         assert!(result.is_err(), "submission must be rejected when Failed");
     }
 
-    // ── Phase 22: True Concurrent Race Tests ─────────────────────────────
+    // Concurrent auxiliary race tests
     //
     // These tests exercise actual concurrency between submission and
     // shutdown/recovery, verifying the submission lock prevents races.
@@ -7886,7 +7608,6 @@ mod tests {
             .force_set_lifecycle_state(crate::lifecycle::MeshLifecycleState::Running)
             .await;
 
-        // Submit a long-running task so the registry is non-empty.
         let task_id = transport
             .spawn_auxiliary_task(
                 AuxiliaryTaskKind::EdgeReplicaRefresh,
@@ -7959,7 +7680,6 @@ mod tests {
             .force_set_lifecycle_state(crate::lifecycle::MeshLifecycleState::Running)
             .await;
 
-        // Submit a long-running task.
         let _task_id = transport
             .spawn_auxiliary_task(
                 AuxiliaryTaskKind::EdgeReplicaRefresh,
@@ -8062,7 +7782,6 @@ mod tests {
             ids.push(id);
         }
 
-        // Verify all tasks are registered.
         let active = transport
             .count_auxiliary_tasks(AuxiliaryTaskKind::EdgeReplicaRefresh)
             .await;
@@ -8073,7 +7792,6 @@ mod tests {
             .shutdown_with_timeout(std::time::Duration::from_secs(10))
             .await;
 
-        // Verify: registry empty, all handles cleaned up, lifecycle in Stopped.
         let remaining = transport
             .count_auxiliary_tasks(AuxiliaryTaskKind::EdgeReplicaRefresh)
             .await;

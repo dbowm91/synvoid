@@ -67,7 +67,6 @@ impl IpFeedManager {
     }
 
     pub fn with_url(config: IpFeedConfig, url: String) -> Arc<Self> {
-        // Phase 60: operator-plane lane via the entitled facade.
         let client = operator_lane_client();
 
         Arc::new(Self {

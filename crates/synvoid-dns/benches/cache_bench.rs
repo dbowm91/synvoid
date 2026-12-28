@@ -21,7 +21,6 @@ fn bench_cache_lookup(c: &mut Criterion) {
     let mut group = c.benchmark_group("cache_lookup");
     for capacity in [1000, 10000] {
         let cache = DnsCache::new(capacity, 300, 10);
-        // Pre-populate
         for i in 0..capacity {
             let key = CacheKey::new(format!("host{i}.example.com"), RecordType::A, None);
             cache.insert(key, vec![1u8; 64], 300);

@@ -66,15 +66,9 @@ pub fn prepare_upstream_proxy_dispatch_plan(
         .and_then(|u| u.tls.as_ref())
         .and_then(upstream_tls_from_site_config);
 
-    // Phase 62: eggfetch lane (fail-closed). The two branches keep their
-    // distinct legacy no-config defaults: buffered permits plaintext
-    // (legacy `https_or_http` ambient/registry clients); streaming enforces
-    // the verifying default (legacy `create_upstream_streaming_client` with
-    // `UpstreamTlsConfig::default()`). Site TLS always wins when present.
-    // The policy-aware registry guarantees the two defaults cannot collapse
-    // to one lane for the same site. An invalid requested policy returns
-    // `Err` here (no default substitution); the caller renders the existing
-    // upstream/configuration failure response before any network I/O.
+    // Preserve distinct no-config defaults: buffered permits plaintext,
+    // while streaming verifies TLS. Site TLS overrides either default. An
+    // invalid policy returns an error before network I/O.
     let plaintext_default = UpstreamTlsConfig {
         allow_plaintext: true,
         ..UpstreamTlsConfig::default()

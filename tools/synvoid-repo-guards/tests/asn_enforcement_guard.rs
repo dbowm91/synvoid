@@ -1,15 +1,9 @@
-//! Static policy guard for ASN enforcement wiring in the WAF request pipeline.
+//! Static guard for ASN enforcement wiring in the WAF request pipeline.
 //!
-//! Decision D5 (2026-11-24) was "wire it", so `check_request_full` must call
-//! `check_asn` and must call it in the cheap-policy stage: after endpoint
-//! policy and before honeypot evaluation. Presence alone is not enough — an
-//! ASN denial placed after the honeypot/bot/flood stages would still deny the
-//! request, but it would no longer short-circuit the expensive stages the
-//! decision was placed there to skip.
-//!
-//! The scanner is exercised against synthetic bodies in both failing shapes so
-//! the guard cannot pass vacuously. Comments and `#[cfg(test)]` modules are
-//! stripped first, so a fixture or a comment cannot satisfy it.
+//! `check_request_full` must call `check_asn` after endpoint policy and before
+//! honeypot evaluation so denials short-circuit expensive stages. Synthetic
+//! missing-call and misordering cases ensure the scanner rejects both failures;
+//! comments and test modules are stripped before source inspection.
 
 use synvoid_repo_guards::{prepare_for_scanning, strip_comments, workspace_root, Violations};
 

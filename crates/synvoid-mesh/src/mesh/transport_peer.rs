@@ -285,7 +285,6 @@ impl<R: tokio::io::AsyncRead + Unpin> PrefixReader<R> {
             // n == 0 means prefix is exhausted (EOF on Cursor).
             self.prefix_exhausted = true;
         }
-        // Read from inner (async)
         let now = tokio::time::Instant::now();
         if now >= deadline {
             return Err(HttpResponseFramingError::Io("read timeout".to_string()));
@@ -323,7 +322,6 @@ impl<R: tokio::io::AsyncRead + Unpin> PrefixReader<R> {
                     self.prefix_exhausted = true;
                 }
             }
-            // Read from inner (async)
             let now = tokio::time::Instant::now();
             if now >= deadline {
                 return Err(HttpResponseFramingError::Io("read timeout".to_string()));
@@ -577,7 +575,6 @@ pub async fn read_http_response_head<R: tokio::io::AsyncRead + Unpin>(
     let mut read_buf = [0u8; 4096];
 
     loop {
-        // Try to parse from what we have so far.
         if let Some((head, _consumed)) = try_parse_http_response_head(&buffer, max_header_bytes)? {
             return Ok(head);
         }
@@ -614,17 +611,10 @@ pub async fn read_http_response_head<R: tokio::io::AsyncRead + Unpin>(
     }
 }
 
-/// Read an HTTP/1.x response sequence, consuming informational responses (1xx)
-/// until a final response (>= 200) is obtained.
-///
-/// Uses a single persistent buffer across all responses so that partial final
-/// heads left over after an informational response are preserved until more
-/// bytes arrive. Every response is parsed by the same `try_parse_http_response_head`
-/// parser — no duplicated status/version/header logic.
-///
-/// Informational responses (100 Continue, 103 Early Hints, etc.) are consumed
-/// and discarded. `101 Switching Protocols` is rejected because upgrades are
-/// unsupported. If the backend closes before a final response, an error is returned.
+/// Read informational HTTP/1.x responses until a final response is obtained.
+/// A persistent buffer preserves partial final heads; the shared response-head
+/// parser handles each response. Informational responses are discarded, `101`
+/// is rejected, and closing before a final response is an error.
 pub async fn read_http_response_sequence<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut R,
     idle_timeout: Duration,
@@ -635,7 +625,6 @@ pub async fn read_http_response_sequence<R: tokio::io::AsyncRead + Unpin>(
     let mut buffer: Vec<u8> = Vec::new();
 
     loop {
-        // Try to parse from what we have so far.
         if let Some((head, consumed)) = try_parse_http_response_head(&buffer, max_header_bytes)? {
             if head.status_code == 101 {
                 return Err(HttpResponseFramingError::MalformedStatusLine(
@@ -675,7 +664,6 @@ pub async fn read_http_response_sequence<R: tokio::io::AsyncRead + Unpin>(
             continue;
         }
 
-        // Need more bytes — read from the socket.
         let now = tokio::time::Instant::now();
         if now >= deadline {
             return Err(HttpResponseFramingError::HeaderFramingTimeout);
@@ -789,13 +777,9 @@ pub async fn read_fixed_http_response_body<R: tokio::io::AsyncRead + Unpin>(
     Ok(body)
 }
 
-/// Parse a chunk-size token as hexadecimal digits.
-///
-/// Phase 06: the token is validated before it is turned into a length, so a
-/// sign (`+`/`-`), surrounding whitespace, or any non-hex byte is a framing
-/// error rather than a loose parse. `usize::from_str_radix` would accept a
-/// leading `+` and the call sites used to `trim()` the token, which let a
-/// peer choose a length the framing code did not intend to accept.
+/// Parse a chunk-size token containing only hexadecimal digits. Reject signs,
+/// whitespace, and other bytes before conversion so peer input cannot select a
+/// length through permissive parsing.
 fn parse_chunk_size(token: &str) -> Result<usize, HttpResponseFramingError> {
     if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(HttpResponseFramingError::MalformedChunkedBody(format!(
@@ -1322,9 +1306,7 @@ pub async fn read_fixed_http_body<R: tokio::io::AsyncRead + Unpin>(
     Ok(body)
 }
 
-/// Iteration 77, Phase 7: read-timeout helper that wraps only RecvStream
-/// reads, not the entire handler. Used by both `handle_peer_message` and
-/// `perform_health_check`.
+/// Apply an idle timeout to one `RecvStream` read, not the whole handler.
 async fn read_exact_with_timeout(
     recv: &mut RecvStream,
     buf: &mut [u8],
@@ -1428,22 +1410,11 @@ pub async fn read_service_preface<R: tokio::io::AsyncRead + Unpin>(
         .map_err(|_| MeshTransportError::Timeout)?
 }
 
-/// Rebuild the upstream request header block from the peer-supplied head.
-///
-/// The peer's header block is never forwarded verbatim: hop-by-hop headers
-/// (`Connection` and every header it names, `Keep-Alive`, `Proxy-Connection`,
-/// `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`, `Proxy-*`) and every
-/// client-supplied forwarding header (`X-Forwarded-For`, `X-Real-IP`,
-/// `Forwarded`, `X-Forwarded-Proto`, `X-Forwarded-Host`) are dropped.
-///
-/// When the preface carried authenticated client metadata, exactly one
-/// `X-Forwarded-For`, `X-Real-IP` and `X-Forwarded-Proto` are appended from it.
-/// The request line, `Host` and all end-to-end headers are preserved, as is the
-/// `\r\n\r\n` terminator.
-///
-/// `Transfer-Encoding: chunked` is re-emitted once when the head declares it:
-/// the caller forwards the chunked body bytes unchanged, so the validated
-/// framing value is authoritative rather than client-supplied.
+/// Rebuild the upstream request headers instead of forwarding the peer block.
+/// Hop-by-hop and client-supplied forwarding headers are removed; authenticated
+/// client metadata supplies the forwarding headers. The request line, `Host`,
+/// end-to-end headers, and terminator are preserved. Validated chunked framing
+/// is emitted once because the caller forwards the chunked body unchanged.
 pub fn rebuild_upstream_head(
     header_bytes: &[u8],
     meta: Option<&crate::service_target::ClientMetadata>,
@@ -1709,8 +1680,8 @@ where
             }
         }
 
-        // Phase 06: overflow in `chunk_size + 2` or in the running total is a
-        // body-limit violation, never a wrap that shrinks the count.
+        // Overflow in the chunk block or running total is a body-limit
+        // violation, never a wrap that shrinks the count.
         let payload_and_crlf = bounded_chunk_block(chunk_size, total_wire_bytes, max_body_bytes)?;
         total_wire_bytes = checked_wire_total(total_wire_bytes, payload_and_crlf, max_body_bytes)?;
         let mut chunk_buf = vec![0u8; STREAM_COPY_CHUNK_BYTES.min(payload_and_crlf)];
@@ -1794,15 +1765,14 @@ pub const STREAM_COPY_CHUNK_BYTES: usize = 16 * 1024;
 /// The caller identity an origin authorizes for an inbound
 /// `ServerlessInvokeRequest`.
 ///
-/// Phase 06 (C4): both fields come from the authenticated session. The
-/// message's `caller_node_id` is audit metadata — it is logged at the dispatch
-/// site and never becomes part of this value.
+/// Both fields come from the authenticated session. The message's
+/// `caller_node_id` is audit metadata and never becomes part of this value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerlessCallerIdentity {
     /// Authenticated session peer. Drives `allowed_callers`, revocation, and
     /// response routing.
     pub node_id: String,
-    /// Role Phase 03 resolved from the local `peered_wafs` allowlist.
+    /// Role resolved from the local `peered_wafs` allowlist.
     pub role: crate::config::MeshNodeRole,
 }
 
@@ -1823,16 +1793,27 @@ pub fn serverless_caller_identity(
 
 /// Whether `peer_node_id` may dispatch a `serverless_function:` preface.
 ///
-/// Phase 06 (C4): the serverless preface branch ran before
-/// `authorize_local_upstream`, so it bypassed `peered_wafs` entirely. This is
-/// the Phase 03 allowlist gate that must run before dispatch; function-level
-/// `allowed_callers` / `public_function` still applies on top inside
+/// The serverless preface branch runs before `authorize_local_upstream`, so it
+/// must enforce the `peered_wafs` allowlist before dispatch. Function-level
+/// `allowed_callers` / `public_function` policy still applies in
 /// `ServerlessManager::invoke_for_mesh`.
 pub fn serverless_dispatch_authorized(
     config: &crate::config::MeshConfig,
     peer_node_id: &str,
 ) -> bool {
     config.is_peer_allowlisted(peer_node_id)
+}
+
+fn deserialize_raft_vote(
+    bytes: &[u8],
+) -> Option<VoteOf<crate::raft::state_machine::GlobalRegistryConfig>> {
+    match postcard::from_bytes(bytes) {
+        Ok(vote) => Some(vote),
+        Err(e) => {
+            tracing::warn!("Failed to deserialize vote: {}", e);
+            None
+        }
+    }
 }
 
 impl MeshTransport {
@@ -1844,10 +1825,8 @@ impl MeshTransport {
             .await
     }
 
-    /// Iteration 77, Phase 22: deadline-aware drain of datagram handler tasks.
-    ///
-    /// Cooperative drain with a deadline, followed by abort of remaining handlers.
-    /// This ensures no handler outlives the service shutdown signal.
+    /// Drain datagram handlers to a deadline, then abort remaining tasks so no
+    /// handler outlives the service shutdown signal.
     async fn drain_datagram_handlers(
         handlers: &mut tokio::task::JoinSet<Result<(), MeshTransportError>>,
         timeout: Duration,
@@ -1924,7 +1903,7 @@ impl MeshTransport {
             }
         }
 
-        // Iteration 77, Phase 22: drain/abort/await all handlers before return
+        // Drain, abort, and await all handlers before returning.
         Self::drain_datagram_handlers(&mut handlers, drain_timeout).await;
     }
 
@@ -2061,7 +2040,6 @@ impl MeshTransport {
                     mesh_name,
                 )
                 .await;
-                // Send ACK to confirm receipt
                 let ack = MeshMessage::RouteResponseAck {
                     query_id: query_id.clone(),
                     upstream_id: upstream_id.clone(),
@@ -2305,7 +2283,7 @@ impl MeshTransport {
                         metrics::counter!("synvoid_blocklist_catchup_event_total", "status" => "stale").increment(stale as u64);
                         crate::stubs::metrics::record_blocklist_catchup_event_stale();
                     }
-                    // Phase 5: Update persisted peer cursor after successful catchup.
+                    // Persist the peer cursor after successful catchup.
                     if applied > 0 || noop > 0 {
                         if let Some(latest_seq) = latest_sequence {
                             if let Some(latest_ts) = latest_timestamp {
@@ -2366,7 +2344,6 @@ impl MeshTransport {
                     };
                     let chunk = bs.export_blocklist_snapshot(&options, &cursor);
 
-                    // Convert to wire format.
                     let ip_blocks: Vec<crate::blocklist_event::SnapshotIpBlockData> = chunk
                         .ip_blocks
                         .iter()
@@ -2447,7 +2424,6 @@ impl MeshTransport {
                 if let Some(ref ti) = self.application.threat_intel {
                     let bs = ti.get_block_store();
 
-                    // Convert wire format to core types.
                     let core_ip_blocks: Vec<synvoid_core::block_store::BlockRecord> = ip_blocks
                         .iter()
                         .map(|b| synvoid_core::block_store::BlockRecord {
@@ -2540,7 +2516,6 @@ impl MeshTransport {
                         result.expired_records_ignored,
                     );
 
-                    // Request next page if needed.
                     if has_more {
                         if let Some(ref token) = next_page_token {
                             let next_request = MeshMessage::BlocklistSnapshotRequest {
@@ -3756,7 +3731,6 @@ impl MeshTransport {
         peer_id: &str,
         source_node_id: &str,
     ) -> Result<(), ()> {
-        // Existing in-memory check
         if let Some(peer) = self.peers.get(peer_id) {
             if peer.node_id != source_node_id {
                 tracing::warn!(
@@ -4764,18 +4738,15 @@ impl MeshTransport {
         let topology_for_loop = topology.clone();
         let peer_node_id_for_loop = peer_node_id.clone();
 
-        // Track the session exit reason across all paths. Cooperative
-        // cancellation wins over connection close (Phase 7-8, Phase 9).
+        // Track the exit reason; cooperative cancellation takes precedence over
+        // connection close.
         let mut cancelled = false;
 
         loop {
             tokio::select! {
                 biased;
-                // Phase 6-7: Cooperative session cancellation branch.
-                // When the parent rollback/recovery/shutdown code calls
-                // `task.shutdown_tx.send(true)`, we stop accepting new
-                // streams and proceed into the normal drain path before
-                // parent return.
+                // Stop accepting streams on cooperative shutdown and drain them
+                // before the parent rollback, recovery, or shutdown returns.
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         tracing::debug!(
@@ -4789,7 +4760,7 @@ impl MeshTransport {
                 result = connection.accept_bi() => {
                     match result {
                         Ok((mut send_stream, mut recv_stream)) => {
-                            // Phase 25: Capacity limit — reject streams beyond the bound
+                            // Reject streams beyond the configured capacity.
                             if stream_handlers.len() >= max_concurrent_streams {
                                 tracing::warn!(
                                     "Peer {} session {}: stream handler capacity reached ({}/{}), rejecting stream",
@@ -4806,9 +4777,8 @@ impl MeshTransport {
                             let read_timeout = peer_message_read_timeout;
                             let total_timeout = peer_stream_total_timeout;
 
-                            // Iteration 77, Phase 5: read timeout is passed
-                            // into handle_peer_message for actual reads only.
-                            // Optional total timeout wraps the entire handler.
+                            // Read timeout applies to reads; the optional total
+                            // timeout bounds the complete handler.
                             stream_handlers.spawn(async move {
                                 let handler = transport.handle_peer_message(
                                     &mut send_stream,
@@ -4837,7 +4807,7 @@ impl MeshTransport {
                         }
                     }
                 }
-                // Phase 24: Reap completed handlers during the session lifetime
+                // Reap completed handlers during the session.
                 Some(result) = stream_handlers.join_next(), if !stream_handlers.is_empty() => {
                     match result {
                         Ok(Ok(())) => {
@@ -4867,10 +4837,7 @@ impl MeshTransport {
             }
         }
 
-        // Phase 27 / Phase 8: Centralized finalization — every exit path
-        // (connection close, error, cooperative cancellation) passes through
-        // the same child cleanup. The drain timeout is bounded by the
-        // remaining budget passed in via `drain_budget`.
+        // Every exit path uses the same child cleanup, with a bounded drain.
         let drain_budget =
             Duration::from_secs(self.config.connection.peer_stream_drain_timeout_secs);
         let drain_report = drain_peer_stream_handlers(&mut stream_handlers, drain_budget).await;
@@ -4883,7 +4850,7 @@ impl MeshTransport {
             drain_report.failed
         );
 
-        // Phase 23: Aggregate stream handler drain stats for shutdown report.
+        // Aggregate stream-handler drain stats for the shutdown report.
         self.lifecycle
             .aggregate_handler_drained
             .fetch_add(drain_report.drained, Ordering::Relaxed);
@@ -4908,10 +4875,8 @@ impl MeshTransport {
             );
         }
 
-        // Phase 7-8: Emit the exit reason that reflects which path the
-        // session took. Cooperative cancellation takes precedence over
-        // connection close when both are present. Phase 22: child
-        // stream handler failures are promoted to ChildTaskFailed.
+        // Report child failures first; otherwise cooperative cancellation
+        // takes precedence over connection close.
         let reason = if drain_report.failed > 0 {
             crate::lifecycle::PeerSessionExitReason::ChildTaskFailed(format!(
                 "{} handler(s) panicked or errored during drain",
@@ -4964,20 +4929,11 @@ impl MeshTransport {
                 (None, None)
             };
 
-        let http_methods = [
-            b'G', // GET
-            b'P', // POST, PUT, PATCH
-            b'H', // HTTP/
-            b'D', // DELETE
-            b'O', // OPTIONS
-            b'T', // TRACE
-            b'C', // CONNECT
-        ];
+        let http_methods = b"GPHDOTC";
 
         if http_methods.contains(&first_byte[0]) {
-            // Iteration 78: HTTP-over-mesh framing with body support.
-            // One QUIC bidirectional stream carries exactly one HTTP/1.x
-            // request and one HTTP/1.x response.
+            // One QUIC bidirectional stream carries one HTTP/1.x request and
+            // one HTTP/1.x response.
             let total_timeout =
                 Duration::from_secs(self.config.connection.peer_http_header_total_timeout_secs);
 
@@ -5378,9 +5334,8 @@ impl MeshTransport {
                 self.handle_serverless_function_announce(announce).await;
             }
             MeshMessage::ServerlessInvokeRequest(req) => {
-                // Phase 06 (C4): `caller_node_id` is peer-controlled. It is
-                // audit metadata only — authorization and response routing use
-                // the authenticated session peer below.
+                // `caller_node_id` is peer-controlled audit metadata;
+                // authorization and response routing use the session peer.
                 let session_role = self
                     .peers
                     .get(&peer_node_id)
@@ -5429,13 +5384,10 @@ impl MeshTransport {
                 };
                 let ns = namespace.clone();
                 let key = key_id.clone();
-                // Phase 24: edge replica notification is intentionally
-                // fire-and-forget. The edge replica is a cache — stale
-                // data is acceptable and will be refreshed on next read.
-                // Blocking the datagram handler on the leader query would
-                // add latency to every RaftCommitNotification. Failure to
-                // update the cache is logged but does not affect core DHT
-                // state or datagram response.
+                // Refreshing the edge replica is fire-and-forget: it is a cache
+                // and stale data is refreshed on a later read. A leader query
+                // must not delay datagram handling; refresh failure does not
+                // affect core DHT state or the response.
                 let refresh_future = async move {
                     match rclient.query_leader_for_record(ns.clone(), &key).await {
                         Ok(Some(data)) => {
@@ -5471,8 +5423,8 @@ impl MeshTransport {
                     }
                 };
                 let dedup_key = Some(format!("edge_refresh:{}:{}", namespace.as_str(), key_id));
-                // Phase 22-25: Spawn via shared helper which handles AuxiliaryTaskExit
-                // publication, deduplication (abort+await), and capacity gating.
+                // The shared helper publishes exits, deduplicates tasks, and
+                // enforces the auxiliary-task capacity limit.
                 if let Err(e) = self
                     .spawn_auxiliary_task(
                         crate::lifecycle::AuxiliaryTaskKind::EdgeReplicaRefresh,
@@ -5614,8 +5566,8 @@ impl MeshTransport {
 
             let start = Instant::now();
 
-            // Phase 06 (C4): identity comes from the authenticated session.
-            // The message's `caller_node_id` is never an authorization input.
+            // Authorization identity comes from the authenticated session, not
+            // the message's `caller_node_id`.
             let caller_identity = serverless_caller_identity(authenticated_peer, session_role);
 
             let sm = {
@@ -6035,14 +5987,9 @@ impl MeshTransport {
                                     self.pending.pending_snapshot_transfers.lock().await;
                                 let completed = pending.remove(&request_id);
                                 if let Some(snapshot) = completed {
-                                    let vote: VoteOf<GlobalRegistryConfig> =
-                                        match postcard::from_bytes(&snapshot.vote) {
-                                            Ok(v) => v,
-                                            Err(e) => {
-                                                tracing::warn!("Failed to deserialize vote: {}", e);
-                                                return Ok(None);
-                                            }
-                                        };
+                                    let Some(vote) = deserialize_raft_vote(&snapshot.vote) else {
+                                        return Ok(None);
+                                    };
                                     let meta: SnapshotMetaOf<
                                         crate::raft::state_machine::GlobalRegistryConfig,
                                     > = match postcard::from_bytes(&snapshot.meta) {
@@ -6145,14 +6092,9 @@ impl MeshTransport {
                                     self.pending.pending_snapshot_transfers.lock().await;
                                 let completed = pending.remove(&request_id);
                                 if let Some(snapshot) = completed {
-                                    let vote: VoteOf<GlobalRegistryConfig> =
-                                        match postcard::from_bytes(&snapshot.vote) {
-                                            Ok(v) => v,
-                                            Err(e) => {
-                                                tracing::warn!("Failed to deserialize vote: {}", e);
-                                                return Ok(None);
-                                            }
-                                        };
+                                    let Some(vote) = deserialize_raft_vote(&snapshot.vote) else {
+                                        return Ok(None);
+                                    };
                                     let meta: SnapshotMetaOf<
                                         crate::raft::state_machine::GlobalRegistryConfig,
                                     > = match postcard::from_bytes(&snapshot.meta) {
@@ -6211,8 +6153,7 @@ impl MeshTransport {
 
     pub(crate) async fn perform_health_check(&self, peer_id: &str) -> Option<u32> {
         let start = Instant::now();
-        // Iteration 77, Phase 9: health check reads bounded by per-message
-        // read timeout to prevent indefinite stalls on dead/slow peers.
+        // Bound health-check reads to prevent stalls on dead or slow peers.
         let read_timeout = Duration::from_secs(self.config.connection.peer_message_timeout_secs);
 
         if let Some(peer) = self.peers.get(peer_id) {
@@ -6274,17 +6215,10 @@ impl MeshTransport {
         None
     }
 
-    /// Serve one HTTP/1.x request from the mesh on the configured local
-    /// upstream.
-    ///
-    /// Phase 01/02: the service ID from the typed preface is resolved against
-    /// the operator's `local_upstreams` and authorized against `peered_wafs`
-    /// plus the service policy before any backend connection is opened.
-    ///
-    /// Phase 04: bodies follow the per-service body policy. Streaming copies
-    /// bytes incrementally with the original framing and bounded memory;
-    /// buffered mode keeps the legacy whole-body path for small APIs and
-    /// transform-capable responses.
+    /// Serve one mesh HTTP/1.x request on a configured local upstream. Resolve
+    /// and authorize the typed service ID before connecting. Apply the
+    /// per-service body policy: streaming preserves framing with bounded memory,
+    /// while buffered mode supports small APIs and response transforms.
     #[allow(clippy::too_many_arguments)]
     async fn handle_http_proxy_stream(
         &self,
@@ -6326,12 +6260,10 @@ impl MeshTransport {
         };
 
         if service_key.starts_with("serverless_function:") {
-            // Phase 06 (C4): this branch runs before
-            // `authorize_local_upstream`, so it must apply the Phase 03
-            // allowlist itself. A peer outside `peered_wafs` is refused here,
-            // before the body is read and before any function can execute.
-            // Function-level `allowed_callers` / `public_function` still
-            // applies on top inside `invoke_for_mesh`.
+            // This branch precedes `authorize_local_upstream`, so enforce the
+            // `peered_wafs` allowlist before reading the body or executing a
+            // function. Function-level caller policy still applies in
+            // `invoke_for_mesh`.
             if !serverless_dispatch_authorized(&self.config, &peer_node_id) {
                 tracing::warn!(
                     service_id = %service_key,
@@ -6393,11 +6325,9 @@ impl MeshTransport {
                 .await;
         }
 
-        // Phase 02 trust boundary: the only connectable targets are the
-        // origin operator's configured `local_upstreams`, and only for peers
-        // authorized by `peered_wafs` plus the service allowlist. A URL is
-        // never taken from the peer, so no peer-controlled address reaches
-        // `TcpStream::connect` and private origins stay operator-scoped.
+        // Only operator-configured `local_upstreams` authorized for this peer
+        // and service are connectable. No peer-supplied URL reaches
+        // `TcpStream::connect`, keeping private origins operator-scoped.
         let backend_url = match topology
             .authorize_local_upstream(&service_key, &peer_node_id)
             .await
@@ -6561,9 +6491,9 @@ impl MeshTransport {
 
         // Request: header first, then the body per the service policy.
         //
-        // Phase 06 (C5): the peer's header block is rebuilt, not spliced. The
-        // client address reaches the upstream only through the authenticated
-        // preface metadata; the peer's own forwarding headers never survive.
+        // Rebuild headers rather than forwarding the peer block. Client address
+        // comes only from authenticated preface metadata; peer forwarding
+        // headers are discarded.
         let upstream_head = rebuild_upstream_head(&head.header_bytes, client_meta);
         backend_conn
             .write_all(&upstream_head)
@@ -7436,7 +7366,7 @@ impl MeshTransport {
     }
 }
 
-/// Classify a cooperative drain join result (Iteration 77, Phase 2).
+/// Classify a join result during cooperative drain.
 ///
 /// Post-abort cancellations are classified as aborted only when we
 /// explicitly called `abort_all()` — which happens after this loop.
@@ -7453,7 +7383,7 @@ fn classify_stream_join(
     }
 }
 
-/// Classify a forced-abort join result (Iteration 77, Phase 2).
+/// Classify a join result after forced abort.
 ///
 /// After `abort_all()`, cancelled tasks are expected. Panicked or
 /// already-failed tasks are counted as failed.
@@ -7472,7 +7402,7 @@ fn classify_forced_stream_join(
 /// Drain all per-stream message handlers before emitting a `PeerSessionExit`.
 ///
 /// Cooperative drain with a deadline, followed by abort of remaining handlers.
-/// This ensures no handler outlives the session that owns it (Iteration 75).
+/// This ensures no handler outlives the session that owns it.
 async fn drain_peer_stream_handlers(
     handlers: &mut tokio::task::JoinSet<Result<(), MeshTransportError>>,
     timeout: Duration,
@@ -7487,8 +7417,7 @@ async fn drain_peer_stream_handlers(
 
     let deadline = tokio::time::Instant::now() + timeout;
 
-    // Cooperative drain with deadline enforcement — a single hung handler
-    // cannot prevent the deadline from being observed (Iteration 77, Phase 1).
+    // Enforce the deadline so one hung handler cannot block the drain.
     while !handlers.is_empty() {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() {
@@ -7502,7 +7431,7 @@ async fn drain_peer_stream_handlers(
         }
     }
 
-    // Abort remaining handlers and await every one (Iteration 77, Phase 1).
+    // Abort remaining handlers and await each one.
     let forced = handlers.len();
     if forced > 0 {
         handlers.abort_all();
@@ -7515,20 +7444,14 @@ async fn drain_peer_stream_handlers(
 }
 
 impl MeshTransport {
-    /// Per-stream read/framing timeout (Iteration 77, Phase 5-7).
-    ///
-    /// Applied only to actual `RecvStream` read operations, not to the
-    /// entire handler lifetime. Long-lived post-framing work (proxy,
-    /// streaming) is not bounded by this timeout.
+    /// Timeout for each `RecvStream` read, not the whole handler. Long-lived
+    /// proxying and streaming after framing are not bounded by this timeout.
     pub(crate) fn peer_message_read_timeout(&self) -> Duration {
         Duration::from_secs(self.config.connection.peer_message_timeout_secs)
     }
 
-    /// Optional total stream lifetime timeout (Iteration 76, Phase 20).
-    ///
-    /// When `None` (default), no total bound is applied — read timeouts
-    /// guard framing, and explicit session cancellation bounds lifetime.
-    /// When `Some(_)`, the entire stream handler is bounded by this duration.
+    /// Optional bound for the whole stream handler. `None` disables the total
+    /// bound; read timeouts guard framing and session cancellation bounds lifetime.
     pub(crate) fn peer_stream_total_timeout(&self) -> Option<Duration> {
         match self.config.connection.peer_stream_total_timeout_secs {
             0 => None,
@@ -7537,16 +7460,12 @@ impl MeshTransport {
     }
 }
 
-// ── Iteration 77: Test-visible helpers ──────────────────────────────────────
-
 pub(crate) async fn drain_peer_stream_handlers_for_test(
     handlers: &mut tokio::task::JoinSet<Result<(), MeshTransportError>>,
     timeout: Duration,
 ) -> crate::lifecycle::PeerStreamDrainReport {
     drain_peer_stream_handlers(handlers, timeout).await
 }
-
-// ── Iteration 78: Test-visible helpers ──────────────────────────────────────
 
 pub(crate) async fn drain_datagram_handlers_for_test(
     handlers: &mut tokio::task::JoinSet<Result<(), MeshTransportError>>,
@@ -7593,8 +7512,6 @@ mod tests {
         assert!(handlers.is_empty(), "JoinSet should be empty after drain");
     }
 
-    // ── Iteration 80, Part D: Chunked encoding transforms-skip invariant ──
-
     /// Verify the body_encoding detection pipeline for all encoding types.
     ///
     /// The proxy code at `handle_http_proxy_stream` derives:
@@ -7607,7 +7524,6 @@ mod tests {
     async fn body_encoding_detection_matches_transform_skip_invariant() {
         use tokio::io::AsyncWriteExt;
 
-        // Helper: parse a response and return its body_encoding.
         async fn detect_encoding(response: &[u8]) -> HttpResponseBodyEncoding {
             let (mut client, mut server) = tokio::io::duplex(response.len());
             client.write_all(response).await.unwrap();
@@ -7631,7 +7547,6 @@ mod tests {
             "chunked must be detected"
         );
 
-        // Fixed-length → apply transforms
         let enc = detect_encoding(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello").await;
         assert_eq!(
             enc,
@@ -7639,7 +7554,6 @@ mod tests {
             "fixed-length must be detected"
         );
 
-        // Close-delimited HTTP/1.0 → apply transforms
         let enc = detect_encoding(b"HTTP/1.0 200 OK\r\n\r\nhello").await;
         assert_eq!(
             enc,
@@ -7647,7 +7561,6 @@ mod tests {
             "HTTP/1.0 close-delimited must be detected"
         );
 
-        // Close-delimited HTTP/1.1 with Connection: close → apply transforms
         let enc = detect_encoding(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhello").await;
         assert_eq!(
             enc,
@@ -7699,8 +7612,6 @@ mod tests {
             "chunked parser must return the complete wire body unchanged"
         );
     }
-
-    // ── Iteration 82: Focused polish tests for response framing ──
 
     #[test]
     fn malformed_header_line_rejected() {

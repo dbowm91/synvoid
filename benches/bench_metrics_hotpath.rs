@@ -1,4 +1,4 @@
-//! Phase 49: observability hot-path benchmarks.
+//! Observability benchmarks separate warmed accounting from cold insertion.
 //!
 //! Steady-state cases pre-register/warm the site/plugin key so first-use
 //! allocation is not conflated with per-request accounting. Cold insertion is
@@ -74,7 +74,6 @@ fn benchmark_global_request_end(c: &mut Criterion) {
 }
 
 fn benchmark_wasm_hot_plugin(c: &mut Criterion) {
-    // Warm the plugin key once outside the timed loop.
     record_wasm_invocation(WARM_PLUGIN);
 
     let mut group = c.benchmark_group("metrics/wasm_hot");

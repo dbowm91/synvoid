@@ -1,43 +1,14 @@
-//! DNS-owned country-lookup capability (Phase 135).
+//! DNS-owned country and ASN lookup capabilities for the firewall and mesh steering.
 //!
-//! Phase 133 proved the `synvoid-geoip` seam is exactly two methods —
-//! `get_country_info` and `get_asn_info` — reached at four sites, and narrower
-//! than the provider's own types suggest: `GeoLocation::matches_ip` reads only
-//! `AsnInfo::asn` and discards `organization`.
-//!
-//! This module therefore declares the smallest capability that covers those
-//! reads, with a **DNS-owned** result type. `CountryInfo` here is a new type,
-//! not a re-export of `synvoid_geoip::CountryInfo` — a re-export would keep the
-//! dependency edge alive, which is exactly the mistake the source-level gate in
-//! `tools/synvoid-repo-guards/tests/dns_dependency_edges.rs` exists to catch.
-//!
-//! Implementations live in composition and own the database. `synvoid-dns` no
-//! longer depends on `synvoid-geoip` at all.
-//!
-//! ## Why `asn` returns `Option<u32>`
-//!
-//! The firewall compares `asn_info.asn != asn` and never reads the
-//! organization string. Returning the number keeps the provider's struct out of
-//! the request path and keeps the seam one field wide.
+//! Composition implements these traits and owns the database; DNS-owned result types keep
+//! provider types out of the request path.
 
 use std::net::IpAddr;
 
-/// A country lookup, as the DNS firewall and mesh steering need it.
+/// Country and ASN lookup capability used by DNS policy.
 ///
-/// ## Contract
-///
-/// - `None` means "this provider has no answer for this address". It is
-///   returned for an address outside the database, for an address the database
-///   does not cover, and for a provider with no database loaded. Callers must
-///   not conflate the three.
-/// - Implementations **must not** log the queried address. These methods run per
-///   request from the DNS query path, so any logging would turn a country lookup
-///   into a client-IP disclosure channel. Phase 133 proved the real provider
-///   satisfies this and pinned it at the source level.
-/// - An absent provider is expressed by the `Option` at the call site, not by
-///   returning `None` here. The firewall needs to tell "cannot evaluate" apart
-///   from "evaluated and does not match", so a provider that exists but cannot
-///   answer is materially different from no provider at all.
+/// `None` means the provider cannot answer. Implementations must not log queried addresses;
+/// an absent provider is represented by `Option<Arc<dyn CountryLookup>>` at the call site.
 pub trait CountryLookup: Send + Sync {
     /// Country, name, and optional region/city for an address.
     fn country_info(&self, ip: IpAddr) -> Option<CountryInfo>;
@@ -105,10 +76,7 @@ mod tests {
         assert_eq!(lookup.asn(ip()), Some(64500));
     }
 
-    /// A provider that exists but cannot answer returns `None` for both
-    /// methods. Phase 133 established this case is the real provider's
-    /// behavior when no database is loaded; after inversion it is directly
-    /// constructible here, which is what made the test possible.
+    /// A provider without a loaded database returns `None` for both methods.
     #[test]
     fn a_provider_that_cannot_answer_returns_none() {
         let lookup: Arc<dyn CountryLookup> = Arc::new(Always {

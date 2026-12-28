@@ -1,14 +1,7 @@
-//! Residual Phase 02: signed honeypot control over the two-node mesh harness.
-//!
-//! The fixture assembles a GLOBAL sender and an EDGE receiver over loopback
-//! QUIC with strict mutual TLS. The receiver installs a recording sink, so a
-//! command that reaches the application layer is observable without a
-//! `synvoid-honeypot` dependency in this crate.
-//!
-//! Authorization is resolved from the receiver's authenticated peer registry:
-//! `source_role` and `signer_public_key` are advisory and must never change a
-//! decision. Every rejection is asserted through the receiver's bounded audit
-//! log.
+//! Signed honeypot control uses a two-node loopback QUIC fixture with mutual
+//! TLS and a recording sink. Authorization comes from the authenticated peer
+//! registry; advisory role/key fields cannot change decisions, and rejections
+//! are recorded in the bounded audit log.
 
 mod support;
 
@@ -316,7 +309,6 @@ async fn global_pause_and_resume_apply_on_the_edge() {
     edge.transport()
         .set_honeypot_control_sink(Some(sink.clone()));
 
-    // Pause.
     let pause = signed_control(
         &global.signer,
         HoneypotControlCommand::Pause,
@@ -340,7 +332,6 @@ async fn global_pause_and_resume_apply_on_the_edge() {
     assert_eq!(applied[0].duration_secs, Some(120));
     assert_eq!(applied[0].source_node_id, global.node_id);
 
-    // Resume.
     let resume = signed_control(
         &global.signer,
         HoneypotControlCommand::Resume,

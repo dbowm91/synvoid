@@ -1,14 +1,13 @@
-//! Compatibility facade over `synvoid-platform` (Phase 32).
+//! Compatibility facade over `synvoid-platform`.
 //!
-//! `crates/synvoid-platform` is the single compiled owner of reusable
-//! OS/platform primitives: detection, filesystem paths, IPC transports,
-//! process control, sockets, service management, and sandbox backends.
-//! This module contains no implementations; it only re-exports the crate —
-//! both as module aliases (so existing `crate::platform::<module>::` paths
-//! keep resolving) and as the historical top-level names.
+//! `crates/synvoid-platform` is the single owner of reusable OS/platform
+//! primitives: detection, filesystem paths, IPC transports, process control,
+//! sockets, service management, and sandbox backends. This module has no
+//! implementations; it re-exports the crate as module aliases (so existing
+//! `crate::platform::<module>::` paths resolve) and historical top-level names.
 //!
-//! New code must import `synvoid_platform` directly for Platform,
-//! PlatformError, PlatformPaths, SecureDir, and the convenience functions.
+//! New code imports `synvoid_platform` directly for `Platform`, `PlatformError`,
+//! `PlatformPaths`, `SecureDir`, and convenience functions.
 
 pub use synvoid_platform::fs;
 pub use synvoid_platform::fs::{PlatformPaths, SecureDir};

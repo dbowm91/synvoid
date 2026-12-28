@@ -28,6 +28,19 @@ pub struct DnsMetrics {
     last_reset: Instant,
 }
 
+fn push_prometheus_metric(
+    output: &mut String,
+    name: &str,
+    help: &str,
+    metric_type: &str,
+    value: impl std::fmt::Display,
+) {
+    use std::fmt::Write;
+    let _ = writeln!(output, "# HELP {name} {help}");
+    let _ = writeln!(output, "# TYPE {name} {metric_type}");
+    let _ = writeln!(output, "{name} {value}\n");
+}
+
 impl DnsMetrics {
     pub fn new() -> Self {
         Self {
@@ -234,142 +247,139 @@ impl DnsMetrics {
         let summary = self.get_summary();
         let mut output = String::new();
 
-        output.push_str("# HELP dns_queries_received_total Total DNS queries received\n");
-        output.push_str("# TYPE dns_queries_received_total counter\n");
-        output.push_str(&format!(
-            "dns_queries_received_total {}\n\n",
-            summary.queries_received
-        ));
-
-        output.push_str("# HELP dns_responses_sent_total Total DNS responses sent\n");
-        output.push_str("# TYPE dns_responses_sent_total counter\n");
-        output.push_str(&format!(
-            "dns_responses_sent_total {}\n\n",
-            summary.responses_sent
-        ));
-
-        output.push_str("# HELP dns_cache_hits_total Total DNS cache hits\n");
-        output.push_str("# TYPE dns_cache_hits_total counter\n");
-        output.push_str(&format!("dns_cache_hits_total {}\n\n", summary.cache_hits));
-
-        output.push_str("# HELP dns_cache_misses_total Total DNS cache misses\n");
-        output.push_str("# TYPE dns_cache_misses_total counter\n");
-        output.push_str(&format!(
-            "dns_cache_misses_total {}\n\n",
-            summary.cache_misses
-        ));
-
-        output.push_str("# HELP dns_cache_hit_rate Cache hit rate percentage\n");
-        output.push_str("# TYPE dns_cache_hit_rate gauge\n");
-        output.push_str(&format!(
-            "dns_cache_hit_rate {:.2}\n\n",
-            summary.cache_hit_rate
-        ));
-
-        output.push_str("# HELP dns_cache_stale_hits_total Total DNS cache stale hits\n");
-        output.push_str("# TYPE dns_cache_stale_hits_total counter\n");
-        output.push_str(&format!(
-            "dns_cache_stale_hits_total {}\n\n",
-            summary.cache_stale_hits
-        ));
-
-        output.push_str("# HELP dns_cache_negative_hits_total Total DNS negative cache hits\n");
-        output.push_str("# TYPE dns_cache_negative_hits_total counter\n");
-        output.push_str(&format!(
-            "dns_cache_negative_hits_total {}\n\n",
-            summary.cache_negative_hits
-        ));
-
-        output.push_str("# HELP dns_cache_invalidations_total Total DNS cache invalidations\n");
-        output.push_str("# TYPE dns_cache_invalidations_total counter\n");
-        output.push_str(&format!(
-            "dns_cache_invalidations_total {}\n\n",
-            summary.cache_invalidations
-        ));
-
-        output.push_str(
-            "# HELP dns_cache_poisoned_rejections_total Total cache poisoning rejections\n",
+        push_prometheus_metric(
+            &mut output,
+            "dns_queries_received_total",
+            "Total DNS queries received",
+            "counter",
+            summary.queries_received,
         );
-        output.push_str("# TYPE dns_cache_poisoned_rejections_total counter\n");
-        output.push_str(&format!(
-            "dns_cache_poisoned_rejections_total {}\n\n",
-            summary.cache_poisoned_rejections
-        ));
-
-        output.push_str("# HELP dns_cache_insertions_total Total DNS cache insertions\n");
-        output.push_str("# TYPE dns_cache_insertions_total counter\n");
-        output.push_str(&format!(
-            "dns_cache_insertions_total {}\n\n",
-            summary.cache_insertions
-        ));
-
-        output.push_str("# HELP dns_cache_size_rejections_total Total cache size rejections\n");
-        output.push_str("# TYPE dns_cache_size_rejections_total counter\n");
-        output.push_str(&format!(
-            "dns_cache_size_rejections_total {}\n\n",
-            summary.cache_size_rejections
-        ));
-
-        output.push_str("# HELP dns_rate_limited_total Total rate-limited queries\n");
-        output.push_str("# TYPE dns_rate_limited_total counter\n");
-        output.push_str(&format!(
-            "dns_rate_limited_total {}\n\n",
-            summary.rate_limited_queries
-        ));
-
-        output
-            .push_str("# HELP dns_firewall_queries_blocked_total Total firewall-blocked queries\n");
-        output.push_str("# TYPE dns_firewall_queries_blocked_total counter\n");
-        output.push_str(&format!(
-            "dns_firewall_queries_blocked_total {}\n\n",
-            summary.firewall_queries_blocked
-        ));
-
-        output.push_str("# HELP dns_bailiwick_violations_total Total bailiwick violations\n");
-        output.push_str("# TYPE dns_bailiwick_violations_total counter\n");
-        output.push_str(&format!(
-            "dns_bailiwick_violations_total {}\n\n",
-            summary.bailiwick_violations
-        ));
-
-        output.push_str("# HELP dns_recursive_queries_total Total recursive resolver queries\n");
-        output.push_str("# TYPE dns_recursive_queries_total counter\n");
-        output.push_str(&format!(
-            "dns_recursive_queries_total {}\n\n",
-            summary.recursive_queries
-        ));
-
-        output.push_str("# HELP dns_recursive_cache_hits_total Total recursive cache hits\n");
-        output.push_str("# TYPE dns_recursive_cache_hits_total counter\n");
-        output.push_str(&format!(
-            "dns_recursive_cache_hits_total {}\n\n",
-            summary.recursive_cache_hits
-        ));
-
-        output.push_str("# HELP dns_recursive_cache_misses_total Total recursive cache misses\n");
-        output.push_str("# TYPE dns_recursive_cache_misses_total counter\n");
-        output.push_str(&format!(
-            "dns_recursive_cache_misses_total {}\n\n",
-            summary.recursive_cache_misses
-        ));
-
-        output.push_str(
-            "# HELP dns_recursive_upstream_forwards_total Total recursive upstream forwards\n",
+        push_prometheus_metric(
+            &mut output,
+            "dns_responses_sent_total",
+            "Total DNS responses sent",
+            "counter",
+            summary.responses_sent,
         );
-        output.push_str("# TYPE dns_recursive_upstream_forwards_total counter\n");
-        output.push_str(&format!(
-            "dns_recursive_upstream_forwards_total {}\n\n",
-            summary.recursive_upstream_forwards
-        ));
-
-        output.push_str(
-            "# HELP dns_recursive_upstream_failures_total Total recursive upstream failures\n",
+        push_prometheus_metric(
+            &mut output,
+            "dns_cache_hits_total",
+            "Total DNS cache hits",
+            "counter",
+            summary.cache_hits,
         );
-        output.push_str("# TYPE dns_recursive_upstream_failures_total counter\n");
-        output.push_str(&format!(
-            "dns_recursive_upstream_failures_total {}\n\n",
-            summary.recursive_upstream_failures
-        ));
+        push_prometheus_metric(
+            &mut output,
+            "dns_cache_misses_total",
+            "Total DNS cache misses",
+            "counter",
+            summary.cache_misses,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_cache_hit_rate",
+            "Cache hit rate percentage",
+            "gauge",
+            format!("{:.2}", summary.cache_hit_rate),
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_cache_stale_hits_total",
+            "Total DNS cache stale hits",
+            "counter",
+            summary.cache_stale_hits,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_cache_negative_hits_total",
+            "Total DNS negative cache hits",
+            "counter",
+            summary.cache_negative_hits,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_cache_invalidations_total",
+            "Total DNS cache invalidations",
+            "counter",
+            summary.cache_invalidations,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_cache_poisoned_rejections_total",
+            "Total cache poisoning rejections",
+            "counter",
+            summary.cache_poisoned_rejections,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_cache_insertions_total",
+            "Total DNS cache insertions",
+            "counter",
+            summary.cache_insertions,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_cache_size_rejections_total",
+            "Total DNS cache size rejections",
+            "counter",
+            summary.cache_size_rejections,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_rate_limited_total",
+            "Total rate-limited queries",
+            "counter",
+            summary.rate_limited_queries,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_firewall_queries_blocked_total",
+            "Total firewall-blocked queries",
+            "counter",
+            summary.firewall_queries_blocked,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_bailiwick_violations_total",
+            "Total bailiwick violations",
+            "counter",
+            summary.bailiwick_violations,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_recursive_queries_total",
+            "Total recursive resolver queries",
+            "counter",
+            summary.recursive_queries,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_recursive_cache_hits_total",
+            "Total recursive cache hits",
+            "counter",
+            summary.recursive_cache_hits,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_recursive_cache_misses_total",
+            "Total recursive cache misses",
+            "counter",
+            summary.recursive_cache_misses,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_recursive_upstream_forwards_total",
+            "Total recursive upstream forwards",
+            "counter",
+            summary.recursive_upstream_forwards,
+        );
+        push_prometheus_metric(
+            &mut output,
+            "dns_recursive_upstream_failures_total",
+            "Total recursive upstream failures",
+            "counter",
+            summary.recursive_upstream_failures,
+        );
 
         output
     }

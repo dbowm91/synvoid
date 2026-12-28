@@ -6,8 +6,6 @@
 use synvoid_dns::runtime_config::{TsigAlgorithmRuntime, TsigRuntimeKey};
 use synvoid_dns::tsig::{TsigError, TsigVerifier};
 
-// ── Helpers ─────────────────────────────────────────────────────────────
-
 /// Runtime TSIG keys. The secret arrives already base64-decoded and
 /// length-checked by the application adapter, so fixtures supply raw bytes.
 fn runtime_key(name: &str, secret: &[u8], algorithm: TsigAlgorithmRuntime) -> TsigRuntimeKey {
@@ -41,10 +39,6 @@ fn sha384_key_config(name: &str) -> TsigRuntimeKey {
         TsigAlgorithmRuntime::HmacSha384,
     )
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 1: Sign + Verify roundtrip
-// ══════════════════════════════════════════════════════════════════════
 
 /// SHA-256: sign then verify succeeds with correct key.
 #[test]
@@ -80,10 +74,6 @@ fn tsig_sha384_sign_produces_output() {
     let rdata = verifier.sign("sha384key", message, 0).unwrap();
     assert!(!rdata.is_empty());
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 2: Multi-key support
-// ══════════════════════════════════════════════════════════════════════
 
 /// Two keys can coexist: sign with key1, sign with key2, both succeed.
 #[test]
@@ -131,10 +121,6 @@ fn tsig_remove_key() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 3: Error cases
-// ══════════════════════════════════════════════════════════════════════
-
 /// Signing with unknown key name returns error.
 #[test]
 fn tsig_sign_unknown_key_returns_error() {
@@ -162,10 +148,6 @@ fn tsig_sign_with_empty_verifier_fails() {
     assert!(result.is_err());
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Section 4: TSIG error codes in signed data
-// ══════════════════════════════════════════════════════════════════════
-
 /// Signing with non-zero tsig_error produces valid output.
 #[test]
 fn tsig_sign_with_error_code() {
@@ -181,10 +163,6 @@ fn tsig_sign_badtime_error() {
     let rdata = verifier.sign("mykey", b"test", 15).unwrap();
     assert!(!rdata.is_empty());
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Section 5: Key properties
-// ══════════════════════════════════════════════════════════════════════
 
 /// Different algorithms produce different-length TSIG RDATA.
 #[test]
@@ -210,7 +188,6 @@ fn tsig_different_algorithms_different_lengths() {
 fn tsig_key_name_in_rdata() {
     let verifier = TsigVerifier::new(vec![sha256_key_config("my-test-key")]).unwrap();
     let rdata = verifier.sign("my-test-key", b"test", 0).unwrap();
-    // The key name in raw bytes followed by null byte
     let key_name_bytes = b"my-test-key\0";
     assert!(
         rdata

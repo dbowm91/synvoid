@@ -126,35 +126,19 @@ run_internal "dns_interop_truncation" "dns_interop_truncation"
 run_internal "dns_interop_dnssec" "dns_interop_dnssec"
 run_internal "dns_interop_transfers" "dns_interop_transfers"
 run_internal "dns_interop_update_notify" "dns_interop_update_notify"
-# NOTE: the former `dns_interop_encrypted` lane was removed in Phase 128.
-# Despite the `dns_interop_` prefix it only ever asserted persisted
-# `DnsDotConfig`/`DnsDohConfig`/`DnsDoqConfig` JSON round-trips — no wire
-# bytes, no `handle_query()` — so it moved to the crate that owns the
-# schema as `encrypted_transport_schema` below. No protocol coverage was
-# lost; the name was simply misleading. The actual encrypted-transport
-# runtime coverage is `synvoid-dns/tests/encrypted_transport.rs`.
+# Persisted-schema validation for encrypted DNS transports lives in
+# synvoid-config; runtime coverage is synvoid-dns/tests/encrypted_transport.rs.
 run_internal "dns_interop_recursive" "dns_interop_recursive"
-# Phase 45: persistent TCP/DoT contract, DoQ bind fidelity (fail-closed config
-# contract).
+# Persistent TCP/DoT contract and DoQ bind fidelity (fail-closed config contract).
 run_internal "dns_phase45_contract" "dns_phase45_contract"
-# Phase 128 moved the two persisted-schema lanes out of `synvoid-dns` (which no
-# longer depends on `synvoid-config`) into the crate that owns the schema.
-# They are still part of DNS qualification, so they run here from their new
-# home rather than being dropped from the suite.
+# Persisted-schema lanes live in synvoid-config and run here as part of DNS
+# qualification.
 run_internal_pkg "synvoid-config" "example_configs_parse" "example_configs_parse"
 run_internal_pkg "synvoid-config" "encrypted_transport_schema" "encrypted_transport_schema"
-# Phase 131: the bind-determinism evidence that replaced the `free_port()`
-# TOCTOU reservation. It runs here because it is what makes the listener
-# lanes above trustworthy, so it belongs in the same lane as the thing it
-# protects rather than only in the crate suite.
+# Bind-determinism evidence behind the listener lanes above.
 run_internal "bind_determinism" "bind_determinism"
 
-# ──────────────────────────────────────────────────────────────
-# Phase 10 DNS serving-correctness suites
-# ──────────────────────────────────────────────────────────────
-# These are the campaign's evidence lanes. Keep them in lockstep with the
-# suite list in plans/dns_serving_correctness_phase_10_verification_and_release_gate.md
-# and with `verify_steps()`; a lane that exists in only one place is invisible.
+# DNS serving-correctness suites. Keep in lockstep with `verify_steps()`.
 run_internal "dns_wire_contract" "dns_wire_contract"
 run_internal "dns_envelope_contract" "dns_envelope_contract"
 run_internal "dns_admission_contract" "dns_admission_contract"

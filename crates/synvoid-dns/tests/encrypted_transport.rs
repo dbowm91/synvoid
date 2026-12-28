@@ -35,7 +35,6 @@ fn doh_server_creation() {
 #[test]
 fn doq_server_creation() {
     let server = DoqServer::new(doq_runtime(), None);
-    // The bind socket is already parsed at conversion time.
     assert_eq!(
         server.config().bind_address,
         Some("127.0.0.1:853".parse().unwrap())
@@ -117,13 +116,6 @@ fn doq_frame_max_size_boundary() {
     let length = u16::from_be_bytes(zero) as usize;
     assert_eq!(length, 0);
 }
-
-/// Phase 137: the `doq_alpn_is_doq` test that used to live here was
-/// `assert_eq!(b"doq", b"doq)` — a comparison of two byte-string literals that
-/// said nothing about the code and could never fail. It is replaced by
-/// `doq_still_negotiates_doq` in `encrypted_transport_alpn_negotiation.rs`,
-/// which drives a real QUIC handshake against a real DoQ endpoint and observes
-/// the negotiated protocol.
 
 #[test]
 fn doh_paths_accepted() {

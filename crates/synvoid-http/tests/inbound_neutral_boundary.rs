@@ -1,10 +1,3 @@
-//! Phase 74 acceptance: the transport-neutral inbound boundary.
-//!
-//! Proves `InboundBody`/`InboundRequest`/`UpgradeCapability` preserve
-//! behavior across Transports: body variants, errors, trailers, drop,
-//! WAF blocks, the Hyper H1 adapter, live WebSocket dispatch through the
-//! production neutral path, and H2 parity through the same conversion.
-
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,10 +13,6 @@ use synvoid_http::shared_handler::StreamingWafScanner;
 use synvoid_http::streaming_waf_body::StreamingWafBody;
 use synvoid_waf::WafDecision;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-// ---------------------------------------------------------------------------
-// InboundBody unit behavior
-// ---------------------------------------------------------------------------
 
 #[test]
 fn empty_body_has_exact_zero_hint() {
@@ -54,7 +43,6 @@ async fn frame_stream_preserves_data_error_and_hints() {
         )),
     ];
     let mut body = InboundBody::from_frame_stream(futures::stream::iter(frames));
-    // Unknown length: size hint is a hint only, never exact here.
     assert_eq!(body.size_hint().exact(), None);
     let first = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
         .await
@@ -111,10 +99,6 @@ fn error_variants_are_fail_closed_and_descriptive() {
         .to_string()
         .contains("framing"));
 }
-
-// ---------------------------------------------------------------------------
-// WAF machinery over the neutral body
-// ---------------------------------------------------------------------------
 
 struct MarkerScanner {
     marker: &'static [u8],
@@ -177,10 +161,6 @@ async fn neutral_body_streams_through_waf_and_blocks_mid_stream() {
     assert_eq!(seen.load(Ordering::SeqCst), 19);
 }
 
-// ---------------------------------------------------------------------------
-// Migrated body policy over neutral bodies
-// ---------------------------------------------------------------------------
-
 struct StubWaf;
 
 impl RequestBodyWaf for StubWaf {
@@ -215,7 +195,6 @@ async fn body_policy_collects_small_neutral_body() {
 #[tokio::test]
 async fn body_policy_rejects_oversize_unknown_length_body() {
     let waf = StubWaf;
-    // Unknown length forces the chunk path, which enforces the SynVoid max.
     let frames = vec![Ok::<http_body::Frame<Bytes>, InboundBodyError>(
         http_body::Frame::data(Bytes::from(vec![0u8; 2048])),
     )];
@@ -237,7 +216,6 @@ async fn body_policy_rejects_oversize_unknown_length_body() {
 #[tokio::test]
 async fn body_policy_waf_blocks_large_neutral_body() {
     let waf = StubWaf;
-    // Above the 1 MiB scan threshold so the stub WAF verdict applies.
     let body = InboundBody::from_bytes(Bytes::from(vec![0u8; 2 * 1024 * 1024]));
     let err = synvoid_http::body_policy::collect_and_scan_request_body(
         body,
@@ -271,7 +249,6 @@ async fn body_policy_read_failure_is_terminal_not_empty_body() {
         body,
         &waf,
         IpAddr::from([127, 0, 0, 1]),
-        // Under CHUNK_WAF_THRESHOLD, so this takes the `collect()` branch.
         Some(100),
         1024 * 1024,
         "",
@@ -285,10 +262,6 @@ async fn body_policy_read_failure_is_terminal_not_empty_body() {
         synvoid_core::enforcement::EnforcementClass::Block
     );
 }
-
-// ---------------------------------------------------------------------------
-// Hyper H1 adapter loopback
-// ---------------------------------------------------------------------------
 
 async fn read_until_marker(socket: &mut tokio::net::TcpStream, marker: &[u8]) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -349,7 +322,6 @@ async fn adapter_converts_h1_body_and_classifies_upgrade() {
         }
     });
 
-    // POST body round-trips through the neutral body.
     let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
     socket
         .write_all(b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
@@ -361,7 +333,6 @@ async fn adapter_converts_h1_body_and_classifies_upgrade() {
         "missing body round-trip"
     );
 
-    // WebSocket candidate captures a neutral capability.
     let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
     socket
         .write_all(
@@ -375,10 +346,6 @@ async fn adapter_converts_h1_body_and_classifies_upgrade() {
         "missing upgrade classification"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Live WebSocket through the production neutral dispatch
-// ---------------------------------------------------------------------------
 
 const RFC_WS_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 const RFC_WS_ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
@@ -486,9 +453,6 @@ async fn neutral_websocket_dispatch_echoes_with_readahead() {
 
 #[tokio::test]
 async fn neutral_websocket_decline_stays_ordinary() {
-    // Decline is covered by the unit test in websocket_upgrade_dispatch and
-    // the adapter classification test above; this pins the dispatch-level
-    // None contract directly.
     let out: Option<Result<synvoid_http::BoxBodyResponse, hyper::Error>> =
         synvoid_http::websocket_upgrade_dispatch::maybe_handle_websocket_upgrade(
             None,
@@ -518,10 +482,6 @@ async fn neutral_websocket_decline_stays_ordinary() {
         .await;
     assert!(out.is_none());
 }
-
-// ---------------------------------------------------------------------------
-// H2 parity through the same conversion
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn h2_body_flows_through_neutral_conversion() {

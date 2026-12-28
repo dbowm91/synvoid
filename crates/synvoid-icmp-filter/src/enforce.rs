@@ -1,4 +1,3 @@
-//! Compile-before-mutate enforcement boundary (Phase 87).
 //!
 //! Invariant: a policy update must not destroy known-working enforcement
 //! merely because the replacement later fails to compile, install, or
@@ -62,24 +61,7 @@ pub enum PolicyCompileResult {
     },
 }
 
-/// Pure compilation: policy + backend capabilities + backend options.
-/// Performs zero kernel mutation.
-///
-/// ```
-/// use synvoid_icmp_filter::enforce::{compile_policy, PolicyCompileResult};
-/// use synvoid_icmp_filter::policy::{BackendOptions, IcmpPolicy, IcmpRule, IcmpSelector, IcmpVerdict};
-/// use synvoid_icmp_filter::traits::FilterBackend;
-///
-/// let mut policy = IcmpPolicy::default();
-/// policy.rules.push(IcmpRule::new(
-///     IcmpSelector::raw_v4(8, None),
-///     IcmpVerdict::Block,
-/// ));
-/// match compile_policy(FilterBackend::Nftables, &policy, &BackendOptions::default()) {
-///     PolicyCompileResult::Exact(plan) => assert!(plan.ownership_tag.contains("nft:inet:")),
-///     PolicyCompileResult::Unsupported { reasons, .. } => panic!("{reasons:?}"),
-/// }
-/// ```
+/// Purely compiles policy, backend capabilities, and options without kernel mutation.
 pub fn compile_policy(
     backend: FilterBackend,
     policy: &IcmpPolicy,
@@ -229,9 +211,8 @@ pub struct ApplyReceipt {
 pub struct EnforcementReport {
     pub backend: FilterBackend,
     /// Desired enabled/disabled state (`None` only before initialization).
-    /// Phase 90: enable/disable/config replacement share one lifecycle, so
-    /// the desired power state is explicit rather than inferred from a
-    /// backend-local boolean.
+    /// Enable, disable, and replacement share one lifecycle, so desired
+    /// power state is explicit rather than inferred from a backend boolean.
     pub desired_enabled: Option<bool>,
     pub desired_fingerprint: Option<u64>,
     pub desired_generation: u64,

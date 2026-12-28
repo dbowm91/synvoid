@@ -1,24 +1,9 @@
-//! Phase 140 — `prefer_post_quantum` must never be documented as a gate.
+//! `prefer_post_quantum` is telemetry, not a functional gate.
 //!
-//! ## The defect this pins
-//!
-//! `prefer_post_quantum` is a `TlsConfig` field that selects nothing. Availability
-//! of hybrid post-quantum key exchange comes from the compiled-in rustls
-//! `prefer-post-quantum` feature, which `synvoid-tls` enables unconditionally.
-//! `prefer_post_quantum_does_not_gate_the_hybrid_key_exchange`
-//! (`crates/synvoid-tls/tests/cert_resolver_provider_evidence.rs`) already pins
-//! the *behaviour* with a real handshake, and Phase 140 left that test unmodified.
-//!
-//! What it did not pin was the **wording**. Phase 140 found the field described as
-//! a functional switch in eight places across five documents, including the
-//! operator-facing `docs/CONFIGURATION.md` ("Use hybrid PQ KEX", "protects against
-//! future quantum computers", "disable it for legacy clients") and the
-//! `tls_termination` skill ("honors `prefer_post_quantum`"). One document also
-//! carried a second error: `docs/HTTP3.md` listed the default as `false` when
-//! `synvoid-config` defaults it to `true`.
-//!
-//! A behavioural pin cannot catch wording, and wording is what misleads. These
-//! gates read prose and require it to agree with the behaviour pin.
+//! Hybrid post-quantum key exchange is available because `synvoid-tls` enables
+//! rustls `prefer-post-quantum` unconditionally. The real-handshake test pins
+//! that behavior; these guards ensure operator-facing prose describes the
+//! setting accurately.
 
 use std::fs;
 use std::path::Path;
@@ -27,9 +12,8 @@ use synvoid_repo_guards::{workspace_root, Violations};
 
 /// Documents that mention the field and are therefore in scope.
 ///
-/// Deliberately an explicit list rather than a repo-wide scan: an open-ended scan
-/// would also match the closeouts and plans that *describe the defect*, which is
-/// the opposite of a violation.
+/// Deliberately explicit: a repository-wide scan would also match historical
+/// records that describe the defect, which is not a current documentation claim.
 const IN_SCOPE_DOCS: &[&str] = &[
     "docs/CONFIGURATION.md",
     "docs/HTTP3.md",
@@ -60,9 +44,7 @@ fn read(rel: &str) -> String {
     fs::read_to_string(root.join(rel)).unwrap_or_default()
 }
 
-/// Only the prose of a line counts. A markdown table row or comment that says
-/// "corrected in Phase 140" quotes the bad phrasing to disown it, and a guard that
-/// fired on that would punish the correction.
+/// Only prose counts. Comments quoting old wording to disown it are not claims.
 fn prose(line: &str) -> &str {
     let trimmed = line.trim_start();
     // `//` and `<!--` are comment syntax in Rust and HTML; in markdown a cell can
@@ -73,8 +55,7 @@ fn prose(line: &str) -> &str {
     trimmed
 }
 
-/// Phase 140 acceptance criterion: *"no doc claims a post-quantum preference is
-/// honored by this setting."* This is the mechanical form of that criterion.
+/// No document may claim that this setting controls post-quantum preference.
 #[test]
 fn no_in_scope_document_claims_the_setting_is_functional() {
     let mut violations = Violations::new();
@@ -192,9 +173,8 @@ fn both_definitions_document_the_setting_as_telemetry() {
     violations.assert_ok("both_definitions_document_the_setting_as_telemetry");
 }
 
-/// The behavioural pin must survive. Phase 140's rejection criteria bar modifying
-/// or deleting it, and it is the only thing that proves the setting is inert —
-/// every other gate here reads prose.
+/// Preserve the behavioral pin; it proves the setting is inert while the other
+/// gates here inspect prose.
 #[test]
 fn the_handshake_pin_still_exists_and_is_unmodified_in_spirit() {
     let evidence = read("crates/synvoid-tls/tests/cert_resolver_provider_evidence.rs");

@@ -145,8 +145,7 @@ where
         mark_image_rights,
     )
     .await?;
-    // Single date/server invariant (Phase 75): relayed upstream values plus
-    // site-generated ones collapse to the site-authoritative last value.
+    // Keep one site-authoritative value after combining relayed and generated headers.
     Ok(crate::response_helpers::dedupe_single_value_response_headers(response))
 }
 
@@ -530,9 +529,8 @@ where
     ) {
         Ok(plan) => plan,
         Err(e) => {
-            // Phase 62: invalid requested TLS policy fails before any network
-            // I/O with the existing upstream-failure response (502). No
-            // default-policy substitution, no panic on configuration input.
+            // Invalid TLS policy fails before network I/O; return the existing
+            // 502 response without substituting a default or panicking.
             tracing::error!(
                 site_id = %target.site_id,
                 error = %e,

@@ -1,21 +1,8 @@
-//! Bridge between `[tunnel.mesh]` and the shared QUIC runtime.
-//!
-//! Mesh never installed a QUIC runtime: `MeshTransport::set_runtime` had no
-//! caller anywhere, so no endpoint was ever bound and every dial failed with
-//! `RuntimeNotSet`, while startup still logged "Mesh transport started
-//! successfully". This module builds the runtime from the mesh configuration;
-//! the composition root installs it before the transport starts.
-//!
-//! TLS posture follows `[tunnel.mesh.tls]`:
-//!
-//! * `strict` (the default) verifies peers against `ca_path` and requires the
-//!   peer certificate to carry the peer's node id as its SAN. Operator-provided
-//!   certificates are mandatory in this mode; auto-generation only produces
-//!   self-signed leaves, which cannot satisfy a verified trust store.
-//! * `tofu` / `permissive` accept the peer without chain verification. That is
-//!   an explicit operator downgrade, which is what the mesh cert manager
-//!   already treats it as; it exists so loopback and development topologies can
-//!   run without a PKI.
+//! Builds the shared QUIC runtime from `[tunnel.mesh]` configuration. The
+//! composition root installs it before transport startup. Strict TLS verifies
+//! the chain and requires the peer node ID in the certificate SAN; operator
+//! certificates are required because generated self-signed leaves cannot meet
+//! that trust policy. `tofu` and `permissive` are explicit unverified modes.
 
 use std::sync::Arc;
 

@@ -1,21 +1,8 @@
-//! Phase 125 Workstream E — persisted-DNS-config → runtime-DTO parity fixtures.
-//!
-//! The application-owned adapter (`src/server/dns_runtime_config.rs`) is the
-//! only conversion path. These fixtures construct persisted `DnsConfig`
-//! values, convert them, and assert the *exact effective runtime values*.
-//!
-//! Where a value becomes a parsed type, the assertion compares the semantic
-//! result (socket address, duration, network) rather than string formatting.
-//!
-//! Parity coverage: defaults, every shipped `examples/dns/*.toml` profile that
-//! is supported today, authoritative-only, recursive, DNSSEC, DoT/DoH/DoQ,
-//! cache + serve-stale, ECS, DNS64, rate limiting/RRL, limits, invalid
-//! bind/port, open-resolver rejection, and the Phase-45 fail-closed
-//! unsupported-activation paths.
-//!
-//! Production still constructs `DnsServer` from persisted config in this
-//! phase; these tests prove the runtime projection is exact so the Phase 126
-//! cutover is a behavior-preserving change of ownership.
+//! Tests that the application adapter (`src/server/dns_runtime_config.rs`)
+//! projects persisted `DnsConfig` into exact runtime values. Parsed values are
+//! compared semantically rather than by string formatting. Coverage includes
+//! defaults, shipped profiles, protocol settings, limits, invalid binds,
+//! open-resolver rejection, and fail-closed unsupported activations.
 
 #![cfg(feature = "dns")]
 
@@ -32,13 +19,7 @@ use synvoid_config::dns::{
 use synvoid_dns::runtime_config as rt;
 use synvoid_dns::RecordType as HickoryRecordType;
 
-/// Serde default for `dns.firewall.max_rules`.
-///
-/// `DnsFirewallConfig` derives `Default`, so the Rust-side default is `0`
-/// while the TOML default (`#[serde(default = ...)]`) is `1000`. Enabling the
-/// firewall from a Rust-constructed config therefore requires restoring the
-/// serde default — see `firewall_serde_default_disagrees_with_rust_default`
-/// and the Phase 125 closeout finding.
+/// Restore the TOML default because derived Rust `Default` sets this to zero.
 const FIREWALL_MAX_RULES_SERDE_DEFAULT: usize = 1000;
 
 /// Enabled, valid, standalone authoritative baseline.
@@ -49,8 +30,7 @@ fn authoritative() -> DnsConfig {
     }
 }
 
-/// Enable the firewall with a config that passes the Phase 45 fail-closed
-/// contract.
+/// Enable the firewall with a valid config.
 fn firewall_on() -> DnsFirewallConfig {
     DnsFirewallConfig {
         enabled: true,
@@ -66,10 +46,6 @@ fn firewall_on() -> DnsFirewallConfig {
 fn convert(config: &DnsConfig) -> rt::DnsRuntimeConfig {
     dns_runtime_config_from_persisted(config).expect("persisted config must convert")
 }
-
-// ---------------------------------------------------------------------------
-// Defaults
-// ---------------------------------------------------------------------------
 
 #[test]
 fn defaults_project_exact_runtime_values() {
@@ -152,8 +128,6 @@ fn defaults_project_exact_runtime_values() {
     assert!(runtime.tsig_keys.is_empty());
     assert!(!runtime.dnssec.hsm.enabled);
     assert!(runtime.authoritative.is_axfr_enabled());
-    // Health flags are a pure function of runtime config, so they mirror the
-    // persisted values verbatim (IXFR ships enabled by default).
     assert_eq!(
         runtime.authoritative.is_ixfr_enabled(),
         config.settings.ixfr_enabled
@@ -182,10 +156,6 @@ fn disabled_dns_projects_enabled_false() {
     let runtime = convert(&config);
     assert!(!runtime.enabled);
 }
-
-// ---------------------------------------------------------------------------
-// Authoritative groups
-// ---------------------------------------------------------------------------
 
 #[test]
 fn authoritative_bind_and_limits_project_exactly() {
@@ -269,12 +239,8 @@ fn rrl_projects_only_the_activation_flag() {
 
 #[test]
 fn firewall_serde_default_disagrees_with_rust_default() {
-    // Documented pre-existing inconsistency (Phase 125 finding): the serde
-    // default is 1000 but the derived Rust `Default` is 0, so a
-    // Rust-constructed config cannot enable the firewall until the operator
-    // restores the serde default. Persisted defaults are out of scope for
-    // Phases 125-130, so this is pinned rather than changed.
     let derived = DnsConfig::default();
+    // Derived Rust `Default` is zero, unlike the TOML default of 1000.
     assert_eq!(derived.firewall.max_rules, 0);
     // Disabling the firewall keeps it inactive and therefore parseable.
     assert!(derived.validate().is_ok());
@@ -384,10 +350,6 @@ fn ttl_group_projects_exact_values() {
     assert_eq!(runtime.authoritative.ttl.negative_cache_ttl, 333);
 }
 
-// ---------------------------------------------------------------------------
-// Encrypted transports
-// ---------------------------------------------------------------------------
-
 #[test]
 fn dot_doh_doq_project_typed_bind_addresses() {
     let mut config = authoritative();
@@ -446,16 +408,12 @@ fn enabled_transport_with_unparseable_bind_is_rejected() {
     config.dot.enabled = true;
     config.dot.bind_address = "not-an-ip".to_string();
     let error = dns_runtime_config_from_persisted(&config).expect_err("must reject");
-    // Phase 45 rejects this first with a typed path.
+    // Validation rejects this first with a typed path.
     assert!(
         matches!(error, DnsRuntimeConversionError::Unsupported { .. }),
         "expected typed unsupported rejection, got {error:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// DNSSEC / TSIG
-// ---------------------------------------------------------------------------
 
 #[test]
 fn dnssec_policy_projects_exact_values() {
@@ -495,7 +453,6 @@ fn dnssec_policy_projects_exact_values() {
 
 #[test]
 fn tsig_secret_is_base64_decoded_and_length_checked() {
-    // 32 raw bytes -> 44 base64 characters.
     let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     let mut config = authoritative();
     config.dnssec.tsig_keys = vec![synvoid_config::dns::TsigKeyConfig {
@@ -574,10 +531,6 @@ fn enabled_p11_hsm_projects_fail_closed_settings() {
     assert!(runtime.dnssec.hsm.require_hsm, "PKCS#11 must fail closed");
 }
 
-// ---------------------------------------------------------------------------
-// Zones
-// ---------------------------------------------------------------------------
-
 #[test]
 fn zone_specs_map_record_types_to_hickory() {
     use synvoid_config::dns::{DnsRecordEntry, DnsRecordType, DnsZoneEntry};
@@ -625,10 +578,6 @@ fn zone_specs_map_record_types_to_hickory() {
     assert!(zone.dnssec.is_none());
 }
 
-// ---------------------------------------------------------------------------
-// Recursive
-// ---------------------------------------------------------------------------
-
 #[test]
 fn recursive_defaults_project_exact_runtime_values() {
     let runtime = convert(&authoritative());
@@ -674,7 +623,6 @@ fn recursive_upstream_modes_normalize_without_ambiguity() {
         rt::RecursiveUpstreamRuntime::System
     );
 
-    // System with explicit endpoints becomes CustomEndpoints.
     config.recursive.upstream_servers = vec![RecursiveUpstreamServer {
         address: String::new(),
         port: 5353,
@@ -742,8 +690,7 @@ fn forwarder_modes_do_not_claim_local_dnssec_validation() {
     config.recursive.enabled = true;
     config.recursive.dnssec_validation = true;
 
-    // R9: requesting validation on a forwarder is a startup error unless the
-    // operator accepts delegated validation.
+    // Forwarder validation requires explicit acceptance of delegated validation.
     config.recursive.upstream_provider = RecursiveUpstreamProvider::Google;
     assert!(
         dns_runtime_config_from_persisted(&config).is_err(),
@@ -779,8 +726,7 @@ fn recursive_acl_parses_cidrs_and_action_before_startup() {
 
     let mut config = authoritative();
     config.recursive.enabled = true;
-    // This test projects the ACL, not validation policy; the recursive default
-    // (`dnssec_validation = true` on a forwarder) needs the R9 opt-in.
+    // This test projects the ACL, not the delegated-validation policy.
     config.recursive.allow_unvalidated_forwarding = true;
     config.recursive.client_acl = Some(RecursiveClientAcl {
         allowed_clients: vec!["10.0.0.0/8".to_string(), "2001:db8::/32".to_string()],
@@ -842,10 +788,7 @@ fn unknown_recursive_acl_action_is_rejected() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Invalid values and open-resolver gates
-// ---------------------------------------------------------------------------
-
 #[test]
 fn zero_port_is_rejected() {
     let mut config = authoritative();
@@ -926,10 +869,8 @@ fn invalid_dns64_prefix_is_rejected_instead_of_defaulted() {
 
 #[test]
 fn transfer_allowlist_activation_is_fail_closed() {
-    // Phase 45: `dns.settings.allow_transfer` activation is rejected outright,
-    // so the runtime transfer allowlist is always empty today. The parsed
-    // `IpNetwork` machinery is still exercised directly below so the
-    // projection stays correct when the transfer design gate lands.
+    // Transfer activation is rejected, so the runtime allowlist stays empty.
+    // Exercise `IpNetwork` parsing directly to pin the projected representation.
     let mut config = authoritative();
     config.settings.allow_transfer = vec!["10.0.0.2".to_string()];
     let error = dns_runtime_config_from_persisted(&config).expect_err("must reject");
@@ -965,57 +906,45 @@ fn transfer_allowlist_cidr_projection_semantics() {
     assert!(rt::IpNetwork::parse("not-an-address").is_err());
 }
 
-// ---------------------------------------------------------------------------
-// Phase 45 fail-closed unsupported activation
-// ---------------------------------------------------------------------------
-
+// Unsupported activations fail closed
 #[test]
 fn phase45_unsupported_activations_are_rejected_with_typed_paths() {
     use synvoid_config::dns::DnsConfigError;
 
-    // RPZ
     let mut config = authoritative();
     config.rpz.enabled = true;
     assert_unsupported_path(&config, "dns.rpz");
 
-    // Prefetch
     let mut config = authoritative();
     config.prefetch.enabled = true;
     assert_unsupported_path(&config, "dns.prefetch");
 
-    // EDNS padding
     let mut config = authoritative();
     config.settings.padding.enabled = true;
     assert_unsupported_path(&config, "dns.settings.padding");
 
-    // QNAME privacy
     let mut config = authoritative();
     config.settings.qname_privacy.enabled = true;
     assert_unsupported_path(&config, "dns.settings.qname_privacy");
 
-    // Unwired rebinding protection (the rest of the firewall contract holds)
     let mut config = authoritative();
     config.firewall = firewall_on();
     config.firewall.rebinding_protection.enabled = true;
     assert_unsupported_path(&config, "dns.firewall.rebinding_protection");
 
-    // Zone transfer activation
     let mut config = authoritative();
     config.settings.allow_transfer = vec!["10.0.0.2".to_string()];
     assert_unsupported_path(&config, "dns.settings.allow_transfer");
 
-    // Dynamic update activation
     let mut config = authoritative();
     config.settings.dynamic_update.enabled = true;
     assert_unsupported_path(&config, "dns.settings.dynamic_update");
 
-    // NOTIFY activation
     let mut config = authoritative();
     config.settings.notify.enabled = true;
     assert_unsupported_path(&config, "dns.settings.notify");
 
-    // Ensure the error really is the typed Phase 45 variant, not a string match
-    // on an unrelated failure.
+    // Assert the typed error variant, not just an unrelated error string.
     let mut config = authoritative();
     config.rpz.enabled = true;
     let direct = config.validate().expect_err("validate rejects");
@@ -1032,10 +961,6 @@ fn assert_unsupported_path(config: &DnsConfig, expected_path_fragment: &str) {
         other => panic!("expected Unsupported for {expected_path_fragment}, got {other:?}"),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Shipped example profiles
-// ---------------------------------------------------------------------------
 
 fn load_example(name: &str) -> DnsConfig {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1084,11 +1009,7 @@ fn shipped_authoritative_profile_projects_exactly() {
     assert_eq!(runtime.authoritative.limits.max_records_per_response, 1000);
     assert_eq!(runtime.zones.len(), 1);
     assert_eq!(runtime.zones[0].origin, "example.com");
-    // Phase 132: the shipped examples previously declared a record-less zone,
-    // which cannot be activated (RFC 1035 3.3.13) and would fail startup. They
-    // now carry a valid SOA/NS/A set, and the adapter must project every record
-    // with its persisted spelling intact — normalization to the query path's
-    // origin-relative convention happens in the loader, not here.
+    // Keep persisted record names intact; the loader normalizes names for queries.
     let zone_records = &runtime.zones[0].records;
     assert_eq!(zone_records.len(), 3);
     assert_eq!(zone_records[0].name, "example.com");
@@ -1143,7 +1064,6 @@ fn shipped_encrypted_transport_profile_projects_exactly() {
         runtime.authoritative.doh.bind_address,
         Some(SocketAddr::from(([0, 0, 0, 0], 443)))
     );
-    // DoQ is commented out in the shipped profile.
     assert!(!runtime.authoritative.doq.enabled);
     assert!(runtime.authoritative.doq.bind_address.is_none());
     // TLS material is composition/provider owned: the runtime DTO carries

@@ -1,19 +1,6 @@
-//! Verify the 5 metrics documented as watchable in
-//! `architecture/dns_operations_diagnostics.md` are actually wired to runtime
-//! paths and increment under realistic exercise.
-//!
-//! Metrics audited:
-//! - `dns_active_tcp_connections` (gauge)
-//! - `dns_recursive_circuit_breaker_opens_total`
-//! - `dns_zone_reload_failures_total` / `dns_zone_reload_successes_total` / `dns_zones_loaded_total`
-//!
-//! Companion tests live alongside the production code:
-//! - `EncodeReport::record_skip` is tested in `response_encoder.rs`.
-//! - DNSSEC signing failure metric is exercised via the dnssec_impl path
-//!   during end-to-end signing tests; we cannot inject a forced failure here
-//!   without a private-key fixture.
-//!
-//! Compile-time metric-name presence is enforced at the bottom of this file.
+//! Verify runtime wiring and increments for the DNS metrics exercised here.
+//! Response-skip and DNSSEC signing-failure metrics are covered by tests near
+//! their production paths; metric-name references are also compile-checked.
 
 mod support;
 
@@ -24,20 +11,8 @@ use metrics::{Key, KeyName, Recorder};
 use synvoid_dns::recursive::CircuitBreaker;
 use synvoid_dns::runtime_config::ZoneSpec;
 
-/// Per-test counter storage.
-///
-/// This used to be a `static` shared by all four tests in this file, which made
-/// the suite order-dependent: each test called `reset_counters()`, and a
-/// *concurrent* test's reset landing between this test's increment and its read
-/// deleted the counter it was about to assert on. `register_counter` then
-/// re-created a fresh `AtomicU64(0)` under the same name, so the increment was
-/// genuinely lost rather than hidden.
-///
-/// The failure was intermittent (~3.3% over 60 runs, measured), and only under
-/// `cargo test` — `nextest` gives each test its own process, so CI never saw it.
-/// The fix is ownership, not serialization: every `TestRecorder` carries its own
-/// store, so the tests are independent no matter what order or thread count the
-/// runner picks.
+/// Each recorder owns its counters so parallel tests cannot reset one another's
+/// observations. Tests read from the same store installed in their recorder.
 type CounterStore = Arc<parking_lot::Mutex<Vec<(String, Arc<AtomicU64>)>>>;
 
 #[derive(Clone)]
@@ -104,7 +79,6 @@ fn circuit_breaker_opens_metric_threshold_behavior() {
     let (recorder, store) = TestRecorder::new();
     let _guard = metrics::set_default_local_recorder(&recorder);
 
-    // Phase 1: threshold breached → metric emitted
     {
         let cb = CircuitBreaker::new(&support::circuit_breaker_runtime(3, 1, 60));
 
@@ -118,7 +92,7 @@ fn circuit_breaker_opens_metric_threshold_behavior() {
         );
     }
 
-    // Phase 2: below threshold → metric NOT emitted
+    // Below the threshold, no open metric is emitted.
     {
         store.lock().clear();
         let cb = CircuitBreaker::new(&support::circuit_breaker_runtime(10, 1, 60));
@@ -140,7 +114,6 @@ fn zone_reload_failure_emits_metric() {
     let (recorder, store) = TestRecorder::new();
     let _guard = metrics::set_default_local_recorder(&recorder);
     let server = synvoid_dns::server::DnsServer::new(support::dns_runtime(), None, None);
-    // Origin containing a control character triggers `IllegalOriginCharacters`.
     let result = server.load_zones(vec![default_zone_config("\x07bad.example.com")]);
     assert!(result.is_err(), "control-char origin must fail to load");
     assert!(

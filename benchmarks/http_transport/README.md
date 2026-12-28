@@ -1,4 +1,4 @@
-# HTTP transport comparison harness (Phase 63, manual-only)
+# HTTP transport comparison harness (manual-only)
 
 Reproducible, apples-to-apples transport evidence for the eggfetch 0.2
 campaign. Compares the immutable pre-migration Hyper lane

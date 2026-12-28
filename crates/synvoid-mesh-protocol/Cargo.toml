@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
-description = "Low-capability mesh wire/identity/signature vocabulary (Phase 27 extraction)"
+description = "Low-capability mesh wire/identity/signature vocabulary"
 readme = "README.md"
 
 [package.metadata.synvoid]

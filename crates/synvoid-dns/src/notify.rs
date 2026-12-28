@@ -21,8 +21,7 @@ pub struct NotifyHandler {
     config: NotifyConfig,
     notified_secondaries: Arc<RwLock<HashMap<String, u32>>>,
     cache: Option<Arc<DnsCache>>,
-    /// Source IP allowlist for incoming NOTIFY. Empty = deny all: a NOTIFY
-    /// owner must be named explicitly (R6).
+    /// Source IP allowlist for incoming NOTIFY. Empty means deny all.
     source_allowlist: Vec<String>,
     /// Require TSIG for incoming NOTIFY.
     require_tsig: bool,
@@ -76,7 +75,7 @@ impl NotifyHandler {
     fn is_source_allowed(&self, client_ip: std::net::IpAddr) -> bool {
         // Deny-all by default: a NOTIFY is an unauthenticated instruction to
         // discard cached data, so "nobody configured an allowlist" must not
-        // read as "everyone is a primary".
+
         if self.source_allowlist.is_empty() {
             return false;
         }
@@ -194,7 +193,6 @@ impl NotifyHandler {
             zone_name.clone()
         };
 
-        // An unknown zone is not this server's authority: NOTAUTH, and the
         // cache is not touched (there is nothing to invalidate).
         if !self.zones.contains_key(&zone_origin) {
             tracing::debug!(
@@ -344,22 +342,18 @@ pub fn build_notify_response(query: &[u8], rcode: u8) -> Vec<u8> {
     let id = parsed.id;
 
     let flags = build_response_flags_from_query(
-        &parsed, true,  // authoritative
-        false, // truncated
-        false, // recursion_available (authoritative-only)
-        false, // authentic_data
-        rcode,
+        &parsed, true, false, false, // recursion_available (authoritative-only)
+        false, rcode,
     );
 
     let mut response = Vec::with_capacity(12 + parsed.question_end - 12);
     response.extend_from_slice(&id.to_be_bytes());
     response.extend_from_slice(&flags.to_be_bytes());
-    response.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-    response.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-    response.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-    response.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+    response.extend_from_slice(&1u16.to_be_bytes());
+    response.extend_from_slice(&0u16.to_be_bytes());
+    response.extend_from_slice(&0u16.to_be_bytes());
+    response.extend_from_slice(&0u16.to_be_bytes());
 
-    // Copy entire question section from raw query
     response.extend_from_slice(&parsed.raw[12..parsed.question_end]);
 
     response
@@ -378,7 +372,6 @@ mod tests {
     fn test_build_notify_response() {
         let mut query = vec![0u8; 28];
         query[0..2].copy_from_slice(&0x1234u16.to_be_bytes());
-        // NOTIFY query: opcode=4 (bits 11-14), QR=0
         query[2..4].copy_from_slice(&0x2000u16.to_be_bytes());
         query[4..6].copy_from_slice(&1u16.to_be_bytes());
         query.extend_from_slice(b"\x07example\x03com\x00");
@@ -404,7 +397,7 @@ mod tests {
             also_notify: vec![],
         };
         let handler = NotifyHandler::new(zones, config);
-        // Empty allowlist = deny all (R6): a primary must be named.
+
         assert!(!handler.is_source_allowed("192.168.1.1".parse().unwrap()));
         assert!(!handler.is_source_allowed("10.0.0.1".parse().unwrap()));
     }
@@ -458,7 +451,7 @@ mod tests {
             .with_min_notify_interval(std::time::Duration::from_secs(60));
         // First check should not be rate-limited
         assert!(!handler.is_rate_limited("example.com"));
-        // Second check immediately should be rate-limited
+
         assert!(handler.is_rate_limited("example.com"));
         // Different zone should not be rate-limited
         assert!(!handler.is_rate_limited("other.com"));

@@ -1,43 +1,11 @@
-//! Sandbox primitives for process isolation.
-//!
-//! Canonical owner of OS-level sandbox backends (Phase 29, Phase 46
-//! truthfulness, Phases 81-84 corrective): Landlock via the maintained
-//! `landlock` crate (Linux, supported), Capsicum (FreeBSD,
-//! experimental), Pledge/Unveil (OpenBSD, experimental), Job Objects
-//! (Windows, limited: process limits only), Seatbelt (macOS, experimental
-//! opt-in behind the `macos-sandbox` feature, deprecated `sandbox_init`).
-//! The root `src/platform/sandbox.rs` is a thin facade re-exporting this
-//! module so the jail runtime (`synvoid-jail-runtime`) can enforce isolation
-//! without importing root paths.
-//!
-//! Support-tier contract (Phase 46, binding details in
-//! `docs/SANDBOXING.md` and `architecture/platform.md` §6):
-//! Linux is the production recommendation for strict jail isolation.
-//! macOS Seatbelt is an opt-in experimental CLI-hardening backend using the
-//! deprecated `sandbox_init` API (not Apple App Sandbox entitlements).
-//! `SandboxCapabilities::process_limits` means numeric resource bounds
-//! (memory/process-count, Job-Objects style), not generic syscall filtering.
-//!
-//! Phase 81 corrective notes (backend correctness):
-//! - Linux uses ABI-aware `landlock` crate construction with
-//!   `CompatLevel::HardRequirement` for required guarantees; production
-//!   inspects `RestrictionStatus` and rejects `PartiallyEnforced` /
-//!   `NotEnforced` on required paths. No kernel-release-text gate; the
-//!   Landlock ABI/capability result is the availability signal.
-//! - `no_new_privs` is established and verified for unprivileged
-//!   enforcement; rule fds are RAII-owned (no leaks).
-//! - Windows uses generated `windows-sys` Job Object / mitigation
-//!   definitions (class 9 extended limits, correct limit flags), queries
-//!   back effective state, owns the Job handle for the confinement
-//!   lifetime, and performs no host-global DACL mutation.
-//! - OpenBSD uses OS-native path bytes with interior-NUL rejection and
-//!   locks unveil after policy construction.
-//!
-//! Phase 82 adds the portable guarantee contract (`Guarantee`,
-//! `SandboxRequest`, `EnforcementReport`, `EnteredSandbox`) alongside the
-//! legacy `SandboxLevel` adapter. Phase 83 wires the Linux syscall-filter
-//! layer, Capsicum descriptor custody, and the Windows launch gate.
-//! See `architecture/process_sandbox_corrective_closeout.md`.
+//! OS sandbox backends and portable process-isolation guarantees.
+//! Linux uses Landlock for strict jail isolation. FreeBSD Capsicum and
+//! OpenBSD pledge/unveil are experimental; Windows Job Objects provide
+//! process limits only. macOS Seatbelt is experimental, uses deprecated
+//! `sandbox_init`, and requires an opt-in feature. Process limits are numeric
+//! bounds, not syscall filters. Required guarantees fail closed when
+//! unsupported or partially enforced. Portable requests coexist with legacy
+//! `SandboxLevel`; see `docs/SANDBOXING.md` and `architecture/platform.md` §6.
 use std::path::Path;
 use thiserror::Error;
 
@@ -77,18 +45,9 @@ pub enum SandboxError {
     EntryFailed(String),
 }
 
-/// Escape a path as an SBPL double-quoted string literal (Phase 46,
-/// Workstream B).
-///
-/// Policy: backslash and double-quote are escaped (`\\`, `\"`); any ASCII
-/// control byte (`< 0x20`, `0x7F`), including newline/CR/NUL, rejects the
-/// path; non-UTF-8 paths are rejected. The caller must pass the returned
-/// string inside double quotes — never interpolate `Path::display()`
-/// directly. A closing parenthesis inside the quoted literal cannot gain an
-/// extra SBPL expression once quoting is correct (covered by tests).
-///
-/// Compiled on macOS (production caller) and under `test` on all platforms
-/// (profile-structure unit tests); absent from non-test Linux builds.
+/// Escape a UTF-8 path for use inside an SBPL double-quoted string.
+/// Backslashes and quotes are escaped; control bytes and non-UTF-8 paths are
+/// rejected. Use the result inside quotes, not `Path::display()` directly.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn escape_sbpl_string_literal(path: &Path) -> Result<String, SandboxError> {
     let s = path.to_str().ok_or_else(|| {
@@ -115,17 +74,9 @@ pub(crate) fn escape_sbpl_string_literal(path: &Path) -> Result<String, SandboxE
     Ok(s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Canonicalize a sandbox path when possible (Phase 46, Workstream B).
-///
-/// Symlinks are resolved via `std::fs::canonicalize` so the SBPL `(subpath)`
-/// rule matches the real location. When canonicalization fails (missing
-/// path, permission error, non-existent jail-time path), the original path
-/// is kept and still passed through [`escape_sbpl_string_literal`]; the
-/// caller logs at debug level. This keeps jail startup order safe: the jail
-/// captures stdio handles first, then sandboxes, so a missing optional path
-/// must not abort profile generation.
-///
-/// Compiled on macOS (production caller) and under `test` on all platforms.
+/// Canonicalize a path for SBPL `(subpath)` rules when possible. If the path
+/// is missing or inaccessible, retain it and still escape it before profile
+/// generation so optional jail paths do not abort startup.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn canonicalize_sbpl_path(path: &Path) -> std::path::PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
@@ -381,35 +332,18 @@ impl SandboxBackend for StubSandbox {
 
 #[cfg(target_os = "linux")]
 pub mod linux {
-    //! Linux Landlock backend (Phase 81 corrective).
-    //!
-    //! Uses the maintained `landlock` crate (0.4.x, ABI-9 surface) instead
-    //! of handwritten UAPI structures. Required filesystem restrictions use
-    //! `CompatLevel::HardRequirement`; production inspects the returned
-    //! `RestrictionStatus` and rejects `PartiallyEnforced` / `NotEnforced`
-    //! on required paths. `no_new_privs` is established via the crate's
-    //! atomic restrict path and verified from the enforcement report.
-    //! Availability is the Landlock ABI/capability result, never kernel
-    //! release text. Rule fds are RAII-owned by the crate (no leaks).
-    //!
-    //! Dependency gate (Phase 81 Workstream B, measured 2026-09-26):
-    //! `landlock 0.4.7`, deps `enumflags2` + `libc` + `thiserror` (all
-    //! pre-existing in the workspace graph), no optional features required
-    //! for the filesystem API used here, MSRV 1.71 (workspace MSRV 1.81),
-    //! Linux x86_64/aarch64/riscv64 via syscalls. Linux-only dependency:
-    //! no effect on macOS/Windows builds. ADOPTED (raw UAPI deleted).
+    //! Linux Landlock backend using the maintained `landlock` crate.
+    //! Required restrictions use hard requirements and reject partial or
+    //! absent enforcement. Availability comes from Landlock capability
+    //! probing, not kernel version text. `no_new_privs` is verified and rule
+    //! descriptors are RAII-owned.
     use super::{SandboxBackend, SandboxCapabilities, SandboxError, SandboxLevel};
     use std::path::Path;
 
-    /// Vetted Landlock ABI for filesystem allowlists (Phase 81).
-    ///
-    /// V1 covers the full read/write file/dir/create/remove/make set used
-    /// by the jail allowlist. Newer rights (Refer/Truncate/IoctlDev/
-    /// ResolveUnix, network scopes, all-threads) are not silently claimed:
-    /// if a caller requires them they must go through the Phase 82
-    /// guarantee request as explicit required guarantees (currently
-    /// reported unsupported until the syscall-filter layer qualifies
-    /// them), never as best-effort filesystem success.
+    /// Landlock filesystem rights used for file and directory allowlists.
+    /// Newer rights and all-thread enforcement are not claimed implicitly;
+    /// callers must request such guarantees explicitly and fail closed if
+    /// the backend cannot provide them.
     #[cfg(target_os = "linux")]
     pub const VETTED_ABI: landlock::ABI = landlock::ABI::V1;
 
@@ -497,11 +431,8 @@ pub mod linux {
                     })?;
             }
 
-            // Establish no_new_privs atomically with enforcement; request
-            // calling-thread + descendants scope (the jail enters before
-            // workload threads, satisfying the call-site invariant; the
-            // generic all-threads requirement is a Phase 82 explicit
-            // guarantee, not silently assumed here).
+            // Establish no_new_privs atomically. This restricts the calling
+            // thread and descendants; it does not imply all-thread coverage.
             let created = created.no_new_privs(true);
             let status = created
                 .restrict_self()
@@ -550,13 +481,9 @@ pub mod linux {
                 )));
             }
 
-            // Phase 89 Finding B: filesystem confinement only. Syscall-filter
-            // confinement (no-network / no-child / no-exec) is selected by
-            // the guarantee-driven prepared plan (`PreparedSandbox::enter`),
-            // never by every Landlock invocation. Legacy
-            // `ProcessSandbox::with_paths` callers receive documented
-            // filesystem semantics; jail-specific seccomp comes only through
-            // an explicit guarantee request.
+            // Landlock handles filesystem confinement only. Network, child,
+            // and exec filters are selected by explicit guarantees in the
+            // prepared plan, not by every legacy `with_paths` invocation.
             let status = self.build_and_enforce(read_paths, write_paths)?;
 
             tracing::info!(
@@ -595,42 +522,12 @@ pub mod linux {
         }
     }
 
-    /// Phase 83 Workstream B: Linux syscall-filter layer for the jail's
-    /// categorical no-network / no-child / no-exec needs.
-    ///
-    /// Preferred mechanism: `seccompiler` (pure Rust, x86_64/aarch64/
-    /// riscv64, no system `libseccomp` dependency — no C/system library
-    /// added by accident). Dependency gate (2026-09-26): `seccompiler 0.5`,
-    /// deps `libc` only (no default features; `json`/`serde` not enabled),
-    /// Linux-only. ADOPTED; `libseccomp` remains the comparison baseline
-    /// (rejected: native library requirement with no narrower benefit);
-    /// a minimal raw-seccomp fallback was not needed.
-    ///
-    /// Scope is deliberately a categorical DENY-list, not a full syscall
-    /// allowlist (a giant allowlist without workload qualification is a
-    /// Phase 83 rejection criterion):
-    /// - new network authority: `socket`, `socketpair`, `connect` → EPERM;
-    /// - child creation: `fork`, `vfork` (x86_64 only) → EPERM; `clone`
-    ///   without `CLONE_THREAD` → EPERM (thread creation preserved);
-    ///   `clone3` → ENOSYS (transparent glibc fallback to filtered `clone`;
-    ///   raw clone3 process creation fails);
-    /// - new programs: `execve`, `execveat` → EPERM.
-    /// - preserved: inherited stdio pipe ops and the Wasmtime/YARA runtime
-    ///   syscalls (default Allow — the filter only denies the categories
-    ///   above, proven by real WASM/YARA round trips under the filter on
-    ///   Linux, i.e. `jail_binary_integration` without the hatch).
-    ///
-    /// Deterministic denial contract: EPERM for the main filter, ENOSYS
-    /// for clone3 (fallback, not failure). Never Kill (a trap would turn
-    /// an unexpected-but-benign runtime syscall into a fatality). The
-    /// denied set is hardcoded — security-sensitive bypass is not
-    /// configurable from untrusted input.
-    ///
-    /// Installed after all required startup resources are created and
-    /// before untrusted work, via TSYNC/all-threads where available. The
-    /// jail enters single-threaded; that precondition is encoded (TSYNC on
-    /// a single-threaded process succeeds and covers future threads,
-    /// including Wasmtime worker threads inheriting the filter).
+    /// Linux jail syscall filter denies network, child-process, and exec calls.
+    /// `seccompiler` returns EPERM for socket/connect, fork/vfork, non-thread
+    /// clone, and exec; clone3 returns ENOSYS for libc fallback. Threads and
+    /// inherited stdio remain available. Installation follows resource setup
+    /// and precedes untrusted work; TSYNC is used when available. The deny set
+    /// is fixed and cannot be controlled by untrusted input.
     pub mod seccomp {
         use super::super::SandboxError;
 
@@ -654,20 +551,13 @@ pub mod linux {
         #[cfg(not(target_arch = "x86_64"))]
         const DENY_EPERM: &[&str] = &["socket", "socketpair", "connect", "execve", "execveat"];
 
-        /// Phase 89 Finding B: guarantee-selected syscall-filter categories.
+        /// Guarantee-selected syscall-filter categories.
         ///
-        /// Each category maps to exactly one portable guarantee family:
-        /// - network => `NetworkDenied` (non-AF_UNIX socket/socketpair + connect);
-        /// - child => `ChildCreationDenied` (fork/vfork + non-thread clone
-        ///   + clone3 ENOSYS-fallback);
-        /// - exec => `ExecDenied` (execve/execveat).
-        ///
-        /// A request for only one category never acquires unrelated
-        /// restrictions. `NetworkTcpRestricted` / `NetworkUdpRestricted`
-        /// alone never select the network category: the installed filter
-        /// cannot distinguish TCP from UDP without broader denial, so the
-        /// narrower guarantees report unsupported rather than silently
-        /// overrestricting a generic caller.
+        /// Network, child, and exec map only to `NetworkDenied`,
+        /// `ChildCreationDenied`, and `ExecDenied`. Selecting one category
+        /// never installs unrelated restrictions. TCP/UDP-restricted requests
+        /// alone remain unsupported because the filter cannot distinguish
+        /// those protocols without broader denial.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
         pub struct SeccompCategories {
             pub network: bool,
@@ -687,7 +577,7 @@ pub mod linux {
 
         /// Installation receipt: which categories actually installed.
         /// The final `EnforcementReport` is derived from this receipt, never
-        /// from a compile probe alone (Phase 89 Finding E).
+        /// from a compile probe alone .
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
         pub struct SeccompReceipt {
             pub network_installed: bool,
@@ -785,13 +675,9 @@ pub mod linux {
                     rules.insert(nr, vec![]);
                 }
             }
-            // clone without CLONE_THREAD (0x00010000) = process creation
-            // (fork-like, vfork-like incl. CLONE_VM-without-THREAD). Thread
-            // creation (CLONE_THREAD set) must keep working for the
-            // Wasmtime/YARA runtimes after entry. MaskedEq(mask) matches
-            // when (flags & mask) == (value & mask); value 0 denies exactly
-            // the no-THREAD case. Only installed when the child category is
-            // requested.
+            // Deny clone without CLONE_THREAD (process creation), while
+            // preserving thread creation for Wasmtime/YARA. MaskedEq denies
+            // exactly the no-THREAD case; install only for child denial.
             if child {
                 const CLONE_THREAD: u64 = 0x0001_0000;
                 let clone_cond = SeccompCondition::new(
@@ -935,7 +821,7 @@ pub mod capsicum {
             Self { level }
         }
 
-        /// Phase 46 (Workstream G): `cap_getmode` reports the *current*
+        /// `cap_getmode` reports the *current*
         /// capability mode, not availability. Availability means the syscall
         /// exists (returns 0). Requiring `mode != 0` reported "unsupported"
         /// on every host that was not already sandboxed — backwards.
@@ -947,22 +833,17 @@ pub mod capsicum {
             result == 0
         }
 
-        /// Phase 83 Workstream C: narrow inherited stdio to least rights
+        /// narrow inherited stdio to least rights
         /// before entering capability mode. stdin: read-only (+seek for
         /// pipes as needed by the stdio transport); stdout/stderr:
         /// write-only. fcntl/ioctl limits are not widened (no added
         /// ioctls/fcntls beyond the transport minimum).
         fn limit_stdio_rights() -> Result<(), SandboxError> {
-            // SAFETY: __cap_rights_init is a C variadic rights constructor;
-            // called with (version, &mut zeroed rights, <u64 rights...>, 0
-            // terminator). The rights pointer is a valid stack allocation
-            // alive for both calls; return value (same pointer) is checked
-            // for null. Then cap_rights_limit applies to the live fd.
-            //
-            // # Safety contract (unsafe fn): `fd` must be a valid open file
-            // descriptor owned by this process; `rights` must hold 1-2
-            // valid CAP_* tokens. Callers pass only stdio fds 0/1/2 with
-            // fixed tokens — never attacker-controlled values.
+            // SAFETY: initialize zeroed rights using fixed 1-2 CAP_* tokens
+            // and a terminating zero; check the returned pointer before
+            // limiting the live fd. The rights value remains valid for both
+            // calls. `fd` is an owned open descriptor; callers pass only
+            // stdio fds 0/1/2, never attacker-controlled tokens.
             unsafe fn limit_fd(fd: i32, rights: &[u64]) -> Result<(), SandboxError> {
                 let mut cr: libc::cap_rights_t = std::mem::zeroed();
                 // Build the varargs call for 1-2 rights explicitly (no
@@ -999,7 +880,7 @@ pub mod capsicum {
                 limit_fd(2, &[libc::CAP_WRITE, libc::CAP_SEEK])?;
                 // Close accidental inherited descriptors (fd >= 3): the
                 // jail legitimately needs only 0/1/2 (stdio IPC + log).
-                // Preopened directory capabilities (Phase 83 future) would
+                // If preopened directory capabilities are added, they would
                 // be exempted here by explicit fd number; none exist yet,
                 // so closefrom(3) is the correct hygiene default.
                 libc::closefrom(3);
@@ -1043,16 +924,9 @@ pub mod capsicum {
                 return Err(SandboxError::NotSupported("Capsicum not available".into()));
             }
 
-            // Phase 83 Workstream C: a pathname vector is NOT a Capsicum
-            // allowlist. Pretending it is would be a silent downgrade.
-            // Generic path requests must arrive as preopened directory
-            // capabilities (future descriptor-relative contract) — until
-            // then, report the path-policy form unsupported (fail closed)
-            // rather than entering cap mode while ignoring the paths.
-            // (`capsicum` crate gate, 2026-09-26: kept libc calls with the
-            // rights-limiting coverage above; the crate adds no narrower
-            // mechanism for our stdio-custody needs and would add a
-            // FreeBSD-only dependency edge. Documented, not accidental.)
+            // A pathname vector is not a Capsicum allowlist. Until path
+            // policy can use preopened directory capabilities, reject it
+            // rather than entering capability mode while ignoring paths.
             if !(read_paths.is_empty() && write_paths.is_empty() && denied_paths.is_empty()) {
                 return Err(SandboxError::Unsupported(
                     "capsicum path-vector policy unsupported: preopen requested roots into directory capabilities (no raw-path allowlist)".into(),
@@ -1082,13 +956,10 @@ pub mod capsicum {
         }
 
         fn capabilities(&self) -> SandboxCapabilities {
-            // Phase 46 truthfulness: Capsicum is FD-based capability mode —
-            // no path allowlists. `process_limits` is numeric resource bounds
-            // (Job-Objects style); capability-mode syscall confinement is not
-            // a numeric limit, so false. Network/child confinement follows
-            // from capability mode (no new global-namespace opens), so true.
-            // Strict (which requires a read allowlist) always fails closed
-            // on this backend by design.
+            // Capsicum is descriptor-based and provides no path allowlist.
+            // It restricts new global-namespace opens but gives no numeric
+            // resource bounds. Strict requires a read allowlist and fails
+            // closed on this backend.
             SandboxCapabilities {
                 read_path_allowlist: false,
                 write_path_allowlist: false,
@@ -1133,7 +1004,7 @@ pub mod pledge {
             Ok(())
         }
 
-        /// Phase 81/83: OS-native path bytes with explicit interior-NUL
+        /// OS-native path bytes with explicit interior-NUL
         /// rejection. `Path::display()` is lossy (replaces non-UTF-8) and
         /// must never cross an OS security boundary; encoded bytes are
         /// exact. Empty paths and interior NULs are rejected.
@@ -1171,7 +1042,7 @@ pub mod pledge {
             Ok(())
         }
 
-        /// Phase 83: lock unveil after policy construction so no later
+        /// Lock unveil after policy construction so no later
         /// path can widen the filesystem view. `unveil(NULL, NULL)` is the
         /// documented lock; failure to lock is a hard error (fail closed).
         fn lock_unveil(&self) -> Result<(), SandboxError> {
@@ -1184,7 +1055,7 @@ pub mod pledge {
             Ok(())
         }
 
-        /// Phase 83: minimal jail promises derived from actual workload
+        /// Minimal jail promises derived from actual workload
         /// needs (stdio + rpath/wpath/cpath covered by unveil rules).
         /// `stdio` omits `inet`, `proc`, and `exec`: network, child
         /// creation, and exec are denied rather than inherited. `prot_exec`
@@ -1250,7 +1121,7 @@ pub mod pledge {
         }
 
         fn capabilities(&self) -> SandboxCapabilities {
-            // Phase 46 truthfulness: unveil provides path allowlists and
+            // unveil provides path allowlists and
             // explicit empty-perm denies; pledge("stdio") denies inet/proc/
             // exec, hence network/child true. `process_limits` is numeric
             // resource bounds only — pledge syscall filtering is not a
@@ -1274,7 +1145,7 @@ pub mod windows {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
-    /// Preserved Job Object defaults (Phase 81: unchanged unless a separate
+    /// Preserved Job Object defaults (unchanged unless a separate
     /// config decision changes them).
     pub const WINDOWS_PROCESS_MEMORY_LIMIT: usize = 256 * 1024 * 1024;
     pub const WINDOWS_JOB_MEMORY_LIMIT: usize = 512 * 1024 * 1024;
@@ -1282,18 +1153,13 @@ pub mod windows {
     pub struct WindowsSandbox {
         level: SandboxLevel,
         applied: AtomicBool,
-        /// Owned Job handle (Phase 81 Workstream G).
-        ///
-        /// The handle must live as long as confinement: with
-        /// `KILL_ON_JOB_CLOSE`, closing the last job handle terminates
-        /// associated processes. It is stored here (retained via the owning
-        /// `ProcessSandbox`) and closed exactly once on drop at process
-        /// teardown — never converted into a short-lived RAII local that
-        /// is dropped right after assignment while the process still runs.
-        /// Dropping `EnteredSandbox`/`ProcessSandbox` early on Windows is
-        /// therefore loud (process termination), never a silent removal
-        /// of limits; long-lived jails retain the token through the serve
-        /// loop. No raw-handle leak is used as lifetime management.
+        /// Owned Job handle retained for the confinement lifetime. With
+        /// `KILL_ON_JOB_CLOSE`, closing the last handle terminates associated
+        /// processes. It is stored through `ProcessSandbox` and closed once
+        /// at teardown, never as a short-lived local. Dropping the owner early
+        /// is loud (process termination), not silent limit removal. Long-lived
+        /// jails retain the token through the serve loop; no raw-handle leak
+        /// is used for lifetime management.
         job: Mutex<Option<isize>>,
     }
 
@@ -1339,7 +1205,7 @@ pub mod windows {
             true
         }
 
-        /// Phase 81 Workstream F: host-global DACL mutation is NOT process
+        /// host-global DACL mutation is NOT process
         /// sandboxing (it changes ACLs on filesystem objects themselves and
         /// can affect other processes/users). It has been removed from
         /// `WindowsSandbox::apply` and from all capability claims. If
@@ -1349,7 +1215,7 @@ pub mod windows {
         /// Windows `Strict` remains fail-closed for filesystem/access-control
         /// isolation (no read allowlist on this backend by design).
 
-        /// Phase 81 Workstream D: canonical Job Object ABI via generated
+        /// canonical Job Object ABI via generated
         /// `windows-sys` definitions (`Win32_System_JobObjects`), class 9
         /// extended-limit information, and correct limit flags. Queries the
         /// object back after `SetInformationJobObject` and verifies the
@@ -1427,7 +1293,6 @@ pub mod windows {
                 ));
             }
 
-            // Query back and verify effective flags/limits (Phase 81).
             let mut queried =
                 std::mem::MaybeUninit::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>::zeroed();
             let mut ret_len: u32 = 0;
@@ -1495,7 +1360,7 @@ pub mod windows {
             Ok(())
         }
 
-        /// Phase 81 Workstream E: real mitigation structures via generated
+        /// real mitigation structures via generated
         /// `windows-sys` definitions (`Win32_System_SystemServices`).
         /// Never passes creation-policy scalars to
         /// `SetProcessMitigationPolicy`. Queries effective policy where the
@@ -1615,7 +1480,7 @@ pub mod windows {
             self.apply_job_object()?;
 
             if self.level == SandboxLevel::Strict {
-                // Phase 81 Workstream F: no host-global DACL mutation here
+                // no host-global DACL mutation here
                 // (removed). Strict stays fail-closed for filesystem isolation
                 // via with_paths' read-allowlist gate; mitigation hardening
                 // below is process-local only.
@@ -1649,16 +1514,10 @@ pub mod windows {
         }
 
         fn capabilities(&self) -> SandboxCapabilities {
-            // Phase 46 truthfulness + Phase 81 Workstream F: no DACL-based
-            // filesystem claims remain (DACL mutation removed from sandbox
-            // semantics). There is no deny-by-default for the rest of the
-            // filesystem, no network restriction, and no child-process
-            // restriction from Job Objects as configured (active_process_limit
-            // is 0 = unlimited). Only numeric process/job memory limits plus
-            // kill-on-close are enforced, hence process_limits true and all
-            // path flags false. Consequence: Strict (which requires a read
-            // allowlist) fails closed on this backend by design; Basic gets
-            // Job-Object limits only. Matches docs/SANDBOXING.md.
+            // Job Objects provide numeric memory bounds and kill-on-close,
+            // not filesystem, network, or child-process restrictions. Strict
+            // requires a read allowlist and fails closed; Basic gets only
+            // Job Object limits. See docs/SANDBOXING.md.
             SandboxCapabilities {
                 read_path_allowlist: false,
                 write_path_allowlist: false,
@@ -1671,19 +1530,11 @@ pub mod windows {
     }
 }
 
-/// Phase 82: portable process-sandbox guarantee contract.
-///
-/// Replaces the platform-relative `SandboxLevel::Strict` capability
-/// decision (`can_enforce_strict() == read_path_allowlist`) with explicit
-/// required/optional guarantees and a machine-readable enforcement report.
-/// Application-neutral: no root `synvoid`, config, mesh, metrics, or jail
-/// protocol types leak into these policy types.
-///
-/// Lifecycle: validate policy/resource inputs → probe backend and lower
-/// portable requirements → prepared plan + pre-entry projection (no
-/// irreversible side effect) → establish inherited resources → `enter`
-/// (single irreversible boundary) → owned `EnteredSandbox` witness → begin
-/// untrusted workload.
+/// Portable sandbox contract with explicit required/optional guarantees and
+/// a machine-readable enforcement report. Policy types remain application-
+/// neutral. The lifecycle validates and projects without irreversible effects,
+/// establishes inherited resources, then enters once and returns an owned
+/// `EnteredSandbox` witness before untrusted work begins.
 ///
 /// Legacy `SandboxLevel`/`SandboxPaths`/`ProcessSandbox::new`/`with_paths`
 /// remain as a narrow compatibility adapter over this mechanism (pinned
@@ -1725,7 +1576,7 @@ pub enum Guarantee {
     TerminatesWithOwner,
 }
 
-/// Enforcement thread/process scope (Phase 82 Workstream F).
+/// Enforcement thread/process scope.
 ///
 /// Landlock before ABI 8 restricts the calling thread and descendants
 /// without synchronizing sibling threads; newer Landlock can request
@@ -1746,7 +1597,7 @@ pub enum ThreadScope {
     ProcessTree,
 }
 
-/// Per-guarantee enforcement status (Phase 82 Workstream D).
+/// Per-guarantee enforcement status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GuaranteeStatus {
     Enforced,
@@ -1768,7 +1619,7 @@ pub struct GuaranteeDecision {
     pub detail: String,
 }
 
-/// Immutable enforcement report (Phase 82 Workstream D).
+/// Immutable enforcement report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnforcementReport {
     pub backend: &'static str,
@@ -1816,8 +1667,7 @@ impl EnforcementReport {
     }
 }
 
-/// Application-neutral inherited/preopened resource description (Phase 82
-/// Workstream G). Needed for Capsicum (descriptor capabilities) and for
+/// Application-neutral inherited/preopened resource description. Needed for Capsicum (descriptor capabilities) and for
 /// documenting the jail's inherited stdin/stdout transport. Path-based
 /// backends lower path policy directly while still reporting inherited
 /// resources separately. No generic command-spawn API.
@@ -1848,7 +1698,7 @@ impl PreopenedResource {
 
 /// Portable sandbox request: required guarantees abort before untrusted
 /// work when unsupported/degraded; optional guarantees are opportunistic
-/// and reported honestly (Phase 82 Workstream B).
+/// and reported honestly.
 #[derive(Debug, Clone, Default)]
 pub struct SandboxRequest {
     pub required: Vec<Guarantee>,
@@ -1938,17 +1788,11 @@ impl SandboxRequest {
         Ok(())
     }
 
-    // Phase 89 Finding C: `intersect()` removed. The previous method dropped
-    // disjoint required guarantees and copied path/resource authority from
-    // only one operand, so it was unsafe policy algebra masquerading as
-    // tightening. No production caller required composition; request
-    // construction stays explicit at call sites. Do not reintroduce generic
-    // composition without a fallible monotonic `tighten_with` proving
-    // union-of-required, deny-growth, allow-shrinkage, and typed errors on
-    // ambiguous scopes/paths.
+    // Keep request composition explicit: required guarantees must not be
+    // dropped, and path/resource authority must not be copied from one side.
 }
 
-/// Phase 89 Finding B/E: internal mechanism plan (not portable policy).
+/// Internal mechanism plan, separate from portable policy.
 ///
 /// Maps an explicit guarantee request to the concrete mechanisms that
 /// `PreparedSandbox::enter()` must install exactly once. This type carries
@@ -1975,17 +1819,10 @@ impl MechanismPlan {
     }
 }
 
-/// Pure mechanism selection from an explicit guarantee request (no side
-/// effects; testable on every platform).
-///
-/// - `NetworkDenied` (required or optional) selects the network category;
-/// - `ChildCreationDenied` selects the child-creation category;
-/// - `ExecDenied` selects the exec category;
-/// - `NetworkTcpRestricted` / `NetworkUdpRestricted` alone select nothing:
-///   the installed filter cannot distinguish TCP from UDP without broader
-///   denial, so those narrower guarantees report unsupported on Linux rather
-///   than silently overrestricting a generic caller;
-/// - no syscall guarantee => no seccomp filter installed.
+/// Pure selection of network, child-creation, and exec categories from an
+/// explicit request. TCP/UDP-restricted guarantees alone select nothing: the
+/// filter cannot distinguish those protocols without broader denial. No
+/// syscall guarantee means no seccomp filter is installed.
 pub fn mechanism_plan_for_request(request: &SandboxRequest) -> MechanismPlan {
     let wants = |g: Guarantee| request.required.contains(&g) || request.optional.contains(&g);
     let filesystem_requested = wants(Guarantee::AmbientFilesystemDenied)
@@ -2002,10 +1839,9 @@ pub fn mechanism_plan_for_request(request: &SandboxRequest) -> MechanismPlan {
     }
 }
 
-/// Prepared (pre-entry) sandbox plan: policy validated, backend probed,
-/// enforcement projected. Preparation has no irreversible host/process
-/// side effect; `enter` is the single irreversible boundary (Phase 82
-/// Workstream C).
+/// Prepared sandbox plan with validated policy, backend probe, and projected
+/// enforcement. Preparation has no irreversible side effect; `enter` is the
+/// single irreversible boundary.
 #[derive(Debug, Clone)]
 pub struct PreparedSandbox {
     pub backend: &'static str,
@@ -2029,10 +1865,9 @@ impl PreparedSandbox {
         self.plan
     }
 
-    /// Irreversible entry: applies each selected mechanism exactly once,
-    /// builds the final report from installation receipts, and returns the
-    /// owned witness. Required-guarantee failures abort before untrusted
-    /// work. This is the single irreversible transition (Phase 89 Finding A).
+    /// Irreversible entry applies each selected mechanism once, builds the
+    /// final report from installation receipts, and returns the owned witness.
+    /// Required-guarantee failures abort before untrusted work.
     pub fn enter(self) -> Result<EnteredSandbox, SandboxError> {
         // Re-verify the projection fail-closed before touching the backend.
         self.projection.require_all(&self.request.required)?;
@@ -2119,13 +1954,10 @@ impl PreparedSandbox {
         seccomp_calls: &std::sync::Mutex<Vec<(bool, bool, bool)>>,
         seccomp_fail: bool,
     ) -> Result<EnteredSandbox, SandboxError> {
-        // Injected test path: the caller supplies a fake backend, so host
-        // projection must not gate mechanics. The fake backend `apply` above
-        // is the selected filesystem entry (at most once); the ledger below
-        // is the seccomp selection (at most once). The returned witness carries a
-        // fake receipt-backed report where every requested guarantee is
-        // Enforced by the test fake — this evidences single-entry mechanics
-        // only, never host enforcement.
+        // Injected tests use a fake backend, so host projection does not gate
+        // mechanics. Filesystem apply and seccomp selection each occur once;
+        // the receipt-backed witness proves only single-entry mechanics, not
+        // host enforcement.
         let read_refs: Vec<&Path> = self
             .request
             .read_paths
@@ -2218,21 +2050,13 @@ impl PreparedSandbox {
     }
 }
 
-/// Owned entered-sandbox witness (Phase 82 Workstream E).
-///
-/// 1. Typed evidence that the irreversible transition succeeded (holds the
-///    final `EnforcementReport`; a required guarantee is never
-///    degraded/unsupported inside a live witness).
-/// 2. Ownership of backend state that must live as long as confinement
-///    (via the retained `ProcessSandbox`, notably the Windows Job handle).
-///
-/// Non-cloneable by design. Dropping the token does not silently remove
-/// restrictions where restriction is irreversible (Landlock/seccomp,
-/// Capsicum, pledge): those remain. Where a handle controls
-/// lifetime/kill-on-close (Windows Job), dropping closes the last handle
-/// and terminates the job — documented loud semantics; retain through the
-/// serve loop. Long-lived jails must not create this in a helper and
-/// discard it before processing work.
+/// Owned evidence that irreversible entry succeeded, with the final report
+/// and retained backend state (notably the Windows Job handle). Required
+/// guarantees cannot be degraded inside a live witness. The witness is
+/// non-cloneable. Landlock/seccomp, Capsicum, and pledge restrictions remain
+/// after drop. A Windows Job handle uses kill-on-close, so dropping the last
+/// owner terminates the job. Long-lived jails retain the witness through the
+/// serve loop.
 pub struct EnteredSandbox {
     report: EnforcementReport,
     _sandbox: ProcessSandbox,
@@ -2290,15 +2114,10 @@ pub fn prepare_sandbox(request: SandboxRequest) -> Result<PreparedSandbox, Sandb
     })
 }
 
-/// Build the post-entry report from installation receipts (Phase 89
-/// Finding E). `seccomp_receipt` is `Some` only on Linux when at least one
-/// seccomp category was requested; `None` means no seccomp install was
-/// attempted (no category requested) on the test/injected path. The base
-/// projection supplies mechanism identifiers and non-seccomp decisions;
-/// seccomp-related decisions are overridden to reflect what actually
-/// installed: a requested category without a successful install is
-/// `Unsupported` (fail-closed via `require_all`), never `Enforced` from a
-/// compile probe.
+/// Build the post-entry report from installation receipts. On Linux, a
+/// seccomp receipt exists only when a category was requested. Receipt-backed
+/// decisions reflect what installed; a requested category without a receipt
+/// is `Unsupported`, never `Enforced` from a compile probe.
 fn finalize_report_from_receipt(
     request: &SandboxRequest,
     scope: ThreadScope,
@@ -2417,7 +2236,7 @@ fn project_report_for_current_backend(
     project_report_for_backend(current_backend_name(), request, scope)
 }
 
-/// Portable syscall-filter projection hook (Phase 83).
+/// Portable syscall-filter projection hook.
 ///
 /// On Linux reports whether the categorical seccomp jail filter compiles
 /// for this arch (pure check, no install). Elsewhere always false: no
@@ -2431,8 +2250,7 @@ fn syscall_filter_projected() -> bool {
     false
 }
 
-/// Backend guarantee mapping (single source of truth for docs + code;
-/// Phase 84 Workstream A generates the matrix from this vocabulary).
+/// Backend guarantee mapping used as the single source for docs and code.
 /// Distinguishes child-creation denial from descendant confinement, and
 /// resource limits from access-control guarantees. Resource limits are
 /// never presented as access-control isolation.
@@ -2464,10 +2282,10 @@ fn project_report_for_backend(
     let mut decisions = Vec::with_capacity(all.len());
     for g in all {
         let (status, mechanism, detail) = match (backend, g) {
-            // ── Landlock (Linux): ambient FS + path allowlists; explicit
-            // deny unsupported (fail-closed in apply); network/child/exec
-            // unsupported until the Phase 83 syscall-filter qualifies them;
-            // descendants inherit the domain; no numeric memory bounds.
+            // Landlock provides ambient filesystem and path allowlists.
+            // Explicit deny paths fail closed in apply; network/child/exec
+            // require the syscall filter. Descendants inherit the domain;
+            // no numeric memory bounds are provided.
             ("landlock", AmbientFilesystemDenied) => (
                 GuaranteeStatus::Enforced,
                 "landlock-ruleset",
@@ -2506,11 +2324,9 @@ fn project_report_for_backend(
             ("landlock", NetworkDenied)
             | ("landlock", ChildCreationDenied)
             | ("landlock", ExecDenied) => {
-                // Phase 89: supplied by the guarantee-selected seccomp
-                // category where it compiles; post-entry report is
-                // receipt-backed (see finalize_report_from_receipt), never
-                // enforced from this probe alone. Otherwise honestly
-                // unsupported.
+                // Supplied by the selected seccomp category when it compiles.
+                // The post-entry report uses installation receipts, never
+                // a compile probe alone; otherwise it remains unsupported.
                 if syscall_filter_projected() {
                     (
                         GuaranteeStatus::Enforced,
@@ -2540,9 +2356,9 @@ fn project_report_for_backend(
                 "landlock-ruleset",
                 "resource/lifecycle is not filesystem access control".to_string(),
             ),
-            // ── Capsicum (FreeBSD): descriptor-capability mode; path
-            // vectors are NOT allowlists (preopen required — Phase 83);
-            // descendants inherit capability mode (not child-denial).
+            // Capsicum (FreeBSD) is descriptor-based; path vectors are not
+            // allowlists without preopened fds. Descendants inherit capability
+            // mode, but child creation is not denied.
             ("capsicum", AmbientFilesystemDenied) => (
                 GuaranteeStatus::Enforced,
                 "capsicum-cap-mode",
@@ -2592,7 +2408,7 @@ fn project_report_for_backend(
                 "capsicum-cap-mode",
                 "capability confinement is not a numeric resource bound".to_string(),
             ),
-            // ── Pledge/Unveil (OpenBSD): path allowlists + empty-perm
+            // Pledge/Unveil (OpenBSD): path allowlists + empty perm
             // denies; stdio pledge denies inet/proc/exec; unveil locked.
             ("pledge", AmbientFilesystemDenied)
             | ("pledge", FilesystemReadAllowlist)
@@ -2620,9 +2436,8 @@ fn project_report_for_backend(
                 "pledge-unveil",
                 "syscall filtering is not a numeric resource bound".to_string(),
             ),
-            // ── Seatbelt (macOS): existing strict profile mapped without
-            // redesign (Phase 83 F); exec denial NOT proven (process*
-            // retained) → Unsupported; no numeric memory bound.
+            // Seatbelt (macOS) keeps `process*` for lifecycle; exec denial
+            // is unproven and remains unsupported. No numeric memory bound.
             ("seatbelt", AmbientFilesystemDenied)
             | ("seatbelt", FilesystemReadAllowlist)
             | ("seatbelt", FilesystemWriteAllowlist)
@@ -2658,9 +2473,8 @@ fn project_report_for_backend(
                 "seatbelt-strict-profile",
                 "SBPL sets no numeric resource bounds".to_string(),
             ),
-            // ── Windows Job Objects: resource/lifecycle containment only.
-            // Access-control guarantees unsupported (fail closed; Phase 83
-            // gate decides on a dedicated launch backend separately).
+            // Windows Job Objects provide resource/lifecycle containment,
+            // not access-control guarantees; unsupported requests fail closed.
             ("windows-job-object", ProcessMemoryBound)
             | ("windows-job-object", JobMemoryBound)
             | ("windows-job-object", TerminatesWithOwner) => (
@@ -2674,7 +2488,6 @@ fn project_report_for_backend(
                 "job objects constrain a process tree; not an access-control sandbox"
                     .to_string(),
             ),
-            // ── Stub / unknown: everything unsupported.
             _ => (
                 GuaranteeStatus::Unsupported,
                 "stub",
@@ -2693,13 +2506,9 @@ fn project_report_for_backend(
             detail,
         });
     }
-    // Scope truth: Landlock pre-ABI-8 cannot provide all-threads; if the
-    // caller requires it on an incapable backend the projection marks the
-    // scope-dependent guarantees degraded (fail-closed at require_all).
-    // For now the scope is recorded honestly; all-threads enforcement is
-    // supplied by the Phase 83 seccomp TSYNC / Landlock ABI-8 path where
-    // available, otherwise the caller must run single-threaded-at-entry
-    // (the jail invariant) or fail.
+    // Landlock before ABI 8 cannot restrict all threads. Required coverage
+    // is marked degraded when unavailable, so `require_all` fails closed.
+    // Otherwise the jail must enter single-threaded or fail.
     let abi = match backend {
         "landlock" => {
             #[cfg(target_os = "linux")]
@@ -2725,16 +2534,11 @@ fn project_report_for_backend(
     }
 }
 
-/// Jail guarantee policy (Phase 82 Workstream I, Phase 89 Finding D):
-/// requirements derived from actual workload needs (inherited stdio IPC;
-/// modules/rules arrive over IPC; no new network authority; no child
-/// processes; no new exec), not from the old word "Strict". The
-/// no-network / no-child / no-exec boundary is now authoritative: Linux
-/// installs the corresponding guarantee-selected seccomp categories,
-/// OpenBSD satisfies them via pledge/unveil, macOS fails `Required` for
-/// exec denial (unproven `process*` retention), and Windows fails closed
-/// for access-control guarantees. Do not weaken this set to preserve a
-/// platform support label.
+/// Jail guarantees follow actual workload needs: inherited stdio IPC, no
+/// new network authority, child processes, or exec. Linux installs selected
+/// seccomp categories; OpenBSD uses pledge/unveil. macOS cannot prove exec
+/// denial, and Windows fails closed for access-control guarantees. Keep this
+/// required set intact across platform support differences.
 pub fn jail_guarantee_request() -> SandboxRequest {
     SandboxRequest::new()
         .require(Guarantee::AmbientFilesystemDenied)
@@ -2757,20 +2561,12 @@ pub fn legacy_strict_satisfied_by(report: &EnforcementReport) -> bool {
     report.status_of(Guarantee::FilesystemReadAllowlist) == GuaranteeStatus::Enforced
 }
 
-/// Phase 83 Workstream H: inherited-resource hygiene audit (Unix).
-///
-/// Returns fds >= 3 open at call time (unexpected for a jail child whose
-/// only legitimate inheritance is stdin/stdout/stderr IPC+log). The jail
-/// entry logs these at warn (fd numbers only, never content/paths) so a
-/// leaked listener/admin/mesh/config/secret handle cannot enter silently.
-/// No CLOEXEC/close side effects here (the caller owns lifecycle); Capsicum
-/// closes >= 3 via closefrom at entry, Landlock/seccomp rely on this audit
-/// plus fd-inheritance reporting. Windows handle inheritance is explicit at
-/// spawn time (stdio pipes only; see the closeout).
-///
-/// Portable: iterates 3..1024 with F_GETFD (works on Linux/macOS/BSDs
-/// without /proc). For huge fd tables this is bounded and fast enough at
-/// jail startup (one-time, before untrusted work).
+/// Audit inherited Unix descriptors before jail entry. Returns open fds >= 3,
+/// unexpected when only stdio IPC and logging should be inherited. The caller
+/// owns lifecycle; this function does not close fds or set CLOEXEC. Capsicum
+/// closes them at entry; other backends rely on the audit and inheritance
+/// reporting. Windows inheritance is limited explicitly to stdio pipes. The
+/// portable scan checks fds 3..1024 with `F_GETFD`.
 #[cfg(unix)]
 pub fn audit_inherited_fds() -> Vec<i32> {
     let mut unexpected = Vec::new();
@@ -2803,29 +2599,12 @@ pub(crate) fn compile_sbpl_profile(
     let mut profile = String::new();
     profile.push_str("(version 1)\n");
 
-    // Phase 46 (Workstream C): explicit, non-contradictory defaults.
-    //
-    // Basic = permissive: allow-by-default; only `denied_paths` are blocked.
-    // Read/write lists are emitted as explicit allows for documentation but
-    // do not restrict (allow default permits everything else). No network /
-    // child / resource limits are claimed in Basic.
-    //
-    // Strict = restrictive jail policy: deny-by-default; explicit file
-    // allows for the caller-provided allowlists; explicit denies for
-    // `denied_paths`; explicit `(deny network*)` so the network claim does
-    // not rest on an assumed `deny default` reading; NO `(allow
-    // job-creation)` so child-process creation stays denied by default
-    // (jail helpers must not spawn children). `(allow process*)` +
-    // `(allow signal)` are retained as the minimal lifecycle primitives for
-    // the WASM/YARA jail loop; narrowing them further requires native proof
-    // the jail still runs (documented experimental, see docs/SANDBOXING.md).
-    //
-    // Seatbelt `default` is a fallback: explicit file/network rules override
-    // it for matching operations. Explicit denies are emitted after allows
-    // so overlapping configuration reads as denied in the profile text;
-    // callers must keep allow/deny lists disjoint. Operation wildcards
-    // (`process*`, `file-read*`, `network*`) are required: bare `process`
-    // is an unbound variable (proven by native sandbox_init failure).
+    // Basic is allow-by-default; only `denied_paths` are blocked. Read/write
+    // lists are descriptive; Basic makes no network, child, or resource claim.
+    // Strict denies by default with explicit file/network policy and no child
+    // creation; process/signal access remain for jail lifecycle pending native proof.
+    // Seatbelt denies follow allows, so lists must be disjoint; operation wildcards
+    // (`process*`, `file-read*`, `network*`) are required.
     match level {
         SandboxLevel::Basic => {
             profile.push_str("(allow default)\n");
@@ -2872,7 +2651,7 @@ pub mod darwin {
     };
     use std::path::Path;
 
-    /// macOS Seatbelt backend (Phase 46: experimental, deprecated API).
+    /// macOS Seatbelt backend (experimental, deprecated API).
     ///
     /// Uses the deprecated `sandbox_init` CLI/jail interface, NOT Apple App
     /// Sandbox entitlements. Requires the `macos-sandbox` Cargo feature at
@@ -3038,7 +2817,7 @@ pub mod darwin {
         fn capabilities(&self) -> SandboxCapabilities {
             #[cfg(feature = "macos-sandbox")]
             {
-                // Phase 46 truthfulness (Workstream C/G): level-dependent.
+                // Capabilities vary by sandbox level.
                 // Basic is allow-default (no network/child limits claimed).
                 // Strict denies network explicitly and denies spawn by
                 // omitting job-creation. `process_limits` is numeric bounds
@@ -3129,8 +2908,7 @@ mod tests {
         assert!(!sandbox.capabilities().can_enforce_strict());
     }
 
-    // Phase 46 (Workstream B): SBPL literal escaping. A path value must
-    // never gain an extra SBPL expression.
+    // SBPL literal escaping must not let a path value add an expression.
     #[test]
     fn test_sbpl_escape_plain_and_unicode() {
         assert_eq!(
@@ -3204,7 +2982,6 @@ mod tests {
         }
     }
 
-    // Phase 46 (Workstream C): Basic/Strict profile semantics.
     #[test]
     fn test_sbpl_basic_has_no_contradictory_default() {
         let profile = compile_sbpl_profile(&[], &[], &[], SandboxLevel::Basic).unwrap();
@@ -3263,7 +3040,6 @@ mod tests {
         assert!(matches!(profile, Err(SandboxError::InvalidPath(_))));
     }
 
-    // Phase 89: single-entry + mechanism-selection + receipt-backed reporting.
     struct CountingBackend {
         calls: std::sync::Arc<std::sync::Mutex<usize>>,
         fail: bool,

@@ -6,10 +6,8 @@
 //! through the generation-aware snapshot, and published by the
 //! `synvoid.eggbench-telemetry.v2` bridge as Prometheus samples.
 //!
-//! Every message is injected on the wire. No test calls
-//! `handle_unified_server_worker_heartbeat()` directly: the defect guarded
-//! here was a *missing supervisor dispatch arm* plus a *missing identity
-//! classification*, and only the real connection loop exercises both.
+//! Messages are injected on the wire through the real connection loop, which
+//! exercises both supervisor dispatch and worker identity classification.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -371,7 +369,7 @@ async fn heartbeat_for_unowned_worker_id_creates_no_record() {
     assert!(pm.get_unified_server_worker_metrics(stranger).is_none());
 }
 
-/// Workstream D: the full composition chain — wire heartbeat -> supervisor IPC
+/// The full composition chain — wire heartbeat -> supervisor IPC
 /// dispatch -> `ProcessManager` worker metrics -> generation-aware snapshot ->
 /// v2 telemetry bridge -> Prometheus exposition. At least one gauge and one
 /// monotonic counter must carry the injected non-default value. Bounded

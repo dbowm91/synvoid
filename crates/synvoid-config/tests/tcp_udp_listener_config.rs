@@ -1,6 +1,5 @@
-//! Phase 02: the global `[tcp.protocols]` / `[udp.protocols]` maps are the
-//! only listener source of truth, and configtest rejects definitions that
-//! cannot produce a listener.
+//! The global `[tcp.protocols]` / `[udp.protocols]` maps are the only listener
+//! source of truth; configtest rejects definitions that cannot produce a listener.
 
 use synvoid_config::network::{TcpProtocolConfig, UdpProtocolConfig};
 use synvoid_config::site::{SiteConfig, SitePortConfig, SiteTcpConfig};

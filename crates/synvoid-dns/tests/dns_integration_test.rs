@@ -221,16 +221,9 @@ mod tests {
         use synvoid_dns::wire::{build_error_response, RCODE_NXDOMAIN};
 
         let query = vec![
-            0x12, 0x34, // ID
-            0x01, 0x00, // Flags (standard query)
-            0x00, 0x01, // QDCOUNT
-            0x00, 0x00, // ANCOUNT
-            0x00, 0x00, // NSCOUNT
-            0x00, 0x00, // ARCOUNT
-            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm',
-            0x00, // Name
-            0x00, 0x01, // Type A
-            0x00, 0x01, // Class IN
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, b'e',
+            b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00,
+            0x01,
         ];
 
         let response = build_error_response(&query, RCODE_NXDOMAIN).unwrap();
@@ -414,17 +407,9 @@ mod tests {
         use synvoid_dns::{build_error_response, RCODE_SERVFAIL};
 
         let query = vec![
-            0x12, 0x34, // ID
-            0x01, 0x00, // Flags: standard query
-            0x00, 0x01, // QDCOUNT = 1
-            0x00, 0x00, // ANCOUNT = 0
-            0x00, 0x00, // NSCOUNT = 0
-            0x00, 0x00, // ARCOUNT = 0
-            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', // example
-            0x03, b'c', b'o', b'm', // com
-            0x00, // end
-            0x00, 0x01, // TYPE = A
-            0x00, 0x01, // CLASS = IN
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, b'e',
+            b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00,
+            0x01,
         ];
 
         let response = build_error_response(&query, RCODE_SERVFAIL).unwrap();
@@ -439,18 +424,9 @@ mod tests {
         use synvoid_dns::{build_error_response, RCODE_FORMERR};
 
         let query = vec![
-            0xAB, 0xCD, // ID
-            0x01, 0x00, // Flags: standard query
-            0x00, 0x01, // QDCOUNT = 1
-            0x00, 0x00, // ANCOUNT = 0
-            0x00, 0x00, // NSCOUNT = 0
-            0x00, 0x00, // ARCOUNT = 0
-            0x03, b'w', b'w', b'w', // www
-            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', // example
-            0x03, b'c', b'o', b'm', // com
-            0x00, // end
-            0x00, 0x01, // TYPE = A
-            0x00, 0x01, // CLASS = IN
+            0xAB, 0xCD, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, b'w',
+            b'w', b'w', 0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm',
+            0x00, 0x00, 0x01, 0x00, 0x01,
         ];
 
         let response = build_error_response(&query, RCODE_FORMERR).unwrap();
@@ -467,18 +443,9 @@ mod tests {
         use synvoid_dns::{build_error_response, RCODE_REFUSED};
 
         let query = vec![
-            0x01, 0x02, // ID
-            0x01, 0x00, // Flags: standard query
-            0x00, 0x01, // QDCOUNT = 1
-            0x00, 0x00, // ANCOUNT = 0
-            0x00, 0x00, // NSCOUNT = 0
-            0x00, 0x00, // ARCOUNT = 0
-            0x04, b't', b'e', b's', b't', // test
-            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', // example
-            0x03, b'c', b'o', b'm', // com
-            0x00, // end
-            0x00, 0x1C, // TYPE = AAAA
-            0x00, 0x01, // CLASS = IN
+            0x01, 0x02, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, b't',
+            b'e', b's', b't', 0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o',
+            b'm', 0x00, 0x00, 0x1C, 0x00, 0x01,
         ];
 
         let response = build_error_response(&query, RCODE_REFUSED).unwrap();
@@ -495,18 +462,9 @@ mod tests {
         use synvoid_dns::{build_error_response, RCODE_NXDOMAIN};
 
         let query = vec![
-            0x99, 0x88, // ID
-            0x01, 0x00, // Flags: standard query
-            0x00, 0x01, // QDCOUNT = 1
-            0x00, 0x00, // ANCOUNT = 0
-            0x00, 0x00, // NSCOUNT = 0
-            0x00, 0x00, // ARCOUNT = 0
-            0x08, b'n', b'o', b'n', b'e', b'x', b'i', b's', b't', // nonexistent
-            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', // example
-            0x03, b'c', b'o', b'm', // com
-            0x00, // end
-            0x00, 0x0C, // TYPE = PTR
-            0x00, 0x01, // CLASS = IN
+            0x99, 0x88, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, b'n',
+            b'o', b'n', b'e', b'x', b'i', b's', b't', 0x07, b'e', b'x', b'a', b'm', b'p', b'l',
+            b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x0C, 0x00, 0x01,
         ];
 
         let response = build_error_response(&query, RCODE_NXDOMAIN).unwrap();
@@ -644,17 +602,9 @@ mod tests {
         let validator = DnsQueryValidator::new();
 
         let valid_query = vec![
-            0x00, 0x01, // ID
-            0x01, 0x00, // Flags: standard query
-            0x00, 0x01, // QDCOUNT = 1
-            0x00, 0x00, // ANCOUNT = 0
-            0x00, 0x00, // NSCOUNT = 0
-            0x00, 0x00, // ARCOUNT = 0
-            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', // example
-            0x03, b'c', b'o', b'm', // com
-            0x00, // end
-            0x00, 0x01, // TYPE = A
-            0x00, 0x01, // CLASS = IN
+            0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, b'e',
+            b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00,
+            0x01,
         ];
 
         let result = validator.validate_query(&valid_query);
@@ -668,12 +618,7 @@ mod tests {
         let validator = DnsQueryValidator::new();
 
         let mut query = vec![
-            0x00, 0x01, // ID
-            0x01, 0x00, // Flags: standard query
-            0x00, 0x01, // QDCOUNT = 1
-            0x00, 0x00, // ANCOUNT = 0
-            0x00, 0x00, // NSCOUNT = 0
-            0x00, 0x00, // ARCOUNT = 0
+            0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ];
 
         query.push(64);
@@ -693,12 +638,7 @@ mod tests {
         let validator = DnsQueryValidator::new();
 
         let mut query = vec![
-            0x00, 0x01, // ID
-            0x01, 0x00, // Flags: standard query
-            0x00, 0x01, // QDCOUNT = 1
-            0x00, 0x00, // ANCOUNT = 0
-            0x00, 0x00, // NSCOUNT = 0
-            00, 0x00, // ARCOUNT = 0
+            0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 00, 0x00,
         ];
 
         for _ in 0..20 {
@@ -719,17 +659,9 @@ mod tests {
         let validator = DnsQueryValidator::new();
 
         let query = vec![
-            0x00, 0x01, // ID
-            0x01, 0x00, // Flags: standard query
-            0x00, 0x01, // QDCOUNT = 1
-            0x00, 0x00, // ANCOUNT = 0
-            0x00, 0x00, // NSCOUNT = 0
-            0x00, 0x00, // ARCOUNT = 0
-            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', // example
-            0x03, b'c', b'o', b'm', // com
-            0x00, // end
-            0x00, 0x00, // TYPE = 0 (invalid)
-            0x00, 0x01, // CLASS = IN
+            0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, b'e',
+            b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x00, 0x00,
+            0x01,
         ];
 
         let result = validator.validate_query(&query);

@@ -40,7 +40,6 @@ fn test_recursive_query_forwarded() {
     let (zones, zone_trie, ecs) = support::setup();
     let ctx = support::make_ctx(&zones, &zone_trie, &ecs);
 
-    // Query for a known authoritative record
     let query = support::build_query(0x6002, "www.test.local", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
@@ -56,7 +55,6 @@ fn test_recursive_cache_bypass_control_plane() {
     let (zones, zone_trie, ecs) = support::setup();
     let ctx = support::make_ctx(&zones, &zone_trie, &ecs);
 
-    // Verify cache is None in the test context
     assert!(
         ctx.cache.is_none(),
         "Test context should have cache=None to verify bypass"
@@ -98,7 +96,6 @@ fn test_recursive_cache_bypass_control_plane() {
 fn test_recursive_depth_limit() {
     let (zones, zone_trie, ecs) = support::setup();
 
-    // Add a self-referencing CNAME
     zones.update_zone("test.local", |zone| {
         zone.records.insert(
             ("loop".to_string(), RecordType::CNAME),
@@ -114,7 +111,6 @@ fn test_recursive_depth_limit() {
 
     let ctx = support::make_ctx(&zones, &zone_trie, &ecs);
 
-    // Query the CNAME loop
     let query = support::build_query(0x6005, "loop.test.local", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for CNAME loop");

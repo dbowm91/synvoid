@@ -13,7 +13,6 @@ mod mesh_lifecycle_tests {
         // builders and returns expected task specifications.
         let timeout = Duration::from_secs(5);
 
-        // Simulate topology build task spec validation
         let result = tokio::time::timeout(timeout, async {
             // Topology builder would normally be initialized here
             // For now, verify the test infrastructure works
@@ -28,7 +27,6 @@ mod mesh_lifecycle_tests {
     #[tokio::test]
     #[ignore = "stub smoke test: needs real MeshStartupStage DHT-init harness"]
     async fn mesh_startup_stage_records_dht_init() {
-        // Verify MeshStartupStage records DHT initialization snapshots
         let timeout = Duration::from_secs(5);
 
         let result = tokio::time::timeout(timeout, async {

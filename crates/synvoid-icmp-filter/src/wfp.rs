@@ -1,20 +1,10 @@
-//! Windows Filtering Platform (WFP) ICMP backend — primary Windows lane.
+//! Windows Filtering Platform (WFP) ICMP backend.
 //!
-//! Outcome A (Phase 86): WFP is the supported Windows enforcement lane.
-//! Phase 87 adds failure-safe replacement and live verification:
-//! - provider + sublayer GUIDs derived deterministically from the table
-//!   name scope every object this backend owns;
-//! - replacement installs inside ONE engine transaction (delete superseded
-//!   IDs + ensure provider/sublayer + add new filters, single commit), so a
-//!   commit failure rolls back instead of destroying working enforcement;
-//! - readback enumerates live filters and checks tracked IDs against our
-//!   provider GUID (`Verified` / `Drifted` / `Unknown`, never assumed).
-//!
-//! Filters are dynamic-session owned: process exit removes them, so crash
-//! recovery needs no stale sweep (documented restart semantics).
-//!
-//! No rate limiting (constructor rejects it). Cross-compilation is compile
-//! evidence only; native proof is Phase 88.
+//! Provider and sublayer GUIDs are scoped to the table name. Replacement uses
+//! one engine transaction, so a failed commit preserves working enforcement.
+//! Readback verifies owned filters against the provider GUID; unknown or
+//! drifted state is never assumed applied. Dynamic-session filters disappear
+//! when the process exits. Rate limiting is unsupported.
 
 use crate::{
     config::{Direction, IcmpFilterConfig, IcmpTypeRule},

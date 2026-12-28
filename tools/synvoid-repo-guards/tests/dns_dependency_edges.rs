@@ -1,33 +1,9 @@
-//! Dependency-edge gates for the `synvoid-dns` runtime-DTO campaign.
+//! Dependency-edge gates for the `synvoid-dns` runtime crate.
 //!
-//! Phases 125–130 progressively remove `synvoid-dns`'s edges to the
-//! persistence and shared-utility crates, so that the DNS crate depends only
-//! on its DNS-owned runtime vocabulary plus genuine providers.
-//!
-//! These gates read `crates/synvoid-dns/Cargo.toml` rather than counting
-//! source references: a dependency edge is a manifest fact, and a source scan
-//! cannot distinguish "the crate may name this type" from "the crate links
-//! this crate". Each gate is added by the phase that owns the removal, so a
-//! regression is attributed to the phase that introduced it.
-//!
-//! | Edge | Removed by | Gate |
-//! |------|-----------|------|
-//! | `synvoid-config` | Phase 128 | `synvoid_dns_has_no_config_edge` |
-//! | `synvoid-core` | Phase 129 | `synvoid_dns_has_no_core_edge` |
-//! | `synvoid-utils` | Phase 129 | `synvoid_dns_has_no_utils_edge` |
-//! | `synvoid-tls` | Phase 134 | `synvoid_dns_has_no_tls_edge` |
-//! | `synvoid-geoip` | Phase 135 | `synvoid_dns_has_no_geoip_edge` |
-//!
-//! All five are live as of Phase 135. The DNS crate now depends only on its
-//! own runtime vocabulary, the `synvoid-dnssec-keystore` custody boundary, and
-//! the optional `synvoid-mesh`. Provider inversion for mesh remains out of
-//! scope, so that edge is the qualification target Phase 136 measures against:
-//! mesh is a distributed-authority surface, not a narrow seam.
-//!
-//! Section 5 (Phase 133) gates the *provider seams* rather than the dependency
-//! edges: the TLS seam must stay one-way for key custody and provider-internal
-//! for reload, and the GeoIP seam must stay exactly two methods wide. Those
-//! gates are what make Phases 134 and 135 mechanical rather than exploratory.
+//! Manifest checks verify that persistence and shared-utility dependencies stay
+//! outside the DNS crate. Source checks separately prevent aliases from
+//! restoring those edges and keep DNS-owned TLS, GeoIP, and DHT capabilities
+//! narrow. The optional `synvoid-mesh` edge remains explicitly feature-gated.
 
 use std::path::Path;
 
@@ -128,22 +104,18 @@ fn assert_no_edge(edge: &str, context: &str) {
 
 #[test]
 fn synvoid_dns_has_no_config_edge() {
-    // Phase 128: every persisted DNS section (`dnssec`, `zones`, TSIG, HSM,
-    // anycast) is converted to DNS-owned runtime values, so the crate no
-    // longer links the crate that owns the persisted schema.
+    // Persisted DNS sections are represented by DNS-owned runtime values.
     assert_no_edge("synvoid-config", "synvoid_dns_has_no_config_edge");
 }
 
 #[test]
 fn synvoid_dns_has_no_core_edge() {
-    // Phase 129: timestamps and net helpers move to `std` / crate-local code.
     assert_no_edge("synvoid-core", "synvoid_dns_has_no_core_edge");
 }
 
 #[test]
 fn synvoid_dns_has_no_utils_edge() {
-    // Phase 129: the shared utility helpers are inlined or replaced with
-    // library equivalents.
+    // Shared utility helpers use local or standard-library implementations.
     assert_no_edge("synvoid-utils", "synvoid_dns_has_no_utils_edge");
 }
 
@@ -154,23 +126,11 @@ fn synvoid_dns_has_no_tls_edge() {
 
 #[test]
 fn synvoid_dns_has_no_geoip_edge() {
-    // Phase 135: DNS asks a narrow question — country and ASN for an address —
-    // through the DNS-owned `CountryLookup` capability, implemented in
-    // composition over `Arc<GeoIpManager>`. `CountryInfo` is a *new* DNS type,
-    // not a re-export, precisely so this edge can go.
     assert_no_edge("synvoid-geoip", "synvoid_dns_has_no_geoip_edge");
 }
 
-// ---------------------------------------------------------------------------
-// 4. Source-level gate: the neutralized helpers stay DNS-owned
-// ---------------------------------------------------------------------------
-
-/// The manifest gates prove the *edge* is gone. This gate proves the crate did
-/// not keep calling the removed helpers through a re-export, a `use` alias, or
-/// a dev-dependency escape hatch.
-///
-/// Mesh-gated code is included on purpose: Phase 129 Workstream D requires
-/// that the optional mesh feature cannot restore the utils dependency.
+/// Checks that source aliases and feature-gated code do not restore removed
+/// helper dependencies after the manifest edge is removed.
 #[test]
 fn production_source_names_neither_neutralized_helper_crate() {
     let root = workspace_root();
@@ -217,18 +177,10 @@ fn production_source_names_neither_neutralized_helper_crate() {
     violations.assert_ok("production_source_names_neither_neutralized_helper_crate");
 }
 
-// ---------------------------------------------------------------------------
-// 5. Provider-seam gates (Phase 133 evidence)
-// ---------------------------------------------------------------------------
-//
-// Phase 133 adds the evidence that Phases 134 and 135 invert against. These
-// gates pin the *seam's* shape, not just the dependency edge, so a widened
-// surface is attributed to the phase that widened it.
+// Provider-seam gates pin capability shape as well as dependency edges.
 
-/// Phase 133 A-3: private-key custody is one-way. `synvoid-tls` reads, validates,
-/// and loads key material; `synvoid-dns` may only ever receive
-/// `Arc<rustls::ServerConfig>`. If DNS can name key material, the DNSSEC-style
-/// one-way custody rule is broken for the TLS path too.
+/// TLS key custody stays in `synvoid-tls`; DNS receives only an
+/// `Arc<rustls::ServerConfig>`.
 #[test]
 fn dns_never_names_tls_private_key_material() {
     let root = workspace_root();
@@ -270,11 +222,8 @@ fn dns_never_names_tls_private_key_material() {
     violations.assert_ok("dns_never_names_tls_private_key_material");
 }
 
-/// Phase 133 A-2: certificate reload is entirely provider-internal. The
-/// broadcast channel, the filesystem watcher, and the load entry point are all
-/// `synvoid-tls` / composition concerns. If DNS reaches any of them, then a
-/// DNS-owned trait in Phase 134 would have to model reload as well, which is
-/// exactly the coupling this gate forbids.
+/// Certificate reload stays in TLS and composition; the DNS-owned capability
+/// must not expose watcher, broadcast, or key-loading details.
 #[test]
 fn dns_does_not_drive_certificate_reload() {
     let root = workspace_root();
@@ -308,25 +257,9 @@ fn dns_does_not_drive_certificate_reload() {
     violations.assert_ok("dns_does_not_drive_certificate_reload");
 }
 
-/// Phase 133 B-6, superseded by Phase 135.
-///
-/// This gate originally asserted that the GeoIP provider surface reached from
-/// `synvoid-dns` was exactly `{get_country_info, get_asn_info}`. After Phase 135
-/// those two methods no longer exist in the DNS crate at all: the seam is the
-/// DNS-owned `CountryLookup` capability, and the concrete provider methods are
-/// named only in composition.
-///
-/// The *intent* — "the seam is exactly two methods wide, and nothing wider" — is
-/// now enforced more strictly by two Phase 135 gates:
-///
-/// - `dns_source_names_no_geoip_provider_symbol` forbids the provider method
-///   names outright, so a third call cannot be added;
-/// - `dns_declares_exactly_the_two_geo_capability_methods` pins the two
-///   evidenced signatures on the capability itself.
-///
-/// Rather than keep a gate whose assertion is "these two names appear exactly
-/// once", which is now vacuously false, the old gate is removed and its intent
-/// is carried by the two that can actually fail.
+/// The DNS-owned country-lookup capability must declare exactly two methods.
+/// Provider symbols remain in composition, and the source-level gates prevent
+/// widening the capability or naming provider methods from DNS.
 #[test]
 fn dns_geo_seam_width_is_enforced_by_the_capability_gates() {
     let root = workspace_root();
@@ -348,16 +281,8 @@ fn dns_geo_seam_width_is_enforced_by_the_capability_gates() {
     );
 }
 
-/// Phase 133 A-6: the encrypted-transport TLS contract is **duplicated**, not
-/// shared. DoT and DoH go through `SecureDnsServerBase::create_tls_acceptor`;
-/// DoQ is QUIC and has its own `DoqServer::create_tls_config`, because `quinn`
-/// needs a `QuicServerConfig` and `DoqRuntimeConfig` does not implement
-/// `DnsServerConfig`.
-///
-/// Both copies hardcode the same two literals, and both call the same single
-/// provider method. Phase 134 replaces that method with a trait, and an
-/// inversion that updates one copy and not the other would silently give DoQ
-/// different diagnostics from DoT and DoH. This gate keeps the two in step.
+/// DoT/DoH and DoQ keep matching TLS error text while using separate TLS
+/// configuration paths for stream and QUIC transports.
 #[test]
 fn encrypted_transport_error_contract_is_duplicated_consistently() {
     let root = workspace_root();
@@ -385,9 +310,6 @@ fn encrypted_transport_error_contract_is_duplicated_consistently() {
         }
     }
 
-    // The provider seam itself is one call in each copy. Phase 134 replaced the
-    // concrete `build_server_config()` call with the DNS-owned
-    // `SecureTransportConfig::server_config()`.
     for (name, source) in [("secure_server.rs", &base), ("doq.rs", &doq)] {
         let calls = source.matches(".server_config()").count();
         assert_eq!(
@@ -405,22 +327,9 @@ fn encrypted_transport_error_contract_is_duplicated_consistently() {
     violations.assert_ok("encrypted_transport_error_contract_is_duplicated_consistently");
 }
 
-/// Phase 137: ALPN is chosen **per transport at the DNS call site**, and the
-/// three encrypted transports deliberately do not share one value.
-///
-/// This gate exists because the shared builder is a trap. DoT and DoH both call
-/// `SecureDnsServerBase::create_tls_acceptor`, and the obvious implementation —
-/// give the shared builder an ALPN value — is wrong for one of them:
-///
-/// | Transport | Advertises | Why |
-/// |---|---|---|
-/// | DoT | nothing | RFC 7858 defines none; a non-empty `our_protocols` makes rustls *require* a match and rejects clients that offer none |
-/// | DoH | `h2` | HTTP/2-only by construction (`hyper::server::conn::http2::Builder`) |
-/// | DoQ | `doq` | RFC 9250 — already correct before this phase, and must stay that way |
-///
-/// So the gate pins four things: the shared base hardcodes **no** protocol, each
-/// stream transport passes its own constant, and DoQ keeps the `doq` value it
-/// already had and is not routed through the base.
+/// ALPN is selected per encrypted transport: DoT advertises none, DoH uses
+/// `h2`, and DoQ uses `doq`. The shared TLS builder must not hardcode a protocol.
+/// RFC 7858 defines no DoT ALPN; RFC 9250 defines DoQ's `doq` identifier.
 #[test]
 fn encrypted_transport_alpn_is_per_transport() {
     let root = workspace_root();
@@ -536,16 +445,8 @@ fn encrypted_transport_alpn_is_per_transport() {
     violations.assert_ok("encrypted_transport_alpn_is_per_transport");
 }
 
-// ---------------------------------------------------------------------------
-// 6. TLS provider-inversion gates (Phase 134)
-// ---------------------------------------------------------------------------
-
-/// Phase 134: the manifest gate proves the edge is gone. This gate proves the
-/// crate did not keep naming the provider through a `use` alias, a fully
-/// qualified path, or a doc-link that would pull the crate back in.
-///
-/// Comments and doc comments are exempt, because the DNS-owned capabilities
-/// document *what* they replace — that is provenance, not a dependency.
+/// Source scanning catches aliases and qualified provider paths that could
+/// restore the dependency; comments are excluded from the scan.
 #[test]
 fn dns_source_names_no_tls_provider_symbol() {
     let root = workspace_root();
@@ -590,9 +491,8 @@ fn dns_source_names_no_tls_provider_symbol() {
     violations.assert_ok("dns_source_names_no_tls_provider_symbol");
 }
 
-/// Phase 134: the two DNS-owned capabilities must stay the *only* way DNS
-/// reaches a provider. Named here because a gate that only checks an absence
-/// cannot catch a trait quietly widened with a third method.
+/// The DNS-owned capabilities are the only provider access and must not gain
+/// additional methods.
 #[test]
 fn dns_declares_exactly_the_two_tls_capabilities() {
     let root = workspace_root();
@@ -634,14 +534,8 @@ fn dns_declares_exactly_the_two_tls_capabilities() {
     violations.assert_ok("dns_declares_exactly_the_two_tls_capabilities");
 }
 
-// ---------------------------------------------------------------------------
-// 7. GeoIP provider-inversion gates (Phase 135)
-// ---------------------------------------------------------------------------
-
-/// Phase 135: the manifest gate proves the edge is gone; this gate proves the
-/// crate did not keep naming the provider through a `use` alias, a fully
-/// qualified path, or — the mistake that would silently keep the edge alive —
-/// a re-export of the provider's own result type.
+/// Source scanning catches provider aliases, qualified paths, and re-exports
+/// that would restore the GeoIP dependency.
 #[test]
 fn dns_source_names_no_geoip_provider_symbol() {
     let root = workspace_root();
@@ -686,9 +580,8 @@ fn dns_source_names_no_geoip_provider_symbol() {
     violations.assert_ok("dns_source_names_no_geoip_provider_symbol");
 }
 
-/// Phase 135: the DNS-owned capability must declare exactly the two evidenced
-/// methods over the DNS-owned result type. Asserting the exact signatures means
-/// a change fails here instead of quietly widening the seam.
+/// The DNS-owned country-lookup capability has exactly two signatures over its
+/// own result type.
 #[test]
 fn dns_declares_exactly_the_two_geo_capability_methods() {
     let root = workspace_root();
@@ -727,31 +620,8 @@ fn dns_declares_exactly_the_two_geo_capability_methods() {
     violations.assert_ok("dns_declares_exactly_the_two_geo_capability_methods");
 }
 
-/// Phase 138: the F-17 tripwire is **deleted**, not weakened — its own assert
-/// message instructed exactly that ("delete this gate in that phase rather
-/// than weakening it here").
-///
-/// ## Two properties of the deleted gate, recorded because the Phase 135
-/// closeout described it wrongly
-///
-/// 1. It was **substring-based, not semantic**: it flagged any line under
-///    `src/` containing `GeoIpManager::new(`, so a `type G = GeoIpManager;` plus
-///    `G::new(...)` would not trip it. The Phase 136 claim that wiring is
-///    "impossible by accident" overstated the mechanism.
-/// 2. It had **no `#[cfg(test)]` awareness** — it only skipped lines whose
-///    `trim_start` began with `//`, so an in-file test module outside `src/geo/`
-///    would trip it, while the Phase 135 closeout claimed it failed only on
-///    "non-test" files.
-/// 3. It **exempted `src/geo/` entirely** — which is where the construction
-///    naturally belongs. So it would not have fired even for a legitimate
-///    wiring; it only prevented construction *outside* the adapter module.
-///    That is a third way it was weaker than described.
-///
-/// ## The positive invariant that replaces it
-///
-/// A gate that only checks an absence cannot notice when the thing it forbade
-/// becomes the thing that is required. This one asserts the wiring exists, so
-/// deleting the seam is now a failure rather than a silent regression.
+/// Positive wiring gate: composition must build the GeoIP provider from config
+/// and pass its DNS-owned capability to the DNS server.
 #[test]
 fn geoip_capability_is_wired_through_composition() {
     let root = workspace_root();
@@ -778,8 +648,7 @@ fn geoip_capability_is_wired_through_composition() {
                 .to_string(),
         );
     }
-    // A disabled section must yield no capability: Phase 135 F-2 made
-    // "no provider" and "provider that answers no" opposite behaviors.
+    // A disabled section yields no capability; an answerless provider is distinct.
     if !provider.contains("if !config.enabled {") {
         violations.push(
             "`country_lookup_from_config` must return `None` for a disabled section; \
@@ -789,8 +658,6 @@ fn geoip_capability_is_wired_through_composition() {
         );
     }
 
-    // 2. Composition actually passes the capability into the DNS server. A
-    //    hardcoded `None` here is the exact F-17 defect.
     if !resources.contains("country_lookup_from_config(") {
         violations.push(
             "`src/server/resources.rs` must build the DNS country-lookup capability \
@@ -807,10 +674,6 @@ fn geoip_capability_is_wired_through_composition() {
         );
     }
 
-    // 3. The configuration source exists. This is the check that would have
-    //    caught the real blocker: `GeoIpConfig` was declared and consumed by
-    //    `synvoid-geoip`, but no config struct owned a `geoip` field, so
-    //    `[geoip]` was not a real section.
     if !main_config.contains("pub geoip: GeoIpConfig,") {
         violations.push(
             "`MainConfig` must own a `geoip: GeoIpConfig` field. Without it the type \
@@ -827,8 +690,6 @@ fn geoip_capability_is_wired_through_composition() {
         );
     }
 
-    // 4. The DNS side must accept the capability rather than hardcoding it.
-    //    This is the line the phase was opened to remove.
     if server.contains("let geoip_lookup = None;") {
         violations.push(
             "`crates/synvoid-dns/src/server/mod.rs` must not hardcode \
@@ -854,16 +715,8 @@ fn geoip_capability_is_wired_through_composition() {
     violations.assert_ok("geoip_capability_is_wired_through_composition");
 }
 
-/// Phase 139, gate 1 — the DHT advisory surface is inverted, so no
-/// `synvoid-dns` source outside the anycast cluster may name a concrete
-/// `synvoid-mesh` type.
-///
-/// The check is deliberately *scoped to the residual*, not "no mesh symbols
-/// anywhere": the anycast broadcast cluster (`anycast_sync.rs`) still holds the
-/// live verification transport and the `MeshMessage` protobuf, and Phase 139
-/// explicitly did not wire it. A blanket ban would either fail today or force
-/// the residual to be silently deleted. What must hold is that the ban is
-/// **exactly** the residual — anything else is a reintroduced concrete edge.
+/// Outside `anycast_sync.rs`, DNS source cannot name concrete mesh types. The
+/// anycast cluster is the only explicitly retained mesh-dependent module.
 #[test]
 fn dns_names_no_mesh_provider_type_outside_the_anycast_cluster() {
     let root = workspace_root();
@@ -893,10 +746,8 @@ fn dns_names_no_mesh_provider_type_outside_the_anycast_cluster() {
             ] {
                 if trimmed.contains(forbidden) {
                     violations.push(format!(
-                        "{rel}:{} names `{forbidden}`. Phase 139 replaced the advisory \
-                         DHT surface with the DNS-owned `DhtRecordStore` and \
-                         `DhtGlobalLocator` capabilities; a concrete provider type here \
-                         would restore the edge this phase removed",
+                        "{rel}:{} names `{forbidden}`; DNS uses the `DhtRecordStore` and \
+                         `DhtGlobalLocator` capabilities instead of concrete provider types",
                         index + 1
                     ));
                 }
@@ -907,14 +758,8 @@ fn dns_names_no_mesh_provider_type_outside_the_anycast_cluster() {
     violations.assert_ok("dns_names_no_mesh_provider_type_outside_the_anycast_cluster");
 }
 
-/// Phase 139, gate 2 — pin the residual that gate 1 carves out.
-///
-/// Without this, the carve-out above is an open-ended exemption: `anycast_sync.rs`
-/// could accumulate every mesh type the crate once had and the gate would still
-/// pass. The measured residual at the end of Phase 139 is three types in one
-/// file. Both directions matter — growing it is an unrecorded regression,
-/// shrinking it is good news that must be re-measured and re-recorded rather
-/// than absorbed.
+/// Pin the allowed mesh type names in `anycast_sync.rs` so the exception stays
+/// limited and any growth is reported.
 #[test]
 fn mesh_anycast_cluster_remains_the_only_named_residual() {
     let root = workspace_root();
@@ -931,8 +776,6 @@ fn mesh_anycast_cluster_remains_the_only_named_residual() {
         );
     } else {
         let source = read(&residual);
-        // `synvoid_mesh::config::MeshNodeRole`, `synvoid_mesh::protocol::MeshMessage`,
-        // `synvoid_mesh::transport::MeshTransport`.
         let mut seen: Vec<&str> = Vec::new();
         for symbol in ["MeshNodeRole", "MeshMessage", "MeshTransport"] {
             if source.contains(symbol) {
@@ -966,12 +809,8 @@ fn mesh_anycast_cluster_remains_the_only_named_residual() {
     violations.assert_ok("mesh_anycast_cluster_remains_the_only_named_residual");
 }
 
-/// Phase 139, gate 3 — the seam shape itself.
-///
-/// A source scan cannot tell an inverted seam from a renamed one, so pin the
-/// declaration sites: the two DNS-owned traits exist, and the registry holds
-/// them as `Arc<dyn …>`. A concrete `Option<RecordStoreManager>` back in the
-/// registry struct is the exact regression this gate exists to catch.
+/// Pin the DNS-owned DHT traits and ensure the registry stores trait objects,
+/// not concrete mesh providers.
 #[test]
 fn dht_capability_seam_is_inverted_in_the_registry() {
     let root = workspace_root();
@@ -1029,14 +868,8 @@ fn dht_capability_seam_is_inverted_in_the_registry() {
     violations.assert_ok("dht_capability_seam_is_inverted_in_the_registry");
 }
 
-/// Phase 139, gate 4 — positive wiring gate.
-///
-/// `with_config` hardcoding the DHT fields to `None` is what made all nine
-/// `if let Some(ref …)` reads dead, and the provider existing without a caller is
-/// what made `attach_dht_capabilities` a decoration. This asserts both halves:
-/// the fields are still `None` by default (correct — a registry is not a DHT),
-/// and composition really does attach a provider and bind the registry to the
-/// live DNS server.
+/// Verify that composition attaches DHT capabilities to the live registry and
+/// DNS server; empty registry defaults remain valid.
 #[test]
 fn mesh_dht_capability_is_wired_through_composition() {
     let root = workspace_root();
@@ -1111,13 +944,8 @@ fn mesh_dht_capability_is_wired_through_composition() {
     violations.assert_ok("mesh_dht_capability_is_wired_through_composition");
 }
 
-/// Phase 139, gate 5 — the late-binding cell, and the ACME defect it repairs.
-///
-/// `setup_acme` did `let _server = (*dns_server).clone().with_acme_dns_challenges(…)`
-/// and dropped the clone, so ACME DNS-01 support was never attached for the life
-/// of the process while logging that it was. That is a silent capability loss:
-/// the guard has to name the dropped-clone shape, not just require a setter to
-/// exist, because a setter that nothing calls reproduces it exactly.
+/// Verify that ACME and mesh capabilities are attached to the live DNS server
+/// through shared late-binding cells.
 #[test]
 fn dns_server_capabilities_are_bound_on_the_live_server() {
     let root = workspace_root();

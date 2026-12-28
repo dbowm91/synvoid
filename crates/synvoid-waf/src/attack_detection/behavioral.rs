@@ -365,7 +365,6 @@ mod tests {
         let ip: IpAddr = "203.0.113.42".parse().unwrap();
         let headers = http::HeaderMap::new();
 
-        // The shard is `hash(ip) & (N - 1)`, stable for this IP.
         let shard = BehavioralEngine::shard_index(ip);
         assert_eq!(
             shard,
@@ -408,7 +407,6 @@ mod tests {
             "1 constructor + 3 recorded requests"
         );
 
-        // Thresholds the detector reads (mod.rs: entropy > 5.0, variance < 5).
         assert!(
             features.timing_variance_ms < 5,
             "back-to-back requests must keep the variance signal firing, got {}",

@@ -1,20 +1,10 @@
-//! No-silent-downgrade adversarial tests (Phase 84 Workstream C).
+//! Adversarial tests for fail-closed sandbox behavior.
 //!
-//! Deterministic fake-backend tests proving every required-path failure
-//! mode fails closed:
-//! - capability probe says present but installation fails;
-//! - prepare succeeds but entry fails;
-//! - partial enforcement of one required guarantee;
-//! - optional guarantee unsupported (success + honest report);
-//! - thread-scope mismatch;
-//! - backend resource guard dropped unexpectedly (retention discipline);
-//! - nested/repeated sandbox entry;
-//! - conflicting allow/deny policy;
-//! - unsupported explicit deny under an allowed Landlock ancestor;
-//! - Windows outer-job conflict (typed, portable variant check; native
-//!   behavior proven on Windows hosts);
-//! - disabled/old Landlock ABI (typed, portable; native probe on Linux);
-//! - seccomp install failure (typed EntryFailed path; native on Linux).
+//! Fake backends cover probe/install and prepare/entry failures, partial or
+//! unsupported guarantees, thread-scope mismatch, lost resource guards, nested
+//! entry, conflicting policies, and explicit deny under allowed ancestors.
+//! Portable checks cover Windows job conflicts and old Landlock ABIs; native
+//! probes cover Landlock and seccomp failures on their supported hosts.
 
 use synvoid_platform::sandbox::{
     EnforcementReport, Guarantee, GuaranteeDecision, GuaranteeStatus, SandboxError, SandboxRequest,

@@ -1,12 +1,7 @@
-//! Phase 04: one worker by default; `workers > 1` is an explicit opt-in.
+//! The worker pool defaults to one worker; more require explicit opt-in.
 //!
-//! These tests pin the process-model contract:
-//!
-//! - omitting `[defaults.worker_pool]` must start exactly one
-//!   `UnifiedServerWorker`;
-//! - a second worker requires `allow_multi_worker = true`;
-//! - the admin panel's worker-local state makes the opt-in mandatory when
-//!   `[admin].enabled = true`.
+//! The admin panel's worker-local state also requires acknowledgement when
+//! `[admin].enabled = true`.
 
 use synvoid_config::{DefaultsConfig, MainConfig, WorkerPoolDefaults};
 

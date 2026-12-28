@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manual-only multi-service benchmark driver (Phase 10).
+"""Manual-only multi-service benchmark driver.
 
 This harness starts SynVoid from a built binary, starts local upstreams, runs
 load through external tools (oha/h2load) or a stdlib Python client, samples the

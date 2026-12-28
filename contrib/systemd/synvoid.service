@@ -93,10 +93,8 @@ Environment=SYNVOID_ADMIN_UI_DIR=/opt/synvoid/admin-ui/dist
 # the only lever. StateDirectory= creates the target directory.
 Environment=XDG_DATA_HOME=/var/lib/synvoid
 
-# NOTE: no `WatchdogSec`. SynVoid never calls `sd_notify(3)` — the `sd-notify`
-# dependency was removed (see plans/root_dependency_ownership.md) — so
-# `WatchdogSec=30s` made systemd consider the service hung, kill it every 30
-# seconds, and (with Restart=always) turn that into a restart loop.
+# NOTE: no WatchdogSec. SynVoid never calls sd_notify(3), so systemd would
+# consider the service hung and restart it in a loop.
 
 [Install]
 WantedBy=multi-user.target

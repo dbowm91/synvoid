@@ -629,8 +629,6 @@ fn test_signed_record_needs_refresh() {
     }
 }
 
-// ── Regional Hub Routing Tests ───────────────────────────────────
-
 fn make_hub_peer(id: &str, country: &str, lat: f64, lon: f64, is_global: bool) -> PeerContact {
     let geo = GeoInfo {
         country: Some(country.to_string()),
@@ -693,7 +691,6 @@ fn test_hub_selection_selects_global_peers() {
 
     let hubs = hub.get_hubs();
     assert!(!hubs.is_empty());
-    // Global peers should be preferred (score 50 vs 0)
     let has_global = hubs.iter().any(|h| h.is_global);
     assert!(
         has_global,
@@ -756,15 +753,12 @@ fn test_hub_reputation_threshold_fallback() {
     };
     let hub = RegionalHub::new(config, GeoRoutingConfig::default());
 
-    // No peer can have reputation 100 without being global+trusted+low-latency
-    // But with non-global non-trusted peers, it should fall back to best available
     let peers = vec![
         make_hub_peer("normal1", "US", 37.7749, -122.4194, false),
         make_hub_peer("normal2", "US", 34.0522, -118.2437, false),
     ];
 
     hub.update_peers(peers);
-    // Fallback should still select hubs
     let hubs = hub.get_hubs();
     assert!(!hubs.is_empty(), "Expected fallback hub selection");
 }
@@ -877,7 +871,6 @@ fn test_find_closest_via_hubs_different_target_region() {
     };
 
     let result = hub.find_closest_via_hubs(&target, Some(&target_geo), 10);
-    // Should include both US (local) and DE (target) hubs
     let countries: Vec<_> = result
         .iter()
         .filter_map(|p| p.geo.as_ref().and_then(|g| g.country.clone()))
@@ -929,7 +922,6 @@ fn test_routing_table_hybrid_fallback() {
     let local_id = NodeId::from_bytes(&[0x01u8; 32]).unwrap();
     let mut table = RoutingTable::new(local_id, "local".to_string());
 
-    // No regional hub set — find_closest_hybrid should fall back to pure Kademlia
     for i in 0..5 {
         let peer = PeerContact::new(
             NodeId::from_node_id_string(&format!("peer-{}", i)),
@@ -968,7 +960,6 @@ fn test_routing_table_hybrid_with_hub() {
 
     table = table.with_regional_hub(Arc::new(hub));
 
-    // Add bucket peers
     for i in 0..5 {
         let peer = PeerContact::new(
             NodeId::from_node_id_string(&format!("bucket-{}", i)),
@@ -1060,8 +1051,6 @@ fn test_sync_to_regional_hub() {
         "sync_to_regional_hub should populate hub peers"
     );
 }
-
-// ── DHT Record Operations Under Various Conditions ──────────────────
 
 #[test]
 fn test_record_store_basic_operations() {
@@ -1366,8 +1355,6 @@ fn test_dht_key_privileged_vs_public() {
     assert!(!tier_key.is_public(), "TierKey should not be public");
     assert!(tier_key.is_privileged(), "TierKey should be privileged");
 }
-
-// ── ThreatIntelligence Tests ─────────────────────────────────────
 
 mod threat_intel_tests {
     use std::net::IpAddr;

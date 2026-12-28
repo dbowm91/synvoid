@@ -1,10 +1,5 @@
 #![cfg(feature = "mesh")]
 
-//! Listener-scoped mesh service selection (mesh multi-upstream Phase 03).
-//!
-//! Listener names stay local: the per-listener routing table resolves the
-//! override to a mesh service ID and only that ID reaches `RouteTarget`.
-
 use std::collections::HashMap;
 
 use synvoid_config::site::{BackendConfig, LocationConfig, UpstreamConfig};
@@ -90,8 +85,6 @@ fn same_site_resolves_per_listener_service_without_mutation() {
         "blog-alt"
     );
 
-    // The shared SiteConfig is not mutated: re-reading listener one still
-    // selects its own service.
     assert_eq!(
         mesh_target(router.route_with_listener_id("blog.test", "/", Some("public"))),
         "blog-public"

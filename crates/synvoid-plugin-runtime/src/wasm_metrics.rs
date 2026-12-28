@@ -4,9 +4,9 @@ use std::sync::{Arc, LazyLock};
 
 use parking_lot::Mutex;
 
-// Phase 52: single consolidated per-plugin counter set. Steady-state recording
-// for a known plugin performs one borrowed map lookup and no `String`
-// allocation; an owned key is allocated only on first-use insertion.
+// Single consolidated per-plugin counter set. Steady-state recording for a
+// known plugin performs one borrowed map lookup and no `String` allocation;
+// an owned key is allocated only on first-use insertion.
 #[derive(Debug, Default)]
 struct WasmMetricCounters {
     invocations: AtomicU64,
@@ -270,10 +270,9 @@ pub fn get_wasm_metrics(plugin_name: &str) -> WasmPluginMetrics {
 }
 
 pub fn get_all_wasm_metrics() -> HashMap<String, WasmPluginMetrics> {
-    // Phase 52: snapshot (name, handle) pairs under the lock, release it,
-    // then load atomics outside the lock. The previous implementation called
-    // `WasmPluginMetrics::get` while holding the invocations lock, which
-    // self-deadlocks on the non-reentrant mutex.
+    // Snapshot (name, handle) pairs under the lock, release it, then load
+    // atomics outside: `WasmPluginMetrics::get` takes the same non-reentrant
+    // lock and must not be called while holding it.
     let handles: Vec<(String, Arc<WasmMetricCounters>)> = {
         let registry = WASM_METRICS_REGISTRY.lock();
         registry
@@ -469,8 +468,8 @@ mod tests {
         record_plugin_state_transition("test_from", "test_to", "test_reason");
     }
 
-    /// Phase 52: `get_all_wasm_metrics` must not self-deadlock when at least
-    /// one plugin is registered. Bounded timeout fails closed on regression.
+    /// `get_all_wasm_metrics` must not self-deadlock with a registered plugin;
+    /// a bounded timeout fails closed on regression.
     #[test]
     fn test_get_all_wasm_metrics_completes_with_registered_plugin() {
         use std::time::Duration;
@@ -488,7 +487,7 @@ mod tests {
         );
     }
 
-    /// Phase 52: repeated hot-key recording updates one coherent counter set.
+    /// Repeated hot-key recording updates one coherent counter set.
     #[test]
     fn test_hot_key_recording_is_coherent() {
         let name = "test_hot_key_coherent_plugin";

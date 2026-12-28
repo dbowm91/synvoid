@@ -2,17 +2,12 @@
 //! Rationale: validates the canonical enforcement decision contract across
 //! WAF, proxy, HTTP, and worker request-path crates.
 //!
-//! Enforcement decision contract guard (Phase 17).
-//!
-//! New request-disposition enums must not be introduced casually in
-//! request-path crates: detectors compose through the canonical contract
-//! (`synvoid_core::enforcement`), and every adapter is registered in
-//! `architecture/enforcement_decision_contract.md` with an exhaustive,
-//! tested mapping. This guard scans request-path sources for enums carrying
-//! two or more enforcement-action variant names and fails unless the file is
-//! a registered adapter. It is intentionally source-oriented (no Rust
-//! parser): variant detection uses whole-identifier matching inside the
-//! enum body with comments, strings, and `#[cfg(test)]` modules stripped.
+//! Request-path dispositions use `synvoid_core::enforcement`; every adapter
+//! is registered in `architecture/enforcement_decision_contract.md` with an
+//! exhaustive tested mapping. This source-oriented guard finds enums with at
+//! least two enforcement-action variants and allows only registered adapters.
+//! It matches whole identifiers after stripping comments, strings, and test
+//! modules rather than parsing Rust.
 
 use std::collections::HashSet;
 use std::fs;
@@ -55,7 +50,6 @@ fn is_registered_adapter(relative: &str) -> bool {
         "src/waf/ratelimit.rs",
         "src/waf/ratelimit/core.rs",
         "src/waf/site_attack_config.rs",
-        // This guard test itself.
         "tests/enforcement_decision_contract_guard.rs",
     ];
     ALLOWLIST.contains(&relative)
@@ -327,7 +321,6 @@ fn registered_adapters_exist_and_are_documented() {
 
 #[test]
 fn guard_helpers_behave() {
-    // Enum extraction handles nested braces (struct variants).
     let bodies = extract_enum_bodies("pub enum Foo { A, B { x: u8 }, C(u16, String) }");
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0].0, "Foo");
@@ -342,7 +335,6 @@ fn guard_helpers_behave() {
     assert!(!cleaned.contains("Block"));
     assert!(!cleaned.contains("Challenge"));
 
-    // Test modules are stripped.
     let stripped =
         strip_test_modules("enum Real { A } #[cfg(test)] mod tests { enum Fake { Allow, Block } }");
     assert!(!stripped.contains("Fake"));

@@ -55,9 +55,9 @@ This is correct for the shipped public authoritative profile
 - **Loopback is included and is not separately controllable.** There is no knob
   to exempt `127.0.0.0/8` or `::1/128`; they are inseparable from the other seven.
   One flag governs all eight.
-- **The failure mode is silence.** The block happens at firewall admission, so a
-  refused client sees **no SERVFAIL and no REFUSED** — just no answer at all. A
-  timeout or an empty response is the expected symptom.
+- **The failure mode is REFUSED.** The block happens at firewall admission, so a
+  blocked client receives `REFUSED` on every transport (UDP, TCP, DoT, DoH,
+  DoQ), not `SERVFAIL` and not silence; switching ports cannot bypass the rule.
 - **Local verification needs an in-memory override, not a config flag.** Any
   harness that queries over loopback must override `block_internal_ips` to
   `false` in the parsed `DnsConfig` value while leaving the shipped file and its

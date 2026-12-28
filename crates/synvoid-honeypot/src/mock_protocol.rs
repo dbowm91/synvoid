@@ -26,15 +26,14 @@ fn http_body(req: &str) -> Vec<u8> {
 }
 
 /// SSH/login decoy with bounded mock shell.
+#[derive(Default)]
 pub struct MockSshResponder {
     sessions: Arc<MockShellSessionStore>,
 }
 
 impl MockSshResponder {
     pub fn new() -> Self {
-        Self {
-            sessions: Arc::new(MockShellSessionStore::new()),
-        }
+        Self::default()
     }
 
     fn respond_sync(&self, payload: &[u8], context: &HoneypotContext) -> HoneypotResponse {
@@ -157,9 +156,7 @@ impl HoneypotResponder for MockRedisResponder {
             b"$64\r\nredis_version:7.2.0-decoy\r\nrole:master\r\nconnected_clients:1\r\n\r\n"
         } else if upper.contains("CONFIG") {
             b"-ERR Config is read-only (decoy)\r\n"
-        } else if upper.contains("AUTH") {
-            b"+OK\r\n"
-        } else if payload.is_empty() {
+        } else if upper.contains("AUTH") || payload.is_empty() {
             b"+OK\r\n"
         } else {
             b"-ERR unknown command (decoy)\r\n"

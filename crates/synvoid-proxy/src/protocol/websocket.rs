@@ -1,5 +1,3 @@
-#![allow(unused_variables)]
-
 use super::trait_def::{ProtocolError, ProtocolHandler, WafAction, WafCoreBackend};
 use super::types::{ProtocolMetrics, ProtocolRequest, ProtocolResponse, ProtocolType};
 use std::collections::HashMap;
@@ -9,11 +7,8 @@ use std::sync::Arc;
 use synvoid_upstream::{Backend, UpstreamPool};
 
 const WS_FRAME_HEADER_MIN: usize = 2;
-#[allow(dead_code)]
-const WS_FRAME_HEADER_MAX: usize = 14;
 
 const WS_OPCODE_MASK: u8 = 0x0f;
-const WS_FIN_MASK: u8 = 0x80;
 const WS_MASK_MASK: u8 = 0x80;
 const WS_PAYLOAD_LEN_MASK: u8 = 0x7f;
 
@@ -29,8 +24,6 @@ pub struct WebSocketHandler {
     upstream_pool: Option<Arc<UpstreamPool>>,
     metrics: Arc<WsMetrics>,
     max_message_size: usize,
-    #[allow(dead_code)]
-    enable_frame_validation: bool,
     enable_message_validation: bool,
     mask_required: bool,
 }
@@ -38,14 +31,10 @@ pub struct WebSocketHandler {
 #[derive(Default)]
 struct WsMetrics {
     connections_opened: AtomicU64,
-    #[allow(dead_code)]
-    connections_closed: AtomicU64,
     messages_sent: AtomicU64,
     messages_received: AtomicU64,
     bytes_sent: AtomicU64,
     bytes_received: AtomicU64,
-    #[allow(dead_code)]
-    invalid_frames: AtomicU64,
     blocked_messages: AtomicU64,
 }
 
@@ -63,7 +52,6 @@ impl WebSocketHandler {
             upstream_pool: None,
             metrics: Arc::new(WsMetrics::default()),
             max_message_size: 16 * 1024 * 1024,
-            enable_frame_validation: true,
             enable_message_validation: true,
             mask_required: false,
         }
@@ -173,7 +161,6 @@ impl WebSocketHandler {
             return None;
         }
 
-        let fin = (first_byte & WS_FIN_MASK) != 0;
         let opcode = first_byte & WS_OPCODE_MASK;
         let masked = (second_byte & WS_MASK_MASK) != 0;
         let payload_len = (second_byte & WS_PAYLOAD_LEN_MASK) as usize;
@@ -228,12 +215,7 @@ impl WebSocketHandler {
             }
         }
 
-        Some(WebSocketFrame {
-            fin,
-            opcode,
-            payload,
-            masked,
-        })
+        Some(WebSocketFrame { opcode, payload })
     }
 
     fn build_frame(opcode: u8, payload: &[u8], fin: bool) -> Vec<u8> {
@@ -321,12 +303,9 @@ mod tests {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 struct WebSocketFrame {
-    fin: bool,
     opcode: u8,
     payload: Vec<u8>,
-    masked: bool,
 }
 
 impl ProtocolHandler for WebSocketHandler {

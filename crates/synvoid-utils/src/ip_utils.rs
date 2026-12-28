@@ -107,7 +107,7 @@ pub fn current_timestamp() -> u64 {
 
 /// Returns the first non-loopback IPv4 address found on this machine.
 ///
-/// Explicitly heuristic (Phase 35): binds a UDP socket and `connect()`s it to
+/// This heuristic binds a UDP socket and `connect()`s it to
 /// a public resolver (`8.8.8.8:53`) to observe the local address. No traffic
 /// is sent, but the result depends on routing and requires network access.
 /// Callers must treat failure as normal (offline/sandboxed hosts).

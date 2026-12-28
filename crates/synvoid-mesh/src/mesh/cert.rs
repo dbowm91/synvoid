@@ -214,10 +214,7 @@ impl std::fmt::Debug for MeshCertManager {
 
 /// Install the process-wide rustls crypto provider once.
 ///
-/// Several rustls builders in this module resolve the process default. When
-/// more than one provider feature is present in the dependency graph,
-/// `from_crate_features()` cannot choose and the builder panics — which killed
-/// the worker the first time a peer certificate was verified.
+/// Explicit provider selection avoids a panic when multiple providers are enabled.
 fn install_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -1408,18 +1405,16 @@ pub fn verify_certificate_chain(
 ) -> Result<(), MeshCertError> {
     use x509_parser::prelude::*;
 
-    // Parse leaf cert
     let (_, leaf_cert) = X509Certificate::from_der(&chain.leaf_cert_der)
         .map_err(|e| MeshCertError::CertificateParsing(format!("leaf cert: {}", e)))?;
 
-    // Parse CA cert
     let (_, ca_cert) = X509Certificate::from_der(&chain.ca_cert_der)
         .map_err(|e| MeshCertError::CertificateParsing(format!("ca cert: {}", e)))?;
 
     // Extract CA public key (Ed25519)
     let ca_pubkey_bytes = ca_cert.public_key().subject_public_key.as_ref().to_vec();
 
-    // Verify CA public key is in trusted set (M-05: fold without short-circuit)
+    // Compare every trusted key to avoid revealing the match position.
     let ca_trusted = {
         use subtle::{Choice, ConstantTimeEq};
         let mut m = Choice::from(0u8);
@@ -1432,7 +1427,6 @@ pub fn verify_certificate_chain(
         return Err(MeshCertError::UntrustedCa);
     }
 
-    // Verify leaf cert is issued by CA (check issuer matches CA subject)
     let leaf_issuer = leaf_cert.issuer();
     let ca_subject = ca_cert.subject();
     if leaf_issuer != ca_subject {
@@ -1441,7 +1435,6 @@ pub fn verify_certificate_chain(
         ));
     }
 
-    // Verify ca_signature covers leaf_cert_der || node_id
     let signable = [chain.leaf_cert_der.as_slice(), expected_node_id.as_bytes()].concat();
     if !verify_ed25519_bytes(&signable, &chain.ca_signature, &ca_pubkey_bytes) {
         return Err(MeshCertError::InvalidSignature(
@@ -2016,7 +2009,6 @@ mod mesh_pki_tests {
         let (ca2_cert, ca2_key, ca2_der, ca2_pk) = generate_test_ca();
         let node_id = "global-node-1";
 
-        // Sign leaf with CA-1
         let (leaf1_der, _) = generate_test_leaf(&ca1_cert, &ca1_key, node_id);
         let signable1 = [leaf1_der.as_slice(), node_id.as_bytes()].concat();
         let sig1 = sign_with_ca_key(&ca1_key, &signable1);
@@ -2027,7 +2019,6 @@ mod mesh_pki_tests {
             ca_signature: sig1,
         };
 
-        // Both CAs in trusted set
         let mut trusted_keys = std::collections::HashMap::new();
         trusted_keys.insert("ca1".to_string(), ca1_pk);
         trusted_keys.insert("ca2".to_string(), ca2_pk);
@@ -2037,7 +2028,6 @@ mod mesh_pki_tests {
             "chain signed by CA-1 should pass with both CAs trusted"
         );
 
-        // Sign leaf with CA-2
         let (leaf2_der, _) = generate_test_leaf(&ca2_cert, &ca2_key, node_id);
         let signable2 = [leaf2_der.as_slice(), node_id.as_bytes()].concat();
         let sig2 = sign_with_ca_key(&ca2_key, &signable2);

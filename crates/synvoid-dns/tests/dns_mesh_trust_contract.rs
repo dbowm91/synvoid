@@ -1,31 +1,6 @@
-//! Phase 08 — mesh DNS trust contract.
-//!
-//! ## What this suite exists to pin
-//!
-//! A DHT-sourced domain registration may answer a query only when **all three**
-//! independent questions succeed:
-//!
-//! 1. **Authenticity** — the provider verifies the registration's signature.
-//!    DNS never answers that question itself; it asks
-//!    `DhtRecordStore::is_domain_registration_authentic`.
-//! 2. **Publisher binding** — the signing node is the node claiming the
-//!    origin (`publisher_id == origin_node_id`). A signature by *some* node is
-//!    not a signature by *the* node. Mesh Phase 04b fixes the root cause on the
-//!    mesh side; this layer enforces the binding regardless.
-//! 3. **Authorization** — the origin may serve the name. A signature proves who
-//!    advertised, never that the advertiser is entitled to the domain. The
-//!    allowed sources are the origin's own live-registered zones, an explicit
-//!    `[dns.mesh] authorized_domains` entry, or an org-key claim carried by the
-//!    peer. Default deny.
-//!
-//! The double below performs **real Ed25519 verification** over the
-//! registration fields, so the DNS boundary is exercised end to end: a passing
-//! test means DNS accepted a registration whose signature was actually checked,
-//! not that a boolean was hardcoded.
-//!
-//! Feature `mesh`: without it this target is not built (see `[[test]]`
-//! `required-features`). A run without the feature reports the target as
-//! skipped rather than green.
+//! Mesh-sourced registrations require verified authenticity, publisher binding,
+//! and authorization before they may answer queries. The shared test double
+//! performs Ed25519 verification; this suite only builds with the `mesh` feature.
 
 #![cfg(feature = "mesh")]
 
@@ -38,8 +13,6 @@ use synvoid_dns::mesh_sync::{DomainRegistrationRejection, MeshDnsRegistry, MeshD
 use synvoid_dns::server::DnsServer;
 
 use support::mesh_dht::CountingDht;
-
-// ── fixtures ─────────────────────────────────────────────────────────────────
 
 fn registration(
     domain: &str,
@@ -122,8 +95,6 @@ fn answer_count(server: &DnsServer, qname: &str) -> u16 {
         .unwrap_or(0)
 }
 
-// ── 1. an unauthenticated registration is never applied ──────────────────────
-
 #[test]
 fn an_unauthenticated_registration_is_not_applied() {
     let dht = Arc::new(CountingDht::new(Vec::new()).with_publishers(&["origin-a"]));
@@ -160,8 +131,6 @@ fn an_unauthenticated_registration_is_not_applied() {
         "the authenticity decision must be delegated to the capability"
     );
 }
-
-// ── 2. a signature by the wrong node is dropped ──────────────────────────────
 
 #[test]
 fn a_registration_signed_by_another_node_is_dropped() {
@@ -200,8 +169,6 @@ fn a_registration_signed_by_another_node_is_dropped() {
     assert_eq!(answer_count(&server, "claimed.test"), 0);
 }
 
-// ── 3. authenticity is not authorization ─────────────────────────────────────
-
 #[test]
 fn an_authentic_registration_for_an_unauthorized_domain_is_not_served() {
     let dht = Arc::new(CountingDht::new(Vec::new()).with_publishers(&["origin-a"]));
@@ -235,8 +202,6 @@ fn an_authentic_registration_for_an_unauthorized_domain_is_not_served() {
         "default deny: signed, publisher-bound, and still not served"
     );
 }
-
-// ── 4. an authentic, publisher-bound, authorized registration is served ──────
 
 #[test]
 fn an_authentic_authorized_registration_is_served_under_the_queried_name() {
@@ -349,8 +314,6 @@ async fn a_live_zone_declaration_authorizes_the_same_domain() {
     assert_eq!(answer_count(&server, "declared.test"), 1);
 }
 
-// ── 5. authenticated is never claimed without the verdict ────────────────────
-
 #[test]
 fn no_origin_is_marked_authenticated_without_the_capability_verdict() {
     let dht = Arc::new(CountingDht::new(Vec::new()).with_publishers(&["origin-a"]));
@@ -384,8 +347,6 @@ fn no_origin_is_marked_authenticated_without_the_capability_verdict() {
          from the other direction"
     );
 }
-
-// ── 6. a registration that appears after startup is picked up ────────────────
 
 #[tokio::test]
 async fn a_registration_appearing_after_startup_is_picked_up_by_the_sync_loop() {
@@ -422,8 +383,6 @@ async fn a_registration_appearing_after_startup_is_picked_up_by_the_sync_loop() 
          startup; waiting 4s was not enough"
     );
 }
-
-// ── 7. removing the origin stops answering immediately ───────────────────────
 
 #[test]
 fn removing_the_origin_stops_answering_immediately() {

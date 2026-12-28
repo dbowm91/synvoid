@@ -1,7 +1,7 @@
-//! Integration tests for manifest authority wiring (M1 Phase 01).
+//! Integration tests for manifest authority wiring.
 //!
-//! Tests that two plugins with different manifests receive different runtime
-//! authority, validating the manifest-to-runtime conversion pipeline.
+//! Two plugins with different manifests must receive different runtime
+//! authority through the manifest-to-runtime conversion pipeline.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,9 +28,7 @@ fn make_manifest(name: &str, caps: PluginCapabilities, limits: PluginLimits) -> 
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
 // Test 1: Request filter capability differentiation
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Plugin A grants request_inspect; Plugin B grants nothing.
 /// Invoking Plugin A as a request filter succeeds.
@@ -39,7 +37,6 @@ fn make_manifest(name: &str, caps: PluginCapabilities, limits: PluginLimits) -> 
 async fn two_plugins_different_request_capabilities() {
     use synvoid_plugin_runtime::sandbox::types::PluginCapability;
 
-    // Plugin A: grants request_inspect
     let manifest_a = make_manifest(
         "plugin-a",
         PluginCapabilities {
@@ -62,7 +59,6 @@ async fn two_plugins_different_request_capabilities() {
     let guard_b =
         PluginInvocationGuard::new((*limits_b.capabilities).clone(), PluginLimits::default(), 4);
 
-    // Plugin A can be invoked as request filter
     let result_a = guard_a
         .invoke_with_limits(PluginCapability::RequestInspect, 0, || async {
             Ok::<(), synvoid_plugin_runtime::sandbox::types::PluginInvokeError>(())
@@ -79,9 +75,7 @@ async fn two_plugins_different_request_capabilities() {
     assert!(result_b.is_err(), "Plugin B should deny request_inspect");
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
 // Test 2: Mesh capability differentiation
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Plugin A grants mesh; Plugin B does not.
 /// Plugin A reaches the prefix policy check.
@@ -90,7 +84,6 @@ async fn two_plugins_different_request_capabilities() {
 async fn two_plugins_different_mesh_capabilities() {
     use synvoid_plugin_runtime::sandbox::types::PluginCapability;
 
-    // Plugin A: grants mesh
     let manifest_a = make_manifest(
         "mesh-plugin-a",
         PluginCapabilities {
@@ -113,7 +106,6 @@ async fn two_plugins_different_mesh_capabilities() {
     let guard_b =
         PluginInvocationGuard::new((*limits_b.capabilities).clone(), PluginLimits::default(), 4);
 
-    // Plugin A can invoke mesh_query_dht (passes capability check)
     let result_a = guard_a
         .invoke_with_limits(PluginCapability::Mesh, 0, || async {
             Ok::<(), synvoid_plugin_runtime::sandbox::types::PluginInvokeError>(())
@@ -130,9 +122,7 @@ async fn two_plugins_different_mesh_capabilities() {
     assert!(result_b.is_err(), "Plugin B should deny mesh capability");
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
 // Test 3: Per-plugin limits are different
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// Two plugins with different manifest limits get different effective limits.
 #[test]
@@ -164,8 +154,8 @@ fn two_plugins_different_limits() {
     let limits_b = limits_from_manifest(&manifest_b, &default_limits()).unwrap();
 
     // Different timeouts (Duration-based, preserves millisecond precision)
-    assert_eq!(limits_a.timeout, Duration::from_millis(100)); // 100ms
-    assert_eq!(limits_b.timeout, Duration::from_millis(5000)); // 5000ms
+    assert_eq!(limits_a.timeout, Duration::from_millis(100));
+    assert_eq!(limits_b.timeout, Duration::from_millis(5000));
 
     // Different concurrency
     assert_eq!(limits_a.max_instances, 8);
@@ -179,10 +169,6 @@ fn two_plugins_different_limits() {
     assert_eq!(limits_a.max_memory_mb, 4); // 64 pages * 64KB = 4MB
     assert_eq!(limits_b.max_memory_mb, 8); // 128 pages * 64KB = 8MB
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Test 4: Capabilities from manifest override defaults
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// When defaults have mesh enabled but the manifest denies it, the effective
 /// limits must deny mesh.
@@ -201,7 +187,6 @@ fn manifest_capabilities_override_defaults() {
     );
 
     let mut defaults = default_limits();
-    // Defaults claim to have mesh and request_inspect
     defaults.allowed_dht_prefixes = vec!["threat_indicator:".into()];
     defaults.capabilities = Arc::new(PluginCapabilities {
         mesh: true,
@@ -211,19 +196,13 @@ fn manifest_capabilities_override_defaults() {
 
     let limits = limits_from_manifest(&manifest, &defaults).unwrap();
 
-    // Manifest denies mesh → effective denies mesh
     assert!(!limits.capabilities.permits(PluginCapability::Mesh));
     assert!(limits.allowed_dht_prefixes.is_empty());
 
-    // Manifest grants request_inspect → effective grants it
     assert!(limits
         .capabilities
         .permits(PluginCapability::RequestInspect));
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Test 5: Plugin info reflects effective policy
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// EffectivePluginPolicy fields match the manifest that produced them.
 #[test]
@@ -263,14 +242,10 @@ fn effective_policy_matches_manifest() {
     assert!(policy.capabilities.request_inspect);
     assert!(policy.capabilities.response_mutate);
     assert!(policy.capabilities.mesh);
-    assert_eq!(policy.limits.timeout, Duration::from_millis(200)); // 200ms
+    assert_eq!(policy.limits.timeout, Duration::from_millis(200));
     assert_eq!(policy.limits.max_instances, 6);
     assert_eq!(policy.limits.max_cpu_fuel, 999);
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Workstream 5: Strengthen CI and Guardrail Enforcement
-// ═══════════════════════════════════════════════════════════════════════════════
 
 /// limits_from_manifest must reject zero fuel for production sandboxed tiers.
 ///
@@ -313,7 +288,6 @@ fn test_limits_from_manifest_returns_result() {
     let lines: Vec<&str> = src.lines().collect();
     for (i, line) in lines.iter().enumerate() {
         if line.contains("fn limits_from_manifest") {
-            // Check this line and the next 5 lines for Result return type
             let window: String = lines
                 .iter()
                 .skip(i)

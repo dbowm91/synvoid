@@ -1,19 +1,13 @@
 //! Response types for the admin diagnostics surfaces.
 //!
-//! These back the Observability, Audit Log and Error Page pages. Every struct
-//! mirrors a backend handler verbatim — the backend derives only
-//! `Serialize` with **no** `rename_all`, so the JSON keys are the literal Rust
-//! field names and nothing here may be renamed.
-//!
-//! One contract detail drives several `Option` choices below: the backend
-//! structs carry no `skip_serializing_if`, so an `Option<T>` field is always
-//! present in the JSON as `null` rather than being omitted. That makes these
-//! `Option` types load-bearing — treating them as "absent" would render a blank
-//! cell where the backend sent an explicit null.
+//! These mirror backend `Serialize` structs without `rename_all`, so their
+//! JSON keys are the literal Rust field names. Optional fields are always
+//! present as `null` because the backend does not use `skip_serializing_if`;
+//! keep them as `Option<T>` so explicit nulls render correctly.
 
 use serde::{Deserialize, Serialize};
 
-// ── GET /api/observability/security-summary ──────────────────────────────────
+// GET /api/observability/security summary
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityObservabilitySummary {
@@ -42,8 +36,6 @@ pub struct FeatureProfileSummary {
     pub mesh_enabled: bool,
     pub dns_enabled: bool,
 }
-
-// ── GET /api/observability/tasks ─────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeTasksDiagnostics {
@@ -86,8 +78,6 @@ pub struct SupervisorTaskStats {
     pub timed_out: u64,
 }
 
-// ── GET /api/observability/blocklist-health ──────────────────────────────────
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlocklistHealthDiagnostics {
     pub event_apply_applied: u64,
@@ -102,8 +92,6 @@ pub struct BlocklistHealthDiagnostics {
     pub ordering_path_source_sequence: u64,
     pub ordering_path_timestamp: u64,
 }
-
-// ── GET /api/observability/plugins ───────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginDiagnostics {
@@ -123,8 +111,6 @@ pub struct PluginInfo {
     pub avg_duration_ms: f64,
 }
 
-// ── GET /api/observability/features ──────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeaturesDiagnostics {
     pub mesh_enabled: bool,
@@ -134,8 +120,6 @@ pub struct FeaturesDiagnostics {
     pub socket_handoff_enabled: bool,
     pub icmp_filter_enabled: bool,
 }
-
-// ── GET /api/observability/threat-intel ──────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreatIntelDiagnostics {
@@ -154,8 +138,6 @@ pub struct ThreatIntelDiagnostics {
     pub policy_shadow_deferred: u64,
     pub policy_shadow_not_configured: u64,
 }
-
-// ── GET /api/audit-logs ──────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditLogsResponse {
@@ -184,8 +166,6 @@ pub struct AuditLog {
     pub details: Option<String>,
     pub success: bool,
 }
-
-// ── GET /api/error-pages and /api/error-pages/{code} ─────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ErrorPageResponse {

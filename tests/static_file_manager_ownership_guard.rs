@@ -1,16 +1,10 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates Phase 02 static file-manager ownership closure
-//! (canonical `synvoid-static-files` implementation vs root facade)
+//! Rationale: `synvoid-static-files` owns the implementation; root is a facade.
 //!
-//! Guards the ownership model recorded in
-//! `architecture/root_module_ledger.md` and
-//! `architecture/root_module_burndown_report.md` (Phase 02):
-//!
-//! 1. Exactly one canonical `FileManager` implementation exists.
-//! 2. All consumers reference it directly or through a pure re-export.
-//! 3. The no-op YARA refresh surface stays removed.
-//! 4. `synvoid-static-files` never imports the root `synvoid` crate.
-//! 5. The root facade stays thin and the ledger records the final decision.
+//! Enforces `architecture/root_module_ledger.md`: one canonical `FileManager`,
+//! consumers use it directly or via pure re-export, the no-op YARA refresh
+//! surface stays removed, `synvoid-static-files` never imports the root crate,
+//! and the root facade stays thin.
 
 use std::path::{Path, PathBuf};
 
@@ -119,10 +113,8 @@ fn consumers_use_canonical_imports() {
 
 /// 3. The no-op YARA refresh surface stays removed.
 ///
-/// Phase 02 deleted `reload_yara_rules_if_needed` (no-op `Ok(())` under both
-/// mesh and non-mesh), `new_with_periodic_refresh`, and
-/// `start_periodic_yara_refresh`. None may reappear in the canonical module
-/// or the root facade/adapters.
+/// Removed no-op and periodic YARA refresh APIs must stay absent from the
+/// canonical module and root facade/adapters.
 #[test]
 fn noop_refresh_surface_stays_removed() {
     let root = workspace_root();

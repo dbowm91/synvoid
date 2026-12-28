@@ -1,12 +1,5 @@
-//! Phase 06 data-plane hardening (findings C4, C6, C7).
-//!
-//! - C4: a `ServerlessInvokeRequest` is authorized as the authenticated session
-//!   peer, never as the `caller_node_id` the message claims, and an unlisted
-//!   peer never reaches the `serverless_function:` dispatch branch.
-//! - C6: a chunk size is bounded before it can size an allocation, and the
-//!   running wire-byte total cannot wrap.
-//! - C7: providers are tried one at a time; a non-idempotent request executes
-//!   on exactly one origin.
+//! Tests serverless authorization against session identity, bounded chunk
+//! parsing, sequential provider selection, and rebuilt upstream headers.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -56,9 +49,7 @@ fn provider(node_id: &str) -> ProviderInfo {
     }
 }
 
-// ---------------------------------------------------------------------------
-// C4 — serverless caller identity
-// ---------------------------------------------------------------------------
+// Serverless caller identity
 
 /// A session authenticated as `node-X` whose request claims `caller_node_id =
 /// node-Y` must be authorized as `node-X`.
@@ -170,9 +161,7 @@ fn unlisted_peer_cannot_dispatch_serverless() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// C6 — chunk bounds before allocation
-// ---------------------------------------------------------------------------
+// Chunk bounds before allocation
 
 /// `ffffffffffffffff` is `usize::MAX`. With a 64-byte cap the parser must fail
 /// before sizing any buffer from it, and promptly.
@@ -261,10 +250,6 @@ async fn chunk_size_with_sign_or_whitespace_is_malformed() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// C7 — sequential provider selection
-// ---------------------------------------------------------------------------
 
 /// Two providers, a POST: exactly one receives the request. The first
 /// provider is authoritative for a non-idempotent method.
@@ -387,9 +372,7 @@ fn provider_fanout_is_retired() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// C5 — the upstream header block is rebuilt, not spliced
-// ---------------------------------------------------------------------------
+// Upstream headers are rebuilt, not spliced
 
 fn preface_metadata(ip: &str, proto: ClientProtocol) -> ClientMetadata {
     ClientMetadata {
@@ -467,7 +450,6 @@ X-Request-Id: req-123\r\n\
         "the client's claimed address must not appear anywhere upstream"
     );
 
-    // Client-supplied forwarding and hop-by-hop headers are gone.
     for dropped in [
         "x-forwarded-host:",
         "forwarded:",

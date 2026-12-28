@@ -1,59 +1,13 @@
 //! Cross-process shared-memory tables for worker coordination.
 //!
-//! Phase 42 hardening: this module is the crate's small, auditable unsafe
-//! boundary. All mmap size/offset arithmetic lives in checked layout value
-//! types ([`ConnectionTableLayout`], [`RateLimitTableLayout`]) that are
-//! independently testable without touching the filesystem. Unsafe atomic
-//! references are constructed only from release-mode validated invariants,
-//! never from `debug_assert!` alone. Every `unsafe` block carries a
-//! `// SAFETY:` comment naming the constructor invariant that makes it sound.
+//! Checked layout types validate mmap arithmetic before references are exposed.
+//! The supervisor creates private, versioned files; openers validate dimensions
+//! and never truncate them. Unsafe atomic references rely on release-mode
+//! validation, with each unsafe block documenting its safety invariant.
 //!
-//! # Ownership contract (Workstream C)
-//!
-//! - The supervisor is the sole creator. [`SharedConnectionTable::new`] and
-//!   [`SharedRateLimitTable::new`] truncate/create the backing file, size it
-//!   with `set_len`, write the magic/version/dimension header with safe byte
-//!   copies, and memory-map it — all before any worker is spawned. Workers are
-//!   spawned afterwards (see `supervisor::process`), so file creation
-//!   happens-before any cross-process open.
-//! - Workers never truncate. If a future worker needs to observe the tables,
-//!   it must use [`SharedConnectionTable::open_existing`] /
-//!   [`SharedRateLimitTable::open_existing`], which validate
-//!   magic/version/dimensions/total-length before exposing any reference and
-//!   never truncate or re-size the file. Today no worker opens these files:
-//!   worker processes that never call `open_existing` observe `None` from the
-//!   per-process globals and fall back to process-local counters. That
-//!   fallback is intentional and documented, not a silent sharing failure.
-//! - Mappings are recreated on every supervisor generation (`create(true)` +
-//!   `truncate(true)`) and are never reused across binary versions. There is
-//!   deliberately no upgrade path that reinterprets a file written by a
-//!   different binary: a magic or version mismatch is `InvalidData`, and a
-//!   dimension/total-length mismatch is rejected rather than referenced.
-//!   See `architecture/shared_memory_atomic_contract.md`.
-//!
-//! # Cross-process atomics (Workstream D summary)
-//!
-//! The tables share `AtomicU64`/`AtomicU32`/`AtomicUsize` through a
-//! `MAP_SHARED`-backed writable mmap (`memmap2::MmapMut`). This relies on
-//! hardware cache-coherent process-shared mappings on the claimed targets
-//! (Linux x86_64/aarch64; best-effort elsewhere, see the architecture
-//! decision doc for the full matrix). `AtomicUsize` width is part of the
-//! validated layout: connections-region sizes use
-//! `size_of::<AtomicUsize>()` at both construction and access time, and mixed
-//! width/architecture sharing is impossible by construction because the file
-//! is recreated per supervisor generation with a version marker. Ordering is
-//! `Relaxed` for counters/heartbeats except where documented at the call
-//! site. Full rationale: `architecture/shared_memory_atomic_contract.md`.
-//!
-//! # File hardening (Workstream E summary)
-//!
-//! Backing files live under `PlatformPaths::runtime_dir` with fixed file
-//! names (`connections.shm`, `ratelimit.shm`); no path component comes from
-//! operator configuration. Creators ensure the parent directory exists via
-//! `SecureDir` (0700 on Unix), reject symlink final components (`O_NOFOLLOW`
-//! on Unix plus a pre-open `symlink_metadata` check), reject non-regular
-//! targets, create with mode `0600`, and re-tighten to `0600` after sizing so
-//! a pre-existing wider mode cannot survive truncation.
+//! Mappings use process-shared atomics on supported targets and fall back to
+//! process-local counters when not opened. See
+//! `architecture/shared_memory_atomic_contract.md`.
 
 use memmap2::{MmapMut, MmapOptions};
 use parking_lot::RwLock;
@@ -67,10 +21,6 @@ pub static GLOBAL_SHARED_CONNECTION_TABLE: LazyLock<RwLock<Option<SharedConnecti
 
 pub static GLOBAL_SHARED_RATELIMIT_TABLE: LazyLock<RwLock<Option<SharedRateLimitTable>>> =
     LazyLock::new(|| RwLock::new(None));
-
-// ---------------------------------------------------------------------------
-// File-format constants
-// ---------------------------------------------------------------------------
 
 /// Magic for the connection table: ASCII "SVCT".
 pub const CONNECTION_TABLE_MAGIC: u32 = 0x5443_5653;
@@ -111,10 +61,6 @@ fn invalid_input(msg: impl Into<String>) -> std::io::Error {
 fn invalid_data(msg: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, msg.into())
 }
-
-// ---------------------------------------------------------------------------
-// Workstream A: checked layout value types
-// ---------------------------------------------------------------------------
 
 /// Validated byte layout for [`SharedConnectionTable`].
 ///
@@ -391,22 +337,9 @@ impl RateLimitTableLayout {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Workstream E: file/path hardening helpers
-// ---------------------------------------------------------------------------
-
-/// Ensure the parent directory exists with owner-only permissions and open
-/// the backing file as a fresh regular file.
-///
-/// - Parent directories are created via `SecureDir` (0700 on Unix).
-/// - A pre-existing symlink at the final path is rejected (`InvalidInput`);
-///   on Unix the open itself passes `O_NOFOLLOW` so a symlink swapped in
-///   between the check and the open still fails with `ELOOP`.
-/// - Files are created with mode `0600` on Unix and re-tightened to `0600`
-///   afterwards so truncating a pre-existing wider-mode file cannot leave
-///   world-readable shared state behind.
-/// - After opening, non-regular targets (directories, FIFOs, sockets) are
-///   rejected.
+/// Creates a private regular backing file. Parent directories use owner-only
+/// permissions; symlinks and non-regular targets are rejected. Unix files are
+/// created and re-tightened to mode `0600`.
 fn create_shm_file(path: &Path) -> std::io::Result<std::fs::File> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -502,21 +435,8 @@ fn validate_mapping(mmap: &MmapMut, total_len: usize, align: usize) -> std::io::
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// SharedConnectionTable
-// ---------------------------------------------------------------------------
-
-/// Shared connection table for distributed load balancing with worker liveness.
-///
-/// Byte layout (all integers little-endian):
-/// - `[0..4]`: magic (`CONNECTION_TABLE_MAGIC`)
-/// - `[4..8]`: version (`CONNECTION_TABLE_VERSION`)
-/// - `[8..16]`: max_workers (u64)
-/// - `[16..24]`: max_backends (u64)
-/// - `[24..32]`: reserved (u64, zero)
-/// - `[32..32 + max_workers * 8]`: heartbeats (`AtomicU64` per worker)
-/// - `[32 + max_workers * 8 ..]`: connections (`AtomicUsize`
-///   `[worker_id][backend_index]`)
+/// Shared connection and worker-liveness table. The checked layout stores a
+/// versioned header, worker heartbeats, and per-worker backend counters.
 pub struct SharedConnectionTable {
     mmap: Arc<MmapMut>,
     layout: ConnectionTableLayout,
@@ -659,10 +579,6 @@ impl SharedConnectionTable {
     }
 
     pub fn get_heartbeat_atomic(&self, worker_id: usize) -> Option<&AtomicU64> {
-        // Workstream B: index range, checked offset, in-bounds end, and
-        // release-mode alignment are all proven before the unsafe
-        // construction; the constructor proved whole-region alignment, so
-        // per-access work is bounds plus the alignment re-check.
         let offset = self.layout.heartbeat_offset(worker_id)?;
         let end = offset.checked_add(std::mem::size_of::<AtomicU64>())?;
         if end > self.mmap.len() {
@@ -687,8 +603,6 @@ impl SharedConnectionTable {
         worker_id: usize,
         backend_index: usize,
     ) -> Option<&AtomicUsize> {
-        // Workstream B: same four preconditions as heartbeats, via the
-        // shared layout object (no duplicated formulas).
         let offset = self.layout.counter_offset(worker_id, backend_index)?;
         let end = offset.checked_add(std::mem::size_of::<AtomicUsize>())?;
         if end > self.mmap.len() {
@@ -746,24 +660,9 @@ impl Clone for SharedConnectionTable {
     }
 }
 
-// ---------------------------------------------------------------------------
-// SharedRateLimitTable
-// ---------------------------------------------------------------------------
-
-/// Shared rate limit table for cross-worker IP rate limiting.
-///
-/// Byte layout (all integers little-endian):
-/// - `[0..4]`: magic (`RATELIMIT_TABLE_MAGIC`)
-/// - `[4..8]`: version (`RATELIMIT_TABLE_VERSION`)
-/// - `[8..16]`: num_slots (u64)
-/// - `[16..16 + N*4]`: second counters (`AtomicU32` per slot)
-/// - `[.. + N*4]`: minute counters
-/// - `[.. + N*4]`: five-minute counters
-/// - `[.. + ceil(N/32)*4]`: dirty-bit words (`AtomicU32` per 32 slots)
-///
-/// where `N` is `num_slots`. See [`RateLimitTableLayout`] for the checked
-/// derivation. Raw `MmapMut` is intentionally not exposed (Workstream F):
-/// consumers use the typed counter slices below.
+/// Shared cross-worker IP rate-limit table. Its checked layout holds per-slot
+/// second, minute, and five-minute counters plus dirty-bit words. Raw mmap
+/// access is not exposed; consumers use typed counter slices.
 pub struct SharedRateLimitTable {
     mmap: Arc<MmapMut>,
     layout: RateLimitTableLayout,
@@ -893,7 +792,7 @@ impl SharedRateLimitTable {
         unsafe { std::slice::from_raw_parts(ptr, len) }
     }
 
-    /// Per-second counters (Workstream F typed accessor; replaces raw mmap).
+    /// Per-second counters (typed accessor; replaces raw mmap).
     pub fn second_counters(&self) -> &[AtomicU32] {
         self.counter_slice(self.layout.second_base(), self.layout.num_slots())
     }
@@ -952,16 +851,13 @@ mod layout_tests {
 
     #[test]
     fn connection_layout_production_sizes() {
-        // Supervisor derivation: unified workers + 10 headroom, 2048 backends.
         let layout = ConnectionTableLayout::new(266, 2048).expect("production size must succeed");
         assert!(layout.total_len() < MAX_MAPPING_BYTES);
-        // Last valid / first invalid indices.
         assert!(layout.heartbeat_offset(265).is_some());
         assert!(layout.heartbeat_offset(266).is_none());
         assert!(layout.counter_offset(265, 2047).is_some());
         assert!(layout.counter_offset(266, 0).is_none());
         assert!(layout.counter_offset(0, 2048).is_none());
-        // Every region base stays aligned in release mode.
         assert_eq!(
             layout.heartbeats_base() % std::mem::align_of::<AtomicU64>(),
             0
@@ -989,7 +885,6 @@ mod layout_tests {
 
     #[test]
     fn ratelimit_layout_dirty_bit_ceil_boundaries() {
-        // ceil(N/32) boundaries: 31 -> 1 word, 32 -> 1 word, 33 -> 2 words.
         assert_eq!(RateLimitTableLayout::new(31).expect("31").dirty_words(), 1);
         assert_eq!(RateLimitTableLayout::new(32).expect("32").dirty_words(), 1);
         assert_eq!(RateLimitTableLayout::new(33).expect("33").dirty_words(), 2);
@@ -1002,7 +897,6 @@ mod layout_tests {
             0
         );
         assert_eq!(layout.dirty_base() % std::mem::align_of::<AtomicU32>(), 0);
-        // Last valid / first invalid slots.
         assert!(layout.counter_offset(layout.second_base(), 65535).is_some());
         assert!(layout.counter_offset(layout.second_base(), 65536).is_none());
         assert!(layout.dirty_offset(2047).is_some());
@@ -1011,8 +905,6 @@ mod layout_tests {
 
     #[test]
     fn atomic_usize_width_is_layout_input() {
-        // The connections region explicitly depends on the platform's
-        // AtomicUsize width; record it so mixed-width reuse is visible.
         let elem = std::mem::size_of::<AtomicUsize>();
         assert!(
             elem == 4 || elem == 8,

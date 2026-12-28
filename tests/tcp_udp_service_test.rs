@@ -1,4 +1,4 @@
-//! Phase 02 integration coverage for the TCP/UDP auxiliary service pools.
+//! Integration coverage for the TCP/UDP auxiliary service pools.
 //!
 //! These tests drive the real pools: bind, accept/receive loops, protocol
 //! filtering, idle timeout, UDP request/response flows, flow caps and IPv6.

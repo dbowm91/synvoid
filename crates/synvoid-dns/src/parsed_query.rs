@@ -97,19 +97,10 @@ impl QueryFlags {
     }
 }
 
-/// Walk every record the message header declares and report whether all of
-/// them fit inside `query`.
+/// Check that every declared question and resource record fits in `query`.
 ///
-/// The counts, not the trailing bytes, decide how many records a message
-/// claims (RFC 1035 §4.1.1). A record whose owner name, fixed header, or
-/// RDLENGTH-delimited RDATA does not fit is a malformed message: the
-/// additional section cannot be located, so no EDNS/TSIG parse may guess at
-/// it. Trailing bytes beyond the last declared record are ignored here; the
-/// header's counts are authoritative.
-///
-/// Questions are walked with the same name skipper as resource records
-/// because this is a framing check, not a semantic one: the canonical parse
-/// rejects a compressed question separately.
+/// Header counts are authoritative (RFC 1035 §4.1.1); trailing bytes are
+/// ignored, and compressed questions are rejected by the canonical parser.
 pub fn declared_records_well_formed(query: &[u8]) -> bool {
     if query.len() < 12 {
         return false;
@@ -125,7 +116,6 @@ pub fn declared_records_well_formed(query: &[u8]) -> bool {
         let Some(next) = skip_framed_name(query, pos) else {
             return false;
         };
-        // QTYPE(2) + QCLASS(2).
         let Some(next) = next.checked_add(4) else {
             return false;
         };
@@ -139,7 +129,6 @@ pub fn declared_records_well_formed(query: &[u8]) -> bool {
         let Some(name_end) = skip_framed_name(query, pos) else {
             return false;
         };
-        // TYPE(2) + CLASS(2) + TTL(4) + RDLENGTH(2).
         let Some(rdata_start) = name_end.checked_add(10) else {
             return false;
         };
@@ -235,7 +224,6 @@ impl<'a> ParsedDnsQuery<'a> {
             return Err(QueryParseError::BadQuestionCount(0));
         }
 
-        // Parse QNAME — build dotted string from wire labels
         let mut pos = 12;
         let mut total_name_len: u32 = 0;
         let mut qname = String::new();
@@ -251,7 +239,6 @@ impl<'a> ParsedDnsQuery<'a> {
                 break;
             }
 
-            // Reject compression pointers in question section
             if (len & 0xC0) == 0xC0 {
                 return Err(QueryParseError::TruncatedQuestion);
             }
@@ -264,7 +251,6 @@ impl<'a> ParsedDnsQuery<'a> {
                 return Err(QueryParseError::TruncatedQuestion);
             }
 
-            // Reject control characters in label bytes
             let label_bytes = &query[pos + 1..pos + 1 + len];
             for &byte in label_bytes {
                 if byte < 0x21 || byte == 0x7F {
@@ -279,7 +265,6 @@ impl<'a> ParsedDnsQuery<'a> {
                 return Err(QueryParseError::AmbiguousLabel);
             }
 
-            // Validate UTF-8
             let label_str =
                 std::str::from_utf8(label_bytes).map_err(|_| QueryParseError::LabelTooLong)?;
 
@@ -306,11 +291,6 @@ impl<'a> ParsedDnsQuery<'a> {
         let qclass = u16::from_be_bytes([query[qname_end + 2], query[qname_end + 3]]);
         let question_end = qname_end + 4;
 
-        // EDNS state is parsed exactly once, from the additional section the
-        // header's ARCOUNT describes. A zero ARCOUNT means the packet has no
-        // EDNS state even when OPT-shaped bytes follow the question. The
-        // additional section starts after the answer and authority sections,
-        // which are empty for a standard query but not for UPDATE.
         let arcount = u16::from_be_bytes([query[10], query[11]]);
         let ancount = u16::from_be_bytes([query[6], query[7]]);
         let nscount = u16::from_be_bytes([query[8], query[9]]);
@@ -374,7 +354,6 @@ impl<'a> ParsedDnsQuery<'a> {
             if len == 0 {
                 return Some(pos + 1);
             }
-            // Reject compression pointers
             if (len & 0xC0) == 0xC0 {
                 return None;
             }
@@ -446,17 +425,10 @@ pub fn build_response_flags_full(
     flags
 }
 
-/// Build response flags from a parsed query and response parameters.
+/// Build response flags from the query and explicit response policy.
 ///
-/// Policy:
-/// - Always set QR=1.
-/// - Set AA for authoritative answers.
-/// - Echo RD if the query set it (per RFC 1035 §4.1.1).
-/// - Set RA only if recursion is available to this client.
-/// - Set AD only for validated recursive data, not signed authoritative data.
-/// - Echo CD from the query when validation policy allows it.
-/// - Set RCODE from explicit response outcome.
-/// - Preserve opcode for NOTIFY/UPDATE responses.
+/// Preserves the query opcode and RD/CD bits while setting response status,
+/// authority, recursion, and authenticated-data flags from policy.
 #[derive(Debug, Clone, Copy)]
 pub struct ResponsePolicy {
     pub authoritative: bool,
@@ -526,11 +498,9 @@ pub fn build_response_flags_from_query(
     if authentic_data {
         flags |= 0x0020;
     }
-    // Echo CD bit from query when validation policy allows it
     if parsed.flags.checking_disabled {
         flags |= 0x0010;
     }
-    // Preserve opcode for non-query responses (NOTIFY, UPDATE, etc.)
     flags |= ((parsed.flags.opcode as u16) & 0x0F) << 11;
     flags |= rcode as u16 & 0x000F;
     flags
@@ -544,12 +514,11 @@ mod tests {
         let mut q = Vec::with_capacity(12 + 256 + 4);
         q.extend_from_slice(&id.to_be_bytes());
         q.extend_from_slice(&flags.to_be_bytes());
-        q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT = 1
-        q.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-        q.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-        q.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+        q.extend_from_slice(&1u16.to_be_bytes());
+        q.extend_from_slice(&0u16.to_be_bytes());
+        q.extend_from_slice(&0u16.to_be_bytes());
+        q.extend_from_slice(&0u16.to_be_bytes());
 
-        // Encode name
         if name.is_empty() || name == "." {
             q.push(0);
         } else {
@@ -626,7 +595,6 @@ mod tests {
     #[test]
     fn parse_qdcount_zero() {
         let mut q = build_query(0x0001, 0x0100, "example.com", 1, 1);
-        // Zero out QDCOUNT
         q[4] = 0;
         q[5] = 0;
         assert_eq!(
@@ -653,7 +621,7 @@ mod tests {
 
     #[test]
     fn parse_notify_opcode() {
-        let flags = 0x0100 | (4u16 << 11); // RD + OPCODE_NOTIFY
+        let flags = 0x0100 | (4u16 << 11);
         let q = build_query(0x0001, flags, "example.com", 1, 1);
         let parsed = ParsedDnsQuery::parse(&q).unwrap();
         assert!(parsed.is_notify());
@@ -662,7 +630,7 @@ mod tests {
 
     #[test]
     fn parse_update_opcode() {
-        let flags = 0x0100 | (5u16 << 11); // RD + OPCODE_UPDATE
+        let flags = 0x0100 | (5u16 << 11);
         let q = build_query(0x0001, flags, "example.com", 1, 1);
         let parsed = ParsedDnsQuery::parse(&q).unwrap();
         assert!(parsed.is_update());
@@ -672,21 +640,14 @@ mod tests {
     #[test]
     fn parse_edns_opt_record() {
         let mut q = build_query(0x0001, 0x0100, "example.com", 1, 1);
-        // Add OPT record (ARCOUNT already 0, need to set it to 1)
         q[10] = 0;
         q[11] = 1;
-        // Root label for OPT
         q.push(0);
-        // Type OPT = 41
         q.extend_from_slice(&41u16.to_be_bytes());
-        // Class = UDP payload size (4096)
         q.extend_from_slice(&4096u16.to_be_bytes());
-        // TTL field: extended_rcode(1) + version(1) + flags(2)
         q.push(0); // extended rcode
-        q.push(0); // version
-                   // DO bit in flags (bit 15 of the 16-bit flags field)
+        q.push(0);
         q.extend_from_slice(&0x8000u16.to_be_bytes());
-        // RDLENGTH
         q.extend_from_slice(&0u16.to_be_bytes());
 
         let parsed = ParsedDnsQuery::parse(&q).unwrap();
@@ -722,7 +683,6 @@ mod tests {
 
     #[test]
     fn parse_truncated_mid_label() {
-        // Create a minimal query that claims a label of 5 bytes but buffer ends before that
         let mut q = Vec::with_capacity(16);
         q.extend_from_slice(&0x0001u16.to_be_bytes());
         q.extend_from_slice(&0x0100u16.to_be_bytes());
@@ -730,11 +690,9 @@ mod tests {
         q.extend_from_slice(&0u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
-        // Label claiming 5 bytes
         q.push(5);
         q.push(b'a');
         q.push(b'b');
-        // Only 2 of 5 bytes present, then buffer ends
         assert_eq!(
             ParsedDnsQuery::parse(&q).unwrap_err(),
             QueryParseError::TruncatedQuestion
@@ -744,7 +702,6 @@ mod tests {
     #[test]
     fn parse_truncated_after_name() {
         let mut q = build_query(0x0001, 0x0100, "", 1, 1);
-        // Remove the last 2 bytes (QTYPE)
         q.truncate(q.len() - 2);
         assert_eq!(
             ParsedDnsQuery::parse(&q).unwrap_err(),
@@ -761,7 +718,6 @@ mod tests {
         q.extend_from_slice(&0u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
-        // Label of 64 bytes (over 63 limit)
         q.push(64);
         q.extend_from_slice(&[b'a'; 64]);
         q.push(0);
@@ -782,7 +738,6 @@ mod tests {
         q.extend_from_slice(&0u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
         q.extend_from_slice(&0u16.to_be_bytes());
-        // Build a name with total length > 255
         for _ in 0..10 {
             q.push(25); // 25-byte labels
             q.extend_from_slice(&[b'a'; 25]);
@@ -801,21 +756,21 @@ mod tests {
     #[test]
     fn response_flags_basic() {
         let flags = build_response_flags(true, false, true, true, false, 0);
-        assert_eq!(flags & 0x8000, 0x8000); // QR
-        assert_eq!(flags & 0x0400, 0x0400); // AA
-        assert_eq!(flags & 0x0200, 0); // TC
-        assert_eq!(flags & 0x0100, 0x0100); // RD echoed
-        assert_eq!(flags & 0x0080, 0x0080); // RA
-        assert_eq!(flags & 0x0020, 0); // AD
-        assert_eq!(flags & 0x000F, 0); // RCODE
+        assert_eq!(flags & 0x8000, 0x8000);
+        assert_eq!(flags & 0x0400, 0x0400);
+        assert_eq!(flags & 0x0200, 0);
+        assert_eq!(flags & 0x0100, 0x0100);
+        assert_eq!(flags & 0x0080, 0x0080);
+        assert_eq!(flags & 0x0020, 0);
+        assert_eq!(flags & 0x000F, 0);
     }
 
     #[test]
     fn response_flags_nxdomain() {
         let flags = build_response_flags(true, false, false, true, false, 3);
-        assert_eq!(flags & 0x8000, 0x8000); // QR
-        assert_eq!(flags & 0x0400, 0x0400); // AA
-        assert_eq!(flags & 0x000F, 3); // NXDOMAIN
+        assert_eq!(flags & 0x8000, 0x8000);
+        assert_eq!(flags & 0x0400, 0x0400);
+        assert_eq!(flags & 0x000F, 3);
     }
 
     #[test]
@@ -894,8 +849,6 @@ mod tests {
 
     #[test]
     fn question_end_offset_correct() {
-        // "a.b.c" = 1+'a' + 1+'b' + 1+'c' + 1(null) = 7 bytes after header
-        // Header(12) + name(7) + qtype(2) + qclass(2) = 23
         let q = build_query(0x0001, 0x0100, "a.b.c", 1, 1);
         let parsed = ParsedDnsQuery::parse(&q).unwrap();
         assert_eq!(parsed.question_end, 23);
@@ -935,16 +888,16 @@ mod tests {
 
     #[test]
     fn response_flags_formerr() {
-        let flags = build_response_flags(true, false, false, false, false, 1); // FORMERR
-        assert_eq!(flags & 0x8000, 0x8000); // QR
-        assert_eq!(flags & 0x000F, 1); // FORMERR
+        let flags = build_response_flags(true, false, false, false, false, 1);
+        assert_eq!(flags & 0x8000, 0x8000);
+        assert_eq!(flags & 0x000F, 1);
     }
 
     #[test]
     fn response_flags_notimp() {
-        let flags = build_response_flags(true, false, false, false, false, 4); // NOTIMP
-        assert_eq!(flags & 0x8000, 0x8000); // QR
-        assert_eq!(flags & 0x000F, 4); // NOTIMP
+        let flags = build_response_flags(true, false, false, false, false, 4);
+        assert_eq!(flags & 0x8000, 0x8000);
+        assert_eq!(flags & 0x000F, 4);
     }
 
     #[test]
@@ -960,7 +913,6 @@ mod tests {
     fn raw_question_section_accessible() {
         let q = build_query(0x0001, 0x0100, "example.com", 1, 1);
         let parsed = ParsedDnsQuery::parse(&q).unwrap();
-        // The question section spans raw[12..question_end]
         assert_eq!(parsed.raw.len(), parsed.question_end);
         assert_eq!(parsed.raw.len(), q.len());
     }
@@ -989,12 +941,12 @@ mod tests {
     fn response_flags_with_policy_authoritative_only() {
         let policy = ResponsePolicy::authoritative_only();
         let flags = build_response_flags_with_policy(policy, false, true, 0);
-        assert_eq!(flags & 0x8000, 0x8000); // QR
-        assert_eq!(flags & 0x0400, 0x0400); // AA
+        assert_eq!(flags & 0x8000, 0x8000);
+        assert_eq!(flags & 0x0400, 0x0400);
         assert_eq!(flags & 0x0100, 0x0100); // RD echoed from query
         assert_eq!(flags & 0x0080, 0); // RA must be 0
         assert_eq!(flags & 0x0020, 0); // AD must be 0
-        assert_eq!(flags & 0x000F, 0); // RCODE
+        assert_eq!(flags & 0x000F, 0);
     }
 
     #[test]
@@ -1015,16 +967,12 @@ mod tests {
     fn response_flags_with_policy_nxdomain() {
         let policy = ResponsePolicy::authoritative_only();
         let flags = build_response_flags_with_policy(policy, false, true, 3);
-        assert_eq!(flags & 0x000F, 3); // NXDOMAIN
+        assert_eq!(flags & 0x000F, 3);
         assert_eq!(flags & 0x0080, 0); // RA must be 0
     }
 
     #[test]
     fn label_containing_a_dot_is_rejected() {
-        // `a.b` as a *single* wire label is a legal DNS label but is not
-        // representable in the dotted internal name: it would be looked up as
-        // the two-label name `a.b`. Fail closed instead of answering the wrong
-        // name (audit L6).
         let mut query = vec![
             0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ];

@@ -1,15 +1,8 @@
-//! Phase 02: `[defaults.theme]` dual-scheme selection (`dark_theme` /
-//! `light_theme` / `scheme`) with legacy `preset` + `mode` compatibility.
+//! Dual-scheme selection in `[defaults.theme]` with legacy `preset` and `mode`.
 //!
-//! The resolution contract pinned here:
-//! - Explicit new fields always win over the legacy `preset` / `mode`.
-//! - When all three new fields are at their defaults but `preset` names a
-//!   legacy preset, both resolve to that preset's Halloy equivalent and the
-//!   scheme follows `mode` (`dark` / `light` forced, `auto` -> `system`).
-//! - Name validation at this layer is shallow (non-empty, at most
-//!   `MAX_THEME_NAME_BYTES` bytes). Strict allowlist matching lives in the
-//!   `synvoid-theme` registry layer; unknown names resolve without error
-//!   and fall back there, so a typo never fails the boot.
+//! Explicit fields take precedence. When all are defaults, a recognized legacy
+//! preset supplies both themes and `mode` selects the scheme. Name validation
+//! here is shallow; the registry handles allowlisting and unknown-name fallback.
 
 use synvoid_config::theme::{
     ThemeConfig, ThemeDefaults, ThemeMode, ThemePreset, ThemeScheme, MAX_THEME_NAME_BYTES,

@@ -15,17 +15,15 @@ use synvoid_dns::server::RecordType;
 use synvoid_dns::server::{DnsServer, DnsZoneRecord, QueryContext, ShardedZoneStore, Zone};
 use synvoid_dns::zone_trie::ZoneTrie;
 
-// ── Helpers ─────────────────────────────────────────────────────────────
-
 /// Build a raw DNS query in wire format.
 fn build_query(id: u16, qname: &str, qtype: u16) -> Vec<u8> {
     let mut q = Vec::with_capacity(12 + 256 + 4);
     q.extend_from_slice(&id.to_be_bytes());
-    q.extend_from_slice(&0x0100u16.to_be_bytes()); // flags: RD=1
-    q.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-    q.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
-    q.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-    q.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+    q.extend_from_slice(&0x0100u16.to_be_bytes());
+    q.extend_from_slice(&1u16.to_be_bytes());
+    q.extend_from_slice(&0u16.to_be_bytes());
+    q.extend_from_slice(&0u16.to_be_bytes());
+    q.extend_from_slice(&0u16.to_be_bytes());
 
     if qname.is_empty() || qname == "." {
         q.push(0);
@@ -38,20 +36,16 @@ fn build_query(id: u16, qname: &str, qtype: u16) -> Vec<u8> {
     }
 
     q.extend_from_slice(&qtype.to_be_bytes());
-    q.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+    q.extend_from_slice(&1u16.to_be_bytes());
 
     q
 }
 
 /// Build a NOTIFY query (opcode = 4).
 fn build_notify_query(id: u16, qname: &str) -> Vec<u8> {
-    let mut q = build_query(id, qname, 6); // SOA
-                                           // Set opcode to 4 (NOTIFY) in flags byte 2: bits 15-11 = opcode
-                                           // Byte 2 = 0x01 originally (QR=0, Opcode=0, AA=0, TC=0, RD=1)
-                                           // Opcode 4 = 0b00100 → shift left 11 bits = 0x2800
-                                           // Clear opcode bits (bits 11-15 of byte 2-3): mask = 0x87FF
+    let mut q = build_query(id, qname, 6);
     let flags = u16::from_be_bytes([q[2], q[3]]);
-    let new_flags = (flags & 0x87FF) | (4 << 11); // opcode = 4
+    let new_flags = (flags & 0x87FF) | (4 << 11);
     q[2] = (new_flags >> 8) as u8;
     q[3] = (new_flags & 0xFF) as u8;
     q
@@ -59,21 +53,20 @@ fn build_notify_query(id: u16, qname: &str) -> Vec<u8> {
 
 /// Build a DNS UPDATE query (opcode = 5).
 fn build_update_query(id: u16, qname: &str) -> Vec<u8> {
-    let mut q = build_query(id, qname, 255); // ANY
-                                             // Set opcode to 5 (UPDATE) in flags byte 2: bits 15-11 = opcode
+    let mut q = build_query(id, qname, 255);
     let flags = u16::from_be_bytes([q[2], q[3]]);
-    let new_flags = (flags & 0x87FF) | (5 << 11); // opcode = 5
+    let new_flags = (flags & 0x87FF) | (5 << 11);
     q[2] = (new_flags >> 8) as u8;
     q[3] = (new_flags & 0xFF) as u8;
     // Set QDCOUNT=1, ANCOUNT=0, NSCOUNT=0, ARCOUNT=0 (zone section only)
     q[4] = 0;
-    q[5] = 1; // QDCOUNT
+    q[5] = 1;
     q[6] = 0;
-    q[7] = 0; // ANCOUNT
+    q[7] = 0;
     q[8] = 0;
-    q[9] = 0; // NSCOUNT
+    q[9] = 0;
     q[10] = 0;
-    q[11] = 0; // ARCOUNT
+    q[11] = 0;
     q
 }
 
@@ -189,8 +182,6 @@ fn make_ctx<'a>(
     }
 }
 
-// ── Response parsing helpers ────────────────────────────────────────────
-
 fn response_flags(resp: &[u8]) -> u16 {
     u16::from_be_bytes([resp[2], resp[3]])
 }
@@ -205,14 +196,6 @@ fn is_response(resp: &[u8]) -> bool {
 
 const RCODE_REFUSED: u8 = 5;
 
-// ══════════════════════════════════════════════════════════════════════
-// Recursive mode isolation
-// ══════════════════════════════════════════════════════════════════════
-
-/// Test 2: Recursive cache is independent from authoritative cache.
-///
-/// The recursive server uses RecursiveDnsCache while the authoritative
-/// server uses DnsCache. Inserting into one does not affect the other.
 #[test]
 fn test_recursive_cache_independent() {
     use synvoid_dns::recursive_cache::RecursiveCacheKey;
@@ -221,7 +204,6 @@ fn test_recursive_cache_independent() {
         support::recursive_cache_runtime(1_000_000, 300, 86_400, 86_400, 0);
     let recursive_cache = RecursiveDnsCache::new(1000, &recursive_cache_config);
 
-    // Insert a record into the recursive cache
     let key = RecursiveCacheKey::new(b"example.com", 1, None);
     let records = vec![synvoid_dns::recursive_cache::CachedRecord {
         name: b"example.com".to_vec(),
@@ -231,16 +213,11 @@ fn test_recursive_cache_independent() {
     }];
     recursive_cache.insert_positive(key.clone(), records, 300, DnssecValidationState::Unchecked);
 
-    // Verify it's in the recursive cache
     assert!(
         recursive_cache.get(&key).is_some(),
         "record should be in recursive cache"
     );
 
-    // The authoritative cache is a completely separate type (DnsCache)
-    // and is not coupled to RecursiveDnsCache. This is verified by the
-    // fact that they are different types with different APIs.
-    // RecursiveDnsCache uses byte-keyed lookups; DnsCache uses string-keyed.
     let recursive_stats = recursive_cache.stats();
     assert_eq!(
         recursive_stats.insertions, 1,
@@ -248,17 +225,11 @@ fn test_recursive_cache_independent() {
     );
 }
 
-/// Test 3: Authoritative server without zones returns REFUSED when recursion
-/// is not configured.
-///
-/// When no matching zone exists in the trie, handle_query returns REFUSED
-/// regardless of recursion settings (the authoritative path doesn't recurse).
 #[test]
 fn test_authoritative_no_zone_refuses_without_recursion() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    // Query for a completely non-existent zone — should get REFUSED
     let query = build_query(0xAAAA, "unknown.example.com", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for valid query");
@@ -271,32 +242,14 @@ fn test_authoritative_no_zone_refuses_without_recursion() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Anycast/mesh feature gate
-// ══════════════════════════════════════════════════════════════════════
-
-/// Test 5: Anycast enabled without mesh feature produces a clear error.
-///
-/// When anycast.enabled=true, DnsServer::start() returns an error indicating
-/// the mesh feature is required. This is the current behavior in
-/// `startup.rs:74-77`.
 #[test]
 fn test_anycast_requires_mesh_feature() {
-    // Anycast activation is represented by the runtime rejection signal: the
-    // persisted anycast settings have no runtime projection (absent by design),
-    // so enabling the guard is what must fail startup.
-    //
-    // `DnsServer::start` rejects anycast before it binds a listener, so no port
-    // is ever taken here and none needs reserving: the value only has to be
-    // non-zero, because a zero port is rejected too.
     let mut runtime = support::dns_runtime_on(support::UNBOUND_TEST_PORT);
     runtime.authoritative.anycast =
         synvoid_dns::runtime_config::AnycastRuntimeConfig { enabled: true };
 
     let mut server = DnsServer::new(runtime, None, None);
 
-    // Starting the server with anycast enabled should fail because mesh
-    // feature is not compiled in (the extracted dns crate doesn't have mesh).
     let rt = tokio::runtime::Runtime::new().unwrap();
     let result = rt.block_on(server.start());
     assert!(
@@ -311,55 +264,21 @@ fn test_anycast_requires_mesh_feature() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Config validation guards
-// ══════════════════════════════════════════════════════════════════════
-
-/// Test 7: When dns.enabled=false, the server can still be constructed
-/// but does not indicate readiness to start listeners.
-///
-/// The `dns.enabled` flag is checked at a higher level (composition root).
-/// The DnsServer itself can be constructed regardless. This test documents
-/// that the server is constructible with enabled=false.
 #[test]
 fn test_disabled_dns_skips_startup() {
-    // Server construction succeeds even when the persisted top-level gate is
-    // disabled — `enabled` is a composition decision, not a server field.
     let mut runtime = support::dns_runtime();
     runtime.enabled = false;
     runtime.authoritative.bind_address = "127.0.0.1:5353".parse().unwrap();
     let server = DnsServer::new(runtime, None, None);
 
-    // The server's config indicates it's disabled
-    // We can't directly access config.enabled on DnsServer, but we verified
-    // construction works. The actual startup skip is done by the caller
-    // checking config.enabled before calling start().
-    //
-    // NOTE: The server's start() method does NOT check config.enabled —
-    // it is the responsibility of the composition root / supervisor to
-    // skip calling start() when enabled=false.
     drop(server);
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Dynamic update/notify/transfer deferred
-// ══════════════════════════════════════════════════════════════════════
-
-/// Test 10: When dynamic_update is disabled, UPDATE queries return no response.
-///
-/// Current behavior: when `update_handler` is None (disabled), handle_query
-/// returns None, meaning no response is sent to the client. This is the
-/// correct silent-drop behavior for an unsupported operation.
-///
-/// RFC 2136 §2.2 specifies that a server SHOULD return NOTIMP (RCODE 4) for
-/// an unsupported UPDATE, but the current implementation returns None (no
-/// response). This test documents the CURRENT behavior.
 #[test]
 fn test_dynamic_update_disabled_returns_notimp() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    // ctx.update_handler is None (disabled)
     assert!(
         ctx.update_handler.is_none(),
         "update_handler should be None when disabled"
@@ -368,8 +287,6 @@ fn test_dynamic_update_disabled_returns_notimp() {
     let query = build_update_query(0xDD01, "test.local");
     let result = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])));
 
-    // Current behavior: returns None (no response sent)
-    // Expected RFC behavior: return NOTIMP (RCODE 4)
     assert!(
         result.is_none(),
         "UPDATE query should return None (no response) when dynamic_update is disabled. \
@@ -377,20 +294,11 @@ fn test_dynamic_update_disabled_returns_notimp() {
     );
 }
 
-/// Test 11: When notify is disabled, NOTIFY queries return no response.
-///
-/// Current behavior: when `notify_handler` is None (disabled), handle_query
-/// returns None, meaning no response is sent to the client.
-///
-/// RFC 1996 §4.1 specifies that a server SHOULD return REFUSED for an
-/// unhandled NOTIFY, but the current implementation returns None (no
-/// response). This test documents the CURRENT behavior.
 #[test]
 fn test_notify_disabled_returns_refused() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    // ctx.notify_handler is None (disabled)
     assert!(
         ctx.notify_handler.is_none(),
         "notify_handler should be None when disabled"
@@ -399,8 +307,6 @@ fn test_notify_disabled_returns_refused() {
     let query = build_notify_query(0xDD02, "test.local");
     let result = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])));
 
-    // Current behavior: returns None (no response sent)
-    // Expected RFC behavior: return REFUSED (RCODE 5)
     assert!(
         result.is_none(),
         "NOTIFY query should return None (no response) when notify is disabled. \
@@ -408,24 +314,11 @@ fn test_notify_disabled_returns_refused() {
     );
 }
 
-/// Test 12: AXFR denied when allow_transfer is empty.
-///
-/// The `handle_query` path does NOT check for AXFR — it treats AXFR queries
-/// as regular queries and returns a NODATA/SOA response for the zone.
-/// AXFR handling is only done through `handle_query_with_cache`, which checks
-/// `parsed.is_axfr()` before falling through to the zone lookup.
-///
-/// When `zone_transfer` is None (allow_transfer empty), the AXFR check in
-/// `handle_parsed_query_with_cache` returns None (no response).
-///
-/// This test verifies the `handle_query` path behavior: AXFR queries are
-/// treated as normal queries.
 #[test]
 fn test_axfr_denied_without_allowlist() {
     let (zones, zone_trie, ecs_filter_config) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
 
-    // ctx.zone_transfer is None (no allow_transfer configured)
     assert!(
         ctx.zone_transfer.is_none(),
         "zone_transfer should be None when allow_transfer is empty"
@@ -433,14 +326,8 @@ fn test_axfr_denied_without_allowlist() {
 
     let query = build_axfr_query(0xDD03, "test.local");
 
-    // handle_query treats AXFR as a regular query type — it falls through
-    // to zone lookup. Since "test.local" has no type-252 (AXFR) records,
-    // the server returns a NODATA response (NOERROR with SOA in authority).
     let result = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])));
 
-    // Current behavior: returns Some (NODATA response) because handle_query
-    // doesn't distinguish AXFR from normal queries.
-    // The AXFR check only exists in handle_parsed_query_with_cache.
     assert!(
         result.is_some(),
         "handle_query treats AXFR as a normal query and returns a NODATA response. \
@@ -448,22 +335,12 @@ fn test_axfr_denied_without_allowlist() {
     );
 }
 
-/// Test 13: AXFR denied without TSIG when require_tsig is true.
-///
-/// When ZoneTransfer is configured with require_tsig=true and no TSIG
-/// is provided, the transfer returns an error. However, this denial only
-/// happens through the `handle_parsed_query_with_cache` path, not through
-/// `handle_query`.
-///
-/// The `handle_query` path treats AXFR as a regular query and returns a
-/// NODATA response for the zone.
 #[test]
 fn test_axfr_denied_without_tsig_when_required() {
     use synvoid_dns::transfer::ZoneTransfer;
 
     let (zones, zone_trie, ecs_filter_config) = setup();
 
-    // Create a ZoneTransfer with require_tsig=true
     let zone_transfer = Arc::new(ZoneTransfer::new(
         zones.clone(),
         vec!["192.168.1.0/24".to_string()], // allow_transfer has entries
@@ -473,17 +350,10 @@ fn test_axfr_denied_without_tsig_when_required() {
     let mut ctx = make_ctx(&zones, &zone_trie, &ecs_filter_config);
     ctx.zone_transfer = Some(&zone_transfer);
 
-    // Build an AXFR query (no TSIG attached)
     let query = build_axfr_query(0xDD04, "test.local");
 
-    // handle_query does NOT check for AXFR — it treats it as a regular query.
-    // The zone_transfer field is ignored in the handle_query path.
-    // AXFR denial only occurs in handle_parsed_query_with_cache.
     let result = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([192, 168, 1, 1])));
 
-    // Current behavior: returns Some (NODATA response) because handle_query
-    // doesn't distinguish AXFR from normal queries.
-    // The AXFR-specific require_tsig check only happens in handle_parsed_query_with_cache.
     assert!(
         result.is_some(),
         "handle_query treats AXFR as a normal query. AXFR denial with require_tsig \
@@ -491,22 +361,8 @@ fn test_axfr_denied_without_tsig_when_required() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Recursive config validation
-// ══════════════════════════════════════════════════════════════════════
-
-// ══════════════════════════════════════════════════════════════════════
-// Anycast config validation
-// ══════════════════════════════════════════════════════════════════════
-
-// ══════════════════════════════════════════════════════════════════════
-// DnsConfig composite validation
-// ══════════════════════════════════════════════════════════════════════
-
-// ──── Additional zone mutation / recursive safety tests ────
-
 fn build_ixfr_query(id: u16, qname: &str) -> Vec<u8> {
-    build_query(id, qname, 251) // IXFR type = 251
+    build_query(id, qname, 251)
 }
 
 fn make_ctx_with_handlers<'a>(
@@ -544,7 +400,6 @@ fn make_ctx_with_handlers<'a>(
     }
 }
 
-/// WS4: IXFR denied when zone_transfer is None — silent drop (handle_query path)
 #[test]
 fn test_ixfr_denied_when_zone_transfer_none() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -553,15 +408,12 @@ fn test_ixfr_denied_when_zone_transfer_none() {
     let query = build_ixfr_query(0xDD10, "test.local");
     let result = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])));
 
-    // IXFR with zone_transfer=None: handle_query treats it as a normal query type
-    // and returns NODATA (no IXFR data). Same behavior as AXFR through handle_query.
     assert!(
         result.is_some(),
         "IXFR with zone_transfer=None: handle_query returns NODATA (treats as normal query)"
     );
 }
 
-/// WS4: NOTIFY handler present but enabled=false — returns None
 #[test]
 fn test_notify_handler_disabled_returns_none() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -581,14 +433,12 @@ fn test_notify_handler_disabled_returns_none() {
     let query = build_notify_query(0xDD11, "test.local");
     let result = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])));
 
-    // NOTIFY with enabled=false: NotifyHandler.handle_notify returns None
     assert!(
         result.is_none(),
         "NOTIFY with handler.enabled=false should return None"
     );
 }
 
-/// WS4: UPDATE handler present but enabled=false — returns None
 #[test]
 fn test_update_handler_disabled_returns_none() {
     let (zones, zone_trie, ecs_filter_config) = setup();
@@ -606,8 +456,6 @@ fn test_update_handler_disabled_returns_none() {
     let query = build_update_query(0xDD12, "test.local");
     let result = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])));
 
-    // UPDATE with enabled=false is answered NOTIMP: dropping a well-formed
-    // control-plane message leaves the client retrying a policy refusal.
     let response = result.expect("disabled UPDATE must be answered, not dropped");
     assert_eq!(
         response[3] & 0x0F,
@@ -616,7 +464,6 @@ fn test_update_handler_disabled_returns_none() {
     );
 }
 
-/// WS4: Wildcard transfer denied when allow_wildcard_transfer=false
 #[test]
 fn test_wildcard_transfer_denied_when_disabled() {
     let zones = Arc::new(ShardedZoneStore::default());
@@ -632,13 +479,13 @@ fn test_wildcard_transfer_denied_when_disabled() {
         Arc::clone(&zones),
         synvoid_dns::transfer::TransferAcl::from_entries(&["*".to_string()]),
         Some(verifier),
-        false, // allow_wildcard_transfer
-        true,  // wildcard_transfer_requires_tsig
-        true,  // ixfr_enabled
-        true,  // ixfr_fallback_to_axfr
-        true,  // require_tsig
-        false, // axfr_enabled
-        true,  // tcp_only
+        false,
+        true,
+        true,
+        true,
+        true,
+        false,
+        true,
     )
     .expect("require_tsig with a verifier may be constructed");
     let allowed = transfer.is_transfer_allowed("10.0.0.1".parse().unwrap(), "example.com");
@@ -647,14 +494,6 @@ fn test_wildcard_transfer_denied_when_disabled() {
         "Wildcard transfer should be denied when allow_wildcard_transfer=false"
     );
 }
-
-// ══════════════════════════════════════════════════════════════════════
-// Client ACL tests
-// ══════════════════════════════════════════════════════════════════════
-
-// ══════════════════════════════════════════════════════════════════════
-// CNAME depth limit + circuit breaker tests
-// ══════════════════════════════════════════════════════════════════════
 
 #[test]
 fn test_circuit_breaker_opens_after_failures() {
@@ -1116,14 +955,6 @@ fn test_cache_dnssec_ok_false_does_not_return_dnssec_entry() {
     );
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// Recursion depth limit + per-client query limit
-// ══════════════════════════════════════════════════════════════════════
-
-// ══════════════════════════════════════════════════════════════════════
-// Bailiwick validation tests
-// ══════════════════════════════════════════════════════════════════════
-
 #[test]
 fn test_is_in_bailiwick_exact_match() {
     assert!(synvoid_dns::recursive::is_in_bailiwick(
@@ -1268,15 +1099,9 @@ fn test_bailiwick_violations_metric_increment() {
     assert_eq!(summary.bailiwick_violations, 2);
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// ECS forwarding policy tests
-// ══════════════════════════════════════════════════════════════════════
-
 #[test]
 fn test_ecs_forwarding_policy_default_is_never() {
-    // The persisted default is asserted in
-    // `synvoid-config/tests/dns_schema_contract.rs`; Phase 128 keeps this
-    // half on the DNS-owned runtime projection.
+    // The DNS-owned runtime default is `Never`.
     assert_eq!(
         support::recursive_runtime().ecs.policy,
         RecursiveEcsPolicyRuntime::Never
@@ -1285,8 +1110,6 @@ fn test_ecs_forwarding_policy_default_is_never() {
 
 #[test]
 fn test_ecs_runtime_config_defaults() {
-    // Persisted defaults are asserted in
-    // `synvoid-config/tests/dns_schema_contract.rs`.
     let runtime = support::recursive_runtime().ecs;
     assert_eq!(runtime.prefix_v4, 24);
     assert_eq!(runtime.prefix_v6, 56);

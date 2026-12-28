@@ -1,15 +1,5 @@
-//! DNS Server module for SynVoid
-//!
-//! This module provides an authoritative DNS server,
-//! with support for:
-//! - Standalone operation (manual zone configuration)
-//! - Mesh mode (dynamic registration from edge nodes)
-//! - DNSSEC signing
-//! - Geo-steering based on client location and node health
-//! - DNS-over-TLS (DoT)
-//! - DNS-over-HTTPS (DoH)
-//! - DNS-over-Quic (DoQ)
-//! - Dynamic Updates (RFC 2136)
+//! Authoritative DNS server with DNSSEC, mesh registration, geo-steering,
+//! encrypted transports, and dynamic updates (RFC 2136).
 
 pub mod anycast;
 pub mod cache;

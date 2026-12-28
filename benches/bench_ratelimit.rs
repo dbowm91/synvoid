@@ -102,7 +102,7 @@ fn benchmark_vec_contains(c: &mut Criterion) {
     });
 }
 
-/// Canonical sliding-window limiter lookup/update (Phase 24 hot path).
+/// Sliding-window limiter lookup and update.
 ///
 /// Exercises the real `synvoid_waf` limiter (contended single key + sharded
 /// key set) rather than the local toy window above.
@@ -129,7 +129,7 @@ fn benchmark_sliding_limiter(c: &mut Criterion) {
     group.finish();
 }
 
-/// Extracted shared primitive (Phase 33 hot path).
+/// Shared lock-free sliding-window primitive.
 ///
 /// Exercises `synvoid-rate-limit`'s lock-free `AtomicSlidingWindow` the way
 /// WAF/mesh policy code drives it: explicit monotonic ticks, no mutexes and
@@ -151,7 +151,7 @@ fn benchmark_shared_window(c: &mut Criterion) {
     group.finish();
 }
 
-/// Block-store lookup/admission (Phase 24 hot path).
+/// Block-store lookup and admission.
 ///
 /// Pre-populated store; measures admission-path `is_blocked` hits, misses,
 /// and steady-state re-block admission. Persistence is disabled

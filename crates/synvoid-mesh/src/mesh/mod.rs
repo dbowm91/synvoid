@@ -54,7 +54,6 @@ pub mod transport_dns;
 pub mod transport_global;
 pub mod transport_org;
 pub mod transport_peer;
-pub mod transport_rate_limit;
 pub mod transport_routing;
 pub mod transport_serverless;
 pub mod transport_types;

@@ -117,7 +117,6 @@ mod host_validation_tests {
         main_config.fallback.mode = "return_404".to_string();
 
         let mut sites = HashMap::new();
-        // site_id() returns first domain, so use that as key
         let site_a_id = site_a.site_id();
         let site_b_id = site_b.site_id();
         sites.insert(site_a_id, site_a);
@@ -125,13 +124,11 @@ mod host_validation_tests {
 
         let router = Router::new(&main_config, sites);
 
-        // Known hosts route correctly
         let result = router.route("alpha.com", "/path");
         assert!(matches!(result, RouteResult::Found(_)));
         let result = router.route("beta.com", "/path");
         assert!(matches!(result, RouteResult::Found(_)));
 
-        // Unknown host does NOT silently route to alpha or beta
         let result = router.route("gamma.com", "/path");
         assert!(matches!(result, RouteResult::NotFound(_)));
     }
@@ -531,7 +528,6 @@ mod retry_behavior_tests {
     #[test]
     fn test_backoff_exponential() {
         let base = 100;
-        // With jitter, backoff is in [capped/2, capped]
         let v0 = calculate_backoff(0, base);
         assert!((50..=100).contains(&v0), "v0={}", v0);
         let v1 = calculate_backoff(1, base);
@@ -773,7 +769,6 @@ mod router_fallback_tests {
 
         let router = Router::new(&main_config, sites);
 
-        // Apex domain matches because the wildcard router inserts the base pattern
         let result = router.route("example.com", "/path");
         assert!(matches!(result, RouteResult::Found(_)));
     }
@@ -792,7 +787,6 @@ mod router_fallback_tests {
 
         let router = Router::new(&main_config, sites);
 
-        // clean_domain lowercases the host, so case should not matter
         let result = router.route("SUB.Example.COM", "/path");
         assert!(matches!(result, RouteResult::Found(_)));
 
@@ -814,7 +808,6 @@ mod router_fallback_tests {
 
         let router = Router::new(&main_config, sites);
 
-        // Unrelated domain should not match the wildcard
         let result = router.route("sub.example.org", "/path");
         assert!(matches!(result, RouteResult::NotFound(_)));
     }
@@ -838,11 +831,9 @@ mod router_fallback_tests {
 
         let router = Router::new(&main_config, sites);
 
-        // Exact match takes precedence — domain_map is checked before wildcard_domain_router
         let result = router.route("www.example.com", "/path");
         assert!(matches!(result, RouteResult::Found(_)));
 
-        // Subdomain still matches wildcard
         let result = router.route("sub.example.com", "/path");
         assert!(matches!(result, RouteResult::Found(_)));
     }

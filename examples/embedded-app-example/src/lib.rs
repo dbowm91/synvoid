@@ -1,45 +1,4 @@
-//
-// Example: Building synvoid with embedded Axum application
-//
-// This example shows how to create a custom WAF binary that includes
-// your Axum/Yew application directly compiled in.
-//
-// For compile-time integration (maximum performance):
-// --------------------------------------------------
-// 1. Add this crate as a dependency in your app's Cargo.toml:
-//
-// [dependencies]
-// synvoid = { path = "/path/to/synvoid", features = ["axum-embedded"] }
-// myapp = { path = "./myapp" }
-//
-// 2. Create your app router in myapp/src/lib.rs:
-//
-// use axum::{Router, routing::get};
-//
-// pub fn app() -> Router {
-//     Router::new()
-//         .route("/", get(|| async { "Hello from embedded app!" }))
-// }
-//
-// 3. Build the combined binary:
-//
-// cargo build --release
-//
-// For dynamic loading (convenience):
-// --------------------------------------------------
-// Use axum-dynamic backend type in your site config:
-//
-// [site]
-// domains = ["myapp.example.com"]
-//
-// [site.backend]
-// type = "axum-dynamic"
-// plugin = "/opt/myapp/libmyapp.so"
-// socket = "/run/synvoid/app.sock"
-//
-// Build your app as a shared library:
-// cargo build --release -C rustflags="-C link-args=-shared" -p myapp
-//
+// Example Axum application compiled into a SynVoid binary.
 
 use axum::{routing::get, Router};
 

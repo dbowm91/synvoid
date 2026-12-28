@@ -180,14 +180,10 @@ fn default_firewall_max_rules() -> usize {
 }
 
 impl DnsFirewallConfig {
-    /// Phase 45 fail-closed contract. The firewall wires `block_internal_ips`
-    /// and `block_zone_transfers` into `DnsFirewall` rules, but
-    /// `default_action`, `max_rules`, and `rebinding_protection` have no
-    /// runtime consumer (`evaluate_query` defaults to Allow when no rule
-    /// matches; `check_rebinding_protection` is never called from the query
-    /// path). Non-default values are rejected while the firewall is enabled;
-    /// when the firewall itself is disabled the whole section is inactive
-    /// and stays parseable.
+    /// Only `block_internal_ips` and `block_zone_transfers` reach runtime
+    /// firewall rules. Reject non-default `default_action`, `max_rules`, and
+    /// `rebinding_protection` while enabled rather than accepting settings the
+    /// query path would ignore. A disabled firewall leaves the section inactive.
     pub fn validate(&self) -> Result<(), DnsConfigError> {
         self.validate_at("dns.firewall")
     }
@@ -284,9 +280,8 @@ mod tests {
         assert!(err.contains("cannot be zero"));
     }
 
-    /// Phase 03 (D33): the encrypted listeners gained a connection cap. A
-    /// zero cap would refuse every DoT/DoH/DoQ connection, so it is rejected
-    /// at config load exactly like `max_tcp_connections == 0`.
+    /// A zero cap would refuse every DoT/DoH/DoQ connection, so reject it at
+    /// config load just like `max_tcp_connections == 0`.
     #[test]
     fn limits_validate_max_encrypted_connections_zero() {
         let limits = DnsLimitsConfig {

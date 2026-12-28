@@ -1,55 +1,8 @@
-//! Pass-Over Key Exchange Module
-//!
-//! This module implements the client-to-origin key exchange protocol that occurs
-//! through a global node as a pass-through proxy. This is a CRITICAL security component.
-//!
-//! ## Security Model: GLOBAL NODE IS UNTRUSTED FOR ORIGIN SIGNING
-//!
-//! The global node MUST NOT sign on behalf of the origin. This is the fundamental
-//! security assumption: we assume the edge node is malicious, and we also cannot
-//! fully trust the global node for origin authentication.
-//!
-//! The global node acts ONLY as a network proxy/router - it must forward key exchange
-//! requests to the actual origin node via the mesh network and return the origin's
-//! signed response to the client.
-//!
-//! ## Protocol Flow (CORRECT implementation):
-//!
-//! ```text
-//! 1. Client --HTTP--> Global Node: key-request-origin
-//!    - Client generates ephemeral X25519 key pair
-//!    - Includes: mesh_id, client_x25519_pubkey, nonce
-//!    - Client also includes edge_token from edge node (optional)
-//!
-//! 2. Global Node --Mesh--> Origin: KeyForward
-//!    - Global node looks up origin by mesh_id
-//!    - Forwards client's public key to origin via mesh transport
-//!    - Global node does NOT sign anything here - it just proxies
-//!
-//! 3. Origin signs session key with its OWN Ed25519 key:
-//!    sign_message = session_id|key_id|mesh_id|server_x25519_pubkey|expires_at
-//!    - Origin --Mesh--> Global Node: KeySigned (with origin_signature)
-//!
-//! 4. Global Node --HTTP--> Client: key-offer-origin
-//!    - Contains: origin_signature (from ORIGIN, not global!),
-//!                origin_ed25519_pubkey, origin_mesh_id
-//!    - Global node's only role is to pass through the origin's response
-//!
-//! 5. Client verifies origin's Ed25519 signature using origin's mesh public key
-//!    - If valid, client derives session key via X25519 DH
-//!    - Client now has a session key that origin will accept
-//! ```
-//!
-//! ## What MUST NOT Happen:
-//!
-//! - The global node MUST NOT use its own key to sign as if it were the origin
-//! - The client MUST verify the signature came from the origin's Ed25519 key
-//! - If origin_signature is missing or unverifiable, the client MUST reject the session
-//!
-//! ## Edge Token Verification:
-//!
-//! The edge node may optionally provide a token that proves the request came through
-//! a legitimate edge node. This is verified by the global node using the edge's public key.
+//! Client-to-origin key exchange through an untrusted global-node proxy. The
+//! global node forwards requests and origin-signed responses; it must never sign
+//! on behalf of the origin. The client verifies the origin's Ed25519 signature
+//! before deriving the session key with X25519. An optional edge token is
+//! verified by the global node using the edge's public key.
 
 use crate::config::MeshConfig;
 use axum::{
@@ -129,7 +82,7 @@ impl KeyExchangeHttpState {
     pub fn new(config: Arc<MeshConfig>) -> Self {
         let cache = LruCache::with_expiry_duration_and_capacity(
             Duration::from_secs(EDGE_TOKEN_TTL_SECS),
-            10000, // max 10k entries
+            10000,
         );
         Self {
             config,
@@ -320,7 +273,7 @@ pub struct KeyExchangeError {
     pub code: String,
 }
 
-pub const EDGE_TOKEN_TTL_SECS: u64 = 300; // 5 minutes
+pub const EDGE_TOKEN_TTL_SECS: u64 = 300;
 pub const EDGE_TOKEN_PREFIX: &str = "edge:";
 
 pub struct KeyExchangeService {
@@ -860,7 +813,6 @@ pub async fn key_confirm_http(
         .and_then(|k| k.public_key_base64.clone())
         .unwrap_or_default();
 
-    // Store the established session
     let mesh_id = state
         .config
         .origin_signing_key
@@ -913,7 +865,7 @@ pub async fn verify_edge_token(
         return Ok(());
     }
 
-    // Decode the edge token (format: edge:{base64(payload)}:{signature})
+    // Edge token format: edge:{base64(payload)}:{signature}.
     let token_parts: Vec<&str> = edge_token.split(':').collect();
     if token_parts.len() != 3 || token_parts[0] != "edge" {
         return Err("Invalid edge token format".to_string());
@@ -922,7 +874,6 @@ pub async fn verify_edge_token(
     let payload_b64 = token_parts[1];
     let signature_b64 = token_parts[2];
 
-    // Decode payload
     let payload_bytes = URL_SAFE_NO_PAD
         .decode(payload_b64)
         .map_err(|_| "Invalid token payload encoding")?;
@@ -930,12 +881,10 @@ pub async fn verify_edge_token(
     let payload: EdgeTokenPayload =
         serde_json::from_slice(&payload_bytes).map_err(|_| "Invalid token payload format")?;
 
-    // Verify client IP matches
     if payload.client_ip != client_ip {
         return Err("Token client IP mismatch".to_string());
     }
 
-    // Verify timestamp and expiration
     let now = synvoid_utils::safe_unix_timestamp() as i64;
 
     if payload.timestamp > now + 60 || payload.timestamp < now - 60 {
@@ -946,7 +895,6 @@ pub async fn verify_edge_token(
         return Err("Token expired".to_string());
     }
 
-    // Verify single-use: check cache (LruCache handles TTL automatically)
     let token_key = format!("{}:{}", edge_id, payload.nonce);
     {
         let mut cache = state.edge_token_cache.write().await;
@@ -968,7 +916,6 @@ pub async fn verify_edge_token(
             .ok_or_else(|| format!("Unknown edge node: {}. Add edge public key to global_node.known_edge_keys in config.", edge_id))?
     };
 
-    // Verify the signature
     let message = format!(
         "{}:{}:{}:{}",
         payload.client_ip, payload.timestamp, payload.expires_at, payload.nonce
@@ -1235,14 +1182,12 @@ mod tests {
     fn test_x25519_key_derivation() {
         use rand::TryRngCore;
         let mut rng = rand::rngs::OsRng;
-        // Client generates key pair using OsRng
         let mut client_secret_bytes = [0u8; 32];
         rng.try_fill_bytes(&mut client_secret_bytes)
             .expect("RNG failure");
         let client_secret = StaticSecret::from(client_secret_bytes);
         let client_public = X25519PublicKey::from(&client_secret);
 
-        // Server generates key pair
         let mut server_secret_bytes = [0u8; 32];
         rng.try_fill_bytes(&mut server_secret_bytes)
             .expect("RNG failure");
@@ -1260,7 +1205,6 @@ mod tests {
     fn test_ml_kem_encapsulation() -> Result<(), Box<dyn std::error::Error>> {
         use pqc::MlKem768;
 
-        // Generate a client keypair
         let (client_pk, _client_sk) = MlKem768::generate_keypair()?;
 
         // Client sends their public key to server
@@ -1319,17 +1263,14 @@ mod tests {
     fn test_ed25519_signing_and_verification() {
         use rand::TryRngCore;
         let mut rng = rand::rngs::OsRng;
-        // Generate key pair using OsRng
         let mut secret_bytes = [0u8; 32];
         rng.try_fill_bytes(&mut secret_bytes).expect("RNG failure");
         let signing_key = SigningKey::from_bytes(&secret_bytes);
         let verifying_key = signing_key.verifying_key();
 
-        // Sign a message
         let message = "test message for signing";
         let signature = signing_key.sign(message.as_bytes());
 
-        // Verify signature
         assert!(verifying_key.verify(message.as_bytes(), &signature).is_ok());
 
         // Verify wrong message fails
@@ -1369,7 +1310,6 @@ mod tests {
     fn test_global_node_config_key_loading() {
         use crate::config::GlobalNodeConfig;
 
-        // Generate test keys
         use rand::TryRngCore;
         let mut rng = rand::rngs::OsRng;
         let mut x25519_secret = [0u8; 32];
@@ -1387,7 +1327,6 @@ mod tests {
             ..Default::default()
         };
 
-        // Load keys
         config.load_keys().unwrap();
 
         // Verify public keys were derived
@@ -1402,35 +1341,28 @@ mod tests {
     #[test]
     fn test_full_key_exchange_signing_flow() {
         use rand::TryRngCore;
-        // Simulate the full flow: client signs, server verifies
 
-        // Generate client keys
         let mut rng = rand::rngs::OsRng;
         let mut client_secret = [0u8; 32];
         rng.try_fill_bytes(&mut client_secret).expect("RNG failure");
         let client_signing_key = SigningKey::from_bytes(&client_secret);
         let client_verifying_key = client_signing_key.verifying_key();
 
-        // Generate server keys
         let mut server_secret = [0u8; 32];
         rng.try_fill_bytes(&mut server_secret).expect("RNG failure");
         let server_signing_key = SigningKey::from_bytes(&server_secret);
         let server_verifying_key = server_signing_key.verifying_key();
 
-        // Client signs a request
         let message = "GET|/index.html|host:example.com";
         let client_signature = client_signing_key.sign(message.as_bytes());
 
-        // Server verifies client signature using client's verifying key
         assert!(client_verifying_key
             .verify(message.as_bytes(), &client_signature)
             .is_ok());
 
-        // Server signs response
         let response_message = "200|host:example.com|content-length:123";
         let server_signature = server_signing_key.sign(response_message.as_bytes());
 
-        // Client verifies server signature using server's verifying key
         assert!(server_verifying_key
             .verify(response_message.as_bytes(), &server_signature)
             .is_ok());

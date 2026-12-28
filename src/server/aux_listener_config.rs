@@ -1,20 +1,7 @@
-//! Composition builder for the TCP/UDP auxiliary listener pools.
+//! Build TCP/UDP auxiliary listener pools from the configured protocol maps.
 //!
-//! The top-level `[tcp.protocols.*]` and `[udp.protocols.*]` maps are the
-//! single runtime source of truth. Each entry expands into one listener per
-//! declared port and address family:
-//!
-//! - bind address from `[server] host` (and `host_v6` when set),
-//! - expected protocol from the map key,
-//! - upstream from `upstream_format` / `upstream_format_v6` with `{port}`
-//!   substituted,
-//! - strict protocol filtering for the declared protocol,
-//! - socket options and timeouts from `[tcp]` / `[udp]`.
-//!
-//! Validation is fail-closed here as well as in `synvoid-config`: a malformed
-//! upstream, an empty port list, a duplicate port, an unparseable bind address
-//! or a port with no v4/v6 bind target refuses startup rather than producing
-//! a silently empty pool.
+//! Invalid or unbindable entries fail startup rather than producing an
+//! incomplete pool.
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};

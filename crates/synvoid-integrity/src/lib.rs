@@ -1,19 +1,7 @@
-//! Signed Integrity Module
-//!
-//! This module provides end-to-end integrity verification for HTTP traffic
-//! flowing through edge WAF nodes, without requiring end-to-end encryption.
-//!
-//! This enables:
-//! - WAF inspection at edge nodes
-//! - Caching at edge nodes
-//! - Tamper detection by clients and origins
-//! - Audit reporting to global nodes
-//!
-//! # Protocol Flow (Origin-Signed Key Exchange)
-//!
-//! This flow ensures the client can verify the session key was actually signed
-//! by the origin's mesh identity, bypassing untrusted edge nodes.
-//!
+//! End-to-end integrity verification for HTTP traffic through edge WAF nodes.
+//! Origin-signed key exchange lets clients authenticate session keys across
+//! untrusted edges; see the protocol flow below.
+
 //! ```text
 //! 1. Client ──HTTP──▶ Edge ──HTTP──▶ Origin
 //!                     |
@@ -22,25 +10,23 @@
 //! 3. Client JS ──HTTPS──▶ Global Node: key-request-origin
 //!    - Client generates ephemeral X25519 key pair
 //!    - Includes: mesh_id, client_x25519_pubkey
-//!
+
 //! 4. Global Node: Looks up origin's Ed25519 pubkey by mesh_id
 //!    - Global Node ──KeyForward──▶ Origin (via mesh)
-//!
+
 //! 5. Origin signs session key with its mesh Ed25519 key:
 //!    sign_message = session_id|key_id|mesh_id|server_x25519_pubkey|expires_at
 //!    - Origin ──KeySigned──▶ Global Node (via mesh)
-//!
+
 //! 6. Global Node ──HTTPS──▶ Client: key-offer-origin
 //!    - Contains: origin_signature, origin_ed25519_pubkey, origin_mesh_id
 //!
 //! 7. Client verifies origin's Ed25519 signature using origin's mesh public key
 //!    - If valid, client derives session key via X25519 DH
-//!
+
 //! 8. Client ──Signed──▶ Edge ──Verified──▶ Origin
 //!    Response: Origin ──Signed──▶ Edge ──Verified──▶ Client
 //! ```
-//!
-//! # Feature Flags
 //!
 //! - `origin_key_exchange`: Enable origin-signed key exchange (disabled by default)
 

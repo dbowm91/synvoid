@@ -12,18 +12,12 @@ fn default_global_security_headers() -> bool {
     true
 }
 
-/// Worker filesystem-sandbox policy (`[security] worker_sandbox`).
+/// Filesystem-sandbox policy for the data-plane worker.
 ///
-/// Phase 08 (production-readiness remediation) makes the main data-plane
-/// Worker's in-process filesystem confinement an explicit, typed choice
-/// instead of an undocumented composition decision.
-///
-/// The default is `Off`: the worker has not been qualified under Landlock for
-/// every deployment shape (child jail/app-server processes, custom static
-/// roots, operator-provided YARA/rule directories), so silently enabling it
-/// would be a startup-risk regression. `Auto` and `Required` are opt-in and
-/// are enforced only when the platform backend can express the requested
-/// filesystem guarantees.
+/// The default is `Off` because Landlock has not been qualified for every
+/// deployment shape, including child jail processes and operator-provided
+/// directories. `Auto` and `Required` are opt-in and apply only when the
+/// platform backend can express the requested filesystem guarantees.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, ToSchema,
 )]

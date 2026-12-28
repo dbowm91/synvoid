@@ -3,7 +3,7 @@ use super::*;
 impl GlobalNodeConfig {
     pub fn is_invite_token_valid(&self, token: &str) -> bool {
         use subtle::{Choice, ConstantTimeEq};
-        // M-05: fold without short-circuit to avoid leaking token set size / match position.
+        // Compare every token so the lookup does not reveal a match position.
         let mut m = Choice::from(0u8);
         for t in &self.invite_tokens {
             m |= t.as_bytes().ct_eq(token.as_bytes());
@@ -14,7 +14,6 @@ impl GlobalNodeConfig {
     fn load_classical_keys(&mut self) -> Result<(), String> {
         use base64::Engine;
 
-        // Load X25519 key
         if let Some(ref b64) = self.x25519_private_key_base64 {
             let key_bytes = URL_SAFE_NO_PAD
                 .decode(b64)
@@ -35,7 +34,6 @@ impl GlobalNodeConfig {
             self.x25519_public_key_base64 = Some(URL_SAFE_NO_PAD.encode(public.as_bytes()));
         }
 
-        // Load Ed25519 key
         if let Some(ref b64) = self.ed25519_private_key_base64 {
             let key_bytes = URL_SAFE_NO_PAD
                 .decode(b64)
@@ -243,8 +241,7 @@ impl GenesisKeyConfig {
             );
             return false;
         }
-        // M-05: use constant-time fold even though keys are public; avoids
-        // leaking authorized set size / match position via short-circuit.
+        // Compare every key so the lookup does not reveal a match position.
         use subtle::{Choice, ConstantTimeEq};
         let mut m = Choice::from(0u8);
         for k in &self.authorized_genesis_keys {

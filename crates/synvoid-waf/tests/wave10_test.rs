@@ -46,15 +46,12 @@ mod waf_anomaly_scoring_tests {
             )
             .await;
 
-        // Behavioral engine may add score for fresh IPs; verify no attack detection
-        // and score is within expected benign range (behavioral-only contribution)
         assert!(score <= 30);
     }
 
-    /// Phase 03 (W5c): the request-body cap has exactly one owner, the
-    /// pipeline, which renders the only 413. The detector must therefore not
-    /// turn an oversize body into an attack score any more; the standalone
-    /// seam (check_body_only_via_normalized) keeps its own limit.
+    /// The request pipeline owns body-size rejection and renders 413; the
+    /// detector must not turn an oversized body into an attack score. The
+    /// standalone seam retains its own limit.
     #[tokio::test]
     async fn test_anomaly_scoring_body_size_is_not_an_attack() {
         let config = AttackDetectionConfig {
@@ -313,8 +310,6 @@ mod waf_streaming_tests {
         let detector = Arc::new(AttackDetector::new(config));
         let mut streaming = detector.streaming();
 
-        // First chunk contains SELECT * FROM which is a base SQLi pattern;
-        // the streaming engine correctly detects it. Verify detection occurs.
         let result = streaming.scan_chunk(b"SELECT * FROM users WHERE ");
         assert!(matches!(result, StreamingWafDecision::Block(..)));
     }
@@ -355,7 +350,6 @@ mod waf_streaming_tests {
     fn test_streaming_waf_large_body_handling() {
         let config = AttackDetectionConfig::default();
         let detector = Arc::new(AttackDetector::new(config));
-        // 5 chunks of ~37 bytes = ~185 bytes total; set limit below that
         let mut streaming = detector.streaming_with_config(1024, 180);
 
         for i in 0..5 {
@@ -457,7 +451,6 @@ mod waf_streaming_tests {
         let config = AttackDetectionConfig::default();
         let detector = Arc::new(AttackDetector::new(config));
 
-        // max_buffered_bytes must be >= chunk size to avoid immediate block
         let mut streaming = detector.streaming_with_config(512, 600);
 
         let chunk = vec![0u8; 512];
@@ -471,7 +464,6 @@ mod waf_streaming_tests {
         let config = AttackDetectionConfig::default();
         let detector = Arc::new(AttackDetector::new(config));
 
-        // max_buffered_bytes must accommodate all chunks
         let mut streaming = detector.streaming_with_config(256, 300);
 
         for i in 0..3 {
@@ -682,7 +674,6 @@ mod waf_false_positive_tests {
         let client_ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
         let headers = HeaderMap::new();
 
-        // Test with genuinely benign URL-encoded text (not an XSS payload)
         let (result, _) = detector
             .check_request(
                 client_ip,
@@ -833,7 +824,6 @@ mod mesh_proxy_circuit_breaker_tests {
             half_open_requests: 0,
         };
 
-        // With consecutive_failures=2 and threshold=3, one more failure triggers open
         stats.record_failure(3, 30);
 
         assert_eq!(stats.circuit_state, CircuitState::Open);
@@ -855,7 +845,6 @@ mod mesh_proxy_circuit_breaker_tests {
             half_open_requests: 0,
         };
 
-        // threshold=3, consecutive_failures=1 -> after record_failure, failures=2 < 3
         stats.record_failure(3, 30);
 
         assert_eq!(stats.circuit_state, CircuitState::Closed);
@@ -877,7 +866,6 @@ mod mesh_proxy_circuit_breaker_tests {
             half_open_requests: 0,
         };
 
-        // threshold=3, consecutive_failures=2 -> after record_failure, failures=3 >= 3
         stats.record_failure(3, 30);
 
         assert_eq!(stats.circuit_state, CircuitState::Open);
@@ -900,7 +888,6 @@ mod mesh_proxy_circuit_breaker_tests {
             half_open_requests: 0,
         };
 
-        // Already open — record_failure just extends the timeout
         let original_until = stats.circuit_open_until.unwrap();
         stats.record_failure(3, 30);
 
@@ -1006,7 +993,6 @@ mod mesh_proxy_tiered_cache_tests {
         );
 
         assert!(cache.l1_len() >= 1);
-        // Verify entry is retrievable (moka entry_count may be approximate)
         let entry = cache.get("key2");
         assert!(entry.is_some());
     }
@@ -1034,7 +1020,6 @@ mod mesh_proxy_tiered_cache_tests {
             );
         }
 
-        // Verify entries are retrievable (moka entry_count may be approximate)
         for i in 0..10 {
             let entry = cache.get(&format!("key{}", i));
             assert!(entry.is_some());
@@ -1179,8 +1164,6 @@ mod waf_attack_coverage_tests {
             )
             .await;
 
-        // CmdInjection and PathTraversal both legitimately detect this;
-        // verify the request IS detected as malicious
         assert!(
             result.is_some(),
             "Expected detection for command injection with path traversal"
@@ -1200,9 +1183,6 @@ mod waf_attack_coverage_tests {
 
     #[tokio::test]
     async fn test_xxe_external_entity() {
-        // HARNESS_DEFECT (see docs/testing/verification-contract.md): libinjection XSS
-        // may finish before the XXE detector, so accept either classification.
-        // Asserts detection (is_some) + allowed variants, not strict == Xxe.
         let config = AttackDetectionConfig::default();
         let detector = AttackDetector::new(config);
         let headers = HeaderMap::new();
@@ -1273,8 +1253,6 @@ mod waf_attack_coverage_tests {
             )
             .await;
 
-        // RFI and OpenRedirect both legitimately detect this;
-        // verify the request IS detected as malicious
         assert!(
             result.is_some(),
             "Expected detection for http:// in redirect URL"
@@ -1299,8 +1277,6 @@ mod waf_attack_coverage_tests {
             )
             .await;
 
-        // XSS and OpenRedirect both legitimately detect this;
-        // verify the request IS detected as malicious
         assert!(
             result.is_some(),
             "Expected detection for javascript: in redirect URL"

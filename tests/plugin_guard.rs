@@ -1,25 +1,8 @@
 //! Root-test ownership: STATIC_POLICY
-//! Rationale: validates plugin capability boundary across workspace
-//!
-//! Consolidated plugin guardrail tests.
-//!
-//! This file merges the following three original guard test files into one:
-//! - `plugin_capability_boundary_guard.rs` — capability gate enforcement, manifest
-//!   safety, `mem::forget` regression, hot-reload detachment, trust tier, timeout
-//!   types, pooled-instance drop, and duration-based timeout.
-//! - `plugin_lifecycle_guard.rs` — reload-before-swap ordering, duplicate-name checks,
-//!   hot-reload production gate, unsafe-native gating, stable-file wait, generation
-//!   ID, lifecycle state machine, reload/replace outcome variants, audit trail,
-//!   namespace separation, `PluginDetail` fields, and behavioral runtime tests.
-//! - `plugin_signature_policy_guard.rs` — `enforce_plugin_load_policy` existence,
-//!   loader-path enforcement, `verify_plugin_signature`, SignedSandboxed bypass
-//!   prevention, dev-mode gating, disabled-tier rejection, key-material redaction,
-//!   `PluginLoadError` variants, trust-policy delegation, audit document presence,
-//!   TOCTOU closure, and mesh memory-load enforcement.
+//! Rationale: checks plugin capability, lifecycle, and signature-policy
+//! boundaries.
 
 use std::path::{Path, PathBuf};
-
-// ─── Shared Helpers ───────────────────────────────────────────────────────────
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -115,25 +98,6 @@ fn cleaned_lines(cleaned: &str) -> Vec<(usize, &str)> {
         .collect()
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section: plugin_capability_boundary_guard
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Verify that WASM host functions exposed to plugins in the linker have
-/// capability checks (via PluginCapabilities or prefix-based filtering).
-///
-/// The `create_linker` function in wasm_runtime.rs registers host functions
-/// that WASM plugins can call. Functions like `mesh_query_dht`,
-/// `mesh_check_threat`, and `mesh_emit_event` must gate access via the
-/// capability model or explicit prefix/allowlist filtering.
-///
-/// This test scans only the bodies of `func_wrap` closures for dangerous
-/// patterns (fs, network, mesh) and asserts that each has a capability
-/// check (permits/require) or prefix-based guard within the same closure.
-///
-/// Infrastructure code outside `func_wrap` blocks (e.g. `discover_manifest`
-/// which reads plugin TOML manifests during loading) is excluded — it is
-/// not exposed to WASM plugins and legitimately uses filesystem I/O.
 #[test]
 fn plugin_runtime_host_functions_have_capability_gates() {
     let repo = repo_root();
@@ -193,13 +157,11 @@ fn plugin_runtime_host_functions_have_capability_gates() {
         while i < lines.len() {
             let trimmed = lines[i].trim();
             if trimmed.contains("func_wrap(") {
-                // Find the opening brace of the closure
                 let mut brace_depth = 0i32;
                 let mut found_open = false;
                 let block_start = i;
                 let mut block_lines: Vec<(usize, &str)> = Vec::new();
 
-                // Scan forward from the func_wrap line to find and track the closure
                 for line in lines.iter().take((i + 5).min(lines.len())).skip(i) {
                     for ch in line.chars() {
                         if ch == '{' {
@@ -228,7 +190,6 @@ fn plugin_runtime_host_functions_have_capability_gates() {
                         }
                     }
 
-                    // Scan the closure body for dangerous patterns
                     let block_text: String = block_lines
                         .iter()
                         .map(|(_, l)| *l)
@@ -281,7 +242,6 @@ fn plugin_runtime_host_functions_have_capability_gates() {
     }
 }
 
-/// Manifest parsing must not use unwrap/expect on untrusted input.
 #[test]
 fn manifest_parsing_no_unwrap_on_untrusted_input() {
     let repo = repo_root();
@@ -306,12 +266,10 @@ fn manifest_parsing_no_unwrap_on_untrusted_input() {
         }
 
         if in_manifest_impl {
-            // Detect end of impl block (simple heuristic: standalone `}`)
             if trimmed == "}" && !trimmed.contains("//") {
                 in_manifest_impl = false;
             }
 
-            // Check for unwrap() and expect() in parsing/validation
             if trimmed.contains(".unwrap()") || trimmed.contains(".expect(") {
                 violations.push(format!(
                     "types.rs:{}: unwrap/expect in manifest parsing path: {}",
@@ -329,7 +287,6 @@ fn manifest_parsing_no_unwrap_on_untrusted_input() {
     }
 }
 
-/// No mem::forget in plugin runtime source.
 #[test]
 fn no_mem_forget_in_plugin_runtime() {
     let repo = repo_root();
@@ -367,7 +324,6 @@ fn no_mem_forget_in_plugin_runtime() {
     }
 }
 
-/// Hot-reload watcher must not be detached (no fire-and-forget spawn).
 #[test]
 fn hot_reload_watcher_not_detached() {
     let repo = repo_root();
@@ -420,7 +376,6 @@ fn hot_reload_watcher_not_detached() {
     }
 }
 
-/// PluginTrustTier::Disabled is the safest default for unknown configs.
 #[test]
 fn plugin_trust_tier_disabled_prevents_loading() {
     let repo = repo_root();
@@ -439,7 +394,6 @@ fn plugin_trust_tier_disabled_prevents_loading() {
     );
 }
 
-/// All 11 PluginCapability variants must have corresponding permits() checks.
 #[test]
 fn all_capabilities_have_permits_checks() {
     let repo = repo_root();
@@ -452,7 +406,6 @@ fn all_capabilities_have_permits_checks() {
 
     let text = std::fs::read_to_string(&types_file).expect("read types.rs");
 
-    // Verify all capability variants exist in the enum
     let required_variants = [
         "RequestInspect",
         "RequestMutate",
@@ -475,7 +428,6 @@ fn all_capabilities_have_permits_checks() {
         );
     }
 
-    // Verify all have permits() arms by finding the permits() match block
     let mut in_permits_fn = false;
     let mut permits_arms = Vec::new();
     let mut brace_depth = 0u32;
@@ -516,7 +468,6 @@ fn all_capabilities_have_permits_checks() {
     }
 }
 
-/// PluginCapabilities default must be all-deny (all false/empty).
 #[test]
 fn plugin_capabilities_default_is_all_deny() {
     let repo = repo_root();
@@ -529,15 +480,12 @@ fn plugin_capabilities_default_is_all_deny() {
 
     let text = std::fs::read_to_string(&types_file).expect("read types.rs");
 
-    // The Default derive should produce all-false bools and empty vecs.
-    // Verify that PluginManifest uses #[serde(default)] on capabilities field.
     assert!(
         text.contains("#[serde(default)]"),
         "PluginManifest must use #[serde(default)] for capabilities field"
     );
 }
 
-/// Development hot-reload must not be enabled without dev-mode check.
 #[test]
 fn dev_hot_reload_requires_explicit_config() {
     let repo = repo_root();
@@ -563,16 +511,8 @@ fn dev_hot_reload_requires_explicit_config() {
     );
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section: plugin_capability_boundary_guard — Workstream 5: Strengthen CI and
 //          Guardrail Enforcement
-// ═══════════════════════════════════════════════════════════════════════════════
 
-/// Failed pooled instances must be dropped, not returned to pool.
-///
-/// After a guest_alloc trap, guest_free trap, memory violation, or fuel
-/// exhaustion, the instance must NOT be returned to the pool. The hot path
-/// must drop failed instances to prevent poison propagation.
 #[test]
 fn test_no_pooled_instance_returned_after_trap() {
     let repo = repo_root();
@@ -585,7 +525,6 @@ fn test_no_pooled_instance_returned_after_trap() {
     // Use raw source (not stripped) to find comment markers
     let raw_source = std::fs::read_to_string(&wasm_file).expect("read wasm_runtime.rs");
 
-    // The filter_request and transform_response methods must have error paths
     // that drop the pooled instance instead of returning it to the pool.
     // Check for the "Drop poisoned instance" comment pattern.
     let drop_comment_count = raw_source.matches("Drop poisoned instance").count();
@@ -595,7 +534,6 @@ fn test_no_pooled_instance_returned_after_trap() {
         drop_comment_count
     );
 
-    // Verify the error-path pattern in stripped source: after result.is_err(),
     // drop(inst) is called and NOT return_instance.
     let cleaned = strip_comments_and_strings(&raw_source);
     assert!(
@@ -607,7 +545,6 @@ fn test_no_pooled_instance_returned_after_trap() {
     let mut drop_after_error_count = 0;
     for (i, line) in lines.iter().enumerate() {
         if line.contains("result.is_err()") {
-            // Look for drop(inst) within the next 5 lines (inside the if block)
             for (_j, line) in lines
                 .iter()
                 .enumerate()
@@ -628,10 +565,6 @@ fn test_no_pooled_instance_returned_after_trap() {
     );
 }
 
-/// Duration-based timeout must be used, not integer seconds.
-///
-/// WasmResourceLimits must use `timeout: Duration` for sub-second precision.
-/// The old `timeout_seconds: u64` field must not exist.
 #[test]
 fn test_duration_based_timeout_not_seconds() {
     let repo = repo_root();
@@ -650,7 +583,6 @@ fn test_duration_based_timeout_not_seconds() {
         "WasmResourceLimits must use timeout: Duration for sub-second precision"
     );
 
-    // Must NOT have timeout_seconds: u64 in WasmResourceLimits struct
     let lines: Vec<&str> = cleaned.lines().collect();
     let mut in_struct = false;
     let mut struct_brace_depth = 0u32;
@@ -676,20 +608,6 @@ fn test_duration_based_timeout_not_seconds() {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section: plugin_lifecycle_guard
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// No reload path mutates active generation before candidate validation.
-///
-/// The reload pipeline must prepare the candidate first (via
-/// `prepare_reload_candidate` or `prepare_plugin_load`), and only then
-/// commit the swap. If `runtimes.write()` appears before the prepare call
-/// in the reload path, the active generation would be mutated before
-/// validation, violating the invariant.
-///
-/// We scan `reload_plugin_with_outcome` and `prepare_reload_candidate`
-/// for the correct ordering: prepare calls appear before runtimes.write().
 #[test]
 fn reload_prepare_before_swap() {
     let file = wasm_runtime_rs();
@@ -697,7 +615,6 @@ fn reload_prepare_before_swap() {
     let lines: Vec<&str> = cleaned.lines().collect();
     let mut violations = Vec::new();
 
-    // Find reload_plugin_with_outcome method body
     let mut in_reload = false;
     let mut brace_depth = 0i32;
     let mut method_start = 0;
@@ -718,7 +635,6 @@ fn reload_prepare_before_swap() {
             // If we see runtimes.write() before prepare_reload_candidate,
             // that's a violation
             if trimmed.contains("runtimes.write()") && brace_depth > 0 {
-                // Check if prepare_reload_candidate or prepare_plugin_load
                 // appears BEFORE this line in the method
                 let has_prepare_before = lines[method_start..i].iter().any(|l| {
                     l.contains("prepare_reload_candidate") || l.contains("prepare_plugin_load")
@@ -746,15 +662,6 @@ fn reload_prepare_before_swap() {
     }
 }
 
-/// Duplicate name checks exist in every load path.
-///
-/// `load_plugin`, `load_plugin_from_memory_with_manifest`, and
-/// `load_plugin_with_limits` must all check for duplicate plugin names
-/// before pushing to `runtimes`. `load_plugin_from_memory` delegates to
-/// `load_plugin_from_memory_with_priority` which must also check.
-///
-/// We use raw source (not stripped) because the "duplicate name" text
-/// lives inside string literals which strip_comments_and_strings removes.
 #[test]
 fn duplicate_name_check_in_all_load_paths() {
     let raw = std::fs::read_to_string(wasm_runtime_rs())
@@ -771,12 +678,10 @@ fn duplicate_name_check_in_all_load_paths() {
     let mut violations = Vec::new();
 
     for method_sig in &load_methods {
-        // Find the method in raw source
         let Some(method_start) = raw.find(method_sig) else {
             continue;
         };
 
-        // Find the method body by tracking braces from the first '{'
         let body_start = raw[method_start..]
             .find('{')
             .map(|p| method_start + p)
@@ -799,10 +704,8 @@ fn duplicate_name_check_in_all_load_paths() {
         }
         let method_body = raw[body_start..end].to_string();
 
-        // Check 1: The method must contain "duplicate name" in a string literal
         let has_duplicate_string = method_body.contains("duplicate name");
 
-        // Check 2: Structural — runtimes.read().iter().any must appear before
         //           runtimes.write().push (check-before-mutate pattern)
         let read_pos = method_body.find("runtimes.read()");
         let write_push_pos = method_body.find("runtimes.write().push(");
@@ -811,7 +714,6 @@ fn duplicate_name_check_in_all_load_paths() {
             _ => false,
         };
 
-        // Check 3: Delegation — method calls check_duplicate_name (centralized check)
         let has_delegated_check = method_body.contains("check_duplicate_name");
 
         if !has_duplicate_string && !has_structural_check && !has_delegated_check {
@@ -831,11 +733,6 @@ fn duplicate_name_check_in_all_load_paths() {
     }
 }
 
-/// Hot reload production gate exists.
-///
-/// `HotReloadConfig` must have a `production_enabled` field and
-/// `WasmPluginManager` must have a `validate_hot_reload_config` method
-/// that checks this gate against the production environment.
 #[test]
 fn hot_reload_production_gate_exists() {
     let file = wasm_runtime_rs();
@@ -883,11 +780,6 @@ fn hot_reload_production_gate_exists() {
     );
 }
 
-/// Unsafe native hot reload is separately gated.
-///
-/// `HotReloadConfig` must have an `unsafe_native_enabled` field that is
-/// separate from the general `enabled` field, allowing independent control
-/// of unsafe native plugin hot-reloading.
 #[test]
 fn unsafe_native_hot_reload_separately_gated() {
     let file = wasm_runtime_rs();
@@ -898,7 +790,6 @@ fn unsafe_native_hot_reload_separately_gated() {
         "HotReloadConfig must have 'pub unsafe_native_enabled: bool' field separate from 'enabled'"
     );
 
-    // Verify both fields exist in the struct
     let mut in_struct = false;
     let mut brace_depth = 0i32;
     let mut has_enabled = false;
@@ -938,11 +829,6 @@ fn unsafe_native_hot_reload_separately_gated() {
     );
 }
 
-/// Stable-file wait exists before watcher-triggered reload.
-///
-/// `WasmPluginManager` must have `wait_for_stable_file` method and
-/// `FileStabilityPolicy` struct for debouncing watcher events before
-/// triggering a reload.
 #[test]
 fn stable_file_wait_exists() {
     let file = wasm_runtime_rs();
@@ -995,17 +881,11 @@ fn stable_file_wait_exists() {
     }
 }
 
-/// Generation ID appears in plugin info/status.
-///
-/// `PluginInfo` must have a `generation` field of type
-/// `Option<PluginGenerationId>` so callers can track which generation
-/// of a plugin is currently loaded.
 #[test]
 fn generation_id_in_plugin_info() {
     let file = wasm_runtime_rs();
     let cleaned = read_cleaned(&file);
 
-    // Find PluginInfo struct
     let mut in_struct = false;
     let mut brace_depth = 0i32;
     let mut has_generation = false;
@@ -1035,10 +915,6 @@ fn generation_id_in_plugin_info() {
     );
 }
 
-/// Lifecycle state machine transitions are valid.
-///
-/// `PluginLifecycleState::is_valid_transition` must exist and reject
-/// invalid transitions (e.g. Removed -> Active must be rejected).
 #[test]
 fn lifecycle_state_transitions_valid() {
     let file = wasm_runtime_rs();
@@ -1049,7 +925,6 @@ fn lifecycle_state_transitions_valid() {
         "PluginLifecycleState::is_valid_transition must exist"
     );
 
-    // Verify all lifecycle states exist in the enum
     let required_states = [
         "Loading",
         "Active",
@@ -1069,7 +944,6 @@ fn lifecycle_state_transitions_valid() {
         );
     }
 
-    // Verify that the match block in is_valid_transition covers the valid
     // transitions and implicitly rejects invalid ones (the matches! macro
     // only lists valid pairs; anything not listed is rejected)
     let mut in_is_valid = false;
@@ -1094,7 +968,6 @@ fn lifecycle_state_transitions_valid() {
         }
     }
 
-    // The match must cover valid transitions; invalid ones are rejected by
     // the matches! macro's exhaustive list. Verify at least the core
     // transitions exist.
     let valid_transitions = [
@@ -1124,16 +997,11 @@ fn lifecycle_state_transitions_valid() {
     }
 }
 
-/// PluginReloadOutcome has all three variants.
-///
-/// `PluginReloadOutcome` must have `Replaced`, `Unchanged`, and `Failed`
-/// variants.
 #[test]
 fn plugin_reload_outcome_variants() {
     let file = wasm_runtime_rs();
     let cleaned = read_cleaned(&file);
 
-    // Find PluginReloadOutcome enum
     let mut in_enum = false;
     let mut brace_depth = 0i32;
     let mut variants = Vec::new();
@@ -1180,16 +1048,11 @@ fn plugin_reload_outcome_variants() {
     }
 }
 
-/// PluginReplacePolicy has all three variants.
-///
-/// `PluginReplacePolicy` must have `RejectExisting`, `ReplaceSameSource`,
-/// and `ReplaceAnyWithOperatorOverride` variants.
 #[test]
 fn plugin_replace_policy_variants() {
     let file = wasm_runtime_rs();
     let cleaned = read_cleaned(&file);
 
-    // Find PluginReplacePolicy enum
     let mut in_enum = false;
     let mut brace_depth = 0i32;
     let mut variants = Vec::new();
@@ -1239,11 +1102,6 @@ fn plugin_replace_policy_variants() {
     }
 }
 
-/// Lifecycle transition audit trail exists.
-///
-/// `WasmPluginManager` must have `get_lifecycle_transitions` (all plugins)
-/// and `get_plugin_lifecycle_transitions` (per-plugin) methods for audit
-/// purposes.
 #[test]
 fn lifecycle_transition_audit_trail() {
     let file = wasm_runtime_rs();
@@ -1309,12 +1167,6 @@ fn lifecycle_transition_audit_trail() {
     }
 }
 
-/// Native and WASM plugins use separate namespaces.
-///
-/// `PluginManager` must store WASM state separately from native state, and —
-/// Phase 28 — must never own concrete shared-library handles: native support
-/// goes through a narrow `native_backend` interface (feature-gated) or is
-/// absent entirely (feature-disabled builds).
 #[test]
 fn native_wasm_namespace_separation() {
     let file = plugin_runtime_src().join("plugin_manager.rs");
@@ -1359,7 +1211,6 @@ fn native_wasm_namespace_separation() {
          'native_backend' interface (Phase 28), not alongside WASM state"
     );
 
-    // The concrete pre-Phase-28 wrapper must be gone: no struct may retain a
     // shared-library handle next to WASM state.
     for forbidden in [
         "struct UnsafeNativeExtensionWrapper",
@@ -1375,16 +1226,11 @@ fn native_wasm_namespace_separation() {
     }
 }
 
-/// PluginDetail must include hash and last_error fields.
-///
-/// `PluginDetail` must have `hash: Option<String>` and
-/// `last_error: Option<String>` fields for operator introspection.
 #[test]
 fn plugin_detail_includes_hash_and_last_error() {
     let file = wasm_runtime_rs();
     let cleaned = read_cleaned(&file);
 
-    // Find PluginDetail struct
     let mut in_struct = false;
     let mut brace_depth = 0i32;
     let mut has_hash = false;
@@ -1420,20 +1266,12 @@ fn plugin_detail_includes_hash_and_last_error() {
     );
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section: plugin_lifecycle_guard — Behavioral Tests
-// ═══════════════════════════════════════════════════════════════════════════════
-
 #[cfg(test)]
 mod behavioral {
     use synvoid_plugin_runtime::{
         PluginLifecycleState, PluginReplacePolicy, WasmPluginManager, WasmResourceLimits,
     };
 
-    // ── Gap 3: Deprecated config migration behavioral test (WS8 #22) ───────
-
-    /// Verify that a config migrated from the deprecated `native_plugins` TOML
-    /// key produces an `UnsafeNativeExtensionConfig` that passes `validate_for_load`.
     #[test]
     fn deprecated_config_migration_produces_valid_runtime_config() {
         use synvoid_config::PluginConfig;
@@ -1471,7 +1309,6 @@ hot_reload_enabled = false
         );
     }
 
-    /// When both deprecated and new keys are present, the new key takes precedence.
     #[test]
     fn deprecated_config_does_not_overwrite_explicit_new_at_runtime() {
         use synvoid_config::PluginConfig;
@@ -1659,7 +1496,6 @@ enabled = false
     #[test]
     fn validate_hot_reload_config_production_default_rejects() {
         let mgr = WasmPluginManager::new();
-        // Default config has enabled=false, production_enabled=false
         let config = mgr.get_hot_reload_config();
         assert!(!config.enabled);
         assert!(!config.production_enabled);
@@ -1725,7 +1561,6 @@ enabled = false
         let mgr = WasmPluginManager::new();
         let bytes = minimal_wasm_bytes();
 
-        // Load plugin (generation 1, state Active)
         mgr.load_plugin_from_memory("transition_reject", &bytes, WasmResourceLimits::default())
             .unwrap();
 
@@ -1745,14 +1580,12 @@ enabled = false
             "Removed->Active transition should be rejected"
         );
 
-        // Verify state is unchanged (still Active)
         assert_eq!(
             mgr.get_plugin_lifecycle_state("transition_reject"),
             Some(PluginLifecycleState::Active),
             "plugin state must remain unchanged after rejected transition"
         );
 
-        // Direct validation via is_valid_transition
         assert!(
             !PluginLifecycleState::is_valid_transition(
                 PluginLifecycleState::Removed,
@@ -1798,8 +1631,6 @@ enabled = false
         mgr.load_plugin_from_memory("hash_detail", &bytes, WasmResourceLimits::default())
             .unwrap();
 
-        // The binary hash is on LoadedPluginGeneration, accessible via
-        // get_plugin_generation_detail (used by get_plugin_detail internally).
         let gen_detail = mgr.get_plugin_generation_detail("hash_detail");
         assert!(
             gen_detail.is_some(),
@@ -1817,14 +1648,11 @@ enabled = false
             gen_detail.binary_hash.len()
         );
 
-        // Verify get_plugin_detail returns a PluginDetail with the generation info.
         let detail = mgr.get_plugin_detail("hash_detail");
         assert!(detail.is_some());
         let detail = detail.unwrap();
         assert_eq!(detail.name, "hash_detail");
     }
-
-    // ── Gap 5: Memory-with-manifest generation/lifecycle (WS9) ─────────────
 
     #[test]
     fn load_plugin_from_memory_with_manifest_sets_generation_and_lifecycle() {
@@ -1862,8 +1690,6 @@ enabled = false
         let detail = mgr.get_plugin_generation_detail("manifest_test");
         assert!(detail.is_some());
     }
-
-    // ── Gap 6: Failed reload preserves generation (WS9) ────────────────────
 
     #[test]
     fn failed_reload_preserves_original_generation() {
@@ -1913,8 +1739,6 @@ enabled = false
         );
     }
 
-    // ── Gap 7: Stable-file policy invocation (WS9) ─────────────────────────
-
     #[test]
     fn prepare_reload_candidate_accepts_stability_policy() {
         use std::time::Duration;
@@ -1927,7 +1751,6 @@ enabled = false
         mgr.load_plugin_from_memory("stable_policy_test", &bytes, WasmResourceLimits::default())
             .expect("initial load");
 
-        // Write the WASM bytes to a temp file so prepare_reload_candidate can read it
         let tmp_dir = std::env::temp_dir().join(format!(
             "stable_policy_{}",
             std::time::SystemTime::now()
@@ -1939,7 +1762,6 @@ enabled = false
         let wasm_path = tmp_dir.join("stable_policy_test.wasm");
         std::fs::write(&wasm_path, &bytes).expect("write wasm file");
 
-        // Use a very fast stability policy
         let policy = FileStabilityPolicy {
             debounce: Duration::from_millis(1),
             stable_checks: 1,
@@ -1961,19 +1783,10 @@ enabled = false
         );
         assert!(gen.generation.0 > 1, "reload generation must be > 1");
 
-        // Cleanup
         std::fs::remove_dir_all(&tmp_dir).ok();
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section: plugin_signature_policy_guard
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/// Test 1: `enforce_plugin_load_policy` must exist in sandbox/types.rs.
-///
-/// This function is the central enforcement point for plugin trust policy.
-/// If it is accidentally removed, all loader paths lose their enforcement.
 #[test]
 fn enforce_plugin_load_policy_exists() {
     let repo = repo_root();
@@ -1997,15 +1810,6 @@ fn enforce_plugin_load_policy_exists() {
     );
 }
 
-/// Test 2: All plugin loader files must reference enforcement.
-///
-/// Every file that loads plugins must either call `enforce_plugin_load_policy`
-/// directly or reference `PluginLoadConfig`. This ensures loader paths are
-/// aware of trust-tier enforcement.
-///
-/// Exception allowlist:
-/// - `unsafe_native_loader.rs`: Native `.so` loader — no WASM manifest concept.
-///   Trust validation is file-permission-based (no symlinks, size, ABI version).
 #[test]
 fn all_load_paths_call_enforcement() {
     let repo = repo_root();
@@ -2066,10 +1870,6 @@ fn all_load_paths_call_enforcement() {
     }
 }
 
-/// Test 3: `verify_plugin_signature` must exist.
-///
-/// The cryptographic signature verification function must be present so that
-/// `enforce_plugin_load_policy` can delegate to it for SignedSandboxed tier.
 #[test]
 fn verify_plugin_signature_exists() {
     let repo = repo_root();
@@ -2087,10 +1887,6 @@ fn verify_plugin_signature_exists() {
     );
 }
 
-/// Test 4: SignedSandboxed must not bypass signature verification.
-///
-/// The `enforce_plugin_load_policy` function must call `verify_plugin_signature`
-/// when handling `SignedSandboxed` — it must not just return `Ok(())`.
 #[test]
 fn signed_sandboxed_cannot_bypass_verification() {
     let repo = repo_root();
@@ -2104,8 +1900,6 @@ fn signed_sandboxed_cannot_bypass_verification() {
     let text = std::fs::read_to_string(&types_file).expect("read types.rs");
     let cleaned = strip_comments_and_strings(&text);
 
-    // Find the enforce_plugin_load_policy function body and check the
-    // SignedSandboxed arm calls verify_plugin_signature.
     let lines: Vec<&str> = cleaned.lines().collect();
     let mut in_fn = false;
     let mut signed_sandboxed_arm_start = None;
@@ -2127,7 +1921,6 @@ fn signed_sandboxed_cannot_bypass_verification() {
                 signed_sandboxed_arm_start = Some(i);
             }
 
-            // Once we've collected enough of the function, break
             if fn_brace_depth == 0 && i > 0 && signed_sandboxed_arm_start.is_some() {
                 break;
             }
@@ -2157,10 +1950,6 @@ fn signed_sandboxed_cannot_bypass_verification() {
     );
 }
 
-/// Test 5: DevelopmentHotReload must require dev_mode config.
-///
-/// The `enforce_plugin_load_policy` function must check `config.dev_mode`
-/// when handling `DevelopmentHotReload` and reject if dev_mode is false.
 #[test]
 fn development_hot_reload_requires_dev_mode() {
     let repo = repo_root();
@@ -2223,10 +2012,6 @@ fn development_hot_reload_requires_dev_mode() {
     );
 }
 
-/// Test 6: Disabled trust tier must always be rejected.
-///
-/// The `enforce_plugin_load_policy` function must return an error when
-/// the trust tier is `Disabled`, regardless of config.
 #[test]
 fn disabled_trust_tier_always_rejected() {
     let repo = repo_root();
@@ -2289,11 +2074,6 @@ fn disabled_trust_tier_always_rejected() {
     );
 }
 
-/// Test 7: Signature error messages must not leak key material.
-///
-/// The `PluginSignatureError` Display impl must not include raw key bytes
-/// or signature bytes in error messages. It may include hashes, key IDs,
-/// algorithm names, and byte-length diagnostics, but not the actual keys.
 #[test]
 fn signature_errors_not_logged_with_key_material() {
     let repo = repo_root();
@@ -2307,7 +2087,6 @@ fn signature_errors_not_logged_with_key_material() {
     let text = std::fs::read_to_string(&types_file).expect("read types.rs");
     let cleaned = strip_comments_and_strings(&text);
 
-    // Find the Display impl for PluginSignatureError
     let lines: Vec<&str> = cleaned.lines().collect();
     let mut in_display_impl = false;
     let mut display_lines = Vec::new();
@@ -2368,10 +2147,6 @@ fn signature_errors_not_logged_with_key_material() {
     }
 }
 
-/// Test 8: `PluginLoadError` enum must have required variants.
-///
-/// The error type returned by `enforce_plugin_load_policy` must include
-/// all structural variants to ensure callers can match on them.
 #[test]
 fn plugin_load_error_type_exists() {
     let repo = repo_root();
@@ -2385,13 +2160,11 @@ fn plugin_load_error_type_exists() {
     let text = std::fs::read_to_string(&types_file).expect("read types.rs");
     let cleaned = strip_comments_and_strings(&text);
 
-    // Verify the enum definition exists
     assert!(
         cleaned.contains("pub enum PluginLoadError"),
         "PluginLoadError enum must exist in sandbox/types.rs"
     );
 
-    // Verify required variants
     let required_variants = [
         "Disabled",
         "DevHotReloadNotAllowed",
@@ -2399,7 +2172,6 @@ fn plugin_load_error_type_exists() {
         "Signature",
     ];
 
-    // Find the enum block
     let lines: Vec<&str> = cleaned.lines().collect();
     let mut in_enum = false;
     let mut enum_text = String::new();
@@ -2437,11 +2209,6 @@ fn plugin_load_error_type_exists() {
     }
 }
 
-/// Test 9: Hot reload must use the same trust policy as initial load.
-///
-/// The `reload_plugin` method in `WasmRuntime` must delegate to `load_with_priority`
-/// (the same code path used for initial loads). If hot reload bypasses the initial
-/// load path, signature verification and trust-tier enforcement would be skipped.
 #[test]
 fn hot_reload_uses_same_trust_policy_as_initial_load() {
     let repo = repo_root();
@@ -2460,7 +2227,6 @@ fn hot_reload_uses_same_trust_policy_as_initial_load() {
     let text = std::fs::read_to_string(&wasm_file).expect("read wasm_runtime.rs");
     let cleaned = strip_comments_and_strings(&text);
 
-    // Find the reload_plugin method body
     let lines: Vec<&str> = cleaned.lines().collect();
     let mut in_reload_fn = false;
     let mut reload_fn_start = None;
@@ -2490,7 +2256,6 @@ fn hot_reload_uses_same_trust_policy_as_initial_load() {
         "WasmRuntime::reload_plugin must exist"
     );
 
-    // Check the reload_plugin body calls load_with_priority (same path as initial load)
     let start = reload_fn_start.unwrap();
     let window: String = lines
         .iter()
@@ -2512,10 +2277,6 @@ fn hot_reload_uses_same_trust_policy_as_initial_load() {
     );
 }
 
-/// Test 10: Loader trust audit document must exist.
-///
-/// The `architecture/plugin_loader_trust_audit.md` document must exist and contain
-/// the loader table. This ensures the audit is kept alongside the enforcement code.
 #[test]
 fn loader_trust_audit_document_exists() {
     let repo = repo_root();
@@ -2540,12 +2301,6 @@ fn loader_trust_audit_document_exists() {
     );
 }
 
-/// Test 11: `load_with_policy` must use `Module::from_binary` for TOCTOU closure.
-///
-/// When `prepared` bytes are provided, `load_with_policy` must instantiate via
-/// `Module::from_binary` (not `Module::from_file`) to close the TOCTOU race
-/// between verification and instantiation. This guard test scans the function
-/// body to ensure the bytes path exists.
 #[test]
 fn load_with_policy_uses_module_from_binary_for_toctou_closure() {
     let repo = repo_root();
@@ -2564,7 +2319,6 @@ fn load_with_policy_uses_module_from_binary_for_toctou_closure() {
     let text = std::fs::read_to_string(&wasm_file).expect("read wasm_runtime.rs");
     let cleaned = strip_comments_and_strings(&text);
 
-    // Find the load_with_policy function body
     let lines: Vec<&str> = cleaned.lines().collect();
     let mut in_fn = false;
     let mut fn_start = None;
@@ -2594,7 +2348,6 @@ fn load_with_policy_uses_module_from_binary_for_toctou_closure() {
         "WasmRuntime::load_with_policy must exist"
     );
 
-    // Collect the function body
     let start = fn_start.unwrap();
     let fn_body: String = lines
         .iter()
@@ -2604,7 +2357,6 @@ fn load_with_policy_uses_module_from_binary_for_toctou_closure() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    // The function must use Module::from_binary when prepared bytes are available
     assert!(
         fn_body.contains("Module::from_binary"),
         "load_with_policy must use Module::from_binary for TOCTOU closure when \
@@ -2612,7 +2364,6 @@ fn load_with_policy_uses_module_from_binary_for_toctou_closure() {
         fn_body
     );
 
-    // Must also have the prepared bytes check that selects between from_binary and from_file
     assert!(
         fn_body.contains("Some(bytes)") || fn_body.contains("prepared"),
         "load_with_policy must check for prepared bytes to choose between \
@@ -2621,12 +2372,6 @@ fn load_with_policy_uses_module_from_binary_for_toctou_closure() {
     );
 }
 
-/// Test 12: Mesh memory load path must go through `prepare_plugin_load`.
-///
-/// The `load_plugin_from_memory_with_priority` method (used for mesh-distributed
-/// plugins) must delegate to `prepare_plugin_load`, which in turn calls
-/// `enforce_plugin_load_policy`. This ensures mesh-loaded plugins are subject
-/// to trust-tier enforcement and cannot bypass policy.
 #[test]
 fn mesh_memory_load_path_enforces_policy() {
     let repo = repo_root();
@@ -2645,7 +2390,6 @@ fn mesh_memory_load_path_enforces_policy() {
     let text = std::fs::read_to_string(&wasm_file).expect("read wasm_runtime.rs");
     let cleaned = strip_comments_and_strings(&text);
 
-    // Find the load_plugin_from_memory_with_priority function body
     let lines: Vec<&str> = cleaned.lines().collect();
     let mut in_fn = false;
     let mut fn_start = None;
@@ -2675,7 +2419,6 @@ fn mesh_memory_load_path_enforces_policy() {
         "WasmPluginManager::load_plugin_from_memory_with_priority must exist"
     );
 
-    // Collect the function body
     let start = fn_start.unwrap();
     let fn_body: String = lines
         .iter()
@@ -2685,7 +2428,6 @@ fn mesh_memory_load_path_enforces_policy() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    // The function must call prepare_plugin_load, which internally calls enforce_plugin_load_policy
     assert!(
         fn_body.contains("prepare_plugin_load"),
         "load_plugin_from_memory_with_priority must delegate to prepare_plugin_load \
@@ -2693,16 +2435,6 @@ fn mesh_memory_load_path_enforces_policy() {
         fn_body
     );
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section: Phase 28 native-extension capability isolation
-// ═══════════════════════════════════════════════════════════════════════════════
-//
-// The sandboxed WASM plugin runtime must not unconditionally link a
-// shared-library loader. Unsafe native loading authority lives in
-// `crates/synvoid-native-extension` behind the `unsafe-native-extensions`
-// compile feature plus runtime gates. `PluginManager` consumes a narrow
-// backend interface; feature-disabled builds report `Unsupported` explicitly.
 
 fn native_extension_src() -> PathBuf {
     repo_root()
@@ -2718,10 +2450,6 @@ fn non_comment_lines(path: &Path) -> Vec<String> {
     cleaned.lines().map(|l| l.to_string()).collect()
 }
 
-/// `synvoid-plugin-runtime` default manifest must not declare `libloading`.
-///
-/// The loader dependency lives only in `synvoid-native-extension` (always) and
-/// as an optional, feature-gated edge from the plugin runtime.
 #[test]
 fn native_loader_not_in_plugin_runtime_default_graph() {
     let repo = repo_root();
@@ -2777,11 +2505,6 @@ fn native_loader_not_in_plugin_runtime_default_graph() {
     );
 }
 
-/// Native loader code is confined to the approved crate.
-///
-/// `libloading` usage and `Library::new` calls must not appear in
-/// `synvoid-plugin-runtime/src` or the root `src/plugin/` facade. Independent
-/// platform uses (e.g. Windows Wintun) are out of scope for this guard.
 #[test]
 fn native_loader_code_confined_to_approved_crate() {
     let repo = repo_root();
@@ -2813,7 +2536,6 @@ fn native_loader_code_confined_to_approved_crate() {
         violations.join("\n")
     );
 
-    // The canonical loader must exist in the approved crate.
     assert!(
         native_extension_src().join("loader.rs").exists(),
         "crates/synvoid-native-extension/src/loader.rs must exist"
@@ -2824,9 +2546,6 @@ fn native_loader_code_confined_to_approved_crate() {
     );
 }
 
-/// Root compatibility shim remains a pure facade.
-///
-/// `src/plugin/unsafe_native_loader.rs` must delegate without loader logic.
 #[test]
 fn native_root_shim_is_pure_facade() {
     let repo = repo_root();
@@ -2859,11 +2578,6 @@ fn native_root_shim_is_pure_facade() {
     }
 }
 
-/// Every load path reaches all gates before the first `Library::new`.
-///
-/// Static ordering check on the canonical loader: within `load_plugin`, the
-/// production gate, path validation, and hash verification precede the call
-/// into `load_native_library` (the only function containing `Library::new`).
 #[test]
 fn native_gates_precede_first_library_new() {
     let loader = native_extension_src().join("loader.rs");
@@ -2919,9 +2633,6 @@ fn native_gates_precede_first_library_new() {
     );
 }
 
-/// No placeholder execution claims: the old `ExternalPluginClient` trait with
-/// its `filter_request` method must be gone, and `catch_unwind` must not be
-/// described as a sandbox.
 #[test]
 fn native_no_execution_claim_or_sandbox_language() {
     let loader = native_extension_src().join("loader.rs");
@@ -2945,10 +2656,6 @@ fn native_no_execution_claim_or_sandbox_language() {
     );
 }
 
-/// Production config without compiled support fails closed and loudly.
-///
-/// `assemble_plugin_runtime` must contain the explicit compiled-out error so
-/// operators see the feature/config mismatch instead of silent success.
 #[test]
 fn native_production_config_requires_compiled_support() {
     let repo = repo_root();
@@ -2965,11 +2672,6 @@ fn native_production_config_requires_compiled_support() {
     );
 }
 
-/// Feature-disabled builds have no load path and report explicitly.
-///
-/// Runs in the default guard profile (no `unsafe-native-extensions`): every
-/// load attempt surfaces a gate error or `Unsupported`, router/status queries
-/// are empty, and unload reports false.
 #[cfg(not(feature = "unsafe-native-extensions"))]
 #[test]
 fn native_disabled_build_reports_unsupported() {
@@ -3002,11 +2704,6 @@ fn native_disabled_build_reports_unsupported() {
     let _ = std::fs::remove_file(&probe);
 }
 
-/// Feature-enabled builds delegate through the narrow backend.
-///
-/// Compiled only with `--features unsafe-native-extensions`: a fresh manager
-/// exposes an empty backend, rejects fake artifacts with loader errors (never
-/// `Unsupported`), and round-trips unload/status explicitly.
 #[cfg(feature = "unsafe-native-extensions")]
 #[test]
 fn native_enabled_build_delegates_to_backend() {

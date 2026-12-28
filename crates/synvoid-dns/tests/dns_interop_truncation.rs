@@ -75,7 +75,6 @@ fn build_test_zone() -> Zone {
     zone.records
         .insert(("medium".to_string(), RecordType::TXT), medium_txt);
 
-    // Add 50 A records to create a large zone that may trigger truncation
     for i in 0..50 {
         let name = format!("host{}", i);
         zone.records.insert(
@@ -106,10 +105,6 @@ fn setup() -> (
     let zone_trie = Arc::new(RwLock::new(trie));
     let ecs_config = EcsFilterConfig::default();
     (zones, zone_trie, ecs_config)
-}
-
-fn flag_tc(resp: &[u8]) -> bool {
-    response_flags(resp) & 0x0200 != 0
 }
 
 fn response_wire_size(resp: &[u8]) -> usize {
@@ -149,8 +144,6 @@ fn test_large_response_truncation_flag() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // Build a query with a very long qname to produce a large response.
-    // Use a name with many labels to increase response size.
     let long_name = "a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.test.local";
     let query = build_query(0x2002, long_name, 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
@@ -165,7 +158,6 @@ fn test_large_response_truncation_flag() {
         rcode
     );
 
-    // Test that a simple response is compact (under 512 bytes)
     let simple_query = build_query(0x2003, "www.test.local", 1);
     let simple_resp =
         DnsServer::handle_query(&ctx, &simple_query, Some(IpAddr::from([127, 0, 0, 1])))
@@ -187,7 +179,6 @@ fn test_tcp_query_large_response() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // Query for a single host A record — this should always fit
     let query = build_query(0x2004, "host25.test.local", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
@@ -211,21 +202,18 @@ fn test_query_wire_format_validity() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // Build a well-formed query and verify the response is well-formed
     let query = build_query(0x2004, "www.test.local", 1);
     assert!(
         query.len() >= 12,
         "Query must be at least 12 bytes (header)"
     );
 
-    // Verify header fields
     let qdcount = u16::from_be_bytes([query[4], query[5]]);
     assert_eq!(qdcount, 1, "QDCOUNT must be 1");
 
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
 
-    // Verify response is a valid DNS message
     assert!(resp.len() >= 12, "Response must be at least 12 bytes");
     assert_eq!(
         u16::from_be_bytes([resp[0], resp[1]]),
@@ -246,15 +234,14 @@ fn test_response_wire_format_validity() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // Test multiple query types to verify response wire format is consistent
     let test_cases: Vec<(u16, &str, u16)> = vec![
-        (0x2005, "www.test.local", 1),         // A
-        (0x2006, "www.test.local", 28),        // AAAA
-        (0x2007, "test.local", 2),             // NS
-        (0x2008, "test.local", 15),            // MX
-        (0x2009, "test.local", 6),             // SOA
-        (0x200A, "test.local", 16),            // TXT
-        (0x200B, "nonexistent.test.local", 1), // NXDOMAIN
+        (0x2005, "www.test.local", 1),
+        (0x2006, "www.test.local", 28),
+        (0x2007, "test.local", 2),
+        (0x2008, "test.local", 15),
+        (0x2009, "test.local", 6),
+        (0x200A, "test.local", 16),
+        (0x200B, "nonexistent.test.local", 1),
     ];
 
     for (id, qname, qtype) in test_cases {

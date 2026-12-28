@@ -140,16 +140,8 @@ impl GeoIpUpdater {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/var/lib/synvoid/geoip"));
 
-        // Phase 133 F-1: `DownloadSource::from_config` returns `None` unless
-        // `update_url` or (`account_id` **and** `license_key`) is set. This used
-        // to `.unwrap()` that value, so `[geoip] enabled = true` with no
-        // download credentials aborted the process during provider
-        // construction — even with `update_enabled = false`, and even though a
-        // `None` source already means "there is nothing to download".
-        //
-        // With no source there are no download URLs to build, so the correct
-        // edition list is empty. `start_auto_update` iterates editions, so it
-        // becomes a no-op rather than failing or spinning.
+        // Without a download source, no URLs can be built. An empty edition
+        // list makes auto-update a no-op instead of failing during setup.
         let editions: Vec<DatabaseEdition> = match source.as_ref() {
             Some(source) => config
                 .edition_ids
@@ -208,8 +200,7 @@ impl GeoIpUpdater {
         edition: &DatabaseEdition,
     ) -> Result<Option<i64>, GeoIpUpdaterError> {
         let source = self.source.as_ref().ok_or(GeoIpUpdaterError::NoSource)?;
-        // Phase 60: eggfetch lane. Plaintext-permitting default TLS mirrors
-        // the legacy `create_http_client()` (`https_or_http`) exactly.
+        // Preserve the existing plaintext-permitting TLS policy.
         let lane_tls = UpstreamTlsConfig {
             allow_plaintext: true,
             ..UpstreamTlsConfig::default()
@@ -286,7 +277,7 @@ impl GeoIpUpdater {
         edition: &DatabaseEdition,
     ) -> Result<DownloadResult, GeoIpUpdaterError> {
         let source = self.source.as_ref().ok_or(GeoIpUpdaterError::NoSource)?;
-        // Phase 60: eggfetch lane (same policy mirror as `check_for_update`).
+        // Use the same TLS policy as `check_for_update`.
         let lane_tls = UpstreamTlsConfig {
             allow_plaintext: true,
             ..UpstreamTlsConfig::default()

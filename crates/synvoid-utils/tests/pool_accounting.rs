@@ -1,4 +1,4 @@
-//! Phase 54: buffer-pool soft-accounting contract tests.
+//! Buffer-pool soft-accounting contract tests.
 //!
 //! These tests assert exact values of the process-global checkout counter,
 //! so they live in their own binary (no other test in this process touches

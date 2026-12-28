@@ -1,10 +1,5 @@
-//! Phase 04 bridge: the metrics publisher feed and the request-log sink must
-//! reach the admin-visible state, or the dashboard graphs and the request-log
-//! tab stay dead in every deployment mode.
-//!
-//! The router is built with `create_admin_router_with_state` so the test can
-//! drive the same `Arc<AdminState>` the composition root hands to both the
-//! router and the publisher, then observe the effect through the real API.
+//! Verifies that the metrics publisher and request-log sink update the same
+//! admin state exposed by the router through the real API.
 
 use axum::body::Body;
 use axum::http::{Request, Response, StatusCode};
@@ -35,8 +30,6 @@ async fn build_router_with_state() -> (Router, Arc<synvoid::admin::state::AdminS
     tokio::task::spawn_blocking(|| {
         let config_dir = std::env::temp_dir();
         let config = std::sync::Arc::new(tokio::sync::RwLock::new(ConfigManager::new(config_dir)));
-        // The `/api/stats/sites` endpoint iterates configured sites, so seed
-        // the blog site the bridge tests observe.
         {
             let mut guard = config.blocking_write();
             let mut site = synvoid::config::SiteConfig::default_fallback_site(
@@ -242,9 +235,8 @@ async fn bridge_02_sink_records_reach_request_logs() {
     assert!(probed["message"].as_str().unwrap_or("").contains("/probed"));
 }
 
-/// Standalone mode has no process manager: `/system/workers*` answer 404 by
-/// design while `/system/supervisor` stays 200 with the mode the Workers page
-/// keys its empty-state on. Pins the contract Phase 03 relies on.
+/// Standalone mode has no process manager: `/system/workers*` return 404 while
+/// `/system/supervisor` reports the mode used by the Workers page.
 #[tokio::test]
 async fn bridge_03_standalone_workers_404_pinned() {
     let (router, _state) = build_router_with_state().await;

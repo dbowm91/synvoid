@@ -166,7 +166,6 @@ pub struct IpcSigner {
 
 impl IpcSigner {
     pub fn new(key: &[u8; 32]) -> Self {
-        // M-10: key is [u8;32], so 0..8 is always valid — avoid expect panic string.
         let signer_id = u64::from_le_bytes([
             key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
         ]);

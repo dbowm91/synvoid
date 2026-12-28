@@ -231,7 +231,6 @@ impl DnsHealthChecker {
         }
     }
 
-    // Setter methods
     pub fn set_listener_bound(&self, bound: bool) {
         self.listener_bound.store(bound, Ordering::Relaxed);
     }

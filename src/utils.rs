@@ -1,66 +1,15 @@
 //! Miscellaneous utility functions and types.
 //!
-//! This module provides common utilities used across the SynVoid codebase.
-//! Types and functions that have dedicated crate implementations are re-exported
-//! from `synvoid-utils`. Root-only helpers remain here.
-//!
-//! # Submodules
-//! - [`ratelimit`] - Rate limiting trait definitions (compat re-export over
-//!   `synvoid-rate-limit`; new code imports `synvoid_rate_limit` directly)
-//! - [`errors`] - Structured error message formatters (root-owned; application
-//!   error strings stay near their domain per Phase 35 — not moved into
-//!   `synvoid-utils`)
-//!
-//! # Re-exported from `synvoid-utils`
-//! - [`ArcStr`] - Atomically reference-counted string
-//! - [`RunningFlag`] / [`DrainFlag`] - Thread-safe state flags
-//! - [`parse_duration()`] - Parse duration strings
-//! - [`current_timestamp()`] / [`now_ms()`] / [`safe_unix_timestamp()`] - Time utilities
-//! - [`ip_to_slot()`] - IP hashing (canonical owner; `synvoid-rate-limit`
-//!   carries a tiny deliberate duplicate `slot::ip_to_slot` so that crate stays
-//!   a std-only leaf)
-//! - [`check_regex_complexity()`] - ReDoS protection
-//! - [`is_newer_version()`] - Approximate version ordering only, NOT real
-//!   SemVer (numeric-prefix comparison; `"none"` sorts below any version).
-//!   Do not advertise as SemVer.
-//! - [`get_first_non_loopback_ip()`] - Explicitly heuristic: binds a UDP
-//!   socket and connects to a public resolver (`8.8.8.8:53`) to observe the
-//!   local address. No traffic is sent, but the result depends on routing.
-//!
-//! # Re-exported from `synvoid-core`
-//! - [`urlencoding_decode()`] / [`urlencoding_decode_result()`] /
-//!   [`url_decode_all()`] - Canonical URL decoding lives in
-//!   `synvoid_core::url` (consumed by `synvoid-waf` detectors). This module
-//!   re-exports it so the previous root duplicate (which dropped the `%`
-//!   on non-ASCII escapes) cannot drift again.
-//!
-//! # Root-owned
-//! - [`ResultExt`] / [`OptionExt`] - Root/application-specific extension
-//!   traits (zero cross-crate consumers; retained for root composition only,
-//!   not promoted to `synvoid-utils` — no second consumer demands it)
-//! - [`errors`] - Application error-string formatters (kept near the root
-//!   composition that emits them, not in a generic utility crate)
-//! - [`HotHashMap`] / [`HotHashSet`] - Root-owned fast-hash aliases (zero
-//!   production consumers today; retained as root composition convenience,
-//!   not promoted — `std::collections` remains the default elsewhere)
-//! - [`parse_host_port()`] - Root/application-specific socket-address parsing
-//!   for Supervisor startup (`src/server/startup_plan.rs`); single-consumer,
-//!   not promoted to `synvoid-utils`
-//! - [`hash_ip()`] - Root-owned legacy IP hash (zero production consumers;
-//!   `src/udp/listener.rs` carries its own local shard hash, `ip_to_slot` is
-//!   the canonical slot helper). Retained for root tests/compat only.
-//! - [`format_duration()`] - Root-owned display helper (zero production
-//!   consumers; retained for root composition/tests, not promoted)
-//!
-//! Phase 35 disposition: no helper was moved into `synvoid-utils` in this
-//! phase (multiple-consumer + stable-semantics bar not met). URL decoding is
-//! the one consolidation: root now re-exports the canonical
-//! `synvoid-core` implementation instead of carrying a second copy.
+//! Types with dedicated crate implementations are re-exported from
+//! `synvoid-utils` and `synvoid-core`; root-only helpers remain here.
+//! Submodules: [`ratelimit`] (compat re-export over `synvoid-rate-limit`) and
+//! [`errors`] (application error-string formatters kept near their domain).
+//! New code should import from the owning crate (`synvoid_utils`,
+//! `synvoid_rate_limit`, `synvoid_core::url`) rather than this compat facade.
 
 pub mod ratelimit;
-/// Root-owned application error-string formatters.
-/// Phase 35: intentionally NOT moved into `synvoid-utils` — error strings
-/// belong near the domain/composition that emits them, not in a generic crate.
+/// Root-owned application error-string formatters, kept near the domain that
+/// emits them rather than in a generic utility crate.
 pub mod errors {
     pub mod ipc {
         pub fn connect_failed(e: &impl std::fmt::Display) -> String {
@@ -109,7 +58,6 @@ pub mod errors {
 }
 
 /// Root-owned extension trait for Result types (root composition only).
-/// Phase 35: not promoted to `synvoid-utils` — no second consumer demands it.
 pub trait ResultExt<T, E> {
     /// Executes a closure if the result is an error, without changing the result.
     fn inspect_err(self, f: impl FnOnce(&E)) -> Self;
@@ -144,7 +92,6 @@ impl<T, E> ResultExt<T, E> for Result<T, E> {
 }
 
 /// Root-owned extension trait for Option types (root composition only).
-/// Phase 35: not promoted to `synvoid-utils` — no second consumer demands it.
 pub trait OptionExt<T> {
     /// Executes a closure if the option contains a value.
     fn if_some<F: FnOnce(&T)>(self, f: F);
@@ -186,11 +133,8 @@ pub fn format_duration(seconds: u64) -> String {
     format!("{}d", seconds / 86400)
 }
 
-/// Canonical URL decoding lives in `synvoid_core::url`.
-/// Phase 35: root carries no second implementation — this is a compat
-/// re-export so `synvoid::utils::{urlencoding_decode, ...}` paths keep
-/// compiling (e.g. `fuzz/http_path_normalization.rs`). New code imports
-/// `synvoid_core::url` directly.
+/// Canonical URL decoding lives in `synvoid_core::url`; this re-export keeps
+/// `synvoid::utils::*` paths compiling. New code imports `synvoid_core::url`.
 pub use synvoid_core::url::{url_decode_all, urlencoding_decode, urlencoding_decode_result};
 
 pub use synvoid_utils::{current_timestamp, now_ms, safe_unix_duration, safe_unix_timestamp};
@@ -199,7 +143,6 @@ use ahash::AHashMap;
 use std::net::{IpAddr, SocketAddr};
 
 /// Root-owned fast-hash aliases (root composition convenience only).
-/// Phase 35: zero production consumers; retained in root, not promoted.
 /// Prefer `std::collections` elsewhere unless profiling demands ahash.
 pub type HotHashMap<K, V> = AHashMap<K, V>;
 /// Root-owned fast-hash set alias (see [`HotHashMap`]).
@@ -242,11 +185,19 @@ pub fn is_ipv6_host(host: &str) -> bool {
     host.contains(':')
 }
 
+/// Formats `host:port`, bracketing bare IPv6 hosts.
+pub(crate) fn format_bind_address(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 pub use synvoid_utils::ip_to_slot;
 
-/// Root-owned legacy IP hash (tests/compat only).
-/// Phase 35: zero production consumers. `ip_to_slot` is the canonical slot
-/// helper; `src/udp/listener.rs` carries its own local shard hash.
+/// Root-owned legacy IP hash (tests/compat only). `ip_to_slot` is the
+/// canonical slot helper; `src/udp/listener.rs` has its own local shard hash.
 #[inline]
 pub fn hash_ip(ip: IpAddr) -> usize {
     match ip {

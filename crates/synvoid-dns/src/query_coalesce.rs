@@ -35,11 +35,7 @@ static COALESCER_QUESTION_MISMATCH: std::sync::LazyLock<Counter> =
 /// have their responses mixed. NOTIFY and UPDATE carry per-message state and
 /// must always be handled individually.
 pub fn should_skip_coalescing(qtype: u16, opcode: u8) -> bool {
-    // AXFR (252) and IXFR (251) are zone transfers
-    qtype == 252 || qtype == 251
-        // NOTIFY (opcode 4) and UPDATE (opcode 5)
-        || opcode == 4
-        || opcode == 5
+    qtype == 252 || qtype == 251 || opcode == 4 || opcode == 5
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -157,7 +153,6 @@ impl QueryCoalescer {
     }
 
     pub async fn get_or_wait(&self, key: QueryKey) -> Option<CoalesceResult> {
-        // Check if there's an existing query to coalesce with
         // Extract the receiver outside the lock to avoid Send issues
         let opt_receiver = {
             let in_flight = self.in_flight.read();
@@ -484,20 +479,16 @@ mod tests {
         let result = coalescer.get_or_wait(key).await;
 
         // The result should either be a Response (if timing worked out) or NewQuery (if not)
-        // This test may be timing-dependent
+
         match result {
             Some(CoalesceResult::Response(r)) => {
                 assert_eq!(*r, *response, "Response should match broadcast");
             }
-            Some(CoalesceResult::NewQuery(_)) => {
-                // NewQuery is also acceptable if the timing didn't work out
-            }
+            Some(CoalesceResult::NewQuery(_)) => {}
             Some(CoalesceResult::Timeout) => {
                 // Timeout is also acceptable
             }
-            Some(CoalesceResult::Lagged) => {
-                // Lagged is also acceptable
-            }
+            Some(CoalesceResult::Lagged) => {}
             Some(CoalesceResult::QuestionMismatch) => {
                 // Not reachable from `get_or_wait`, which does not adapt.
             }
@@ -638,7 +629,6 @@ mod tests {
         let result = coalescer.get_or_wait(key.clone()).await;
         assert!(matches!(result, Some(CoalesceResult::NewQuery(_))));
 
-        // NXDOMAIN: flags 0x8183 = QR=1, RD=1, RA=1, RCODE=3
         let response = Arc::new(vec![
             0x00, 0x01, 0x81, 0x83, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ]);
@@ -714,7 +704,7 @@ mod tests {
         let key1 = QueryKey {
             name: "example.com".to_string(),
             qtype: 1,
-            qclass: 1, // IN
+            qclass: 1,
             dnssec_ok: false,
             cd: false,
             client_ip: None,
@@ -724,7 +714,7 @@ mod tests {
         let key2 = QueryKey {
             name: "example.com".to_string(),
             qtype: 1,
-            qclass: 3, // CH
+            qclass: 3,
             dnssec_ok: false,
             cd: false,
             client_ip: None,
@@ -813,7 +803,7 @@ mod tests {
     fn test_coalescing_key_qtype_differs() {
         let key1 = QueryKey {
             name: "example.com".to_string(),
-            qtype: 1, // A
+            qtype: 1,
             qclass: 1,
             dnssec_ok: false,
             cd: false,
@@ -823,7 +813,7 @@ mod tests {
         };
         let key2 = QueryKey {
             name: "example.com".to_string(),
-            qtype: 28, // AAAA
+            qtype: 28,
             qclass: 1,
             dnssec_ok: false,
             cd: false,
@@ -857,8 +847,7 @@ mod tests {
             namespace: CacheNamespace::Authoritative,
         };
         // Note: from_query lowercases names, but keys constructed directly are not.
-        // This test documents that if you construct keys with different cases, they are different.
-        // The from_query/from_parsed methods handle lowercasing.
+
         assert_ne!(key1, key2, "Unnormalized names must not coalesce");
     }
 
@@ -952,7 +941,6 @@ mod tests {
             namespace: CacheNamespace::Authoritative,
         };
 
-        // Owner
         let result = coalescer.get_or_wait(key.clone()).await;
         assert!(matches!(result, Some(CoalesceResult::NewQuery(_))));
 
@@ -964,7 +952,6 @@ mod tests {
             handles.push(tokio::spawn(async move { c.get_or_wait(k).await }));
         }
 
-        // Let waiters register
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         let response = Arc::new(vec![0xDE, 0xAD, 0xBE, 0xEF]);
@@ -1001,12 +988,10 @@ mod tests {
         assert!(matches!(result, Some(CoalesceResult::NewQuery(_))));
         assert_eq!(coalescer.in_flight_count(), 1);
 
-        // Simulate owner failure
         coalescer.cancel_in_flight(&key);
 
         assert_eq!(coalescer.in_flight_count(), 0);
 
-        // A new query after cancel should become a new owner
         let result2 = coalescer.get_or_wait(key).await;
         assert!(
             matches!(result2, Some(CoalesceResult::NewQuery(_))),
@@ -1032,19 +1017,15 @@ mod tests {
         assert!(matches!(result, Some(CoalesceResult::NewQuery(_))));
         assert_eq!(coalescer.in_flight_count(), 1);
 
-        // Wait for entry to become stale
         tokio::time::sleep(Duration::from_millis(1100)).await;
         coalescer.cleanup_stale();
         assert_eq!(coalescer.in_flight_count(), 0);
 
-        // Late broadcast should not panic
         let response = Arc::new(vec![0x01]);
         coalescer.broadcast_response(key.clone(), response);
 
-        // Entry was already removed, so no change
         assert_eq!(coalescer.in_flight_count(), 0);
 
-        // New query should become owner
         let result2 = coalescer.get_or_wait(key).await;
         assert!(matches!(result2, Some(CoalesceResult::NewQuery(_))));
     }
@@ -1063,7 +1044,6 @@ mod tests {
             namespace: CacheNamespace::Authoritative,
         };
 
-        // First owner
         let result1 = coalescer.get_or_wait(key.clone()).await;
         assert!(matches!(result1, Some(CoalesceResult::NewQuery(_))));
 
@@ -1071,7 +1051,6 @@ mod tests {
         coalescer.broadcast_response(key.clone(), response.clone());
         assert_eq!(coalescer.in_flight_count(), 0);
 
-        // Second query should be new owner (not a waiter)
         let result2 = coalescer.get_or_wait(key.clone()).await;
         assert!(
             matches!(result2, Some(CoalesceResult::NewQuery(_))),
@@ -1096,21 +1075,16 @@ mod tests {
             namespace: CacheNamespace::Authoritative,
         };
 
-        // Owner
         let result = coalescer.get_or_wait(key.clone()).await;
         assert!(matches!(result, Some(CoalesceResult::NewQuery(_))));
 
-        // Waiter that times out
         let c = coalescer.clone();
         let k = key.clone();
         let handle = tokio::spawn(async move { c.get_or_wait(k).await });
         let waiter_result = handle.await.unwrap();
         assert!(matches!(waiter_result, Some(CoalesceResult::Timeout)));
-
-        // Owner entry should still be there
         assert_eq!(coalescer.in_flight_count(), 1);
 
-        // Owner can still broadcast
         let response = Arc::new(vec![0x01]);
         coalescer.broadcast_response(key.clone(), response);
         assert_eq!(coalescer.in_flight_count(), 0);
@@ -1134,7 +1108,6 @@ mod tests {
         assert!(matches!(result, Some(CoalesceResult::NewQuery(_))));
         assert_eq!(coalescer.in_flight_count(), 1);
 
-        // Wait for TTL to expire
         tokio::time::sleep(Duration::from_millis(1100)).await;
 
         coalescer.cleanup_stale();
@@ -1159,10 +1132,8 @@ mod tests {
         assert!(matches!(result, Some(CoalesceResult::NewQuery(_))));
         assert_eq!(coalescer.in_flight_count(), 1);
 
-        // Wait so the entry is actually older than max_age
         tokio::time::sleep(Duration::from_millis(10)).await;
 
-        // Use cleanup_stale_aged with a very short age
         coalescer.cleanup_stale_aged(Duration::from_millis(1));
         assert_eq!(
             coalescer.in_flight_count(),
@@ -1194,10 +1165,8 @@ mod tests {
         let k = key.clone();
         let handle = tokio::spawn(async move { c.get_or_wait(k).await });
 
-        // Give the waiter time to register its receiver
         tokio::time::sleep(Duration::from_millis(10)).await;
 
-        // Cleanup immediately - entry is fresh and has receivers
         coalescer.cleanup_stale();
         assert_eq!(
             coalescer.in_flight_count(),
@@ -1205,7 +1174,6 @@ mod tests {
             "Fresh entry with active receivers should not be cleaned up"
         );
 
-        // Clean up the waiter so it doesn't hang
         let response = Arc::new(vec![0x01]);
         coalescer.broadcast_response(key, response);
         let _ = handle.await.unwrap();
@@ -1275,7 +1243,6 @@ mod tests {
         let k = key.clone();
         let handle = tokio::spawn(async move { c.get_or_wait(k).await });
 
-        // Give the waiter time to subscribe to the broadcast channel
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
             coalescer.in_flight_count(),
@@ -1286,8 +1253,6 @@ mod tests {
         coalescer.cancel_in_flight(&key);
 
         let waiter_result = handle.await.unwrap();
-        // After cancel, the broadcast channel is closed, so waiter gets None
-        // or it may have timed out if scheduling was delayed — both are acceptable
         assert!(
             waiter_result.is_none() || matches!(waiter_result, Some(CoalesceResult::Timeout)),
             "Waiter should receive None or Timeout after cancel, got {:?}",
@@ -1451,7 +1416,7 @@ mod coalescing_exclusion_tests {
     #[tokio::test]
     async fn test_axfr_query_always_returns_new_query() {
         let coalescer = QueryCoalescer::new();
-        let qtype: u16 = 252; // AXFR
+        let qtype: u16 = 252;
         let opcode: u8 = 0;
         assert!(should_skip_coalescing(qtype, opcode));
 
@@ -1476,7 +1441,7 @@ mod coalescing_exclusion_tests {
     #[tokio::test]
     async fn test_ixfr_query_always_returns_new_query() {
         let coalescer = QueryCoalescer::new();
-        let qtype: u16 = 251; // IXFR
+        let qtype: u16 = 251;
         let opcode: u8 = 0;
         assert!(should_skip_coalescing(qtype, opcode));
 
@@ -1498,10 +1463,9 @@ mod coalescing_exclusion_tests {
     #[tokio::test]
     async fn test_notify_opcode_skips_coalescing() {
         let coalescer = QueryCoalescer::new();
-        let opcode: u8 = 4; // NOTIFY
+        let opcode: u8 = 4;
         assert!(should_skip_coalescing(1, opcode));
 
-        // NOTIFY queries typically use qtype ANY (255)
         let key = QueryKey {
             name: "example.com".to_string(),
             qtype: 255,
@@ -1520,7 +1484,7 @@ mod coalescing_exclusion_tests {
     #[tokio::test]
     async fn test_update_opcode_skips_coalescing() {
         let coalescer = QueryCoalescer::new();
-        let opcode: u8 = 5; // UPDATE
+        let opcode: u8 = 5;
         assert!(should_skip_coalescing(1, opcode));
 
         let key = QueryKey {
@@ -1554,19 +1518,14 @@ mod key_parsing_integration {
 
     fn build_query(name: &str, qtype: u16, qclass: u16) -> Vec<u8> {
         let mut query = vec![
-            0x12, 0x34, // ID
-            0x01, 0x00, // Flags: standard query, RD=1
-            0x00, 0x01, // QDCOUNT=1
-            0x00, 0x00, // ANCOUNT=0
-            0x00, 0x00, // NSCOUNT=0
-            0x00, 0x00, // ARCOUNT=0
+            0x12, 0x34, 0x01, 0x00, // Flags: standard query, RD=1
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ];
-        // Encode name
         for label in name.split('.') {
             query.push(label.len() as u8);
             query.extend_from_slice(label.as_bytes());
         }
-        query.push(0x00); // root
+        query.push(0x00);
         query.push((qtype >> 8) as u8);
         query.push((qtype & 0xFF) as u8);
         query.push((qclass >> 8) as u8);
@@ -1576,7 +1535,6 @@ mod key_parsing_integration {
 
     #[test]
     fn test_axfr_query_parses_to_key() {
-        // AXFR qtype = 252
         let query = build_query("example.com", 252, 1);
         let key = QueryKey::from_query(&query, None, None);
         assert!(key.is_some(), "AXFR query should parse into a QueryKey");
@@ -1587,7 +1545,6 @@ mod key_parsing_integration {
 
     #[test]
     fn test_ixfr_query_parses_to_key() {
-        // IXFR qtype = 251
         let query = build_query("example.com", 251, 1);
         let key = QueryKey::from_query(&query, None, None);
         assert!(key.is_some(), "IXFR query should parse into a QueryKey");
@@ -1618,14 +1575,9 @@ mod key_parsing_integration {
 
     #[test]
     fn test_notify_query_parses_to_key() {
-        // NOTIFY has opcode=4 in the flags (0x2800)
         let mut query = vec![
-            0x12, 0x34, // ID
-            0x28, 0x00, // Flags: opcode=NOTIFY (4), QR=0
-            0x00, 0x01, // QDCOUNT=1
-            0x00, 0x00, // ANCOUNT=0
-            0x00, 0x00, // NSCOUNT=0
-            0x00, 0x00, // ARCOUNT=0
+            0x12, 0x34, 0x28, 0x00, // Flags: opcode=NOTIFY (4), QR=0
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ];
         for label in "example.com".split('.') {
             query.push(label.len() as u8);
@@ -1634,7 +1586,7 @@ mod key_parsing_integration {
         query.push(0x00);
         query.push(0x00); // qtype = ANY (255)
         query.push(0xFF);
-        query.push(0x00); // qclass = IN
+        query.push(0x00);
         query.push(0x01);
         let key = QueryKey::from_query(&query, None, None);
         assert!(key.is_some(), "NOTIFY should parse into a QueryKey");

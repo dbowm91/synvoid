@@ -1,18 +1,9 @@
-//! Windows Firewall (COM) ICMP backend — documented compatibility fallback.
+//! Windows Firewall COM ICMP backend for Defender/GPO-visible rules.
 //!
-//! Outcome A (Phase 86): WFP is the primary lane. This COM lane is retained
-//! for Defender/GPO-visible rules with honestly reduced guarantees:
-//! - no engine transactions: replacement is staged (upsert new generation,
-//!   verify, remove stale) with best-effort rollback; unprovable rollback
-//!   surfaces `Unknown`, never a false `Applied`;
-//! - no rate limiting (constructor rejects it);
-//! - readback is per-rule existence (`rule_exists`), not semantic proof.
-//!
-//! Ownership is table-scoped (`winfw_rule_prefix(table)`); one table has one
-//! owner. COM rules persist across process exit, so disable sweeps tracked
-//! names plus the legacy unscoped prefix best-effort.
-//!
-//! Cross-compilation is compile evidence only; native proof is Phase 88.
+//! Replacement is staged with best-effort rollback; unprovable rollback is
+//! reported as `Unknown`. Rate limiting is unsupported, and readback proves
+//! only per-rule existence. Ownership is table-scoped; rules persist after
+//! process exit, so disable removes tracked names and the legacy prefix.
 
 use crate::{
     compat::adapt_config_to_policy,

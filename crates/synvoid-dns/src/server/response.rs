@@ -1,6 +1,6 @@
 use super::response_encoder::{
-    assemble_packet, build_opt_encoded_record, build_response_flags, encode_rr, DnsSection,
-    EncodeReport, ResponseEnvelope,
+    assemble_packet, build_opt_encoded_record, build_response_flags, encode_rr, EncodeReport,
+    ResponseEnvelope,
 };
 use super::*;
 
@@ -451,39 +451,6 @@ impl DnsServer {
         Ok(result)
     }
 
-    #[allow(dead_code)]
-    pub(super) fn estimate_record_size(record: &DnsZoneRecord, name_parts: &[&str]) -> usize {
-        let name_size = name_parts.iter().map(|p| 1 + p.len()).sum::<usize>() + 1;
-        let rdata_size = match record.record_type {
-            RecordType::A => 4,
-            RecordType::AAAA => 16,
-            RecordType::CNAME | RecordType::NS => {
-                record
-                    .value
-                    .split('.')
-                    .filter(|s| !s.is_empty())
-                    .map(|s| 1 + s.len())
-                    .sum::<usize>()
-                    + 1
-            }
-            RecordType::TXT => {
-                let len = record.value.len();
-                (len / 255) + 1 + len
-            }
-            RecordType::MX => {
-                2 + record
-                    .value
-                    .split('.')
-                    .filter(|s| !s.is_empty())
-                    .map(|s| 1 + s.len())
-                    .sum::<usize>()
-                    + 1
-            }
-            _ => record.value.len(),
-        };
-        name_size + 2 + 2 + 4 + 2 + rdata_size
-    }
-
     pub(super) fn build_acme_txt_response(
         query_id: u16,
         qname: &str,
@@ -620,8 +587,7 @@ impl DnsServer {
 
         let mut soa_failed = false;
         match encode_rr(soa_record, origin, None) {
-            Ok(mut rec) => {
-                rec.section = DnsSection::Authority;
+            Ok(rec) => {
                 envelope.authority_records.push(rec);
             }
             Err(reason) => {
@@ -714,8 +680,7 @@ impl DnsServer {
             priority: None,
         };
         match encode_rr(&rrsig_record, origin, None) {
-            Ok(mut encoded) => {
-                encoded.section = DnsSection::Answer;
+            Ok(encoded) => {
                 envelope.answer_records.push(encoded);
                 true
             }
@@ -999,8 +964,7 @@ impl DnsServer {
         // turned into a SERVFAIL for a referral that is otherwise complete.
         for record in additional {
             match encode_rr(record, origin, None) {
-                Ok(mut encoded) => {
-                    encoded.section = DnsSection::Additional;
+                Ok(encoded) => {
                     envelope.additional_records.push(encoded);
                 }
                 Err(reason) => tracing::warn!(
@@ -1121,8 +1085,7 @@ impl DnsServer {
 
         let mut soa_failed = false;
         match encode_rr(soa_record, origin, None) {
-            Ok(mut rec) => {
-                rec.section = DnsSection::Authority;
+            Ok(rec) => {
                 envelope.authority_records.push(rec);
             }
             Err(reason) => {
@@ -1271,9 +1234,9 @@ mod tests {
 
     #[test]
     fn nxdomain_and_nodata_authoritative_responses_respect_udp_limit() {
-        // Regression guard: the DNSSEC-bearing NXDOMAIN / NODATA builders
-        // assemble their own packets and previously emitted them unbounded, so
-        // an NSEC-heavy zone could send a >512-byte datagram with TC=0.
+        // Regression guard: the DNSSEC NXDOMAIN/NODATA builders assemble their
+        // own packets, so an NSEC-heavy zone could emit a >512-byte datagram
+        // with TC=0 unless bounded.
         let mut nsec: Vec<Arc<DnsZoneRecord>> = Vec::new();
         for i in 0..40 {
             // TXT encodes cleanly; NSEC rdata needs a real bitmap and is
@@ -1430,7 +1393,6 @@ mod tests {
             ));
         }
 
-        // rd=true
         let (resp_rd, _) = DnsServer::build_response(
             0x1111,
             "example.com",
@@ -1451,7 +1413,6 @@ mod tests {
             "RD bit must be set when query has RD=true"
         );
 
-        // rd=false
         let (resp_nord, _) = DnsServer::build_response(
             0x2222,
             "example.com",
@@ -1533,14 +1494,12 @@ mod tests {
         assert_eq!(rcode, 0, "RCODE must be 0 (NOERROR) for TC response");
     }
 
-    // ── SOA fail-closed tests ──────────────────────────────────────────
-
     #[test]
     fn unsigned_nodata_no_soa_returns_servfail() {
         let (resp, _report) = DnsServer::build_unsigned_nodata(
             0x50A1,
             "www.example.com",
-            15,   // MX
+            15,
             None, // no SOA
             None,
             512,
@@ -1566,7 +1525,7 @@ mod tests {
         let (resp, _report) = DnsServer::build_unsigned_nxdomain(
             0x50A2,
             "nonexistent.example.com",
-            1,    // A
+            1,
             None, // no SOA
             None,
             512,
@@ -1737,8 +1696,6 @@ mod tests {
             &question("example.com", 16),
         );
 
-        // 12-byte header + question section (QNAME + QTYPE(2) + QCLASS(2))
-        // Minimal question is 5 bytes (root label + qtype + qclass)
         assert!(
             resp.len() > 12 + 4,
             "Response must contain question section after header"

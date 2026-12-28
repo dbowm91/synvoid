@@ -1,19 +1,10 @@
-//! DNS runtime-DTO ownership guards (Phases 125–130).
+//! DNS runtime configuration ownership guards.
 //!
-//! Two contracts are enforced here (Phase 125 Workstream C/F):
+//! `src/dns/` remains a pure re-export facade; the persisted-to-runtime adapter
+//! belongs to application composition in `src/server/dns_runtime_config.rs`.
+//! Runtime DTOs in `synvoid-dns` must not depend on persistence schemas.
 //!
-//! 1. `src/dns/` stays a **pure re-export facade**. The persisted-config →
-//!    runtime-DTO conversion adapter is application-owned composition and
-//!    lives in `src/server/dns_runtime_config.rs`; it must never migrate into
-//!    the facade.
-//! 2. `synvoid-dns` runtime configuration types must not depend on the
-//!    persistence schema. The runtime DTO module is a runtime vocabulary, not
-//!    a second persisted schema.
-//!
-//! The removed `synvoid-config` / `synvoid-core` / `synvoid-utils` dependency
-//! edges are gated in `dns_dependency_edges.rs`: the `synvoid-config` edge
-//! landed with Phase 128, and the `synvoid-core` / `synvoid-utils` edges land
-//! with Phase 129.
+//! Dependency edges are checked separately in `dns_dependency_edges.rs`.
 
 use std::fs;
 use std::path::Path;
@@ -24,9 +15,7 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
-// ---------------------------------------------------------------------------
 // 1. `src/dns/` remains a pure re-export facade
-// ---------------------------------------------------------------------------
 
 #[test]
 fn dns_facade_gains_no_adapter_implementation() {
@@ -66,12 +55,8 @@ fn dns_facade_gains_no_adapter_implementation() {
     violations.assert_ok("dns_facade_gains_no_adapter_implementation");
 }
 
-/// The persistence sections that are allowed to pass through untouched until
-/// their owning phase converts them. Phase 127 removed `recursive`; Phase 128
-/// removes `dnssec` and `zones` and deletes the module.
-// ---------------------------------------------------------------------------
+/// Persisted DNS sections must not be deferred through the runtime DTO.
 // 2. The runtime DTO must stay persistence-free
-// ---------------------------------------------------------------------------
 
 #[test]
 fn dns_runtime_config_module_has_no_persistence_dependency() {
@@ -111,16 +96,12 @@ fn dns_runtime_config_module_has_no_persistence_dependency() {
     violations.assert_ok("dns_runtime_config_module_has_no_persistence_dependency");
 }
 
-// ---------------------------------------------------------------------------
-// 3. Phase 128 gate: the deferred passthrough is gone for good
-// ---------------------------------------------------------------------------
+// The deferred passthrough module must remain absent
 
 #[test]
 fn deferred_passthrough_module_does_not_exist() {
-    // Phase 128 converted the last persisted sections (`dnssec`, `zones`) and
-    // deleted `runtime_config_deferred.rs`. The module must not come back: it
-    // existed only to keep the runtime DTO module strictly persistence-free
-    // while the recursive cutover was still in flight.
+    // The runtime DTO is persistence-free, so no deferred passthrough module
+    // is needed or permitted.
     let root = workspace_root();
     let path = root.join("crates/synvoid-dns/src/runtime_config_deferred.rs");
     let mut violations = Violations::new();
@@ -165,13 +146,9 @@ fn authoritative_runtime_module_never_mentions_deferred_config() {
     violations.assert_ok("authoritative_runtime_module_never_mentions_deferred_config");
 }
 
-// ---------------------------------------------------------------------------
-// 4. Phase 126 gate: the authoritative runtime has no persistence DTO
-// ---------------------------------------------------------------------------
+// The authoritative runtime has no persistence DTO
 
-/// No production file may name the persisted root DNS config after Phase 128.
-/// Phases 126 and 127 shrank the allowance to one module; Phase 128 deleted
-/// that module, so the allowance is now empty.
+/// No production file may name the persisted root DNS config.
 #[test]
 fn no_production_file_names_the_persisted_root_dns_config() {
     let root = workspace_root();
@@ -214,9 +191,7 @@ fn no_production_file_names_the_persisted_root_dns_config() {
 
 #[test]
 fn dns_server_constructor_takes_runtime_values() {
-    // Regression gate for the Phase 126 acceptance criterion "Remove any
-    // public constructor that requires a `synvoid_config::dns::DnsConfig`",
-    // extended by Phase 128 to the whole-DNS runtime projection.
+    // Public constructors must accept runtime values, not persisted DNS DTOs.
     let root = workspace_root();
     let text = read(&root.join("crates/synvoid-dns/src/server/mod.rs"));
 
@@ -230,7 +205,6 @@ fn dns_server_constructor_takes_runtime_values() {
     let mut cursor = 0usize;
     while let Some(offset) = text[cursor..].find("impl DnsServer {") {
         let block_start = cursor + offset;
-        // The block ends at the next top-level `impl`/`fn`/`struct` item.
         let block_end = text[block_start..]
             .find("\nimpl ")
             .map(|rel| block_start + rel)
@@ -249,7 +223,6 @@ fn dns_server_constructor_takes_runtime_values() {
             None => &rest[..rest.len().min(600)],
         };
 
-        // A bare persisted `DnsConfig` parameter is what this gate forbids.
         let names_persisted_root = params
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .any(|token| token == "DnsConfig");
@@ -257,8 +230,7 @@ fn dns_server_constructor_takes_runtime_values() {
             violations
                 .push("DnsServer::new must not accept a persistence DTO parameter".to_string());
         }
-        // Phase 128: the whole-DNS runtime projection is the only
-        // configuration input.
+        // The whole-DNS runtime projection is the only configuration input.
         if !params.contains("DnsRuntimeConfig") {
             violations.push(
                 "DnsServer::new must accept a `DnsRuntimeConfig`; after the Phase 128 \
@@ -275,15 +247,8 @@ fn dns_server_constructor_takes_runtime_values() {
     violations.assert_ok("dns_server_constructor_takes_runtime_values");
 }
 
-// ---------------------------------------------------------------------------
-// 5. Phase 127 gate: the recursive runtime is persistence-free
-// ---------------------------------------------------------------------------
-
 #[test]
 fn recursive_runtime_module_has_no_persistence_dependency() {
-    // Regression gate for the Phase 127 acceptance criterion: recursive
-    // upstream/cache/ACL/circuit-breaker/depth/ECS policy must live in
-    // DNS-owned runtime values.
     let root = workspace_root();
     let module = root.join("crates/synvoid-dns/src/runtime_config.rs");
     let text = read(&module);
@@ -381,9 +346,7 @@ fn forwarder_modes_cannot_claim_local_dnssec_validation() {
     violations.assert_ok("forwarder_modes_cannot_claim_local_dnssec_validation");
 }
 
-// ---------------------------------------------------------------------------
-// Phase 132: configured zones are activated, not silently discarded
-// ---------------------------------------------------------------------------
+// Configured zones are activated, not silently discarded
 
 /// `DnsServer::new` treats zones as caller-supplied input rather than
 /// constructor state, and composition is what activates them.
@@ -422,13 +385,8 @@ fn composition_activates_configured_zones() {
         );
     }
 
-    // The runtime config is moved into `DnsServer::new`, so the zone list must
-    // be taken before that move rather than read afterwards.
-    //
-    // The constructor argument is located by scanning forward from the call
-    // rather than matching `DnsServer::new(runtime_cfg` on one line: Phase 134
-    // added a second argument, so rustfmt wraps the call, and an anchor that
-    // requires a specific line shape would fail on formatting alone.
+    // Clone zones before moving the runtime config into `DnsServer::new`.
+    // Scan forward for the constructor argument because rustfmt may wrap it.
     let zones_clone = resources.find("runtime_cfg.zones.clone()");
     let constructor = resources.find("DnsServer::new(");
     // The moved `runtime_cfg` is the first mention after the call site.

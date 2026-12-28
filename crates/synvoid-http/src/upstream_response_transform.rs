@@ -218,21 +218,10 @@ where
     }
 }
 
-/// Harden upstream `Set-Cookie` headers when the site opts in (audit
-/// finding S6a).
-///
-/// Applied to the response *after* the upstream body and headers have been
-/// filtered, so it only ever sees cookies the origin actually sent. For each
-/// cookie:
-///
-/// - `Secure` is added when the request arrived over TLS and the attribute
-///   is absent;
-/// - `HttpOnly` and `SameSite=Lax` are added when absent;
-/// - a `Domain` attribute that is neither the request host nor a parent of it
-///   is dropped, because a foreign `Domain` lets one site set a cookie for
-///   another.
-///
-/// Returns the number of `Set-Cookie` headers that changed.
+/// Harden upstream cookies after response-header filtering. Missing `Secure`
+/// is added for TLS requests; missing `HttpOnly` and `SameSite=Lax` are added;
+/// foreign `Domain` attributes are removed. Returns the number of changed
+/// `Set-Cookie` headers.
 pub fn rewrite_upstream_cookies(
     headers: &mut http::HeaderMap,
     request_host: &str,
@@ -405,8 +394,6 @@ mod cookie_rewrite_tests {
         );
         assert_eq!(cookie_value(&disabled), original);
 
-        // On over TLS: every hardening flag is added and the foreign Domain is
-        // dropped.
         let mut enabled = headers_with(original);
         assert_eq!(
             rewrite_upstream_cookies_if_enabled(&mut enabled, "app.example.com", true, true),

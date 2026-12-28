@@ -1,28 +1,11 @@
-//! Sandbox jail protocol: versioned, length-bounded, typed IPC for the
-//! WASM/YARA jail processes.
-//!
-//! Normative spec: `architecture/sandbox_jail_protocol.md`. This module holds
-//! the DTOs, validation, framing, typed errors, isolation policy, and
-//! observability counters. Process supervision (parent handle, restart policy,
-//! child serve loop) lives in [`crate::jail_process`].
-//!
-//! Transport notes:
-//!
-//! - Frames travel over parent-created anonymous stdio pipes inherited by the
-//!   jail child. There is no connectable namespace, so peer identity is
-//!   guaranteed by descriptor inheritance and no token handshake is used.
-//! - Wire format reuses the `ipc_framing` convention: 4-byte big-endian length
-//!   prefix followed by a postcard payload.
-//! - At most one request is in flight per jail process (no pipelining), so
-//!   request IDs only need per-connection monotonicity, not a full session.
+//! Versioned, length-bounded typed IPC for WASM/YARA jail processes. Frames
+//! use parent-created stdio pipes and a big-endian length prefix with postcard
+//! payloads; at most one request is in flight per process. Process supervision
+//! lives in [`crate::jail_process`]. See `architecture/sandbox_jail_protocol.md`.
 
 use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize};
-
-// ---------------------------------------------------------------------------
-// Protocol identity and bounds
-// ---------------------------------------------------------------------------
 
 /// Frame magic: ASCII `SVJL` (SynVoid JaiL).
 pub const JAIL_MAGIC: u32 = u32::from_be_bytes(*b"SVJL");
@@ -104,10 +87,6 @@ pub const JAIL_MAX_MEMORY_PAGES: u32 = 1024;
 /// Maximum WASM fuel budget accepted in load requests (fuel must be nonzero).
 pub const JAIL_MAX_FUEL: u64 = 1_000_000_000_000;
 
-// ---------------------------------------------------------------------------
-// Kind
-// ---------------------------------------------------------------------------
-
 /// Which jail workload a handle or serve loop is dedicated to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,10 +112,6 @@ impl JailKind {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Operations and results
-// ---------------------------------------------------------------------------
 
 /// Hook-only capabilities a WASM jail load may request.
 ///
@@ -341,10 +316,6 @@ impl JailResponse {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Typed errors
-// ---------------------------------------------------------------------------
-
 /// Fixed error vocabulary for jail failures. Used for metrics indexing, so
 /// variants are a closed set with no payload data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -512,10 +483,6 @@ impl From<JailErrorDto> for JailError {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Validation
-// ---------------------------------------------------------------------------
-
 /// Module/rules IDs are parent-assigned names, never paths. Restrict the
 /// charset so IDs cannot smuggle path separators or control characters.
 fn validate_id(id: &str, what: &str) -> Result<(), JailError> {
@@ -669,10 +636,6 @@ impl JailOperation {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Digest helpers
-// ---------------------------------------------------------------------------
-
 /// Lowercase hex SHA-256 of `data`.
 pub fn sha256_hex(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -708,10 +671,6 @@ pub fn verify_sha256_hex(data: &[u8], expected_hex: &str) -> bool {
     let actual: [u8; 32] = hasher.finalize().into();
     actual.ct_eq(&expected).into()
 }
-
-// ---------------------------------------------------------------------------
-// Framing
-// ---------------------------------------------------------------------------
 
 /// Encode a request envelope to a length-delimited frame buffer.
 pub fn encode_request(req: &JailRequest) -> Result<Vec<u8>, JailError> {
@@ -888,10 +847,6 @@ pub fn decode_response(payload: &[u8]) -> Result<JailResponse, JailError> {
     Ok(res)
 }
 
-// ---------------------------------------------------------------------------
-// Isolation policy
-// ---------------------------------------------------------------------------
-
 /// Execution routing policy for jail-capable call sites.
 ///
 /// Migration is incremental: production defaults to [`IsolationPolicy::InProcess`];
@@ -946,14 +901,6 @@ pub fn resolve_route(policy: IsolationPolicy, jail_ready: bool) -> JailRoute {
         )),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Observability (bounded, label-free counters)
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Child side: request handler trait and serve loop
-// ---------------------------------------------------------------------------
 
 /// Workload executor behind the jail boundary. Implementations live with the
 /// workload owner (`src/sandbox/wasm_service.rs`, `src/sandbox/yara_service.rs`);
@@ -1082,8 +1029,6 @@ pub fn serve_jail_connection<R: Read, W: Write>(
     }
 }
 
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1099,7 +1044,6 @@ mod tests {
 
     #[test]
     fn error_codes_cover_all_variants_without_payload() {
-        // Fixed vocabulary: metrics indexing relies on a closed set.
         assert_eq!(JailErrorCode::ALL.len(), 14);
         let mut seen = std::collections::HashSet::new();
         for code in JailErrorCode::ALL {

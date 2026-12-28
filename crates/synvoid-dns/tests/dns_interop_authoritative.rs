@@ -290,7 +290,6 @@ fn test_authoritative_aaaa_record_lookup() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // AAAA = 28
     let query = build_query(0x1002, "www.test.local", 28);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
@@ -310,7 +309,6 @@ fn test_authoritative_ns_record_lookup() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // NS = 2
     let query = build_query(0x1003, "test.local", 2);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
@@ -326,7 +324,6 @@ fn test_authoritative_mx_record_lookup() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // MX = 15
     let query = build_query(0x1004, "test.local", 15);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
@@ -336,7 +333,6 @@ fn test_authoritative_mx_record_lookup() {
     assert_eq!(response_ancount(&resp), 1);
     assert_eq!(first_answer_rr_type(&resp), Some(15));
 
-    // Verify MX RDATA: priority (10) + exchange name
     let mut pos = skip_question_section(&resp);
     pos = skip_wire_name(&resp, pos);
     if pos + 10 <= resp.len() {
@@ -354,7 +350,6 @@ fn test_authoritative_cname_chain() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // CNAME = 5
     let query = build_query(0x1005, "cdn.test.local", 5);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
@@ -364,7 +359,6 @@ fn test_authoritative_cname_chain() {
     assert_eq!(response_ancount(&resp), 1);
     assert_eq!(first_answer_rr_type(&resp), Some(5));
 
-    // CNAME target is "www" (relative), which is returned as-is in wire format
     let cname = first_answer_cname_rdata(&resp).expect("CNAME RDATA must be present");
     assert_eq!(cname, "www");
 }
@@ -374,7 +368,6 @@ fn test_authoritative_txt_record_lookup() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // TXT = 16
     let query = build_query(0x1006, "test.local", 16);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some");
@@ -402,7 +395,6 @@ fn test_authoritative_soa_on_nxdomain() {
         "NXDOMAIN must include SOA in authority section"
     );
 
-    // Verify SOA is in the authority section
     let mut pos = skip_question_section(&resp);
     let nscount = response_nscount(&resp) as usize;
     let mut found_soa = false;
@@ -426,7 +418,6 @@ fn test_authoritative_qname_minimization() {
     let (zones, zone_trie, ecs) = setup();
     let ctx = make_ctx(&zones, &zone_trie, &ecs);
 
-    // Query for a deeply nested subdomain should parse correctly
     let query = build_query(0x1008, "a.b.c.d.test.local", 1);
     let resp = DnsServer::handle_query(&ctx, &query, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for deeply nested query");
@@ -440,7 +431,6 @@ fn test_authoritative_qname_minimization() {
         rcode
     );
 
-    // Query for ns1 (which has an A record) with a different label depth
     let query2 = build_query(0x1009, "ns1.test.local", 1);
     let resp2 = DnsServer::handle_query(&ctx, &query2, Some(IpAddr::from([127, 0, 0, 1])))
         .expect("handle_query should return Some for ns1");

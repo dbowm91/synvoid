@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
-description = "Explicit unsafe in-process native extension loader (Phase 28 capability isolation)"
+description = "Explicit unsafe in-process native extension loader"
 
 [dependencies]
 axum = "0.8"

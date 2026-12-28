@@ -1,14 +1,8 @@
-//! Hyper transport adapter (Phase 74).
+//! Converts Hyper ingress types into the transport-neutral
+//! [`crate::inbound::InboundRequest`] and backs its upgrade capability.
 //!
-//! The only canonical module allowed to name Hyper ingress types
-//! (`hyper::body::Incoming`, `hyper::upgrade::OnUpgrade`): it converts a
-//! Hyper request into the neutral [`crate::inbound::InboundRequest`] before
-//! the request enters policy code, and backs the neutral
-//! [`crate::inbound::UpgradeCapability`] with the Hyper handoff.
-//!
-//! Plaintext H1, TLS-H1, and TLS-H2 all flow through
-//! [`adapt_hyper_request`]; the policy pipeline cannot tell which Hyper
-//! protocol produced the request.
+//! Plaintext H1, TLS-H1, and TLS-H2 use [`adapt_hyper_request`], keeping
+//! transport details outside the policy pipeline.
 
 use crate::headers::is_websocket_upgrade;
 use crate::inbound::{
