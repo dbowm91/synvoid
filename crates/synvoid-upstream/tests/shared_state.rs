@@ -98,6 +98,24 @@ fn ratelimit_header_round_trip_and_visibility() {
     assert_eq!(table.minute_counters()[9].load(Ordering::SeqCst), 11);
 }
 
+#[test]
+fn open_global_attaches_without_truncating() {
+    use synvoid_upstream::shared_state::GLOBAL_SHARED_RATELIMIT_TABLE;
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let path = temp_path(&dir, "ratelimit-open-global.shm");
+    SharedRateLimitTable::new(path.clone(), 64).expect("supervisor create");
+    *GLOBAL_SHARED_RATELIMIT_TABLE.write() = None;
+
+    SharedRateLimitTable::open_global(&path).expect("worker open_global");
+    assert!(SharedRateLimitTable::get_global().is_some());
+    SharedRateLimitTable::open_global(&path).expect("idempotent");
+    let global = SharedRateLimitTable::get_global().expect("still attached");
+    assert_eq!(global.num_slots(), 64);
+
+    *GLOBAL_SHARED_RATELIMIT_TABLE.write() = None;
+}
+
 // ---------------------------------------------------------------------------
 // Rejection paths: corrupt, truncated, wrong version, bad dimensions
 // ---------------------------------------------------------------------------

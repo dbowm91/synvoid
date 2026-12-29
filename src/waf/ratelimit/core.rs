@@ -425,8 +425,16 @@ impl SlottedIpRateLimiter {
     pub fn from_shared_table(
         config: IpRateLimitConfig,
         table: crate::upstream::shared_state::SharedRateLimitTable,
+        require_shared: bool,
     ) -> Self {
         if table.num_slots() != IP_RATE_LIMIT_SLOTS {
+            if require_shared {
+                panic!(
+                    "shared rate-limit table has {} slots; multi-worker requires {}",
+                    table.num_slots(),
+                    IP_RATE_LIMIT_SLOTS
+                );
+            }
             tracing::error!(
                 "SharedRateLimitTable slots {} != IP_RATE_LIMIT_SLOTS {}; using local counters",
                 table.num_slots(),

@@ -30,10 +30,24 @@ and is **not** shared across worker processes:
 
 The admin listener binds with `SO_REUSEPORT` on every worker, so a browser can
 land on a different worker on the next request. A login can succeed on worker A
-and the next request can arrive at worker B with no session. Prometheus and the
-admin panel observe one worker at a time. There is no distributed session store
-in this release; do not describe multi-worker deployments as sharing sessions or
-cluster-wide metrics.
+and the next request can arrive at worker B with no session. The browser admin
+UI and its per-worker metrics/request-log APIs observe one worker at a time.
+There is no distributed session store in this release.
+
+### Production data-plane guarantees (workers = 1 vs opt-in multi-worker)
+
+| Concern | `workers = 1` (canonical public edge) | `workers > 1` with `allow_multi_worker = true` |
+|--------|----------------------------------------|-----------------------------------------------|
+| HTTP/3 (QUIC) | Qualified on the single unified worker when HTTP/3 listeners are enabled. | **Refused at startup** (`UnifiedServerStartupPlan`): QUIC connection state is not shared across processes. Disable HTTP/3 or keep one worker. |
+| IP rate limits | Configured limits apply to the sole process (no sharding). | **Cluster-consistent** when the supervisor initializes `ratelimit.shm` and each worker calls `SharedRateLimitTable::open_global` before building the WAF. Startup **fails closed** if the table cannot be opened or slot counts mismatch. Config limits are **scaled per worker** (ceiling division) so the fleet ceiling matches the operator config. |
+| Global / TLS accept rate limits | Single counter namespace. | Per-worker counters with scaled ceilings (stricter on hot workers; approximate fleet total when load is balanced). |
+| Block / threat admission | Supervisor-authoritative blocklist; worker applies IPC sync at startup and on updates. | Same IPC model: enforcement is consistent once sync completes; each worker holds an in-memory projection, not a shared mmap block store. |
+| Product Prometheus (`[metrics]`) | Supervisor loopback exporter reflects that worker. | Supervisor **aggregates** all worker heartbeats (`product_telemetry_bridge.rs`) into one loopback scrape surface. |
+| Admin sessions / CSRF | Normal production admin when `[admin].enabled`. | **Not production-qualified** — remain worker-local (see above). |
+
+Scale HTTP throughput on one worker with `[process_manager].worker_threads` and
+`[tcp].worker_pool_size`, not by raising `workers`, unless the explicit
+multi-worker caveats above are acceptable.
 
 ### Inline vs Offload Boundary
 

@@ -20,9 +20,11 @@ pub mod cpu_task;
 pub mod drain_adapter;
 pub mod drain_state;
 pub mod extension;
+pub mod fleet_scale;
 #[cfg(feature = "mesh")]
 pub mod mesh_supervision;
 pub mod metrics;
+pub mod shared_tables;
 pub mod task_registry;
 pub mod traits;
 pub mod unified_server;

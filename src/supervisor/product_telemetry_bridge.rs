@@ -324,6 +324,22 @@ mod tests {
     }
 
     #[test]
+    fn product_bridge_sums_independent_workers() {
+        let mut state = ProductBridgeState::default();
+        let mut w1 = WorkerMetricsPayload::default();
+        w1.total_requests = 100;
+        w1.blocked = 4;
+        let mut w2 = WorkerMetricsPayload::default();
+        w2.total_requests = 50;
+        w2.blocked = 1;
+        state.apply_worker(WorkerId(1), 1, &w1);
+        state.apply_worker(WorkerId(2), 1, &w2);
+        let snap = ProductTelemetrySnapshot::from_cumulative(&state.cumulative);
+        assert_eq!(snap.requests_total, 150);
+        assert_eq!(snap.blocked_total, 5);
+    }
+
+    #[test]
     fn blocked_by_reason_accumulates_per_type() {
         let mut state = ProductBridgeState::default();
         let mut payload = WorkerMetricsPayload::default();
