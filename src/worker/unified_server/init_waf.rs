@@ -405,6 +405,37 @@ pub fn spawn_port_honeypot(
     })
 }
 
+/// Build the rule-feed manager for admin `/rules/*` on this worker.
+pub async fn init_rule_feed_for_admin(
+    config: &Arc<RwLock<ConfigManager>>,
+    unified_server: &UnifiedServer,
+) {
+    let rule_feed_config = {
+        let cfg = config.read().await;
+        cfg.main.rule_feed.clone()
+    };
+    if !rule_feed_config.enabled {
+        return;
+    }
+
+    match crate::waf::RuleFeedManagerForWaf::new(rule_feed_config) {
+        Ok(manager) => {
+            // Under the supervisor the fetch loop runs in the parent process;
+            // workers still keep a manager so admin status reflects config and
+            // any locally applied generation.
+            let supervised = std::env::var("SYNVOID_IPC_KEY_FILE").is_ok()
+                || std::env::var("SYNVOID_IPC_KEY").is_ok();
+            if !supervised {
+                manager.start_background_fetching();
+            }
+            unified_server.set_rule_feed_manager(Some(manager));
+        }
+        Err(e) => {
+            tracing::error!("Rule feed initialization failed: {}", e);
+        }
+    }
+}
+
 #[cfg(all(test, feature = "mesh"))]
 mod yara_source_tests {
     use super::*;

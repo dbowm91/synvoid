@@ -1205,6 +1205,20 @@ impl ApiService {
         self.get("/mesh/status").await
     }
 
+    pub async fn get_mesh_topology(
+        &self,
+    ) -> Result<crate::types::MeshClusterTopology, ApiError> {
+        self.get("/mesh/topology?include_connections=false").await
+    }
+
+    pub async fn get_mesh_dht_stats(&self) -> Result<crate::types::MeshDhtStats, ApiError> {
+        self.get("/mesh/dht/stats").await
+    }
+
+    pub async fn get_mesh_raft_status(&self) -> Result<crate::types::MeshRaftStatus, ApiError> {
+        self.get("/mesh/raft/status").await
+    }
+
     pub async fn derive_signing_key(
         &self,
         genesis_key_base64: &str,

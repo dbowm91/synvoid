@@ -13,6 +13,16 @@ use super::runtime_handles::{
 };
 use super::{ServerSharedState, UnifiedServer};
 
+/// QUIC inner handle wired into `AdminState::with_mesh_transport`.
+#[cfg(feature = "mesh")]
+pub(crate) fn mesh_inner_transport_for_admin(
+    manager: Option<Arc<crate::mesh::transport::MeshTransportManager>>,
+) -> Option<Arc<crate::mesh::transport::MeshTransport>> {
+    manager
+        .and_then(|tm| tm.get_quic_transport())
+        .map(|quic| quic.get_inner())
+}
+
 /// Spawn every bound HTTP/HTTPS/HTTP3 listener.
 pub(crate) async fn spawn_http_listeners(
     handles: &mut UnifiedServerRuntimeHandles,
@@ -182,6 +192,10 @@ pub(crate) async fn spawn_admin_service(
     let admin_trusted_proxies = admin_config.trusted_proxies.clone();
     #[cfg(feature = "icmp-filter")]
     let icmp_filter_for_admin = server.get_icmp_filter();
+    let rule_feed_for_admin = server.get_rule_feed_manager();
+    #[cfg(feature = "mesh")]
+    let mesh_for_admin =
+        mesh_inner_transport_for_admin(server.get_mesh_transport_manager());
     let admin_state = match tokio::task::spawn_blocking(move || {
         crate::admin::build_admin_state(
             config_for_router,
@@ -190,13 +204,13 @@ pub(crate) async fn spawn_admin_service(
             suspicious_word_tracker,
             upstream_error_tracker,
             threat_level_manager,
-            None,
+            rule_feed_for_admin,
             error_page_theme,
             waf_handle,
             policy_reload_shared,
             server_worker_count,
             #[cfg(feature = "mesh")]
-            None,
+            mesh_for_admin,
             #[cfg(feature = "icmp-filter")]
             icmp_filter_for_admin,
         )
@@ -332,7 +346,7 @@ pub(crate) fn spawn_dns_service(
     if let Some(ref dns_server) = server.dns_server {
         #[cfg(feature = "mesh")]
         let is_global = server
-            .mesh_transport
+            .get_mesh_transport_manager()
             .as_ref()
             .map(|mt| mt.is_global_node())
             .unwrap_or(false);
@@ -340,7 +354,10 @@ pub(crate) fn spawn_dns_service(
         let is_global = false;
         #[cfg(feature = "mesh")]
         let dns_mesh_mode_only = {
-            let topology = server.mesh_transport.as_ref().map(|mt| mt.get_topology());
+            let topology = server
+                .get_mesh_transport_manager()
+                .as_ref()
+                .map(|mt| mt.get_topology());
             if let Some(ref t) = topology {
                 let cfg = t.config();
                 cfg.dht

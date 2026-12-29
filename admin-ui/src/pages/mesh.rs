@@ -1,12 +1,18 @@
 use crate::components::skeleton::LoadingSpinner;
 use crate::services::ApiService;
-use crate::types::{MeshAdminStatus, MeshConfig};
+use crate::types::{
+    MeshAdminStatus, MeshClusterTopology, MeshConfig, MeshDhtStats, MeshRaftStatus,
+};
 use serde_json::Value;
 use yew::prelude::*;
 
 #[function_component]
 pub fn Mesh() -> Html {
     let mesh_status = use_state(|| None as Option<MeshAdminStatus>);
+    let mesh_topology = use_state(|| None as Option<MeshClusterTopology>);
+    let mesh_dht_stats = use_state(|| None as Option<MeshDhtStats>);
+    let mesh_raft_status = use_state(|| None as Option<MeshRaftStatus>);
+    let cluster_scope = use_state(|| "local".to_string());
     let mesh_config = use_state(|| None as Option<Value>);
     let loading = use_state(|| true);
     let error = use_state(|| None as Option<String>);
@@ -18,6 +24,10 @@ pub fn Mesh() -> Html {
 
     {
         let mesh_status = mesh_status.clone();
+        let mesh_topology = mesh_topology.clone();
+        let mesh_dht_stats = mesh_dht_stats.clone();
+        let mesh_raft_status = mesh_raft_status.clone();
+        let cluster_scope = cluster_scope.clone();
         let mesh_config = mesh_config.clone();
         let loading = loading.clone();
         let error = error.clone();
@@ -25,6 +35,10 @@ pub fn Mesh() -> Html {
 
         use_effect_with((), move |_| {
             let mesh_status = mesh_status.clone();
+            let mesh_topology = mesh_topology.clone();
+            let mesh_dht_stats = mesh_dht_stats.clone();
+            let mesh_raft_status = mesh_raft_status.clone();
+            let cluster_scope = cluster_scope.clone();
             let mesh_config = mesh_config.clone();
             let loading = loading.clone();
             let error = error.clone();
@@ -35,10 +49,38 @@ pub fn Mesh() -> Html {
 
                 let status_result = api.get_mesh_status().await;
                 let config_result = api.get_mesh_config().await;
+                let topology_result = api.get_mesh_topology().await;
+                let dht_result = api.get_mesh_dht_stats().await;
+                let raft_result = api.get_mesh_raft_status().await;
 
                 match status_result {
                     Ok(s) => mesh_status.set(Some(s)),
                     Err(e) => error.set(Some(format!("Failed to load mesh status: {}", e))),
+                }
+
+                match topology_result {
+                    Ok(t) => {
+                        cluster_scope.set("cluster".to_string());
+                        mesh_topology.set(Some(t));
+                    }
+                    Err(e) if e.status == 404 => {
+                        cluster_scope.set("local".to_string());
+                        mesh_topology.set(None);
+                    }
+                    Err(_) => {
+                        cluster_scope.set("unavailable".to_string());
+                        mesh_topology.set(None);
+                    }
+                }
+
+                match dht_result {
+                    Ok(s) => mesh_dht_stats.set(Some(s)),
+                    Err(_) => mesh_dht_stats.set(None),
+                }
+
+                match raft_result {
+                    Ok(s) => mesh_raft_status.set(Some(s)),
+                    Err(_) => mesh_raft_status.set(None),
                 }
 
                 match config_result {
@@ -336,6 +378,121 @@ pub fn Mesh() -> Html {
                             </div>
                         </div>
                     </div>
+                </div>
+
+                <div class="bg-secondary rounded-lg border border-default p-6">
+                    <div class="flex flex-wrap justify-between items-center gap-2 mb-4">
+                        <h2 class="text-lg font-semibold">{ "Cluster statistics" }</h2>
+                        <span class="text-sm text-secondary">
+                            { match cluster_scope.as_str() {
+                                "cluster" => "View: mesh cluster (topology from this node)",
+                                "local" => "View: single instance (no mesh transport on admin)",
+                                _ => "View: cluster stats unavailable",
+                            } }
+                        </span>
+                    </div>
+
+                    if let Some(topology) = &*mesh_topology {
+                        <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                            <div class="bg-tertiary rounded-lg p-4 border border-default">
+                                <div class="text-secondary text-sm">{ "Topology version" }</div>
+                                <div class="text-xl font-semibold text-primary">{ topology.version }</div>
+                            </div>
+                            <div class="bg-tertiary rounded-lg p-4 border border-default">
+                                <div class="text-secondary text-sm">{ "Peers in topology" }</div>
+                                <div class="text-xl font-semibold text-primary">{ topology.total_peers }</div>
+                            </div>
+                            <div class="bg-tertiary rounded-lg p-4 border border-default">
+                                <div class="text-secondary text-sm">{ "Avg peer latency (ms)" }</div>
+                                <div class="text-xl font-semibold text-primary">
+                                    { format!("{:.1}", topology.metrics.average_peer_latency_ms) }
+                                </div>
+                            </div>
+                            <div class="bg-tertiary rounded-lg p-4 border border-default">
+                                <div class="text-secondary text-sm">{ "Trust coverage" }</div>
+                                <div class="text-xl font-semibold text-primary">
+                                    { format!("{:.0}%", topology.metrics.trust_chain_coverage * 100.0) }
+                                </div>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                            <div class="flex justify-between border-b border-default pb-2">
+                                <span class="text-secondary">{ "Global nodes (topology)" }</span>
+                                <span class="text-primary font-medium">{ topology.global_nodes.len() }</span>
+                            </div>
+                            <div class="flex justify-between border-b border-default pb-2">
+                                <span class="text-secondary">{ "Edge nodes (topology)" }</span>
+                                <span class="text-primary font-medium">{ topology.edge_nodes.len() }</span>
+                            </div>
+                        </div>
+                    } else if cluster_scope.as_str() == "local" {
+                        if let Some(status) = &*mesh_status {
+                            <p class="text-secondary text-sm mb-4">
+                                { "This process is running as a standalone instance or mesh control-plane transport is not attached. Local status still reflects this worker when mesh is enabled in configuration." }
+                            </p>
+                            <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
+                                <div class="bg-tertiary rounded-lg p-4 border border-default">
+                                    <div class="text-secondary text-sm">{ "Connected peers (local)" }</div>
+                                    <div class="text-xl font-semibold text-primary">{ status.connected_peers }</div>
+                                </div>
+                                <div class="bg-tertiary rounded-lg p-4 border border-default">
+                                    <div class="text-secondary text-sm">{ "Global nodes (local view)" }</div>
+                                    <div class="text-xl font-semibold text-primary">{ status.global_nodes }</div>
+                                </div>
+                                <div class="bg-tertiary rounded-lg p-4 border border-default">
+                                    <div class="text-secondary text-sm">{ "Edge nodes (local view)" }</div>
+                                    <div class="text-xl font-semibold text-primary">{ status.edge_nodes }</div>
+                                </div>
+                            </div>
+                        } else {
+                            <p class="text-secondary">{ "Local mesh status is not available." }</p>
+                        }
+                    } else {
+                        <p class="text-secondary">{ "Cluster topology could not be loaded." }</p>
+                    }
+
+                    if mesh_dht_stats.is_some() || mesh_raft_status.is_some() {
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6 pt-6 border-t border-default">
+                            if let Some(dht) = &*mesh_dht_stats {
+                                <div>
+                                    <h3 class="font-medium mb-3">{ "DHT" }</h3>
+                                    <div class="space-y-2 text-sm">
+                                        <div class="flex justify-between">
+                                            <span class="text-secondary">{ "Routing peers" }</span>
+                                            <span class="text-primary">{ dht.total_peers }</span>
+                                        </div>
+                                        <div class="flex justify-between">
+                                            <span class="text-secondary">{ "Stored records" }</span>
+                                            <span class="text-primary">{ dht.record_count }</span>
+                                        </div>
+                                        <div class="flex justify-between">
+                                            <span class="text-secondary">{ "Cache hits / misses" }</span>
+                                            <span class="text-primary">{ format!("{} / {}", dht.cache_hits, dht.cache_misses) }</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                            if let Some(raft) = &*mesh_raft_status {
+                                <div>
+                                    <h3 class="font-medium mb-3">{ "Raft" }</h3>
+                                    <div class="space-y-2 text-sm">
+                                        <div class="flex justify-between">
+                                            <span class="text-secondary">{ "State" }</span>
+                                            <span class="text-primary">{ raft.state.clone() }</span>
+                                        </div>
+                                        <div class="flex justify-between">
+                                            <span class="text-secondary">{ "Role" }</span>
+                                            <span class="text-primary">{ if raft.is_leader { "Leader" } else { "Follower" } }</span>
+                                        </div>
+                                        <div class="flex justify-between">
+                                            <span class="text-secondary">{ "Last log index" }</span>
+                                            <span class="text-primary">{ raft.last_log_index }</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
                 </div>
 
                 <div class="bg-secondary rounded-lg border border-default p-6">

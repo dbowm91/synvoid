@@ -199,6 +199,7 @@ pub async fn build_worker_startup(
 
     // ---- Phase 7: WAF ----
     super::init_waf::start_waf_background_tasks(&unified_server);
+    super::init_waf::init_rule_feed_for_admin(&shared_config, &unified_server).await;
     let upload_health = super::init_waf::init_upload_validator(&shared_config).await?;
     unified_server.set_upload_health(Some(upload_health.clone()));
     let honeypot_runtime = super::init_waf::build_port_honeypot(&shared_config).await;
@@ -232,6 +233,8 @@ pub async fn build_worker_startup(
     if let Some(proxy) = mesh_init.mesh_proxy.clone() {
         unified_server.set_mesh_proxy(proxy);
     }
+    #[cfg(feature = "mesh")]
+    unified_server.set_mesh_transport_manager(mesh_init.transport_manager.clone());
 
     // ---- Phase 8.5: validate support components against enabled state ----
     #[cfg(all(feature = "mesh", feature = "dns"))]
