@@ -1,6 +1,4 @@
-use std::sync::Arc;
-
-use crate::router::{BackendType, RouteResult, RouteTarget, Router, RouterHandle};
+use crate::router::{BackendType, RouteResult, RouteTarget, RouterHandle};
 use crate::routing::RouteResolver;
 use synvoid_core::request::RequestContext;
 use synvoid_core::routing::{RouteResolution, RouteTarget as CoreRouteTarget};
