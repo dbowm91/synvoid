@@ -56,12 +56,16 @@ impl Default for FloodConfig {
 pub enum FloodBackend {
     #[default]
     Userspace,
+    /// Linux XDP program attached; userspace `SynFloodProtector` remains the
+    /// fallback for accept-path decisions when the kernel program is absent.
+    Ebpf,
 }
 
 impl std::fmt::Display for FloodBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Userspace => write!(f, "userspace"),
+            Self::Ebpf => write!(f, "ebpf"),
         }
     }
 }
@@ -75,7 +79,7 @@ pub trait SynFloodBackend: Send + Sync {
 }
 
 pub struct SynFloodBackendWrapper {
-    userspace_backend: SynFloodProtector,
+    backend: Box<dyn SynFloodBackend>,
     backend_type: FloodBackend,
 }
 
@@ -93,30 +97,35 @@ impl SynFloodBackendWrapper {
             config.half_open_per_ip_max,
         );
 
+        Self::from_backend(Box::new(userspace_backend), FloodBackend::Userspace)
+    }
+
+    pub fn from_backend(backend: Box<dyn SynFloodBackend>, backend_type: FloodBackend) -> Self {
+        tracing::info!("Using SYN flood protection backend: {backend_type}");
         Self {
-            userspace_backend,
-            backend_type: FloodBackend::Userspace,
+            backend,
+            backend_type,
         }
     }
 
     pub fn check_syn(&self, ip: IpAddr) -> FloodDecision {
-        self.userspace_backend.check_syn(ip)
+        self.backend.check_syn(ip)
     }
 
     pub fn register_half_open(&self, ip: IpAddr) {
-        self.userspace_backend.register_half_open(ip);
+        self.backend.register_half_open(ip);
     }
 
     pub fn register_ack(&self, ip: IpAddr) {
-        self.userspace_backend.register_ack(ip);
+        self.backend.register_ack(ip);
     }
 
     pub fn complete_half_open(&self, ip: IpAddr) {
-        self.userspace_backend.complete_half_open(ip);
+        self.backend.complete_half_open(ip);
     }
 
     pub fn get_stats(&self) -> SynFloodStats {
-        self.userspace_backend.get_stats()
+        self.backend.get_stats()
     }
 
     pub fn backend_type(&self) -> FloodBackend {
@@ -142,7 +151,10 @@ impl FloodProtector {
     pub fn new(config: FloodConfig) -> Self {
         let flood_backend = config.backend;
         let syn_protector = SynFloodBackendWrapper::new(&config, flood_backend);
+        Self::from_syn_protector(config, syn_protector)
+    }
 
+    pub fn from_syn_protector(config: FloodConfig, syn_protector: SynFloodBackendWrapper) -> Self {
         let connection_limiter =
             ConnectionLimiter::new(config.connection_rate_per_ip, config.connection_rate_global);
 

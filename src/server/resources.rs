@@ -63,10 +63,24 @@ impl UnifiedServerResources {
             &plan.scaled_global_rate_limit,
         );
 
-        // TCP pool + flood protector. Listeners are built from the global
-        // [tcp.protocols.*] map and bound exactly once here.
-        let (tcp_pool, flood_protector) = if plan.tcp_enabled {
-            let (pool, fp) = Self::create_tcp_pool(main_config, &waf_core)
+        let flood_listener_needed =
+            !plan.http_listeners.is_empty() || plan.tcp_enabled || plan.udp_enabled;
+        let flood_protector = if flood_listener_needed {
+            Some(crate::waf::flood::compose::build_listener_flood_protector(
+                main_config,
+            ))
+        } else {
+            None
+        };
+
+        if let Some(ref fp) = flood_protector {
+            waf_core.set_flood_protector(fp.clone());
+        }
+
+        // TCP pool. Listeners are built from the global [tcp.protocols.*] map and
+        // bound exactly once here.
+        let tcp_pool = if plan.tcp_enabled {
+            let pool = Self::create_tcp_pool(main_config, &waf_core, flood_protector.clone())
                 .map_err(|e| UnifiedServerResourceError::TcpPool(e.to_string()))?;
             for listener in
                 crate::server::aux_listener_config::build_tcp_listener_configs(main_config)
@@ -82,19 +96,15 @@ impl UnifiedServerResources {
             pool.bind_all()
                 .await
                 .map_err(|e| UnifiedServerResourceError::TcpPool(e.to_string()))?;
-            (Some(pool), Some(fp))
+            Some(pool)
         } else {
-            (None, None)
+            None
         };
-
-        if let Some(ref fp) = flood_protector {
-            waf_core.set_flood_protector(fp.clone());
-        }
         let waf = WafHandle::new(waf_core);
 
         // UDP pool (bound here, receive loops started in run())
         let udp_pool = if plan.udp_enabled {
-            let pool = Self::create_udp_pool(main_config)
+            let pool = Self::create_udp_pool(main_config, flood_protector.clone())
                 .map_err(|e| UnifiedServerResourceError::UdpPool(e.to_string()))?;
             for listener in
                 crate::server::aux_listener_config::build_udp_listener_configs(main_config)
@@ -344,13 +354,15 @@ impl UnifiedServerResources {
     fn create_tcp_pool(
         main_config: &MainConfig,
         waf: &WafCore,
-    ) -> Result<
-        (crate::tcp::listener::TcpListenerPool, Arc<FloodProtector>),
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
+        flood_protector: Option<Arc<FloodProtector>>,
+    ) -> Result<crate::tcp::listener::TcpListenerPool, Box<dyn std::error::Error + Send + Sync>>
+    {
         use crate::tcp::listener::TcpListenerPoolConfig;
         use crate::tcp::listener::TcpSocketOptions;
-        use crate::waf::flood::{FloodConfig, FloodProtector};
+
+        let flood_protector = flood_protector.ok_or_else(|| {
+            "internal error: TCP pool requested without a flood protector".to_string()
+        })?;
 
         let socket_options = TcpSocketOptions {
             nodelay: main_config.tcp.socket.nodelay,
@@ -373,31 +385,24 @@ impl UnifiedServerResources {
             enable_concurrency_limit: true,
         };
 
-        let flood_config = FloodConfig {
-            syn_rate_per_ip: main_config.tcp.syn_rate_per_ip,
-            syn_rate_global: main_config.tcp.syn_rate_global,
-            connection_rate_per_ip: main_config.tcp.connection_rate_per_ip,
-            connection_rate_global: main_config.tcp.connection_rate_global,
-            half_open_max: main_config.tcp.half_open_max,
-            half_open_per_ip_max: main_config.tcp.half_open_per_ip_max,
-            ..Default::default()
-        };
-        let flood_protector = Arc::new(FloodProtector::new(flood_config));
-
         let pool = crate::tcp::listener::TcpListenerPool::new(pool_config)
             .with_rate_limiter(Arc::new(waf.rate_limiter.clone()))
-            .with_flood_protector(flood_protector.clone());
+            .with_flood_protector(flood_protector);
 
-        Ok((pool, flood_protector))
+        Ok(pool)
     }
 
     fn create_udp_pool(
         main_config: &MainConfig,
+        flood_protector: Option<Arc<FloodProtector>>,
     ) -> Result<crate::udp::listener::UdpListenerPool, Box<dyn std::error::Error + Send + Sync>>
     {
         use crate::udp::listener::UdpListenerPoolConfig;
         use crate::udp::listener::UdpSocketOptions;
-        use crate::waf::flood::{FloodConfig, FloodProtector};
+
+        let flood_protector = flood_protector.ok_or_else(|| {
+            "internal error: UDP pool requested without a flood protector".to_string()
+        })?;
 
         let socket_options = UdpSocketOptions {
             reuse_port: true,
@@ -410,13 +415,6 @@ impl UnifiedServerResources {
             buffer_size: 8192,
             socket_options,
         };
-
-        let flood_config = FloodConfig {
-            udp_rate_per_ip: main_config.udp.rate_per_ip,
-            udp_rate_global: main_config.udp.rate_global,
-            ..Default::default()
-        };
-        let flood_protector = Arc::new(FloodProtector::new(flood_config));
 
         let pool = crate::udp::listener::UdpListenerPool::new(pool_config)
             .with_flood_protector(flood_protector);
