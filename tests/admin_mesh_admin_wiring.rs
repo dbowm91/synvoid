@@ -10,7 +10,6 @@ use http_body_util::BodyExt;
 use std::sync::Arc;
 use tower::ServiceExt;
 
-use parking_lot::RwLock;
 use synvoid::admin::create_admin_router_with_state;
 use synvoid::config::admin::{AdminCorsConfig, AdminRateLimitConfig};
 use synvoid::config::ConfigManager;
@@ -24,7 +23,7 @@ const TEST_TOKEN: &str = "test_admin_token_that_is_at_least_32_chars_long";
 fn make_test_mesh_transport() -> Arc<MeshTransport> {
     let config = Arc::new(MeshConfig::default());
     let topology = Arc::new(MeshTopology::new(config.clone()));
-    let cert_manager = Arc::new(RwLock::new(MeshCertManager::new(&config)));
+    let cert_manager = Arc::new(parking_lot::RwLock::new(MeshCertManager::new(&config)));
 
     Arc::new(MeshTransport::new(
         config,
@@ -51,7 +50,7 @@ async fn build_router_with_mesh(
 ) -> (Router, Arc<synvoid::admin::state::AdminState>) {
     tokio::task::spawn_blocking(move || {
         let config_dir = std::env::temp_dir();
-        let config = Arc::new(RwLock::new(ConfigManager::new(config_dir)));
+        let config = Arc::new(tokio::sync::RwLock::new(ConfigManager::new(config_dir)));
         let (router, state) = create_admin_router_with_state(
             config,
             TEST_TOKEN.to_string(),
