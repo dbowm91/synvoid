@@ -461,10 +461,10 @@ mod bundled_bytecode_tests {
 
     #[test]
     fn embedded_flood_object_loads_without_attach() {
-        let bytes = super::EbpfSynFloodProtector::embedded_bytecode();
+        let bytes = EbpfSynFloodProtector::embedded_bytecode();
         let ebpf = Ebpf::load(bytes).expect("bundled SYN-flood object must parse");
         assert!(
-            ebpf.program("filter_syn").is_ok(),
+            ebpf.program("filter_syn").is_some(),
             "filter_syn program must be present in bundled object"
         );
     }
