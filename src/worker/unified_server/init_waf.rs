@@ -364,6 +364,35 @@ pub async fn build_port_honeypot(
     }
 }
 
+/// Build the ICMP filter manager for admin control and optional host enforcement.
+#[cfg(feature = "icmp-filter")]
+pub async fn build_icmp_filter(
+    shared_config: &Arc<RwLock<ConfigManager>>,
+) -> Option<Arc<tokio::sync::RwLock<crate::icmp_filter::IcmpFilterManager>>> {
+    let (icmp_config, desired_enabled) = {
+        let cfg = shared_config.read().await;
+        (cfg.main.icmp_filter.clone(), cfg.main.icmp_filter.enabled)
+    };
+
+    match crate::icmp_filter::compose::build_manager_from_app_config(&icmp_config) {
+        Ok(mut manager) => {
+            crate::icmp_filter::compose::apply_startup_desired_state(&mut manager, desired_enabled);
+            tracing::info!(
+                desired_enabled,
+                "ICMP filter manager initialized for admin control plane"
+            );
+            Some(Arc::new(tokio::sync::RwLock::new(manager)))
+        }
+        Err(error) => {
+            tracing::error!(
+                error = %error,
+                "ICMP filter manager failed to initialize; admin ICMP routes will report not_configured"
+            );
+            None
+        }
+    }
+}
+
 /// Spawn the port-honeypot background task.
 pub fn spawn_port_honeypot(
     port_honeypot_runner: Option<Arc<PortHoneypotRunner>>,

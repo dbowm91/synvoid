@@ -9,7 +9,7 @@ Seven compilation profiles are tested in CI and locally:
 | Profile | Command | Description |
 |---------|---------|-------------|
 | **CI** | `cargo test --profile ci` | Routine correctness testing — inherits dev, opt-level=1, debug=line-tables-only, incremental=false |
-| **Default** | `cargo check` | All default features (mesh, dns, socket-handoff, erased_pool, swagger-ui) |
+| **Default** | `cargo check` | All default features (mesh, dns, socket-handoff, erased_pool, swagger-ui, flood-ebpf, icmp-filter) |
 | **Core** | `cargo check --no-default-features` | Minimal build — no DNS, no mesh |
 | **Mesh** | `cargo check --no-default-features --features mesh` | Mesh networking only |
 | **DNS** | `cargo check --no-default-features --features dns` | DNS server only |
@@ -28,7 +28,7 @@ The **CI profile** is used for routine correctness testing. It avoids expensive 
 | `erased_pool` | Yes | **Supported** | Type-erased HTTP client pool |
 | `swagger-ui` | Yes | **Supported** | OpenAPI documentation UI |
 | `wireguard` | No | **Supported** | WireGuard VPN tunnel |
-| `icmp-filter` | No | **Supported** | ICMP flood filtering (nftables/pf/winfw) |
+| `icmp-filter` | Yes | **Supported** | ICMP flood filtering (nftables/pf/winfw); composition wires `IcmpFilterManager` at worker startup |
 | `icmp-ebpf` | No | **Beta** | eBPF XDP/TC ICMP filter (Linux only, requires kernel BTF + root). **Crate-scoped feature of `synvoid-icmp-filter`, not a root feature.** Compiles cleanly, returns explicit error at runtime when unavailable |
 | `flood-ebpf` | Yes | **Supported** | Root default feature: `aya` + admin flag; Linux runtime tries XDP with userspace fallback |
 | `origin_key_exchange` | No | **Supported** | Signed HTTP integrity |

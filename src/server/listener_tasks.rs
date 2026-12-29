@@ -180,6 +180,8 @@ pub(crate) async fn spawn_admin_service(
     let admin_cors = admin_config.cors.clone();
     let admin_rate_limit = admin_config.rate_limit.clone();
     let admin_trusted_proxies = admin_config.trusted_proxies.clone();
+    #[cfg(feature = "icmp-filter")]
+    let icmp_filter_for_admin = server.get_icmp_filter();
     let admin_state = match tokio::task::spawn_blocking(move || {
         crate::admin::build_admin_state(
             config_for_router,
@@ -196,7 +198,7 @@ pub(crate) async fn spawn_admin_service(
             #[cfg(feature = "mesh")]
             None,
             #[cfg(feature = "icmp-filter")]
-            None,
+            icmp_filter_for_admin,
         )
     })
     .await

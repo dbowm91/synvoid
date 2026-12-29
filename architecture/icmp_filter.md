@@ -100,8 +100,13 @@ Runtime facts live in `platform::BackendProbe { compiled, mechanism_present, pri
 
 ## 7. Integration Points
 
-- **Supervisor**: ICMP flood protection management
-- **Admin API**: filter status, config (typed adaptation, no JSON bridge — Phase 85), backend list
+- **Worker startup**: `init_waf::build_icmp_filter` constructs `IcmpFilterManager`
+  from `[icmp_filter]` and stores it on `UnifiedServer`; optional
+  `apply_startup_desired_state` applies rules when `enabled = true` (warns,
+  does not refuse the worker, when privilege or backend apply fails).
+- **Admin API**: `listener_tasks::spawn_admin_service` passes the live manager
+  into `build_admin_state`; routes expose status, config (typed adaptation,
+  no JSON bridge — Phase 85), and backend inventory.
 - **Platform**: backend-specific kernel integration; Windows LUID resolution via `platform::resolve_interface_luid`
 
 ---

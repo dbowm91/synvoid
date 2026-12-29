@@ -353,79 +353,21 @@ pub async fn update_config(
             let _ = backend;
         }
 
-        // Build the enforcement DTO explicitly field-by-field (no JSON).
-        let enforcement_config = {
-            use crate::icmp_filter as icmp;
-            let exempt_ips = policy.exempt_ips.clone();
-            let map_rule =
-                |r: &synvoid_config::icmp_filter::IcmpTypeRule| icmp::config::IcmpTypeRule {
-                    icmp_type: r.icmp_type,
-                    icmp_code: r.icmp_code,
-                    action: match r.action {
-                        synvoid_config::icmp_filter::IcmpAction::Block => {
-                            icmp::config::IcmpAction::Block
-                        }
-                        synvoid_config::icmp_filter::IcmpAction::Allow => {
-                            icmp::config::IcmpAction::Allow
-                        }
-                    },
-                    description: r.description.clone(),
-                };
-            icmp::config::IcmpFilterConfig {
-                enabled: app_config.enabled,
-                filter_type: match app_config.filter_type {
-                    synvoid_config::icmp_filter::FilterType::Auto => icmp::config::FilterType::Auto,
-                    synvoid_config::icmp_filter::FilterType::Nftables => {
-                        icmp::config::FilterType::Nftables
-                    }
-                    synvoid_config::icmp_filter::FilterType::Ebpf => icmp::config::FilterType::Ebpf,
-                    synvoid_config::icmp_filter::FilterType::Pf => icmp::config::FilterType::Pf,
-                    synvoid_config::icmp_filter::FilterType::WindowsFirewall => {
-                        icmp::config::FilterType::WindowsFirewall
-                    }
-                    synvoid_config::icmp_filter::FilterType::Wfp => icmp::config::FilterType::Wfp,
-                },
-                direction: match app_config.direction {
-                    synvoid_config::icmp_filter::Direction::Both => icmp::config::Direction::Both,
-                    synvoid_config::icmp_filter::Direction::Inbound => {
-                        icmp::config::Direction::Inbound
-                    }
-                    synvoid_config::icmp_filter::Direction::Outbound => {
-                        icmp::config::Direction::Outbound
-                    }
-                },
-                interfaces: match &app_config.interfaces {
-                    synvoid_config::icmp_filter::InterfaceSpec::All => {
-                        icmp::config::InterfaceSpec::All
-                    }
-                    synvoid_config::icmp_filter::InterfaceSpec::Specific(ifaces) => {
-                        icmp::config::InterfaceSpec::Specific(ifaces.clone())
-                    }
-                },
-                rate_limit: policy.rate_limit.map(|rl| icmp::config::RateLimitConfig {
-                    enabled: true,
-                    packets_per_second: rl.packets_per_second,
-                    burst: rl.burst,
-                }),
-                exempt_ips,
-                table_name: backend.table_name.clone(),
-                icmp_type_rules: app_config.icmp_type_rules.iter().map(map_rule).collect(),
-                icmpv6_type_rules: app_config.icmpv6_type_rules.iter().map(map_rule).collect(),
-                ebpf_bytecode_path: backend.ebpf_bytecode_path.clone(),
-            }
-        };
-
-        if let Err(e) = enforcement_config.validate() {
-            return Ok(Json(AdminMutationResult {
-                status: AdminMutationStatus::InvalidRejected,
-                target: "icmp_config".to_string(),
-                local_store_mutated: false,
-                propagation: PropagationStatus::NotApplicable,
-                event_id: None,
-                audit_id: None,
-                message: format!("Enforcement config validation error: {}", e),
-            }));
-        }
+        let enforcement_config =
+            match crate::icmp_filter::compose::app_config_to_enforcement(&app_config) {
+                Ok(cfg) => cfg,
+                Err(message) => {
+                    return Ok(Json(AdminMutationResult {
+                        status: AdminMutationStatus::InvalidRejected,
+                        target: "icmp_config".to_string(),
+                        local_store_mutated: false,
+                        propagation: PropagationStatus::NotApplicable,
+                        event_id: None,
+                        audit_id: None,
+                        message,
+                    }));
+                }
+            };
 
         let Some(icmp_filter) = state.icmp_filter() else {
             return Ok(Json(AdminMutationResult {

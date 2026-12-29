@@ -5,7 +5,7 @@ SynVoid is a high-performance WAF & reverse proxy in Rust with mesh networking a
 ## Build & Setup
 
 ```bash
-cargo build --release   # default features: socket-handoff, mesh, dns, erased_pool, swagger-ui, flood-ebpf
+cargo build --release   # default features: socket-handoff, mesh, dns, erased_pool, swagger-ui, flood-ebpf, icmp-filter
 ```
 
 - **protoc is required**: the default `mesh` feature triggers protobuf codegen in `build.rs` (`tonic-prost-build`). Install `protobuf-compiler` (CI does) or builds fail confusingly.

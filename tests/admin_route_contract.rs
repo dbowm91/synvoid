@@ -289,6 +289,41 @@ async fn disabled_icmp_config_route_persists_only_verified_absence() {
     assert!(status["last_verify_error"].is_null());
 }
 
+/// Startup-style composition must register a manager so status is not `not_configured`.
+#[cfg(all(feature = "icmp-filter", target_os = "linux"))]
+#[tokio::test]
+async fn composed_icmp_manager_reports_configured_status() {
+    use axum::body::to_bytes;
+    use axum::http::header::AUTHORIZATION;
+
+    let config = std::sync::Arc::new(tokio::sync::RwLock::new(ConfigManager::new(
+        std::env::temp_dir(),
+    )));
+    let app_icmp = config.read().await.main.icmp_filter.clone();
+    let manager = synvoid::icmp_filter::compose::build_manager_from_app_config(&app_icmp)
+        .expect("default application ICMP config should build a manager on Linux");
+    let manager = std::sync::Arc::new(tokio::sync::RwLock::new(manager));
+    let router = build_icmp_lifecycle_test_router(config, manager).await;
+
+    let mut get = probe_request("GET", "/api/icmp/status", false);
+    get.headers_mut().insert(
+        AUTHORIZATION,
+        axum::http::HeaderValue::from_static(
+            "Bearer test_admin_token_that_is_at_least_32_chars_long",
+        ),
+    );
+    let response = router.oneshot(get).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let status: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        status["configured"], true,
+        "wired manager must not surface not_configured: {status:?}"
+    );
+    assert_ne!(status["status"].as_str(), Some("not_configured"));
+    assert_eq!(status["desired_enabled"], false);
+}
+
 /// Always-available frontend-consumed surface: auth session lifecycle.
 const AUTH_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/auth/session"),

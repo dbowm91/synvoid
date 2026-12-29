@@ -148,6 +148,14 @@ pub struct UnifiedServer {
     /// Honeypot runtime state for `/health`, set after WAF init.
     honeypot_runtime: Arc<parking_lot::RwLock<Option<Arc<crate::honeypot_port::HoneypotRuntime>>>>,
 
+    /// ICMP filter manager for the admin control plane, set after WAF init.
+    #[cfg(feature = "icmp-filter")]
+    icmp_filter: Arc<
+        parking_lot::RwLock<
+            Option<Arc<tokio::sync::RwLock<crate::icmp_filter::IcmpFilterManager>>>,
+        >,
+    >,
+
     /// Populated when the data plane starts; used by IPC/admin reload paths.
     policy_reload: Arc<std::sync::RwLock<Option<PolicyReloadShared>>>,
 }
@@ -241,6 +249,8 @@ impl UnifiedServer {
             ),
             upload_health: Arc::new(parking_lot::RwLock::new(None)),
             honeypot_runtime: Arc::new(parking_lot::RwLock::new(None)),
+            #[cfg(feature = "icmp-filter")]
+            icmp_filter: Arc::new(parking_lot::RwLock::new(None)),
             policy_reload: Arc::new(std::sync::RwLock::new(None)),
         })
     }
@@ -423,6 +433,23 @@ impl UnifiedServer {
     /// The honeypot runtime state, if WAF init has run.
     pub fn get_honeypot_runtime(&self) -> Option<Arc<crate::honeypot_port::HoneypotRuntime>> {
         self.honeypot_runtime.read().clone()
+    }
+
+    /// Attach the ICMP filter manager for admin routes.
+    #[cfg(feature = "icmp-filter")]
+    pub fn set_icmp_filter(
+        &self,
+        manager: Option<Arc<tokio::sync::RwLock<crate::icmp_filter::IcmpFilterManager>>>,
+    ) {
+        *self.icmp_filter.write() = manager;
+    }
+
+    /// The ICMP filter manager, if composition initialized it.
+    #[cfg(feature = "icmp-filter")]
+    pub fn get_icmp_filter(
+        &self,
+    ) -> Option<Arc<tokio::sync::RwLock<crate::icmp_filter::IcmpFilterManager>>> {
+        self.icmp_filter.read().clone()
     }
 
     pub fn get_waf(&self) -> Arc<crate::waf::WafCore> {
