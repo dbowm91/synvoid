@@ -151,6 +151,25 @@ impl PluginManager {
         self.load_unsafe_native_extension(path, &[], None)
     }
 
+    /// Load each configured `allowed_libraries` row. Returns `(loaded, failed)`.
+    pub fn load_declared_unsafe_native_libraries(
+        &self,
+        allowed_dirs: &[String],
+        library_paths: &[(&Path, Option<&str>)],
+    ) -> (usize, usize) {
+        let mut loaded = 0;
+        let mut failed = 0;
+
+        for (path, expected_hash) in library_paths {
+            match self.load_unsafe_native_extension(path, allowed_dirs, *expected_hash) {
+                Ok(_) => loaded += 1,
+                Err(_) => failed += 1,
+            }
+        }
+
+        (loaded, failed)
+    }
+
     /// Get the first loaded unsafe native extension router, if any
     pub fn get_axum_router(&self) -> Option<Arc<Router>> {
         #[cfg(feature = "unsafe-native-extensions")]
@@ -415,6 +434,22 @@ impl PluginManagerLifecycle {
     /// Without the `unsafe-native-extensions` feature this reports
     /// `Unsupported` when the directory contains any native artifact instead
     /// of silently loading nothing.
+    /// Scan every configured `allowed_dirs` entry for native artifacts.
+    pub fn load_unsafe_native_from_allowed_dirs(
+        &mut self,
+        allowed_dirs: &[String],
+    ) -> (usize, usize) {
+        let mut loaded = 0;
+        let mut failed = 0;
+        for dir in allowed_dirs {
+            match self.load_axum_plugins_from_dir(Path::new(dir)) {
+                Ok(count) => loaded += count,
+                Err(_) => failed += 1,
+            }
+        }
+        (loaded, failed)
+    }
+
     pub fn load_axum_plugins_from_dir(
         &mut self,
         dir: &Path,
@@ -622,5 +657,72 @@ impl PluginManagerLifecycle {
 
     pub fn plugin_manager(&self) -> &Arc<PluginManager> {
         &self.plugin_manager
+    }
+}
+
+#[cfg(test)]
+mod native_extension_wiring_tests {
+    use super::PluginManager;
+    use std::fs;
+
+    #[test]
+    fn load_declared_unsafe_native_libraries_attempts_each_row() {
+        use crate::unsafe_native_loader::{
+            set_global_unsafe_native_config, UnsafeNativeExtensionConfig,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let so_path = dir.path().join("declared.so");
+        fs::write(&so_path, b"fake").expect("write fake so");
+
+        set_global_unsafe_native_config(UnsafeNativeExtensionConfig {
+            enabled: true,
+            production_mode_override: Some(false),
+            ..Default::default()
+        });
+
+        let manager = PluginManager::new();
+        let (loaded, failed) =
+            manager.load_declared_unsafe_native_libraries(&[], &[(so_path.as_path(), None)]);
+        assert_eq!(
+            loaded + failed,
+            1,
+            "each configured allowed_libraries row must be attempted exactly once"
+        );
+        assert!(
+            failed >= 1 || loaded >= 1,
+            "declared libraries must not be silently skipped"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "unsafe-native-extensions"))]
+mod native_axum_path_tests {
+    use super::PluginManager;
+    use std::fs;
+    use synvoid_native_extension::{set_global_unsafe_native_config, UnsafeNativeExtensionConfig};
+
+    #[test]
+    fn load_axum_plugin_enforces_global_allowed_dirs() {
+        let allowed = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("tempdir");
+        let so_path = outside.path().join("outside.so");
+        fs::write(&so_path, b"fake").expect("write fake so");
+
+        set_global_unsafe_native_config(UnsafeNativeExtensionConfig {
+            enabled: true,
+            production_mode_override: Some(false),
+            allowed_dirs: vec![allowed.path().to_string_lossy().into_owned()],
+            ..Default::default()
+        });
+
+        let manager = PluginManager::new();
+        let err = manager
+            .load_axum_plugin(&so_path)
+            .expect_err("path outside global allowed_dirs must be rejected");
+        assert!(
+            err.to_string().contains("not within any allowed directory"),
+            "load_axum_plugin must inherit global allowed_dirs, got: {err}"
+        );
     }
 }

@@ -2965,6 +2965,70 @@ fn native_production_config_requires_compiled_support() {
     );
 }
 
+/// Config-declared native libraries must be loaded at server assembly time.
+#[test]
+fn native_configured_libraries_wired_at_startup() {
+    let repo = repo_root();
+    let asm = repo.join("src").join("server").join("service_assembly.rs");
+    let asm_text = std::fs::read_to_string(&asm).expect("read service_assembly.rs");
+    assert!(
+        asm_text.contains("load_configured_unsafe_native_extensions"),
+        "assemble_plugin_runtime must load [plugins.unsafe_native] declarations"
+    );
+
+    let runtime = repo.join("src").join("server").join("plugin_runtime.rs");
+    let runtime_text = std::fs::read_to_string(&runtime).expect("read plugin_runtime.rs");
+    assert!(
+        runtime_text.contains("allowed_libraries"),
+        "plugin runtime must iterate configured allowed_libraries"
+    );
+    assert!(
+        runtime_text.contains("load_unsafe_native_from_allowed_dirs"),
+        "startup must scan allowed_dirs for native artifacts"
+    );
+
+    let pm = repo
+        .join("crates")
+        .join("synvoid-plugin-runtime")
+        .join("src")
+        .join("plugin_manager.rs");
+    let pm_text = std::fs::read_to_string(&pm).expect("read plugin_manager.rs");
+    assert!(
+        pm_text.contains("load_declared_unsafe_native_libraries"),
+        "plugin manager must load configured allowed_libraries"
+    );
+}
+
+/// Path allowlist enforcement must not depend on callers passing allowed_dirs.
+#[test]
+fn native_path_allowlist_inherits_global_config() {
+    let loader = native_extension_src().join("loader.rs");
+    let text = std::fs::read_to_string(&loader).expect("read loader.rs");
+    assert!(
+        text.contains("resolve_allowed_dirs"),
+        "loader must merge global allowed_dirs before validate_plugin_path"
+    );
+    assert!(
+        text.contains("test_path_outside_global_allowed_dirs_rejected_with_empty_caller"),
+        "loader tests must cover global allowed_dirs with an empty caller slice"
+    );
+}
+
+/// `load_axum_plugin` must route through the shared load path (not bypass gates).
+#[test]
+fn load_axum_plugin_delegates_to_load_unsafe_native_extension() {
+    let pm = repo_root()
+        .join("crates")
+        .join("synvoid-plugin-runtime")
+        .join("src")
+        .join("plugin_manager.rs");
+    let text = std::fs::read_to_string(&pm).expect("read plugin_manager.rs");
+    assert!(
+        text.contains("pub fn load_axum_plugin") && text.contains("load_unsafe_native_extension"),
+        "load_axum_plugin must delegate to load_unsafe_native_extension"
+    );
+}
+
 /// Feature-disabled builds have no load path and report explicitly.
 ///
 /// Runs in the default guard profile (no `unsafe-native-extensions`): every

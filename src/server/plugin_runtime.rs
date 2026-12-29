@@ -84,6 +84,73 @@ impl PluginRuntimeOwner {
         PluginRuntimeReport { loaded, failed }
     }
 
+    /// Load unsafe native extensions declared in `[plugins.unsafe_native]`.
+    ///
+    /// When `enabled` is true, each `[[plugins.unsafe_native.allowed_libraries]]`
+    /// row is loaded (with optional SHA-256 pinning), then each configured
+    /// `allowed_dirs` directory is scanned for `.so`/`.dylib`/`.dll` artifacts
+    /// via [`PluginManagerLifecycle::load_axum_plugins_from_dir`]. Runtime and
+    /// compile-time gates still apply; failures are counted and logged without
+    /// aborting server startup.
+    pub fn load_configured_unsafe_native_extensions(
+        &mut self,
+        native_cfg: &crate::config::plugins::UnsafeNativePluginConfig,
+    ) -> PluginRuntimeReport {
+        let mut loaded = 0;
+        let mut failed = 0;
+
+        if !native_cfg.enabled {
+            return PluginRuntimeReport { loaded, failed };
+        }
+
+        let allowed_dirs = native_cfg.allowed_dirs.clone();
+
+        for lib in &native_cfg.allowed_libraries {
+            let path = Path::new(&lib.path);
+            match self.manager.load_unsafe_native_extension(
+                path,
+                &allowed_dirs,
+                lib.sha256.as_deref(),
+            ) {
+                Ok(_) => {
+                    loaded += 1;
+                    tracing::info!(
+                        "Loaded configured unsafe native extension: {}",
+                        path.display()
+                    );
+                }
+                Err(e) => {
+                    failed += 1;
+                    tracing::error!(
+                        "Failed to load configured unsafe native extension {}: {}",
+                        path.display(),
+                        e
+                    );
+                }
+            }
+        }
+
+        if !native_cfg.allowed_dirs.is_empty() {
+            let mut lifecycle = PluginManagerLifecycle::new(self.manager.clone());
+            let (dir_loaded, dir_failed) =
+                lifecycle.load_unsafe_native_from_allowed_dirs(&native_cfg.allowed_dirs);
+            loaded += dir_loaded;
+            failed += dir_failed;
+            if dir_loaded > 0 {
+                tracing::info!(
+                    "Loaded {dir_loaded} unsafe native extension(s) from configured allowed_dirs"
+                );
+            }
+            if dir_failed > 0 {
+                tracing::error!(
+                    "Failed to scan one or more unsafe native extension allowed_dirs ({dir_failed} error(s))"
+                );
+            }
+        }
+
+        PluginRuntimeReport { loaded, failed }
+    }
+
     /// Enable hot-reload for the given plugin directory.
     ///
     /// Loads any existing plugins from the directory, then starts a file watcher
