@@ -527,9 +527,8 @@ pub async fn initialize_mesh_transports(
     transport_manager.set_quic_transport(quic_transport);
 
     tracing::info!(
-        "Mesh transports initialized: preferred={:?}, wireguard_available={}, quic_available={}",
+        "Mesh transports initialized: preferred={:?}, quic_available={}",
         config.transport_preference,
-        transport_manager.is_quic_available(),
         transport_manager.is_quic_available()
     );
 

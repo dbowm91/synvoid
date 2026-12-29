@@ -67,8 +67,8 @@ pub use super::traffic::{
 pub use super::tunnel::{
     PortMappingConfig as MainPortMappingConfig, TunnelConfig as MainTunnelConfig,
     TunnelQuicClientConfig as MainTunnelQuicClientConfig, TunnelQuicConfig as MainTunnelQuicConfig,
-    TunnelQuicPeerConfig as MainTunnelQuicPeerConfig, TunnelVpnConfig as MainTunnelVpnConfig,
-    VpnAccessLevel as MainVpnAccessLevel, WireGuardPeerConfig as MainWireGuardPeerConfig,
+    TunnelQuicPeerConfig as MainTunnelQuicPeerConfig,
+    VpnAccessLevel as MainVpnAccessLevel,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

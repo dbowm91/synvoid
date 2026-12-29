@@ -9,8 +9,6 @@ pub struct TunnelConfig {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
-    pub vpn: TunnelVpnConfig,
-    #[serde(default)]
     pub quic: TunnelQuicConfig,
     #[cfg(feature = "mesh")]
     #[serde(default)]
@@ -32,9 +30,6 @@ impl TunnelConfig {
     }
 
     pub fn validate(&self) -> Result<(), ConfigValidationError> {
-        if self.vpn.enabled {
-            self.vpn.validate()?;
-        }
         if self.quic.enabled {
             self.quic.validate()?;
         }
@@ -47,74 +42,6 @@ impl TunnelConfig {
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema, ToSchema)]
-pub struct TunnelVpnConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_wg_bind")]
-    pub bind_address: String,
-    #[serde(default = "default_wg_port")]
-    pub port: u16,
-    #[serde(default = "default_wg_interface")]
-    pub interface: String,
-    #[serde(default)]
-    pub private_key: Option<String>,
-    #[serde(default)]
-    pub addresses: Vec<String>,
-    #[serde(default)]
-    pub peers: Vec<WireGuardPeerConfig>,
-    #[serde(default)]
-    pub persistent_keepalive: u16,
-}
-
-impl TunnelVpnConfig {
-    pub fn validate(&self) -> Result<(), ConfigValidationError> {
-        if self.private_key.is_none() {
-            return Err(ConfigValidationError {
-                field: "tunnel.vpn.private_key".to_string(),
-                message: "WireGuard VPN enabled but no private key provided".to_string(),
-            });
-        }
-        if self.addresses.is_empty() {
-            return Err(ConfigValidationError {
-                field: "tunnel.vpn.addresses".to_string(),
-                message: "WireGuard VPN requires at least one address".to_string(),
-            });
-        }
-        Ok(())
-    }
-}
-
-fn default_wg_bind() -> String {
-    "0.0.0.0".to_string()
-}
-fn default_wg_port() -> u16 {
-    51820
-}
-fn default_wg_interface() -> String {
-    "wg0".to_string()
-}
-
-#[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema, ToSchema)]
-pub struct WireGuardPeerConfig {
-    #[serde(default)]
-    pub public_key: String,
-    #[serde(default)]
-    pub preshared_key: Option<String>,
-    #[serde(default)]
-    pub allowed_ips: Vec<String>,
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    #[serde(default = "default_peer_keepalive")]
-    pub persistent_keepalive: u16,
-    #[serde(default)]
-    pub enabled: bool,
-}
-
-fn default_peer_keepalive() -> u16 {
-    25
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema, ToSchema)]

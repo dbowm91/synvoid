@@ -177,19 +177,6 @@ impl Platform {
         }
     }
 
-    pub fn supports_wireguard_userspace(&self) -> bool {
-        match self {
-            Platform::Linux | Platform::LinuxMusl | Platform::Macos => true,
-            Platform::FreeBSD | Platform::OpenBSD | Platform::NetBSD => true,
-            Platform::Windows => true,
-            Platform::Unknown => false,
-        }
-    }
-
-    pub fn supports_wireguard_kernel(&self) -> bool {
-        matches!(self, Platform::Linux | Platform::LinuxMusl)
-    }
-
     pub fn is_admin_required_for_tun(&self) -> bool {
         match self {
             Platform::Windows | Platform::Unknown => true,
@@ -261,14 +248,6 @@ pub fn is_daemonize_supported() -> bool {
 
 pub fn is_tun_supported() -> bool {
     platform().supports_tun()
-}
-
-pub fn is_wireguard_userspace_supported() -> bool {
-    platform().supports_wireguard_userspace()
-}
-
-pub fn is_wireguard_kernel_supported() -> bool {
-    platform().supports_wireguard_kernel()
 }
 
 pub fn is_admin_required_for_tun() -> bool {

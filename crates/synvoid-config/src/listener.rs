@@ -839,21 +839,12 @@ fn external_tcp_addrs(main: &MainConfig) -> Vec<(String, SocketAddr)> {
         let host = mesh.bind_address.as_deref().unwrap_or(&main.server.host);
         push("mesh".to_string(), host, mesh.port);
     }
-    if main.tunnel.enabled {
-        if main.tunnel.vpn.enabled {
-            push(
-                "tunnel.vpn".to_string(),
-                &main.tunnel.vpn.bind_address,
-                main.tunnel.vpn.port,
-            );
-        }
-        if main.tunnel.quic.enabled {
-            push(
-                "tunnel.quic".to_string(),
-                &main.tunnel.quic.bind_address,
-                main.tunnel.quic.port,
-            );
-        }
+    if main.tunnel.enabled && main.tunnel.quic.enabled {
+        push(
+            "tunnel.quic".to_string(),
+            &main.tunnel.quic.bind_address,
+            main.tunnel.quic.port,
+        );
     }
     out
 }
@@ -893,21 +884,12 @@ fn external_udp_addrs(main: &MainConfig) -> Vec<(String, SocketAddr)> {
             push("mesh.quic".to_string(), host, port);
         }
     }
-    if main.tunnel.enabled {
-        if main.tunnel.vpn.enabled {
-            push(
-                "tunnel.vpn".to_string(),
-                &main.tunnel.vpn.bind_address,
-                main.tunnel.vpn.port,
-            );
-        }
-        if main.tunnel.quic.enabled {
-            push(
-                "tunnel.quic".to_string(),
-                &main.tunnel.quic.bind_address,
-                main.tunnel.quic.port,
-            );
-        }
+    if main.tunnel.enabled && main.tunnel.quic.enabled {
+        push(
+            "tunnel.quic".to_string(),
+            &main.tunnel.quic.bind_address,
+            main.tunnel.quic.port,
+        );
     }
     out
 }

@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use synvoid_config::TunnelQuicConfig;
-use synvoid_tunnel::wireguard::{WgImplementation, WireGuardConfig, WireGuardPeerConfig};
 
 const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 10000;
 const DEFAULT_RECONNECT_MAX_ATTEMPTS: u32 = 10;
@@ -10,19 +9,9 @@ const DEFAULT_RECONNECT_INITIAL_DELAY_MS: u64 = 1000;
 const DEFAULT_RECONNECT_MAX_DELAY_MS: u64 = 60000;
 const DEFAULT_RECONNECT_BACKOFF_MULTIPLIER: f32 = 2.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum TransportType {
-    #[default]
-    Quic,
-    WireGuard,
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct VpnClientConfig {
     pub enabled: bool,
-    #[serde(default)]
-    pub transport: TransportType,
     pub server_host: String,
     pub server_port: u16,
     pub server_name: Option<String>,
@@ -39,64 +28,16 @@ pub struct VpnClientConfig {
     pub connect_timeout_ms: u64,
     #[serde(default)]
     pub reconnect: ReconnectConfig,
-    #[serde(default)]
-    pub wireguard: Option<WireGuardClientTransportConfig>,
 }
 
 fn default_connect_timeout() -> u64 {
     DEFAULT_CONNECT_TIMEOUT_MS
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct WireGuardClientTransportConfig {
-    pub private_key: String,
-    pub peer_public_key: String,
-    pub peer_endpoint: String,
-    #[serde(default)]
-    pub allowed_ips: Vec<String>,
-    #[serde(default)]
-    pub implementation: WgImplementation,
-}
-
-impl WireGuardClientTransportConfig {
-    pub fn new(private_key: &str, peer_public_key: &str, peer_endpoint: &str) -> Self {
-        Self {
-            private_key: private_key.to_string(),
-            peer_public_key: peer_public_key.to_string(),
-            peer_endpoint: peer_endpoint.to_string(),
-            allowed_ips: vec!["0.0.0.0/0".to_string()],
-            implementation: WgImplementation::Auto,
-        }
-    }
-
-    pub fn with_allowed_ips(mut self, ips: Vec<&str>) -> Self {
-        self.allowed_ips = ips.into_iter().map(|s| s.to_string()).collect();
-        self
-    }
-
-    pub fn with_implementation(mut self, impl_type: WgImplementation) -> Self {
-        self.implementation = impl_type;
-        self
-    }
-
-    pub fn to_wireguard_config(&self) -> WireGuardConfig {
-        let peer = WireGuardPeerConfig::new(
-            &self.peer_public_key,
-            self.allowed_ips.iter().map(|s| s.as_str()).collect(),
-        )
-        .with_endpoint(&self.peer_endpoint);
-
-        WireGuardConfig::new(&self.private_key)
-            .with_peer(peer)
-            .with_implementation(self.implementation)
-    }
-}
-
 impl Default for VpnClientConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            transport: TransportType::default(),
             server_host: String::new(),
             server_port: 51821,
             server_name: None,
@@ -108,7 +49,6 @@ impl Default for VpnClientConfig {
             server_ca: None,
             connect_timeout_ms: DEFAULT_CONNECT_TIMEOUT_MS,
             reconnect: ReconnectConfig::default(),
-            wireguard: None,
         }
     }
 }
@@ -171,21 +111,6 @@ impl VpnClientConfig {
     pub fn with_reconnect(mut self, reconnect: ReconnectConfig) -> Self {
         self.reconnect = reconnect;
         self
-    }
-
-    pub fn with_wireguard(mut self, wg_config: WireGuardClientTransportConfig) -> Self {
-        self.transport = TransportType::WireGuard;
-        self.wireguard = Some(wg_config);
-        self
-    }
-
-    pub fn with_transport(mut self, transport: TransportType) -> Self {
-        self.transport = transport;
-        self
-    }
-
-    pub fn is_wireguard(&self) -> bool {
-        self.transport == TransportType::WireGuard
     }
 
     pub fn to_quic_config(&self) -> TunnelQuicConfig {

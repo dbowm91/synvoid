@@ -173,8 +173,8 @@ if [ -f "$PROJECT_ROOT/Cargo.toml" ]; then
 
     BUILD_FEATURES=""
     if [ "$1" = "--with-wireguard" ]; then
-        BUILD_FEATURES="--features wireguard"
-        echo "  (with wireguard support)"
+        echo "  (warning: --with-wireguard is obsolete; WireGuard was removed from SynVoid)"
+        shift
     fi
 
     cargo build --release $BUILD_FEATURES

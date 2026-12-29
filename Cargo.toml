@@ -29,14 +29,12 @@ dns = ["synvoid-config/dns", "synvoid-tls/dns", "synvoid-dns", "synvoid-dns/mesh
 # dependency graph and perform no dynamic provider loading.
 dns-hsm = ["dns", "synvoid-dns/hsm"]
 socket-handoff = ["synvoid-admin/socket-handoff"]
-wireguard = ["synvoid-tunnel/wireguard", "synvoid-admin/wireguard"]
 icmp-filter = ["dep:synvoid-icmp-filter", "synvoid-config/icmp-filter", "synvoid-admin/icmp-filter"]
 flood-ebpf = ["dep:aya", "synvoid-admin/flood-ebpf"]
 origin_key_exchange = ["synvoid-integrity/origin_key_exchange"]
 audit = []
 post-quantum = ["synvoid-http-client/post-quantum", "synvoid-admin/post-quantum"]  # Marker feature; PQ TLS handled by rustls prefer-post-quantum
 verify-pq = []
-tun-rs = ["synvoid-tunnel/tun-rs"]
 mesh = ["synvoid-config/mesh", "synvoid-http/mesh", "synvoid-proxy/mesh", "synvoid-static-files/mesh", "synvoid-serverless/mesh", "synvoid-admin/mesh", "dep:synvoid-mesh", "dep:synvoid-mesh-protocol", "synvoid-mesh/mesh", "synvoid-block-store/mesh", "synvoid-honeypot/mesh"]
 buffer = ["synvoid-utils/buffer"]
 erased_pool = []
@@ -256,9 +254,6 @@ synvoid-filter = { path = "crates/synvoid-filter" , version = "0.1" }
 
 # URL parsing (already used elsewhere)
 url = "2"
-
-# WireGuard (optional - requires defguard_boringtun)
-# defguard_boringtun: moved to synvoid-tunnel (see plans/root_dependency_ownership.md)
 
 # Unix domain socket support for HTTP client
 # hyperlocal: moved to synvoid-http-client (see plans/root_dependency_ownership.md)

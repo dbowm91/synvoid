@@ -22,11 +22,9 @@ These features are supported but not in the default profile. Enable them via fea
 
 | Feature | Flag | Description | Platform |
 |---------|------|-------------|----------|
-| WireGuard | `wireguard` | WireGuard VPN tunnel for mesh transport | Linux, macOS, FreeBSD |
 | Origin Key Exchange | `origin_key_exchange` | Signed HTTP integrity verification | All |
 | Audit Logging | `audit` | Audit logging for admin mutations | All |
 | Admin HTTP API | — | **Shipped.** `[admin] enabled=true` serves `create_admin_router` on `bind_address:port` in every worker (`src/server/listener_tasks.rs::spawn_admin_service`, drained via `shutdown_and_join`). See `architecture/admin_control_plane_authority.md` | Yes — plus CI lanes drive the router directly |
-| TUN Device | `tun-rs` | TUN device support | Linux, macOS |
 | Buffer Pool | `buffer` | Sharded buffer pool with ABA-safe design | All |
 | rkyv Serialization | `rkyv` | Zero-copy serialization for DNS/DHT types | All |
 | FastCGI Streaming | `fastcgi_streaming` | Streaming FastCGI response handling | All |

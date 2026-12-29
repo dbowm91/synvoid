@@ -21,7 +21,6 @@
 //! - `mesh` — Mesh networking for multi-node deployments
 //! - `socket-handoff` — Socket transfer between processes
 //! - `post-quantum` — Post-quantum TLS key exchange
-//! - `wireguard` — WireGuard VPN tunnel support
 
 #![allow(
     elided_lifetimes_in_paths,
