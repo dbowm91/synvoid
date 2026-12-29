@@ -16,14 +16,13 @@
 //!   copies, and memory-map it — all before any worker is spawned. Workers are
 //!   spawned afterwards (see `supervisor::process`), so file creation
 //!   happens-before any cross-process open.
-//! - Workers never truncate. If a future worker needs to observe the tables,
-//!   it must use [`SharedConnectionTable::open_existing`] /
-//!   [`SharedRateLimitTable::open_existing`], which validate
-//!   magic/version/dimensions/total-length before exposing any reference and
-//!   never truncate or re-size the file. Today no worker opens these files:
-//!   worker processes that never call `open_existing` observe `None` from the
-//!   per-process globals and fall back to process-local counters. That
-//!   fallback is intentional and documented, not a silent sharing failure.
+//! - Workers never truncate. Unified server workers in a multi-worker fleet
+//!   call [`SharedRateLimitTable::open_global`] after the supervisor has
+//!   created the file; startup fails closed when that attach step cannot
+//!   succeed. Single-worker deployments may omit shared tables and use
+//!   process-local IP counters. [`SharedConnectionTable::open_existing`] is
+//!   available for future connection accounting but is not required for the
+//!   supported multi-worker rate-limit path.
 //! - Mappings are recreated on every supervisor generation (`create(true)` +
 //!   `truncate(true)`) and are never reused across binary versions. There is
 //!   deliberately no upgrade path that reinterprets a file written by a
@@ -774,6 +773,17 @@ impl SharedRateLimitTable {
         let table = Self::new(path, num_slots)?;
         let mut global = GLOBAL_SHARED_RATELIMIT_TABLE.write();
         *global = Some(table);
+        Ok(())
+    }
+
+    /// Attach a table created by [`Self::new`] from a worker process (read/write,
+    /// never truncates). Idempotent when a global handle is already installed.
+    pub fn open_global(path: &Path) -> std::io::Result<()> {
+        let table = Self::open_existing(path)?;
+        let mut global = GLOBAL_SHARED_RATELIMIT_TABLE.write();
+        if global.is_none() {
+            *global = Some(table);
+        }
         Ok(())
     }
 

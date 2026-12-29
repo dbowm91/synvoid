@@ -160,6 +160,7 @@ impl RateLimiterManager {
 
         // Use shared rate limit table if available (Phase 1 Improvement;
         // Phase 42: typed table handle, never raw mmap).
+        let require_shared = crate::worker::fleet_scale::multi_worker_data_plane();
         let slotted_ip_limiter = if let Some(table) =
             crate::upstream::shared_state::SharedRateLimitTable::get_global()
         {
@@ -167,7 +168,13 @@ impl RateLimiterManager {
             Arc::new(SlottedIpRateLimiter::from_shared_table(
                 core_ip_config,
                 table,
+                require_shared,
             ))
+        } else if require_shared {
+            panic!(
+                "multi-worker unified server worker requires a shared IP rate-limit table; \
+                 attach_worker_shared_tables must run before RateLimiterManager::new"
+            );
         } else {
             Arc::new(SlottedIpRateLimiter::new(core_ip_config))
         };

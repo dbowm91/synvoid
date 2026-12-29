@@ -88,6 +88,7 @@ pub async fn build_worker_startup(
     let worker_id_raw = args.worker_id;
     crate::process::set_current_worker_id(worker_id_raw);
     let worker_id = WorkerId(worker_id_raw);
+    crate::worker::fleet_scale::set_unified_worker_fleet_size(args.total_workers);
     let mut legacy_handles = Vec::new();
 
     // ---- Phase 1: runtime ----
@@ -116,6 +117,9 @@ pub async fn build_worker_startup(
     passthrough_validation::validate_tls_passthrough_waf_policy(&shared_config)
         .await
         .map_err(|e| -> BoxError { e.into() })?;
+
+    crate::worker::shared_tables::attach_worker_shared_tables()
+        .map_err(|e| -> BoxError { e.to_string().into() })?;
 
     // ---- Phase 4: bandwidth config ----
     let (

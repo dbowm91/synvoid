@@ -151,11 +151,20 @@ impl SupervisorProcess {
 
         // Initialize Shared Rate Limit Table
         let ratelimit_shm_path = paths.ratelimit_shm_path();
-        if let Err(e) = crate::upstream::shared_state::SharedRateLimitTable::init_global(
+        match crate::upstream::shared_state::SharedRateLimitTable::init_global(
             ratelimit_shm_path,
             crate::waf::ratelimit::core::IP_RATE_LIMIT_SLOTS,
         ) {
-            tracing::warn!("Failed to initialize shared rate limit table: {}", e);
+            Ok(()) => {}
+            Err(e) if config.unified_server_workers > 1 => {
+                return Err(format!(
+                    "multi-worker data plane requires shared IP rate-limit table: {e}"
+                )
+                .into());
+            }
+            Err(e) => {
+                tracing::warn!("Failed to initialize shared rate limit table: {}", e);
+            }
         }
 
         // Spawn initial unified workers (data plane)
