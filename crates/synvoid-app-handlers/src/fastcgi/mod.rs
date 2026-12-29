@@ -1,4 +1,5 @@
 pub mod pool;
+pub(crate) mod response_parse;
 #[cfg(feature = "fastcgi_streaming")]
 pub mod streaming;
 
@@ -155,69 +156,16 @@ impl FastCgiClient {
             }
         }
 
-        let (status, response_headers, body) =
-            if let Some(pos) = Self::find_header_body_separator(&stdout) {
-                let header_bytes = &stdout[..pos];
-                let body_bytes = &stdout[pos + 4..];
-
-                let status = Self::parse_status(header_bytes);
-                let headers = Self::parse_headers(header_bytes);
-
-                (status, headers, Bytes::from(body_bytes.to_vec()))
-            } else {
-                (StatusCode::OK, HashMap::new(), Bytes::from(stdout))
-            };
+        let (status, response_headers, body) = {
+            let (status, headers, body) = response_parse::split_cgi_stdout(&stdout);
+            (status, headers, body)
+        };
 
         Ok(FastCgiResponse {
             status,
             headers: response_headers,
             body,
         })
-    }
-
-    fn find_header_body_separator(data: &[u8]) -> Option<usize> {
-        (0..data.len().saturating_sub(3)).find(|&i| {
-            data[i] == b'\r' && data[i + 1] == b'\n' && data[i + 2] == b'\r' && data[i + 3] == b'\n'
-        })
-    }
-
-    fn parse_status(header_bytes: &[u8]) -> StatusCode {
-        if let Ok(header_str) = String::from_utf8(header_bytes.to_vec()) {
-            for line in header_str.lines() {
-                if line.to_ascii_lowercase().starts_with("status:") {
-                    let status_str = line["status:".len()..].trim();
-                    if let Some(code) = status_str.split_whitespace().next() {
-                        if let Ok(code) = code.parse::<u16>() {
-                            return StatusCode::from_u16(code).unwrap_or(StatusCode::OK);
-                        }
-                    }
-                }
-            }
-        }
-        StatusCode::OK
-    }
-
-    fn parse_headers(header_bytes: &[u8]) -> HashMap<String, String> {
-        let mut headers = HashMap::new();
-
-        if let Ok(header_str) = String::from_utf8(header_bytes.to_vec()) {
-            for line in header_str.lines() {
-                if let Some(colon_pos) = line.find(':') {
-                    let name = line[..colon_pos].trim().to_ascii_lowercase();
-                    let value = line[colon_pos + 1..].trim().to_string();
-
-                    if !name.is_empty() && name != "status" {
-                        headers.insert(name, value);
-                    }
-                }
-            }
-        }
-
-        if headers.is_empty() {
-            headers.insert("content-type".to_string(), "text/html".to_string());
-        }
-
-        headers
     }
 
     fn build_params(

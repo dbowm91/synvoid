@@ -87,5 +87,5 @@ pub struct FastCgiPoolStatus {
 - **Protocol**: Full FastCGI record framing
 - **Connection Pool**: Semaphore-based concurrency control
 - **Health Checks**: Periodic connection health validation (socket-format-only — checks TCP/Unix socket connectivity, not FastCGI protocol health; returns `false` on non-Unix platforms for Unix sockets)
-- **Streaming**: Custom FCGI record-level streaming (not HTTP chunked), available only under the opt-in `fastcgi_streaming` feature
+- **Streaming**: Custom FCGI record-level streaming (not HTTP chunked), available only under the opt-in `fastcgi_streaming` feature. When `stream_responses = true` in `[site.proxy.fastcgi]` and the binary includes the feature, `synvoid-http` dispatch calls `FastCgiPool::execute_stream` and returns the body as an HTTP stream (response transforms that need a full buffer fall back to the buffered path).
 - **Global Registry**: Singleton pool manager via `LazyLock`

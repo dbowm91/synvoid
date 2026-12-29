@@ -100,6 +100,54 @@ impl FastCgiResponseStream {
         self.chunks
     }
 
+    /// Parse the CGI response header block and return HTTP metadata plus body chunks
+    /// suitable for wiring into an HTTP streaming body.
+    pub fn into_http_parts(
+        self,
+    ) -> (
+        http::StatusCode,
+        std::collections::HashMap<String, String>,
+        Vec<Bytes>,
+    ) {
+        let mut stdout = Vec::new();
+        for chunk in &self.chunks {
+            stdout.extend_from_slice(chunk);
+        }
+
+        let header_end = crate::fastcgi::response_parse::find_header_body_separator(&stdout);
+        let (status, headers) = if let Some(pos) = header_end {
+            let header_bytes = &stdout[..pos];
+            (
+                crate::fastcgi::response_parse::parse_status(header_bytes),
+                crate::fastcgi::response_parse::parse_headers(header_bytes),
+            )
+        } else {
+            (http::StatusCode::OK, std::collections::HashMap::new())
+        };
+
+        let body_offset = header_end.map(|pos| pos + 4).unwrap_or(0);
+        if body_offset == 0 && header_end.is_none() {
+            return (status, headers, self.chunks);
+        }
+
+        let mut remaining = body_offset;
+        let mut body_chunks = Vec::new();
+        for chunk in self.chunks {
+            if remaining >= chunk.len() {
+                remaining -= chunk.len();
+                continue;
+            }
+            if remaining > 0 {
+                body_chunks.push(chunk.slice(remaining..));
+                remaining = 0;
+            } else {
+                body_chunks.push(chunk);
+            }
+        }
+
+        (status, headers, body_chunks)
+    }
+
     pub fn add_chunk(&mut self, chunk: Bytes) {
         self.chunks.push(chunk);
     }
@@ -650,6 +698,21 @@ mod tests {
         let stream = FastCgiResponseStream::default();
         assert_eq!(stream.status(), None);
         assert!(stream.headers().is_empty());
+    }
+
+    #[test]
+    fn test_fastcgi_response_stream_splits_cgi_headers() {
+        let mut payload = b"Status: 201 Created\r\nContent-Type: text/plain\r\n\r\n".to_vec();
+        payload.extend_from_slice(b"body-part");
+        let stream = FastCgiResponseStream::with_body_chunks(vec![Bytes::from(payload)]);
+        let (status, headers, body_chunks) = stream.into_http_parts();
+        assert_eq!(status, http::StatusCode::CREATED);
+        assert_eq!(
+            headers.get("content-type").map(String::as_str),
+            Some("text/plain")
+        );
+        let body: Vec<u8> = body_chunks.into_iter().flat_map(|b| b.to_vec()).collect();
+        assert_eq!(body, b"body-part");
     }
 
     #[test]

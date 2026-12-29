@@ -76,6 +76,7 @@ done with `[site.proxy.locations]`, each of which may carry its own `fastcgi` bl
 | `try_files` | - | Fallback file list |
 | `connect_timeout` / `send_timeout` / `read_timeout` | - | Per-hop timeouts (seconds) |
 | `max_connections` | - | Connection cap for this backend |
+| `stream_responses` | `false` | Stream the response body when the binary is built with `--features fastcgi_streaming` (see [FEATURE_STATUS.md](./FEATURE_STATUS.md)) |
 
 There is no `enabled`, `document_root`, `document_roots`, `timeout_secs`, or `keep_alive`
 key — unknown keys are ignored, so a block written with them silently does nothing.
