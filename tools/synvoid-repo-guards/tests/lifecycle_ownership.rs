@@ -20,6 +20,10 @@ const SPAWN_FUNCTION_ALLOWLIST: &[(&str, &str)] = &[
     ("init_waf.rs", "spawn_port_honeypot"),
     ("state.rs", "start_shared_connection_heartbeat"),
     ("mod.rs", "register_mesh_generation_support"),
+    (
+        "mesh_observability.rs",
+        "spawn_mesh_cache_purge_apply_loop",
+    ),
 ];
 
 #[test]

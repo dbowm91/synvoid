@@ -82,7 +82,7 @@ reference fails the guard until the row is reclassified with a reason.
 | synvoid-ipc | process | composition_runtime | default | IPC transport abstractions | keep | http, process, sandbox, supervisor, worker |
 | synvoid-http-client | http_client | composition_runtime | default | HTTP client pool and QUIC dispatch | keep | http, http_client, tls |
 | synvoid-platform | platform facade + http, server, startup, supervisor, tls, worker | composition_runtime | default | Platform detection and OS abstractions (Phase 32: single owner; root internals import the crate directly) | keep | http, platform, server, startup, supervisor, tls, worker |
-| synvoid-upstream | upstream | composition_runtime | default | Upstream server selection | keep | lib |
+| synvoid-upstream | upstream | composition_runtime | default | Upstream server selection; composition-owned per-site health pools and metrics enrichment (`src/server/upstream_site_pools.rs`, worker heartbeat) | keep | lib, server, worker |
 | synvoid-tunnel | tunnel | composition_runtime | default | Tunnel backend routing | keep | tunnel |
 | hickory-proto | — | remove_candidate | — | Phase 31: removed from root + dns feature (0 src uses; DNS wire owned by synvoid-dns) | removed Phase 31 | — |
 | hickory-resolver | — | remove_candidate | — | Phase 31: removed from root + dns feature (0 src uses; resolution owned by synvoid-dns) | removed Phase 31 | — |
@@ -124,7 +124,7 @@ reference fails the guard until the row is reclassified with a reason.
 | synvoid-tls | tls | composition_runtime | default | TLS termination and ACME; `admin` reads `HYBRID_PQ_KEY_EXCHANGE_COMPILED_IN` for `/system/capabilities`; `server` uses TLS helpers at the HTTPS integration boundary | keep | admin, server, supervisor, tls |
 | synvoid-proxy-cache | — | remove_candidate | — | Phase 31: removed from root (0 src uses; root proxy_cache/ removed Phase 03) | removed Phase 31 | — |
 | synvoid-admin | admin | composition_runtime | default | Admin API handler types | keep | admin |
-| synvoid-proxy | proxy | composition_runtime | default | Reverse proxy routing and location matching | keep | http, location_matcher, protocol, proxy, router, router_adapter, streaming, tls, waf |
+| synvoid-proxy | proxy | composition_runtime | default | Reverse proxy routing and location matching; worker-local multi-lane proxy cache purge hub (`local_proxy_cache_purge_hub`) wired from `src/server` startup and HTTP/HTTPS `serve` | keep | http, location_matcher, protocol, proxy, router, router_adapter, server, streaming, tls, waf, worker |
 | synvoid-http | http | composition_runtime | default | Canonical HTTP parsing/normalization/body-policy/dispatch; root `http` is application composition over it (Phase 20); root `http_client` shim re-exports the Phase 34 WAF-body owner (Phase 34); root `admin` implements the crate-owned `RequestLogSink` trait for `AdminState` (admin-panel operator-correctness Phase 04: the request path names the trait, never the state) | keep | admin, http, http_client, listener, server, tls, waf, worker |
 | synvoid-http3 | http3, waf | composition_runtime | default | HTTP/3 QUIC server; root WAF adapter implements the crate-owned narrow service trait | keep | http3, waf |
 | synvoid-serverless | serverless | composition_runtime | default | Serverless WASM function runtime | keep | serverless, worker |
@@ -133,7 +133,7 @@ reference fails the guard until the row is reclassified with a reason.
 | synvoid-mesh | mesh, honeypot_port (control sink) | composition_runtime | mesh | Mesh networking, DHT, transport, Raft; Phase 110 retained internally because no one-way application-service-free seam qualified. Residual Phase 02 adds the late-bound honeypot control sink in `src/honeypot_port/mod.rs` | keep | admin, honeypot_port, http, mesh, supervisor, worker |
 | synvoid-mesh-protocol | waf | composition_runtime | mesh | Low-capability wire/identity verification vocabulary (Phase 27); feed signature + threat value types without DHT/Raft/SQLite/YARA | keep | waf |
 | synvoid-app-handlers | fastcgi, mime | composition_runtime | default | Application protocol handlers; root cgi/ + php/ removed Phase 03 (canonical synvoid_app_handlers::cgi/php); root facades remain for fastcgi/mime | keep | fastcgi, mime |
-| synvoid-metrics | metrics | composition_runtime | default | Metrics collection and export | keep | admin, http, metrics, supervisor, tls, worker |
+| synvoid-metrics | metrics | composition_runtime | default | Metrics collection and export; site metrics payload enrichment for upstream backend health | keep | admin, http, metrics, server, supervisor, tls, worker |
 | synvoid-theme | theme | composition_runtime | default | Theme rendering and templates | keep | theme |
 | synvoid-block-store | block_store | composition_runtime | default | Block store persistence and export | keep | admin, block_store, process, supervisor, waf, worker |
 | synvoid-app-server | app_server | composition_runtime | default | Granian app-server integration | keep | app_server, worker |

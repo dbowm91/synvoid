@@ -132,6 +132,7 @@ pub(crate) fn apply_mesh_cache_purge_notices(
 
 #[cfg(feature = "mesh")]
 fn spawn_mesh_cache_purge_apply_loop(record_store: Arc<RecordStoreManager>) {
+    // reason: poll DHT cache_purge_notice advisories off the request hot path
     tokio::spawn(async move {
         let mut last_applied: HashMap<String, u64> = HashMap::new();
         let mut interval = tokio::time::interval(Duration::from_secs(5));
