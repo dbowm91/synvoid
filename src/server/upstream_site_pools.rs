@@ -46,7 +46,7 @@ pub fn enrich_site_metrics_payload(site_payload: &mut SiteMetricsPayload, site_i
     } else if m.unhealthy_backends == 0 {
         HealthStatus::Healthy
     } else {
-        HealthStatus::Healthy
+        HealthStatus::Unhealthy
     };
 }
 

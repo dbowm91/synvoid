@@ -26,7 +26,10 @@ pub use cache::{
     has_cache_control_directive, is_safe_for_shared_cache, join_upstream_url,
     should_bypass_shared_cache,
 };
-pub use cache_purge::{purge_proxy_caches_for_host, CachePurgePeerNotifier};
+pub use cache_purge::{
+    local_proxy_cache_purge_hub, purge_proxy_caches_for_host, CachePurgePeerNotifier,
+    LocalProxyCachePurgeHub,
+};
 pub use client_registry::UpstreamClientRegistry;
 pub use dispatch::{dispatch_to_upstream, DispatchParams, UpstreamDispatchError};
 pub use executor::{
