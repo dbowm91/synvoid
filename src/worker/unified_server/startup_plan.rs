@@ -211,6 +211,11 @@ pub async fn build_worker_startup(
     if honeypot_runtime.spawn_owned_runner() {
         tracing::info!("Port honeypot runner task is owned by the controller");
     }
+    #[cfg(feature = "icmp-filter")]
+    {
+        let icmp_filter = super::init_waf::build_icmp_filter(&shared_config).await;
+        unified_server.set_icmp_filter(icmp_filter);
+    }
     // ---- Phase 8: mesh + threat intel ----
     let mesh_init = super::init_mesh::init_mesh_and_threat_intel(
         &shared_config,

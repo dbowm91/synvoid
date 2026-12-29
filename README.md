@@ -171,7 +171,7 @@ The sandboxed WASM/YARA jails (`synvoid-wasm-jail`, `synvoid-yara-jail`) are sep
 
 ## Build profiles
 
-Default features are `socket-handoff, mesh, dns, erased_pool, swagger-ui, flood-ebpf`. `--no-default-features` builds the supported minimal profile with the WAF and proxy data plane only. A reduced-feature binary **rejects** unsupported capability sections (`[dns]`, `[mesh]`, `[tunnel.mesh]`, and `[icmp_filter]`) rather than ignoring them, even when they say `enabled = false`.
+Default features are `socket-handoff, mesh, dns, erased_pool, swagger-ui, flood-ebpf, icmp-filter`. `--no-default-features` builds the supported minimal profile with the WAF and proxy data plane only. A reduced-feature binary **rejects** unsupported capability sections (`[dns]`, `[mesh]`, `[tunnel.mesh]`, and `[icmp_filter]`) rather than ignoring them, even when they say `enabled = false`.
 
 See [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) for build profiles and the full feature-flag inventory, and [`docs/FEATURE_STATUS.md`](docs/FEATURE_STATUS.md) for which capabilities are live, partial, or deliberately unreachable.
 

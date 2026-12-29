@@ -14,6 +14,7 @@ These features are included in the default build profile and are production-read
 | Erased Pool | `erased_pool` | Type-erased HTTP/2 connection pooling | Yes |
 | Swagger UI | `swagger-ui` | API documentation UI (disable in production) | Yes |
 | Flood eBPF | `flood-ebpf` | Linux: loads a **bundled** SYN-flood object (`assets/ebpf/synvoid-flood.bpf` embedded at build via `build.rs`) and tries XDP attach at listener startup; **never fails startup** — falls back to userspace when attach/privileges/kernel are unavailable | Linux (userspace fallback all platforms) |
+| ICMP Filter | `icmp-filter` | Host-level ICMP flood filtering (Linux nftables baseline); composition wires `IcmpFilterManager` at startup. `[icmp_filter].enabled` defaults false; does not enable crate `icmp-ebpf` | Yes |
 
 ### Additional Supported Features
 
@@ -22,7 +23,6 @@ These features are supported but not in the default profile. Enable them via fea
 | Feature | Flag | Description | Platform |
 |---------|------|-------------|----------|
 | WireGuard | `wireguard` | WireGuard VPN tunnel for mesh transport | Linux, macOS, FreeBSD |
-| ICMP Filter | `icmp-filter` | ICMP flood filtering (nftables baseline on Linux; PF/WFP lanes per-crate). **Two gates:** compile with `--features icmp-filter`, then set `[icmp_filter] enabled = true`. Does not enable kernel `icmp-ebpf` (see Beta). | Linux, macOS, FreeBSD, OpenBSD, Windows (NetBSD explicitly unsupported: native filter is NPF, a future backend) |
 | Origin Key Exchange | `origin_key_exchange` | Signed HTTP integrity verification | All |
 | Audit Logging | `audit` | Audit logging for admin mutations | All |
 | Admin HTTP API | — | **Shipped.** `[admin] enabled=true` serves `create_admin_router` on `bind_address:port` in every worker (`src/server/listener_tasks.rs::spawn_admin_service`, drained via `shutdown_and_join`). See `architecture/admin_control_plane_authority.md` | Yes — plus CI lanes drive the router directly |
