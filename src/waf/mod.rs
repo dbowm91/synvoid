@@ -3881,8 +3881,9 @@ mod reload_tests {
             outcome.hot_reload_unsupported.is_none(),
             "mesh must not refuse the entire reload"
         );
+        let core = handle.load();
         assert!(
-            matches!(decide(&handle, path).await, WafDecision::Block(..)),
+            matches!(decide(core.as_ref(), path).await, WafDecision::Block(..)),
             "the edited main.toml must change the decision"
         );
 
