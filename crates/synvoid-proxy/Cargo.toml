@@ -44,6 +44,7 @@ matchit = "0.7"
 hyper = { version = "1", features = ["http1", "http2", "client"] }
 futures = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
+arc-swap = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }

@@ -348,8 +348,9 @@ pub struct ReloadOutcome {
     /// reports the failure rather than only logging it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detector_error: Option<String>,
-    /// Set when the reload was refused before any mutation (for example a
-    /// runtime-mesh worker, where policy is not hot-reloadable).
+    /// Set when the reload was refused before any mutation. Reserved for cases
+    /// where no part of the reload can be applied safely; runtime mesh no
+    /// longer uses this path (mesh edits surface in `restart_required` instead).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hot_reload_unsupported: Option<String>,
 }
@@ -3847,15 +3848,13 @@ mod reload_tests {
         )))
     }
 
-    /// A runtime-mesh worker refuses the reload: the outcome is typed, the
-    /// generation does not move, and nothing is rebuilt. Compiled only in a
-    /// mesh build (the field does not exist otherwise), but the decision is
-    /// runtime, not `cfg`-driven, so the same function runs in every profile.
+    /// Runtime mesh no longer blocks reload; WAF policy applies and mesh edits
+    /// are reported as restart-required instead of refusing the whole reload.
     #[cfg(feature = "mesh")]
     #[tokio::test]
-    async fn reload_refuses_with_a_typed_outcome_when_mesh_is_enabled() {
+    async fn reload_applies_waf_when_mesh_is_enabled_and_reports_mesh_restart() {
         let dir = tempfile::TempDir::new().unwrap();
-        let main = crate::config::MainConfig::default_config();
+        let mut main = crate::config::MainConfig::default_config();
         write_main_toml(dir.path(), &main);
 
         let handle = WafHandle::new(core_from(&main));
@@ -3867,21 +3866,39 @@ mod reload_tests {
                 ..crate::config::MeshConfig::default()
             });
         }
-        let generation = handle.generation();
 
-        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+        let path = "/mesh-on-reload-probe";
+        main.defaults.blocked.paths.push(path.to_string());
+        write_main_toml(dir.path(), &main);
+
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1, None).await;
 
         assert!(
-            !outcome.waf_rebuilt,
-            "a mesh runtime must refuse the reload"
+            outcome.waf_rebuilt,
+            "WAF policy must reload with runtime mesh"
         );
         assert!(
-            outcome.hot_reload_unsupported.is_some(),
-            "the refusal must be typed, not a success message"
+            outcome.hot_reload_unsupported.is_none(),
+            "mesh must not refuse the entire reload"
         );
-        assert_eq!(
-            outcome.policy_generation, generation,
-            "a refusal must not advance the policy generation"
+        assert!(
+            matches!(decide(&handle, path).await, WafDecision::Block(..)),
+            "the edited main.toml must change the decision"
+        );
+
+        let mut main2 = main.clone();
+        main2.mesh.as_mut().expect("mesh fixture").port = 50052;
+        write_main_toml(dir.path(), &main2);
+
+        let outcome2 = crate::server::reload_waf_policy(&handle, &config, 1, None).await;
+        assert!(outcome2.waf_rebuilt);
+        assert!(
+            outcome2
+                .restart_required
+                .iter()
+                .any(|msg| msg.contains("[mesh]")),
+            "mesh identity/transport edits must name restart: {:?}",
+            outcome2.restart_required
         );
     }
 
@@ -3906,7 +3923,7 @@ mod reload_tests {
         main.defaults.blocked.paths.push(path.to_string());
         write_main_toml(dir.path(), &main);
 
-        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1, None).await;
 
         assert!(outcome.waf_rebuilt, "a valid main.toml must apply");
         assert!(
@@ -3934,7 +3951,7 @@ mod reload_tests {
         let generation = handle.generation();
 
         std::fs::write(dir.path().join("main.toml"), "this is not = [ valid toml").unwrap();
-        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1, None).await;
 
         assert!(!outcome.waf_rebuilt, "an invalid file must not rebuild");
         assert_eq!(
@@ -3976,7 +3993,7 @@ mod reload_tests {
         }];
         write_main_toml(dir.path(), &main);
 
-        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1, None).await;
 
         assert!(outcome.waf_rebuilt);
         assert!(
@@ -4002,7 +4019,7 @@ mod reload_tests {
 
         let handle = WafHandle::new(core_from(&main));
         let config = manager_for(dir.path());
-        let outcome = crate::server::reload_waf_policy(&handle, &config, 1).await;
+        let outcome = crate::server::reload_waf_policy(&handle, &config, 1, None).await;
 
         assert!(
             outcome.waf_rebuilt,

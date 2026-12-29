@@ -301,6 +301,7 @@ async fn apply_supervisor_config_reload(
     shared_config: &Arc<tokio::sync::RwLock<crate::config::ConfigManager>>,
     worker_count: usize,
     config_path: &str,
+    policy_reload: Option<crate::server::PolicyReloadShared>,
 ) -> crate::waf::ReloadOutcome {
     let manager_dir = shared_config.read().await.config_dir.clone();
     if std::path::Path::new(config_path) != manager_dir {
@@ -310,7 +311,7 @@ async fn apply_supervisor_config_reload(
             "Config reload path differs from the worker's config directory; using the worker's"
         );
     }
-    crate::server::reload_waf_policy(waf, shared_config, worker_count).await
+    crate::server::reload_waf_policy(waf, shared_config, worker_count, policy_reload.as_ref()).await
 }
 
 pub fn spawn_ipc_loop(
@@ -383,11 +384,13 @@ pub fn spawn_ipc_loop(
                     );
 
                     // One reload implementation, shared with the admin route.
+                    let policy_reload = state.unified_server.policy_reload_shared();
                     let outcome = apply_supervisor_config_reload(
                         &waf,
                         &shared_config,
                         state.unified_server.worker_count,
                         &config_path,
+                        policy_reload,
                     )
                     .await;
 
@@ -1320,7 +1323,8 @@ mod supervisor_reload_tests {
         write_main_toml(dir.path(), &main);
 
         let outcome =
-            apply_supervisor_config_reload(&waf, &config, 1, &dir.path().to_string_lossy()).await;
+            apply_supervisor_config_reload(&waf, &config, 1, &dir.path().to_string_lossy(), None)
+                .await;
 
         assert!(outcome.waf_rebuilt);
         assert!(outcome.main_reloaded);
@@ -1347,7 +1351,8 @@ mod supervisor_reload_tests {
         write_main_toml(dir.path(), &main);
 
         let outcome =
-            apply_supervisor_config_reload(&waf, &config, 1, "/tmp/not-the-worker-config").await;
+            apply_supervisor_config_reload(&waf, &config, 1, "/tmp/not-the-worker-config", None)
+                .await;
 
         assert!(outcome.waf_rebuilt);
         assert_eq!(outcome.policy_generation, 1);

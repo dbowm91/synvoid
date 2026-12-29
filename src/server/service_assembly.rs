@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use crate::config::MainConfig;
+use crate::proxy::RouterHandle;
 use crate::router::Router;
 use crate::waf::WafHandle;
 use synvoid_http::runtime::HttpRuntimeContext;
@@ -122,7 +123,7 @@ pub(crate) fn assemble_router(
 /// pre-Phase-04 inline block).
 pub(crate) fn assemble_http_runtime_context(
     waf: &WafHandle,
-    router: &Arc<Router>,
+    router: &RouterHandle,
     metrics: &Option<Arc<WorkerMetrics>>,
     drain: &Option<Arc<WorkerDrainState>>,
 ) -> Option<AssembledHttpContext> {

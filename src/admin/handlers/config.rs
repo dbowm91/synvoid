@@ -210,7 +210,10 @@ pub async fn reload_config(
     };
 
     let worker_count = state.process.worker_count;
-    let outcome = crate::server::reload_waf_policy(&waf, &state.process.config, worker_count).await;
+    let policy_reload = state.policy_reload_shared.as_ref();
+    let outcome =
+        crate::server::reload_waf_policy(&waf, &state.process.config, worker_count, policy_reload)
+            .await;
 
     if let Some(reason) = outcome.hot_reload_unsupported.as_deref() {
         // Refusal, not acceptance: nothing was applied.

@@ -24,6 +24,7 @@ use crate::config::HttpConfig;
 use crate::config::MainConfig;
 use crate::proxy::client_registry::UpstreamClientRegistry;
 use crate::proxy::ProxyServer;
+use crate::proxy::RouterHandle;
 use crate::router::Router;
 use crate::waf::{AcceptGlobalRateAction, FloodDecision, FloodProtector, WafHandle};
 use crate::RunningFlag;
@@ -178,7 +179,7 @@ pub struct HttpsServer {
     addr: SocketAddr,
     config: InternalTlsConfig,
     cert_resolver: Arc<CertResolver>,
-    router: Arc<Router>,
+    router: RouterHandle,
     waf: WafHandle,
     http_config: HttpConfig,
     main_config: Arc<MainConfig>,
@@ -255,7 +256,7 @@ impl HttpsServer {
         addr: SocketAddr,
         config: InternalTlsConfig,
         cert_resolver: Arc<CertResolver>,
-        router: Router,
+        router: RouterHandle,
         waf: WafHandle,
         http_config: HttpConfig,
         main_config: MainConfig,
@@ -265,7 +266,7 @@ impl HttpsServer {
             addr,
             config,
             cert_resolver,
-            router: Arc::new(router),
+            router,
             waf,
             http_config,
             main_config: Arc::new(main_config),
@@ -313,6 +314,11 @@ impl HttpsServer {
         configs: Arc<synvoid_tls::TenantServerConfigs>,
     ) -> Self {
         self.tenant_configs = Some(configs);
+        self
+    }
+
+    pub fn with_upstream_client_registry(mut self, registry: Arc<UpstreamClientRegistry>) -> Self {
+        self.upstream_client_registry = registry;
         self
     }
 
@@ -456,7 +462,7 @@ impl HttpsServer {
             );
         }
 
-        let router = self.router.clone();
+        let router_handle = self.router.clone();
         let waf = self.waf.clone();
         let http_config = self.http_config.clone();
         let main_config = self.main_config.clone();
@@ -562,7 +568,8 @@ impl HttpsServer {
                             let tenant_configs = tenant_configs.clone();
                             let acceptor = acceptor.clone();
                             let handshake_shutdown = self.shutdown_rx.resubscribe();
-                            let router = router.clone();
+                            let router_handle = router_handle.clone();
+                            let router = router_handle.load();
                             let waf = waf.clone();
                             let http_config = http_config.clone();
                             let main_config = main_config.clone();
@@ -709,7 +716,8 @@ impl HttpsServer {
                                                     move |req| {
                                                         let listener_id = listener_id.clone();
                                                         let alt_svc = alt_svc.clone();
-                                                        let router = router.clone();
+                                                        let router_handle = router_handle.clone();
+                                                        let router = router_handle.load();
                                                         let waf = waf.clone();
                                                         let http_config = http_config.clone();
                                                         let main_config = main_config.clone();
@@ -809,6 +817,7 @@ impl HttpsServer {
                                                 serverless_manager: serverless_manager_h1.clone(),
                                             };
                                             let waf_refresh_handle = waf.clone();
+                                            let router_refresh_handle = router_handle.clone();
                                             let service = crate::http::eggserve_h1::EggserveH1Service::new(
                                                 service_ctx,
                                                 conn_shutdown.clone(),
@@ -818,6 +827,7 @@ impl HttpsServer {
                                                 drain_state_h1.clone(),
                                             )
                                             .with_waf_refresh(Arc::new(move || waf_refresh_handle.load()))
+                                            .with_router_refresh(Arc::new(move || router_refresh_handle.load()))
                                             // Phase 02 (C2): the request path must
                                             // see the handshake this connection
                                             // actually completed.

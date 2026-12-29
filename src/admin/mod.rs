@@ -163,7 +163,8 @@ pub fn create_admin_router_with_state(
         upstream_error_tracker,
         threat_level_manager,
         rule_feed_manager,
-        // Test/standalone routers have no worker: no live theme/WAF handle.
+        // Test/standalone routers have no worker: no live theme/WAF/reload handles.
+        None,
         None,
         None,
         1,
@@ -200,6 +201,7 @@ pub(crate) fn build_admin_state(
     rule_feed_manager: Option<Arc<RuleFeedManagerForWaf>>,
     error_page_theme: Option<Arc<arc_swap::ArcSwap<crate::theme::ThemeConfig>>>,
     waf_handle: Option<crate::waf::WafHandle>,
+    policy_reload_shared: Option<crate::server::PolicyReloadShared>,
     worker_count: usize,
     #[cfg(feature = "mesh")] mesh_transport: Option<Arc<MeshTransport>>,
     #[cfg(feature = "icmp-filter")] icmp_filter: Option<Arc<TokioRwLock<IcmpFilterManager>>>,
@@ -230,6 +232,11 @@ pub(crate) fn build_admin_state(
     let state_builder = state_builder.with_worker_count(worker_count);
     let state_builder = if let Some(waf_handle) = waf_handle {
         state_builder.with_waf_handle(waf_handle)
+    } else {
+        state_builder
+    };
+    let state_builder = if let Some(shared) = policy_reload_shared {
+        state_builder.with_policy_reload_shared(shared)
     } else {
         state_builder
     };

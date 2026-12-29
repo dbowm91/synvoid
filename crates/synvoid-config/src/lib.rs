@@ -572,7 +572,44 @@ pub fn restart_required_diff(before: &ConfigManager, after: &ConfigManager) -> V
             "per-site TLS client authentication or minimum version changed; restart the worker to apply it (the affected site names are logged)",
         );
     }
+    if mesh_restart_required_diff(before, after) {
+        required.push(
+            "[mesh] configuration changed; restart the worker to apply mesh identity, transport, and trust state",
+        );
+    }
     required
+}
+
+/// Whether `[mesh]` changed in a way that requires a process restart.
+///
+/// Runtime mesh owns node identity, transport sockets, Raft/DHT handles, and
+/// trust material. A reload may still apply WAF policy, site tables, and
+/// routing, but mesh runtime state is startup-bound.
+#[cfg(feature = "mesh")]
+pub fn mesh_restart_required_diff(before: &ConfigManager, after: &ConfigManager) -> bool {
+    fn mesh_snapshot(cfg: &ConfigManager) -> Option<toml::Value> {
+        cfg.main
+            .mesh
+            .as_ref()
+            .and_then(|mesh| toml::Value::try_from(mesh).ok())
+    }
+
+    let before_enabled = before
+        .main
+        .mesh
+        .as_ref()
+        .map(|m| m.enabled)
+        .unwrap_or(false);
+    let after_enabled = after.main.mesh.as_ref().map(|m| m.enabled).unwrap_or(false);
+    if !before_enabled && !after_enabled {
+        return false;
+    }
+    mesh_snapshot(before) != mesh_snapshot(after)
+}
+
+#[cfg(not(feature = "mesh"))]
+pub fn mesh_restart_required_diff(_before: &ConfigManager, _after: &ConfigManager) -> bool {
+    false
 }
 
 /// Outcome of [`ConfigManager::reload_from_disk`]: the per-site results plus

@@ -174,6 +174,7 @@ pub(crate) async fn spawn_admin_service(
     // the blocking closure (`server` is borrowed, not 'static).
     let error_page_theme = Some(server.get_waf().error_page_manager.theme_handle());
     let waf_handle = Some(server.get_waf_handle());
+    let policy_reload_shared = server.policy_reload_shared();
     let server_worker_count = server.worker_count.max(1);
     let admin_token = admin_config.resolve_token();
     let admin_cors = admin_config.cors.clone();
@@ -190,6 +191,7 @@ pub(crate) async fn spawn_admin_service(
             None,
             error_page_theme,
             waf_handle,
+            policy_reload_shared,
             server_worker_count,
             #[cfg(feature = "mesh")]
             None,
