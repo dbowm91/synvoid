@@ -8,6 +8,7 @@ pub mod axum_dynamic_dispatch;
 pub mod backend_dispatch;
 pub mod body_policy;
 pub mod buffered_request_waf_dispatch;
+pub mod cache_purge_dispatch;
 pub mod cgi_backend_dispatch;
 pub mod challenge_paths;
 pub mod early_parse;

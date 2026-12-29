@@ -380,8 +380,18 @@ pub struct NodeHealth {
     pub cpu_usage: f32,
     pub memory_usage: f32,
     pub request_rate: u64,
+    /// Advisory unhealthy-upstream fraction for this edge node (0.0–1.0).
     pub error_rate: f32,
     pub timestamp: u64,
+}
+
+/// Short-lived advisory notice that a host's edge cache was purged on the origin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachePurgeNotice {
+    pub host: String,
+    pub path: String,
+    pub issued_at: u64,
+    pub origin_node_id: String,
 }
 
 impl NodeHealth {

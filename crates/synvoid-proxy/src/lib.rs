@@ -5,6 +5,7 @@
 
 pub mod bidirectional;
 pub mod cache;
+pub mod cache_purge;
 pub mod client_registry;
 pub mod dispatch;
 pub mod executor;
@@ -24,6 +25,10 @@ pub use cache::{
     build_cached_response, filter_cacheable_headers, get_cache_max_age_static,
     has_cache_control_directive, is_safe_for_shared_cache, join_upstream_url,
     should_bypass_shared_cache,
+};
+pub use cache_purge::{
+    local_proxy_cache_purge_hub, purge_proxy_caches_for_host, CachePurgePeerNotifier,
+    LocalProxyCachePurgeHub,
 };
 pub use client_registry::UpstreamClientRegistry;
 pub use dispatch::{dispatch_to_upstream, DispatchParams, UpstreamDispatchError};

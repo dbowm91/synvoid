@@ -33,6 +33,8 @@ struct LaneRegistryKey {
 }
 
 pub struct UpstreamClientRegistry {
+    mesh_purge_notifier:
+        std::sync::RwLock<Option<Arc<dyn crate::cache_purge::CachePurgePeerNotifier>>>,
     // Phase 62 (corrective): policy-aware map. One entry per
     // (site, TLS policy). The outer registry remains the site
     // lifecycle/invalidation layer; eggfetch remains the physical
@@ -49,9 +51,41 @@ pub struct UpstreamClientRegistry {
 impl UpstreamClientRegistry {
     pub fn new() -> Self {
         Self {
+            mesh_purge_notifier: std::sync::RwLock::new(None),
             lane_clients: DashMap::new(),
             site_proxy_caches: DashMap::new(),
         }
+    }
+
+    pub fn set_mesh_purge_notifier(
+        &self,
+        notifier: Option<Arc<dyn crate::cache_purge::CachePurgePeerNotifier>>,
+    ) {
+        *self.mesh_purge_notifier.write().unwrap() = notifier;
+    }
+
+    pub fn mesh_purge_notifier(
+        &self,
+    ) -> Option<Arc<dyn crate::cache_purge::CachePurgePeerNotifier>> {
+        self.mesh_purge_notifier.read().unwrap().clone()
+    }
+
+    /// Purge cached upstream responses for one site. `path` is `*` for full clear.
+    pub fn purge_site_proxy_cache(&self, site_id: &str, path: &str) -> usize {
+        let Some(entry) = self.site_proxy_caches.get(site_id) else {
+            return 0;
+        };
+        let handle = entry.value();
+        if path == "*" {
+            handle.cache.clear();
+            return 1;
+        }
+        if let Some(pattern) = path.strip_prefix("*/") {
+            return handle.cache.invalidate_by_pattern(pattern);
+        }
+        handle
+            .cache
+            .invalidate_by_pattern(&format!("GET:{site_id}:{path}:*"))
     }
 
     /// Lazily construct or return the site proxy cache when `[proxy.cache].enable = true`.
@@ -230,6 +264,21 @@ mod tests {
 
     fn hit_count(fixture: &LoopbackFixture) -> usize {
         fixture.hits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn multi_site_purge_clears_each_registered_cache() {
+        let registry = UpstreamClientRegistry::new();
+        let cc = ProxyCacheConfig {
+            enable: Some(true),
+            path: Some("/tmp/synvoid-registry-proxy-cache-multi".into()),
+            memory_max: Some("1M".into()),
+            ..ProxyCacheConfig::default()
+        };
+        assert!(registry.site_proxy_cache("site-one", Some(&cc)).is_some());
+        assert!(registry.site_proxy_cache("site-two", Some(&cc)).is_some());
+        assert_eq!(registry.purge_site_proxy_cache("site-one", "*"), 1);
+        assert_eq!(registry.purge_site_proxy_cache("site-two", "*"), 1);
     }
 
     #[test]

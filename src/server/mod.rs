@@ -40,6 +40,7 @@ pub mod resources;
 pub mod runtime_handles;
 pub mod service_assembly;
 pub mod startup_plan;
+pub mod upstream_site_pools;
 pub mod waf_handler;
 pub mod worker_sandbox;
 
@@ -485,11 +486,14 @@ impl UnifiedServer {
             let cfg = config.read().await;
             let main_config = cfg.main.clone();
             let sites = cfg.sites.clone();
-            RouterHandle::new(service_assembly::assemble_router(
+            upstream_site_pools::sync_upstream_pools_from_sites(&sites);
+            let router = RouterHandle::new(service_assembly::assemble_router(
                 &main_config,
                 sites,
                 plugin_manager.clone(),
-            ))
+            ));
+            synvoid_proxy::local_proxy_cache_purge_hub().set_router(router.load());
+            router
         };
 
         if let Ok(mut slot) = self.policy_reload.write() {

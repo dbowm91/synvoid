@@ -442,8 +442,24 @@ impl Router {
     ///
     /// Production requests arrive canonical from `synvoid-http`; this only
     /// keeps raw-host callers (admin probes, tests) working.
-    fn canonical_or_lowercase(host: &str) -> String {
+    pub fn canonical_or_lowercase_host(host: &str) -> String {
         canonical_host_name(host).unwrap_or_else(|| host.trim().to_ascii_lowercase())
+    }
+
+    /// Site ids whose configured domains claim `canonical_host` (exact or wildcard).
+    pub fn site_ids_claiming_host(&self, canonical_host: &str) -> Vec<String> {
+        let mut ids = Vec::new();
+        for (site_id, keys) in &self.site_domains {
+            let claims = keys.exact.iter().any(|key| key.as_ref() == canonical_host)
+                || keys
+                    .wildcards
+                    .iter()
+                    .any(|(suffix, kind)| Self::wildcard_claims(*kind, canonical_host, suffix));
+            if claims {
+                ids.push(site_id.clone());
+            }
+        }
+        ids
     }
 
     /// Does a wildcard key claim `host`? (Phase 02 §D, finding S6c)
@@ -1167,7 +1183,7 @@ impl Router {
         path: &str,
         listener_id: Option<&str>,
     ) -> RouteResult {
-        let canonical = Self::canonical_or_lowercase(host);
+        let canonical = Self::canonical_or_lowercase_host(host);
         self.route_canonical(&canonical, path, listener_id)
     }
 
@@ -1290,7 +1306,7 @@ impl Router {
         path: &str,
         _local_addr: Option<SocketAddr>,
     ) -> RouteResult {
-        let canonical = Self::canonical_or_lowercase(host);
+        let canonical = Self::canonical_or_lowercase_host(host);
         self.route_with_table(
             &canonical,
             path,

@@ -137,8 +137,8 @@ impl synvoid_honeypot::HoneypotIntelSink for PortHoneypotIntelBridge {
                     return;
                 }
             }
+            #[cfg(feature = "mesh")]
             if let Some(observation) = outcome.mesh_observation.clone() {
-                #[cfg(feature = "mesh")]
                 self.publish_mesh_observation(observation);
             }
         } else if outcome.enforce_local_block {

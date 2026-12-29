@@ -219,6 +219,32 @@ pub fn spawn_heartbeat_task(
             payload.admin_rate_limited_minute_total = admin_limited_minute;
             payload.admin_rate_limited_second_total = admin_limited_second;
 
+            synvoid_upstream::publish_prometheus_health_metrics();
+            for (site_id, site_payload) in payload.per_site.iter_mut() {
+                crate::server::upstream_site_pools::enrich_site_metrics_payload(
+                    site_payload,
+                    site_id,
+                );
+            }
+
+            #[cfg(feature = "mesh")]
+            {
+                if let (Some(record_store), Some(node_id)) = (
+                    state.data_plane.record_store.as_ref(),
+                    crate::worker::unified_server::mesh_observability::mesh_origin_node_id(
+                        state.data_plane.mesh_transport_manager.as_ref(),
+                    ),
+                ) {
+                    crate::worker::unified_server::mesh_observability::publish_node_upstream_health(
+                        record_store,
+                        &node_id,
+                        payload.cpu_percent as f32,
+                        payload.memory_bytes,
+                        synvoid_upstream::upstream_unhealthy_fraction(),
+                    );
+                }
+            }
+
             let timestamp = current_timestamp();
             let worker_id = state.worker_id;
 

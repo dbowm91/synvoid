@@ -542,6 +542,17 @@ where
     // compressed body can never reach the detector or the upstream even if a
     // future caller reaches this stage without preflight. Encoding is checked
     // after framing so a smuggling-shaped request is still reported as such.
+    if method.as_str() == "PURGE" {
+        return Ok(RequestPreparationOutcome::Respond(
+            crate::cache_purge_dispatch::live_cache_purge_response(
+                &host,
+                &path,
+                main_config.as_ref(),
+                &alt_svc,
+            ),
+        ));
+    }
+
     let framing_check =
         crate::framing::validate_transfer_framing(&parts.headers).and_then(|content_length| {
             crate::framing::validate_request_content_encoding(&parts.headers)
