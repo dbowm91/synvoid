@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::config::{MainConfig, site::SiteConfig};
+use crate::config::{site::SiteConfig, MainConfig};
 
 use super::service_assembly;
 use super::PolicyReloadShared;
