@@ -111,10 +111,8 @@ impl PhpClient {
         uri: &Uri,
         headers: &http::HeaderMap,
         body: Bytes,
-    ) -> Result<
-        crate::fastcgi::streaming::FastCgiResponseStream,
-        crate::fastcgi::FastCgiError,
-    > {
+    ) -> Result<crate::fastcgi::streaming::FastCgiResponseStream, crate::fastcgi::FastCgiError>
+    {
         let socket = Self::auto_detect_socket(&self.config);
         let fcgi_config = self.build_fcgi_config();
         let pool = crate::fastcgi::get_pool(&socket, &fcgi_config);

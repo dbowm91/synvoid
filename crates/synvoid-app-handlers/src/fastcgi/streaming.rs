@@ -102,7 +102,13 @@ impl FastCgiResponseStream {
 
     /// Parse the CGI response header block and return HTTP metadata plus body chunks
     /// suitable for wiring into an HTTP streaming body.
-    pub fn into_http_parts(self) -> (http::StatusCode, std::collections::HashMap<String, String>, Vec<Bytes>) {
+    pub fn into_http_parts(
+        self,
+    ) -> (
+        http::StatusCode,
+        std::collections::HashMap<String, String>,
+        Vec<Bytes>,
+    ) {
         let mut stdout = Vec::new();
         for chunk in &self.chunks {
             stdout.extend_from_slice(chunk);

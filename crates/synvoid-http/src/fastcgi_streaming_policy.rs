@@ -26,7 +26,9 @@ pub fn should_stream_fastcgi_response(fcgi: &FastCgiConfig, site: &SiteConfig) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use synvoid_config::site::{SiteImageRightsConfig, SiteInfo, SiteProxyConfig, SiteStaticConfig};
+    use synvoid_config::site::{
+        SiteImageRightsConfig, SiteInfo, SiteProxyConfig, SiteStaticConfig,
+    };
 
     fn site_with_minify(enabled: bool) -> SiteConfig {
         SiteConfig {

@@ -12,8 +12,8 @@ use http_body_util::{BodyExt, StreamBody};
 use synvoid_config::MainConfig;
 use synvoid_proxy::{BackendType, RouteTarget};
 
-use crate::fastcgi_streaming_policy::should_stream_fastcgi_response;
 use crate::fastcgi_php_backend_dispatch::FORBIDDEN_RESPONSE_HEADERS;
+use crate::fastcgi_streaming_policy::should_stream_fastcgi_response;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn try_streaming_fastcgi_or_php_backend(
@@ -56,23 +56,19 @@ pub(crate) async fn try_streaming_fastcgi_or_php_backend(
         }
     } else {
         let pool = get_pool(socket.as_ref(), &fcgi_config);
-        pool.execute_stream(
-            method,
-            &parts.uri,
-            &parts.headers,
-            full_body,
-            &fcgi_config,
-        )
-        .await
+        pool.execute_stream(method, &parts.uri, &parts.headers, full_body, &fcgi_config)
+            .await
     };
 
     match stream_result {
         Ok(stream) => {
             let (status, headers, body_chunks) = stream.into_http_parts();
 
-            let byte_stream = futures::stream::iter(body_chunks.into_iter().map(|chunk| {
-                Ok::<Frame<Bytes>, Infallible>(Frame::data(chunk))
-            }));
+            let byte_stream = futures::stream::iter(
+                body_chunks
+                    .into_iter()
+                    .map(|chunk| Ok::<Frame<Bytes>, Infallible>(Frame::data(chunk))),
+            );
             let body = BodyExt::boxed(StreamBody::new(byte_stream));
 
             let mut builder = http::Response::builder().status(status);
@@ -106,7 +102,11 @@ pub(crate) async fn try_streaming_fastcgi_or_php_backend(
             }))
         }
         Err(e) => {
-            tracing::warn!("FastCGI streaming backend error for site {}: {}", site_id, e);
+            tracing::warn!(
+                "FastCGI streaming backend error for site {}: {}",
+                site_id,
+                e
+            );
             let body = render_error_page(502, Some(&format!("Backend Error: {}", e)));
             Some(crate::response_builder::build_response_with_alt_svc(
                 502,
