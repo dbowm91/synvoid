@@ -104,6 +104,24 @@ impl PhpClient {
         pool.execute(method, uri, headers, body, &fcgi_config).await
     }
 
+    #[cfg(feature = "fastcgi_streaming")]
+    pub async fn execute_stream(
+        &self,
+        method: &Method,
+        uri: &Uri,
+        headers: &http::HeaderMap,
+        body: Bytes,
+    ) -> Result<
+        crate::fastcgi::streaming::FastCgiResponseStream,
+        crate::fastcgi::FastCgiError,
+    > {
+        let socket = Self::auto_detect_socket(&self.config);
+        let fcgi_config = self.build_fcgi_config();
+        let pool = crate::fastcgi::get_pool(&socket, &fcgi_config);
+        pool.execute_stream(method, uri, headers, body, &fcgi_config)
+            .await
+    }
+
     pub async fn execute_status(
         &self,
         query: Option<&str>,

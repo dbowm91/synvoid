@@ -11,7 +11,8 @@ use http_body_util::Full;
 use synvoid_config::MainConfig;
 use synvoid_proxy::{BackendType, RouteTarget, Router};
 
-const FORBIDDEN_RESPONSE_HEADERS: &[&str] = &["server", "x-powered-by", "connection", "keep-alive"];
+pub(crate) const FORBIDDEN_RESPONSE_HEADERS: &[&str] =
+    &["server", "x-powered-by", "connection", "keep-alive"];
 
 #[allow(clippy::too_many_arguments)]
 pub async fn maybe_handle_fastcgi_or_php_backend<MarkImageRightsFn, MarkImageRightsFut>(
@@ -44,6 +45,22 @@ where
 
     if !matches!(target.backend_type, BackendType::FastCgi | BackendType::Php) {
         return None;
+    }
+
+    #[cfg(feature = "fastcgi_streaming")]
+    if let Some(response) = crate::fastcgi_streaming_dispatch::try_streaming_fastcgi_or_php_backend(
+        &target,
+        &site_id,
+        &method,
+        &parts,
+        full_body_arc.as_ref().clone(),
+        &alt_svc,
+        &main_config,
+        &render_error_page,
+    )
+    .await
+    {
+        return Some(response);
     }
 
     let Some(socket) = target.backend_socket.as_ref() else {

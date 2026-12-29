@@ -32,6 +32,18 @@ pub struct FastCgiConfig {
     pub read_timeout: Option<u64>,
     #[serde(default)]
     pub max_connections: Option<usize>,
+    /// When `true`, the proxy forwards the FastCGI response body as a stream when the
+    /// binary is built with the `fastcgi_streaming` feature. Requires an opt-in
+    /// build (`--features fastcgi_streaming`); ignored when that feature is absent.
+    #[serde(default)]
+    pub stream_responses: Option<bool>,
+}
+
+impl FastCgiConfig {
+    /// Whether site config asks for streaming FastCGI response handling.
+    pub fn wants_streaming_responses(&self) -> bool {
+        self.stream_responses.unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]

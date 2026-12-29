@@ -13,6 +13,9 @@ pub mod cgi_backend_dispatch;
 pub mod challenge_paths;
 pub mod early_parse;
 pub mod fastcgi_php_backend_dispatch;
+pub mod fastcgi_streaming_policy;
+#[cfg(feature = "fastcgi_streaming")]
+pub(crate) mod fastcgi_streaming_dispatch;
 pub mod framing;
 pub mod headers;
 pub mod http_request_flow;

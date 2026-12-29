@@ -9,6 +9,7 @@ description = "HTTP/1 and HTTP/3 server pipeline"
 [features]
 mesh = ["synvoid-config/mesh", "dep:synvoid-mesh", "synvoid-mesh/mesh"]
 dns = []
+fastcgi_streaming = ["synvoid-app-handlers/fastcgi_streaming"]
 
 [dependencies]
 synvoid-core = { path = "../synvoid-core" , version = "0.1" }
