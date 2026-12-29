@@ -26,7 +26,7 @@ cd synvoid
 cargo build --release
 ```
 
-The main binary is `target/release/synvoid`. The default feature set is `socket-handoff, mesh, dns, erased_pool, swagger-ui, icmp-filter`.
+The main binary is `target/release/synvoid`. The default feature set is `socket-handoff, mesh, dns, erased_pool, swagger-ui, flood-ebpf, icmp-filter`.
 
 ## Configure one site
 
@@ -141,7 +141,7 @@ A successful request returns the upstream response. The default bot scraper patt
 
 ## Build profiles
 
-The default build enables `socket-handoff, mesh, dns, erased_pool, swagger-ui, icmp-filter`. To build the minimal WAF and proxy data plane without default features:
+The default build enables `socket-handoff, mesh, dns, erased_pool, swagger-ui, flood-ebpf, icmp-filter`. To build the minimal WAF and proxy data plane without default features:
 
 ```bash
 cargo build --release --no-default-features
