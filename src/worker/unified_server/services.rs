@@ -409,6 +409,9 @@ pub fn cross_wire_mesh_services(unified_server: &Arc<UnifiedServer>, services: &
         origin_node_id,
     );
     wire_honeypot_control_sink(services);
+    crate::worker::unified_server::mesh_observability::try_install_mesh_purge_notifier_from_services(
+        services,
+    );
 }
 
 /// Bind the worker's honeypot controller to the mesh control seam.

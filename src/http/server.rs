@@ -241,7 +241,15 @@ impl HttpServer {
     // listener; the accept loop itself carries no mesh dependency (mesh
     // fields inside are individually cfg-gated). Gating this on mesh
     // silently reduced minimal binaries to no-listen stubs.
-    pub async fn serve(self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn serve(mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        #[cfg(feature = "mesh")]
+        if let Some(notifier) =
+            crate::worker::unified_server::mesh_observability::shared_mesh_purge_notifier()
+        {
+            self.runtime
+                .upstream_client_registry
+                .set_mesh_purge_notifier(Some(notifier));
+        }
         accept_loop::run_accept_loop(
             self.addr,
             self.shutdown_rx,

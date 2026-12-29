@@ -20,6 +20,7 @@ pub mod lifecycle;
 pub mod mesh_attachment;
 #[cfg(all(feature = "mesh", feature = "dns"))]
 pub mod mesh_dht_capability;
+pub mod mesh_observability;
 pub mod passthrough_validation;
 pub mod services;
 pub mod shutdown_executor;
