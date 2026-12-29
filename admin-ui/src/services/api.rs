@@ -1205,9 +1205,7 @@ impl ApiService {
         self.get("/mesh/status").await
     }
 
-    pub async fn get_mesh_topology(
-        &self,
-    ) -> Result<crate::types::MeshClusterTopology, ApiError> {
+    pub async fn get_mesh_topology(&self) -> Result<crate::types::MeshClusterTopology, ApiError> {
         self.get("/mesh/topology?include_connections=false").await
     }
 

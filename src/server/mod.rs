@@ -122,9 +122,8 @@ pub struct UnifiedServer {
     /// Installed after mesh startup on the unified worker; read by listeners
     /// and the admin control plane.
     #[cfg(feature = "mesh")]
-    mesh_transport: Arc<
-        parking_lot::RwLock<Option<Arc<crate::mesh::transport::MeshTransportManager>>>,
-    >,
+    mesh_transport:
+        Arc<parking_lot::RwLock<Option<Arc<crate::mesh::transport::MeshTransportManager>>>>,
     #[cfg(feature = "mesh")]
     pub(crate) mesh_proxy: Arc<std::sync::OnceLock<Arc<crate::mesh::MeshProxy>>>,
     /// Rule-feed runtime for admin `/rules/*`; patterns may also arrive via

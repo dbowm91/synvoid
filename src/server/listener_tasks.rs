@@ -194,8 +194,7 @@ pub(crate) async fn spawn_admin_service(
     let icmp_filter_for_admin = server.get_icmp_filter();
     let rule_feed_for_admin = server.get_rule_feed_manager();
     #[cfg(feature = "mesh")]
-    let mesh_for_admin =
-        mesh_inner_transport_for_admin(server.get_mesh_transport_manager());
+    let mesh_for_admin = mesh_inner_transport_for_admin(server.get_mesh_transport_manager());
     let admin_state = match tokio::task::spawn_blocking(move || {
         crate::admin::build_admin_state(
             config_for_router,

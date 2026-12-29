@@ -68,10 +68,7 @@ async fn build_router_with_mesh(
             #[cfg(feature = "icmp-filter")]
             None,
         );
-        (
-            router,
-            state.expect("test router build must produce state"),
-        )
+        (router, state.expect("test router build must produce state"))
     })
     .await
     .expect("spawn_blocking should not panic")
