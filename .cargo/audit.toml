@@ -28,7 +28,6 @@ ignore = [
     # Unmaintained notices with no patched release; each has a deny.toml entry
     # carrying the dependency path, exposure and removal condition.
     "RUSTSEC-2023-0089",
-    "RUSTSEC-2026-0374",
     "RUSTSEC-2025-0141",
     "RUSTSEC-2025-0057",
     "RUSTSEC-2024-0370",

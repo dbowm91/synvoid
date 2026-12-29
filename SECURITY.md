@@ -138,7 +138,6 @@ transitive notices are accepted below rather than silenced with broader ignores
 | Crate | Alternative | Status | Notes |
 |-------|-------------|--------|-------|
 | `bincode` | `postcard` | **Partial** | Transitive only (admin-ui yew chain: `bincode` 1.3.3; `yara-x 1.23.0`: `bincode` 2.0.1); no direct root/workspace edge since Phase 31 cleanup; postcard handles primary serialization |
-| `basic-toml` | None | Acceptable | Build-time only via transitive build scripts where present (no runtime input) |
 | `paste` | None | Acceptable | Transitive via utoipa |
 | `proc-macro-error` | None | Acceptable | Compile-time only via yew-macro 0.23 (latest release) |
 | `proc-macro-error2` | None | Acceptable | Compile-time only via `hax-lib` in the libcrux PQ chain |
