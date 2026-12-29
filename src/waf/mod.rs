@@ -3855,17 +3855,14 @@ mod reload_tests {
     async fn reload_applies_waf_when_mesh_is_enabled_and_reports_mesh_restart() {
         let dir = tempfile::TempDir::new().unwrap();
         let mut main = crate::config::MainConfig::default_config();
+        main.mesh = Some(crate::config::MeshConfig {
+            enabled: true,
+            ..crate::config::MeshConfig::default()
+        });
         write_main_toml(dir.path(), &main);
 
         let handle = WafHandle::new(core_from(&main));
         let config = manager_for(dir.path());
-        {
-            let mut cfg = config.write().await;
-            cfg.main.mesh = Some(crate::config::MeshConfig {
-                enabled: true,
-                ..crate::config::MeshConfig::default()
-            });
-        }
 
         let path = "/mesh-on-reload-probe";
         main.defaults.blocked.paths.push(path.to_string());
