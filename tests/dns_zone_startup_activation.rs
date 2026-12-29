@@ -27,7 +27,9 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use synvoid::server::dns_runtime_config::dns_runtime_config_from_persisted;
-use synvoid_config::dns::{DnsConfig, DnsRecordEntry, DnsRecordType, DnsZoneEntry};
+use synvoid_config::dns::{
+    DnsConfig, DnsFirewallConfig, DnsRecordEntry, DnsRecordType, DnsZoneEntry,
+};
 use synvoid_dns::server::DnsServer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
