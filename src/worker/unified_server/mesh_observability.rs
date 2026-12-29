@@ -131,15 +131,31 @@ pub(crate) fn apply_mesh_cache_purge_notices(
 }
 
 #[cfg(feature = "mesh")]
-fn spawn_mesh_cache_purge_apply_loop(record_store: Arc<RecordStoreManager>) {
-    // reason: poll DHT cache_purge_notice advisories off the request hot path
-    tokio::spawn(async move {
+pub(crate) fn register_mesh_cache_purge_apply_loop(
+    registry: &mut crate::worker::task_registry::WorkerTaskRegistry,
+    record_store: Arc<RecordStoreManager>,
+) {
+    if MESH_PURGE_APPLY_LOOP.set(()).is_err() {
+        return;
+    }
+    let shutdown = registry.child_token();
+    registry.spawn_cancellable_background("mesh_cache_purge_apply", async move {
         let mut last_applied: HashMap<String, u64> = HashMap::new();
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut shutdown = shutdown;
         loop {
-            interval.tick().await;
-            apply_mesh_cache_purge_notices(&record_store, &mut last_applied);
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                _ = interval.tick() => {
+                    apply_mesh_cache_purge_notices(&record_store, &mut last_applied);
+                }
+            }
         }
     });
 }
@@ -159,9 +175,6 @@ pub fn try_install_mesh_purge_notifier_from_services(
             Arc::new(DhtCachePurgeNotifier::new(record_store.clone(), node_id));
         let _ = SHARED_MESH_PURGE_NOTIFIER.set(Arc::clone(&notifier));
         synvoid_proxy::local_proxy_cache_purge_hub().set_mesh_notifier(Some(notifier));
-    }
-    if MESH_PURGE_APPLY_LOOP.set(()).is_ok() {
-        spawn_mesh_cache_purge_apply_loop(record_store);
     }
 }
 

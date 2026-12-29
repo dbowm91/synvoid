@@ -443,6 +443,13 @@ pub async fn build_worker_startup(
     // ---- Phase 13: spawn lifecycle tasks via registry ----
     let lifecycle_rx = {
         let mut registry = state.task_registry.lock().await;
+        #[cfg(feature = "mesh")]
+        if let Some(record_store) = state.data_plane.record_store.clone() {
+            super::mesh_observability::register_mesh_cache_purge_apply_loop(
+                &mut registry,
+                record_store,
+            );
+        }
         super::lifecycle::spawn_heartbeat_task(state.clone(), &mut registry);
         super::lifecycle::spawn_bandwidth_persist_task(&mut registry);
         let (_ipc_id, lifecycle_rx) = super::lifecycle::spawn_ipc_loop(
