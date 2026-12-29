@@ -48,7 +48,7 @@ fn install_flood_ebpf_bytecode() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut built = false;
     if !aya_build_skip() {
-        use aya_build::{Package, Toolchain, build_ebpf};
+        use aya_build::{build_ebpf, Package, Toolchain};
 
         let result = build_ebpf(
             [Package {

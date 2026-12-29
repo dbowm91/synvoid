@@ -8,7 +8,8 @@ use network_types::tcp::TcpHdr;
 
 use crate::maps::{
     get_config, get_ipv4_key, get_ipv6_key, update_stats, FloodStats, Ipv4Key, Ipv6Key, SynCounter,
-    CONFIG_KEY, GLOBAL_COUNTER, IP_BLOCKLIST_V4, IP_BLOCKLIST_V6, STATS, SYN_COUNTS_V4, SYN_COUNTS_V6,
+    CONFIG_KEY, GLOBAL_COUNTER, IP_BLOCKLIST_V4, IP_BLOCKLIST_V6, STATS, SYN_COUNTS_V4,
+    SYN_COUNTS_V6,
 };
 
 const TCP_SYN: u8 = 0x02;
