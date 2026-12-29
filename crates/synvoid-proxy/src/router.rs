@@ -146,25 +146,59 @@ fn next_epoch() -> u64 {
     ROUTER_EPOCH.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+struct RouterSitesAssembly {
+    main_config: MainConfig,
+    sites: HashMap<String, SiteConfig>,
+    minifier_client: MinifierClient,
+    async_minifier_client: AsyncMinifierClient,
+    default_theme_config: ThemeConfig,
+    plugin_manager: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl RouterSitesAssembly {
+    fn into_router(self) -> Router {
+        let sites_clone = self.sites.clone();
+        let sites_for_listeners = self.sites.clone();
+        let location_matchers = Router::build_location_matchers(&sites_clone);
+
+        let index = Router::build_all_maps(
+            self.sites,
+            &self.minifier_client,
+            &self.async_minifier_client,
+            &self.default_theme_config,
+        );
+
+        let listener_tables =
+            Router::build_listener_tables(&self.main_config, &sites_for_listeners, &index.site_map);
+
+        Router {
+            domain_map: index.domain_map,
+            wildcard_domains: index.wildcard_domains,
+            fallback_mode: self.main_config.fallback.mode.clone(),
+            fallback_upstream: self.main_config.fallback.upstream.clone(),
+            static_handlers: index.static_handlers,
+            async_minifier_client: Some(self.async_minifier_client),
+            plugin_manager: self.plugin_manager,
+            site_domains: index.site_domains,
+            location_matchers,
+            listener_tables,
+            epoch: next_epoch(),
+        }
+    }
+}
+
 impl Router {
     pub fn new(main_config: &MainConfig, sites: HashMap<String, SiteConfig>) -> Self {
-        let sites_clone = sites.clone();
-        let sites_for_listeners = sites.clone();
         let cpu_worker_socket = Self::resolve_cpu_worker_socket(main_config);
-        let minifier_client = MinifierClient::new(cpu_worker_socket.clone());
-        let async_minifier_client = AsyncMinifierClient::new(cpu_worker_socket);
-        let default_theme_config = ThemeConfig::from(main_config.defaults.theme.clone());
-
-        Self::build_from_sites(
-            main_config,
+        RouterSitesAssembly {
+            main_config: main_config.clone(),
             sites,
-            sites_clone,
-            sites_for_listeners,
-            &minifier_client,
-            &async_minifier_client,
-            &default_theme_config,
-            None,
-        )
+            minifier_client: MinifierClient::new(cpu_worker_socket.clone()),
+            async_minifier_client: AsyncMinifierClient::new(cpu_worker_socket),
+            default_theme_config: ThemeConfig::from(main_config.defaults.theme.clone()),
+            plugin_manager: None,
+        }
+        .into_router()
     }
 
     /// Replace routing tables from a site snapshot without reconnecting CPU
@@ -174,63 +208,19 @@ impl Router {
         sites: HashMap<String, SiteConfig>,
         reuse: &Router,
     ) -> Self {
-        let sites_clone = sites.clone();
-        let sites_for_listeners = sites.clone();
-        let default_theme_config = ThemeConfig::from(main_config.defaults.theme.clone());
         let cpu_worker_socket = Self::resolve_cpu_worker_socket(main_config);
-        let minifier_client = MinifierClient::new(cpu_worker_socket.clone());
-        let async_minifier_client = reuse
-            .async_minifier_client
-            .clone()
-            .unwrap_or_else(|| AsyncMinifierClient::new(cpu_worker_socket));
-
-        Self::build_from_sites(
-            main_config,
+        RouterSitesAssembly {
+            main_config: main_config.clone(),
             sites,
-            sites_clone,
-            sites_for_listeners,
-            &minifier_client,
-            &async_minifier_client,
-            &default_theme_config,
-            reuse.plugin_manager.clone(),
-        )
-    }
-
-    fn build_from_sites(
-        main_config: &MainConfig,
-        sites: HashMap<String, SiteConfig>,
-        sites_clone: HashMap<String, SiteConfig>,
-        sites_for_listeners: HashMap<String, SiteConfig>,
-        minifier_client: &MinifierClient,
-        async_minifier_client: &AsyncMinifierClient,
-        default_theme_config: &ThemeConfig,
-        plugin_manager: Option<Arc<dyn Any + Send + Sync>>,
-    ) -> Self {
-        let location_matchers = Self::build_location_matchers(&sites_clone);
-
-        let index = Self::build_all_maps(
-            sites,
-            minifier_client,
-            async_minifier_client,
-            default_theme_config,
-        );
-
-        let listener_tables =
-            Self::build_listener_tables(main_config, &sites_for_listeners, &index.site_map);
-
-        Router {
-            domain_map: index.domain_map,
-            wildcard_domains: index.wildcard_domains,
-            fallback_mode: main_config.fallback.mode.clone(),
-            fallback_upstream: main_config.fallback.upstream.clone(),
-            static_handlers: index.static_handlers,
-            async_minifier_client: Some(async_minifier_client.clone()),
-            plugin_manager,
-            site_domains: index.site_domains,
-            location_matchers,
-            listener_tables,
-            epoch: next_epoch(),
+            minifier_client: MinifierClient::new(cpu_worker_socket.clone()),
+            async_minifier_client: reuse
+                .async_minifier_client
+                .clone()
+                .unwrap_or_else(|| AsyncMinifierClient::new(cpu_worker_socket)),
+            default_theme_config: ThemeConfig::from(main_config.defaults.theme.clone()),
+            plugin_manager: reuse.plugin_manager.clone(),
         }
+        .into_router()
     }
 
     /// Current routing generation.
