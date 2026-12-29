@@ -127,14 +127,22 @@ impl EbpfSynFloodProtector {
         Self::check_availability().is_ok()
     }
 
+    /// Bytecode copied into `OUT_DIR` by `build.rs` from a fresh BPF build or
+    /// `assets/ebpf/synvoid-flood.bpf`.
+    pub(crate) fn embedded_bytecode() -> &'static [u8] {
+        include_bytes!(concat!(env!("OUT_DIR"), "/synvoid-flood"))
+    }
+
     fn load_ebpf_bytecode() -> Result<Vec<u8>, EbpfFloodError> {
-        let bytecode_paths = vec![
-            "/usr/lib/synvoid/ebpf/synvoid-flood.bpf".to_string(),
-            "/usr/local/lib/synvoid/ebpf/synvoid-flood.bpf".to_string(),
-            "./ebpf-flood/target/bpfel-unknown-none/release/synvoid-flood".to_string(),
+        const PATHS: &[&str] = &[
+            "/usr/lib/synvoid/ebpf/synvoid-flood.bpf",
+            "/usr/local/lib/synvoid/ebpf/synvoid-flood.bpf",
+            "./target/bpfel-unknown-none/release/synvoid-flood",
+            "./ebpf-flood/target/bpfel-unknown-none/release/synvoid-flood",
+            "./assets/ebpf/synvoid-flood.bpf",
         ];
 
-        for path in &bytecode_paths {
+        for path in PATHS {
             if std::path::Path::new(path).exists() {
                 tracing::info!("Loading eBPF flood bytecode from: {}", path);
                 return std::fs::read(path).map_err(|e| {
@@ -143,9 +151,8 @@ impl EbpfSynFloodProtector {
             }
         }
 
-        Err(EbpfFloodError::BytecodeError(
-            "eBPF bytecode not found. Build with: cd ebpf-flood && cargo +nightly build --target bpfel-unknown-none -Z build-std=core --release".to_string(),
-        ))
+        tracing::info!("Loading eBPF flood bytecode from build-time bundle (OUT_DIR)");
+        Ok(Self::embedded_bytecode().to_vec())
     }
 
     fn load_ebpf_program(&mut self) -> Result<(), EbpfFloodError> {
@@ -446,3 +453,19 @@ impl std::fmt::Display for EbpfFloodError {
 }
 
 impl std::error::Error for EbpfFloodError {}
+
+#[cfg(all(test, target_os = "linux", feature = "flood-ebpf"))]
+mod bundled_bytecode_tests {
+    use super::EbpfSynFloodProtector;
+    use aya::Ebpf;
+
+    #[test]
+    fn embedded_flood_object_loads_without_attach() {
+        let bytes = super::EbpfSynFloodProtector::embedded_bytecode();
+        let ebpf = Ebpf::load(bytes).expect("bundled SYN-flood object must parse");
+        assert!(
+            ebpf.program("filter_syn").is_ok(),
+            "filter_syn program must be present in bundled object"
+        );
+    }
+}

@@ -292,7 +292,7 @@ Manages endpoint blocking and sensitive path protection:
 
 ### 2.12 `flood/` - Flood Protection *(crate:* `crates/synvoid-waf/src/flood/`*; root `src/waf/flood/ebpf_flood.rs` is the Linux eBPF backend)*
 
-TCP flood protection (requires `flood-ebpf` feature on Linux):
+TCP flood protection (default builds include `flood-ebpf` on Linux; userspace fallback when XDP unavailable):
 - eBPF-based SYN flood detection
 - Mitigation providers for different attack scenarios
 - Connection tracking and rate limiting
@@ -639,7 +639,7 @@ Hot path optimization via `RequestServices`:
 ```rust
 // In Cargo.toml
 [features]
-default = ["socket-handoff", "mesh", "dns", "erased_pool", "swagger-ui"]
+default = ["socket-handoff", "mesh", "dns", "erased_pool", "swagger-ui", "flood-ebpf"]
 mesh = ["synvoid-config/mesh", "dep:openraft"]
 flood-ebpf = ["dep:aya"]
 icmp-filter = []

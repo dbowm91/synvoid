@@ -22,7 +22,7 @@ name = "server"
 path = "src/bin/server.rs"
 
 [features]
-default = ["socket-handoff", "mesh", "dns", "erased_pool", "swagger-ui"]
+default = ["socket-handoff", "mesh", "dns", "erased_pool", "swagger-ui", "flood-ebpf"]
 dns = ["synvoid-config/dns", "synvoid-tls/dns", "synvoid-dns", "synvoid-dns/mesh", "synvoid-http/dns", "synvoid-admin/dns"]
 # Phase 30: opt-in PKCS#11/HSM backing for DNSSEC via the keystore custody
 # boundary. Off by default so normal builds carry no `cryptoki` in the
@@ -52,7 +52,7 @@ fastcgi_streaming = ["synvoid-app-handlers/fastcgi_streaming"]  # Additive, opt-
 unsafe-native-extensions = ["synvoid-plugin-runtime/unsafe-native-extensions", "dep:synvoid-native-extension"]
 
 [workspace]
-members = [".", "pqc", "crates/synvoid-wasm-pow", "crates/synvoid-agent-mcp", "admin-ui", "examples/dynamic-plugin-example", "examples/embedded-app-example", "fuzz", "crates/synvoid-rate-limit", "crates/synvoid-utils", "crates/synvoid-config", "crates/synvoid-config-model", "crates/synvoid-core", "crates/synvoid-auth", "crates/synvoid-challenge", "crates/synvoid-tarpit", "crates/synvoid-waf", "crates/synvoid-proxy-cache", "crates/synvoid-tls", "crates/synvoid-plugin-runtime", "crates/synvoid-native-extension", "crates/synvoid-jail-runtime", "crates/synvoid-jail-protocol", "crates/synvoid-http-client", "crates/synvoid-serverless", "crates/synvoid-geoip", "crates/synvoid-integrity", "crates/synvoid-upstream", "crates/synvoid-tunnel", "crates/synvoid-proxy", "crates/synvoid-http", "crates/synvoid-http3", "crates/synvoid-dns", "crates/synvoid-dnssec-keystore", "crates/synvoid-admin", "crates/synvoid-mesh", "crates/synvoid-mesh-protocol", "crates/synvoid-app-handlers", "crates/synvoid-platform", "crates/synvoid-cli", "crates/synvoid-metrics", "crates/synvoid-theme", "crates/synvoid-icmp-filter", "crates/synvoid-honeypot", "crates/synvoid-upload", "crates/synvoid-yara", "crates/synvoid-ipc", "crates/synvoid-block-store", "crates/synvoid-app-server", "crates/synvoid-vpn-client", "crates/synvoid-static-files", "crates/synvoid-filter", "tools/synvoid-repo-guards", "tools/xtask"]
+members = [".", "ebpf-flood", "pqc", "crates/synvoid-wasm-pow", "crates/synvoid-agent-mcp", "admin-ui", "examples/dynamic-plugin-example", "examples/embedded-app-example", "fuzz", "crates/synvoid-rate-limit", "crates/synvoid-utils", "crates/synvoid-config", "crates/synvoid-config-model", "crates/synvoid-core", "crates/synvoid-auth", "crates/synvoid-challenge", "crates/synvoid-tarpit", "crates/synvoid-waf", "crates/synvoid-proxy-cache", "crates/synvoid-tls", "crates/synvoid-plugin-runtime", "crates/synvoid-native-extension", "crates/synvoid-jail-runtime", "crates/synvoid-jail-protocol", "crates/synvoid-http-client", "crates/synvoid-serverless", "crates/synvoid-geoip", "crates/synvoid-integrity", "crates/synvoid-upstream", "crates/synvoid-tunnel", "crates/synvoid-proxy", "crates/synvoid-http", "crates/synvoid-http3", "crates/synvoid-dns", "crates/synvoid-dnssec-keystore", "crates/synvoid-admin", "crates/synvoid-mesh", "crates/synvoid-mesh-protocol", "crates/synvoid-app-handlers", "crates/synvoid-platform", "crates/synvoid-cli", "crates/synvoid-metrics", "crates/synvoid-theme", "crates/synvoid-icmp-filter", "crates/synvoid-honeypot", "crates/synvoid-upload", "crates/synvoid-yara", "crates/synvoid-ipc", "crates/synvoid-block-store", "crates/synvoid-app-server", "crates/synvoid-vpn-client", "crates/synvoid-static-files", "crates/synvoid-filter", "tools/synvoid-repo-guards", "tools/xtask"]
 
 [workspace.package]
 license = "MIT"
@@ -318,6 +318,7 @@ aya = { version = "0.13", optional = true }
 [build-dependencies]
 tonic-prost-build = "0.14"
 chrono = "0.4"
+aya-build = "0.2.1"
 
 # Fuzzing
 [profile.dev]

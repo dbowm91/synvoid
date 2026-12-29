@@ -200,7 +200,7 @@ delivery acknowledgement and never canonical commit success. See
 
 | Profile | Command | Supported | CI Gated | Runtime Behavior |
 |---------|---------|-----------|----------|-----------------|
-| default | `cargo build` | Yes | Yes | socket-handoff + mesh + dns + erased_pool + swagger-ui (stays full-featured for compatibility; Phase 31) |
+| default | `cargo build` | Yes | Yes | socket-handoff + mesh + dns + erased_pool + swagger-ui + flood-ebpf (stays full-featured for compatibility; Phase 31) |
 | no-default-features (hardened/minimal) | `--no-default-features` | Yes | Yes | Core only; no mesh, DNS, socket-handoff (supported hardened profile; Phase 31) |
 | mesh | `--features mesh` | Yes | Yes | Mesh networking enabled |
 | dns | `--features dns` | Yes | Yes | DNS server with DNSSEC |
@@ -208,7 +208,7 @@ delivery acknowledgement and never canonical commit success. See
 | post-quantum | `--features post-quantum` | Yes | No | PQ TLS key exchange |
 | wireguard | `--features wireguard` | Yes | No | WireGuard VPN tunnel |
 | icmp-filter | `--features icmp-filter` | Yes | No | ICMP flood filtering |
-| flood-ebpf | `--features flood-ebpf` | Yes | No | eBPF flood protection (Linux) |
+| flood-ebpf | default / `--features flood-ebpf` | Yes | Default | eBPF SYN flood attempt (Linux); userspace fallback |
 | buffer | `--features buffer` | Yes | No | Buffer pool in synvoid-utils |
 | erased_pool | `--features erased_pool` | Yes | Default | Type-erased HTTP client pool |
 | swagger-ui | `--features swagger-ui` | Yes | Default | OpenAPI docs UI |

@@ -13,6 +13,7 @@ These features are included in the default build profile and are production-read
 | DNS Server | `dns` | Authoritative and recursive DNS with FQDN-signed DNSSEC, zone-derived NSEC/NSEC3 proofs, RFC 8945 TSIG, cookie enforcement, and encrypted transports. Transfer/update/NOTIFY activation remains a closed config gate. Serving-correctness campaign closed 2026-11-19: `architecture/dns_serving_correctness_closeout.md` | Yes |
 | Erased Pool | `erased_pool` | Type-erased HTTP/2 connection pooling | Yes |
 | Swagger UI | `swagger-ui` | API documentation UI (disable in production) | Yes |
+| Flood eBPF | `flood-ebpf` | Linux: loads a **bundled** SYN-flood object (`assets/ebpf/synvoid-flood.bpf` embedded at build via `build.rs`) and tries XDP attach at listener startup; **never fails startup** — falls back to userspace when attach/privileges/kernel are unavailable | Linux (userspace fallback all platforms) |
 
 ### Additional Supported Features
 
@@ -21,7 +22,7 @@ These features are supported but not in the default profile. Enable them via fea
 | Feature | Flag | Description | Platform |
 |---------|------|-------------|----------|
 | WireGuard | `wireguard` | WireGuard VPN tunnel for mesh transport | Linux, macOS, FreeBSD |
-| ICMP Filter | `icmp-filter` | ICMP flood filtering (nftables baseline; PF/WFP lanes per-crate) | Linux, macOS, FreeBSD, OpenBSD, Windows (NetBSD explicitly unsupported: native filter is NPF, a future backend) |
+| ICMP Filter | `icmp-filter` | ICMP flood filtering (nftables baseline on Linux; PF/WFP lanes per-crate). **Two gates:** compile with `--features icmp-filter`, then set `[icmp_filter] enabled = true`. Does not enable kernel `icmp-ebpf` (see Beta). | Linux, macOS, FreeBSD, OpenBSD, Windows (NetBSD explicitly unsupported: native filter is NPF, a future backend) |
 | Origin Key Exchange | `origin_key_exchange` | Signed HTTP integrity verification | All |
 | Audit Logging | `audit` | Audit logging for admin mutations | All |
 | Admin HTTP API | — | **Shipped.** `[admin] enabled=true` serves `create_admin_router` on `bind_address:port` in every worker (`src/server/listener_tasks.rs::spawn_admin_service`, drained via `shutdown_and_join`). See `architecture/admin_control_plane_authority.md` | Yes — plus CI lanes drive the router directly |
@@ -33,7 +34,6 @@ These features are supported but not in the default profile. Enable them via fea
 | Outbound PQ TLS | — | `synvoid-http-client` / admin egress use the same rustls `prefer-post-quantum` build; root `post-quantum` is a compatibility marker only | Yes — `synvoid-http-client` CI qualification |
 | HTTP/3 (QUIC) | — | On by default (`[http3].enabled = true`); H2/H1 on the TLS TCP listener when QUIC is unavailable | Yes |
 | TCP/UDP protocol proxy | — | Global `[tcp.protocols.*]` / `[udp.protocols.*]` pools on one unified worker, multiple ports per pool | Yes — `tcp_udp_service_test` |
-| Flood eBPF | `flood-ebpf` | XDP SYN-level dropping via `ebpf-flood` (needs Aya tooling + CAP_NET_ADMIN/root) | Linux |
 | DNS HSM | `dns-hsm` | Opt-in PKCS#11/HSM backing for DNSSEC via the keystore custody boundary (off by default: no `cryptoki` in graph) | All (with HSM) |
 | GeoIP | none (config-gated) | `[geoip]` section in `main.toml`, default-disabled. Composition builds the provider, threads it into the DNS construction path (Phase 138) and into the WAF ASN tracker (reload-truthfulness Phase 05), so `[geoip]` can make `waf.asn` active. **No DNS firewall rule can be declared yet** — `DnsFirewallConfig` has no `rules` field — so the capability is present but not yet consumed by any rule. Enabled with no usable database logs a warning rather than refusing to start | All |
 | Unsafe Native Extensions | `unsafe-native-extensions` | Opt-in in-process native extensions (compile gate PLUS runtime gates: disabled by default, risk acknowledgement + path allowlist; NOT sandboxed) | All |

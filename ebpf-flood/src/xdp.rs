@@ -145,12 +145,12 @@ pub fn filter_syn(ctx: XdpContext) -> u32 {
 
     if is_ipv4 {
         let key = get_ipv4_key(src_ipv4);
-        if IP_BLOCKLIST_V4.get(&key).is_some() {
+        if unsafe { IP_BLOCKLIST_V4.get(&key) }.is_some() {
             return xdp_drop();
         }
     } else {
         let key = get_ipv6_key(src_ipv6);
-        if IP_BLOCKLIST_V6.get(&key).is_some() {
+        if unsafe { IP_BLOCKLIST_V6.get(&key) }.is_some() {
             return xdp_drop();
         }
     }

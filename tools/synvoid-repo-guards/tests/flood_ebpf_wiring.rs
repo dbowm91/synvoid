@@ -76,3 +76,19 @@ fn compose_falls_back_to_userspace_without_kernel_support() {
     }
     violations.assert_ok("flood compose userspace fallback");
 }
+
+#[test]
+fn default_flood_ebpf_build_ships_bundled_bytecode() {
+    let root = workspace_root();
+    let bundled = root.join("assets/ebpf/synvoid-flood.bpf");
+    assert!(
+        bundled.is_file(),
+        "default flood-ebpf builds require checked-in bytecode at {}",
+        bundled.display()
+    );
+    let ebpf = std::fs::read_to_string(root.join(EBPF_MODULE)).expect("read ebpf flood module");
+    assert!(
+        ebpf.contains("include_bytes!(concat!(env!(\"OUT_DIR\"), \"/synvoid-flood\"))"),
+        "{EBPF_MODULE} must embed OUT_DIR bytecode from build.rs"
+    );
+}

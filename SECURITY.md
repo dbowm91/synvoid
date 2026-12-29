@@ -477,13 +477,13 @@ The following security measures are enabled by default in production builds:
 | `macos-sandbox` | Experimental | macOS Seatbelt via deprecated `sandbox_init` (opt-in; not App Sandbox; Linux is the production strict-isolation target) |
 | `test-utils` | Supported | Test utilities (not for production) |
 | `fastcgi_streaming` | Supported | Streaming FastCGI proxy |
-| `flood-ebpf` | Beta | Requires root, kernel BTF; eBPF XDP/TC ICMP filtering (Linux only) |
+| `flood-ebpf` | Supported (default) | Linux: optional XDP SYN flood filter at startup; userspace fallback when privileges/kernel unavailable; startup does not fail on attach errors |
 | `post-quantum` | Beta | Hybrid ML-KEM-768 + Ed25519 key exchange (experimental) |
 | `verify-pq` | Beta | Post-quantum signature verification (experimental) |
 
 ### Known Security Limitations
 
-- **eBPF features require root** and Linux kernel 5.8+ with BTF support; falls back to nftables when unavailable
+- **Default SYN flood eBPF** attempts XDP attach on Linux; missing privileges or kernel support falls back to userspace limits without refusing startup. **ICMP eBPF** (`icmp-ebpf`, Beta) requires root/CAP_NET_ADMIN and BTF; falls back to nftables when unavailable
 - **Post-quantum features are experimental** — functional but limited real-world validation
 - **YARA compilation uses wasmtime** (48.0.9 via official yara-x 1.23.0, version-patched for RUSTSEC-2026-0573 plus the earlier October 2026 batch and RUSTSEC-2026-0315 / -0316; direct runtime is 36.0.21 LTS; `wasmtime-wasi` unreachable); the temporary compat fork is retired and `yara_fork_is_retired_after_official_upgrade` fails closed if it reappears
 - **External DNSSEC tooling deferred** — zone signing is internal but external key management tooling is not yet shipped
