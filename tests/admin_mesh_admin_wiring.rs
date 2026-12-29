@@ -10,15 +10,14 @@ use http_body_util::BodyExt;
 use std::sync::Arc;
 use tower::ServiceExt;
 
+use parking_lot::RwLock;
 use synvoid::admin::create_admin_router_with_state;
 use synvoid::config::admin::{AdminCorsConfig, AdminRateLimitConfig};
 use synvoid::config::ConfigManager;
-use synvoid::server::listener_tasks::mesh_inner_transport_for_admin;
 use synvoid_mesh::config::MeshConfig;
 use synvoid_mesh::transport::MeshTransport;
 use synvoid_mesh::MeshCertManager;
 use synvoid_mesh::MeshTopology;
-use tokio::sync::RwLock;
 
 const TEST_TOKEN: &str = "test_admin_token_that_is_at_least_32_chars_long";
 
@@ -127,11 +126,6 @@ async fn authed_get(router: &Router, uri: &str) -> Response<Body> {
         )
         .await
         .unwrap()
-}
-
-#[test]
-fn mesh_inner_transport_for_admin_without_manager_is_none() {
-    assert!(mesh_inner_transport_for_admin(None).is_none());
 }
 
 #[tokio::test]
