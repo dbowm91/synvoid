@@ -7,6 +7,7 @@ use std::sync::Arc;
 #[cfg(feature = "mesh")]
 use std::time::Duration;
 
+#[cfg(feature = "mesh")]
 use synvoid_mesh::dht::record_store::RecordStoreManager;
 #[cfg(feature = "mesh")]
 use synvoid_mesh::dht::{CachePurgeNotice, DhtKey, NodeHealth};
