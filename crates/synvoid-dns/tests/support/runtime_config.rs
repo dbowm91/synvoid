@@ -529,7 +529,7 @@ pub struct BoundServer {
 /// so a failing test still fails for its own reason. `configure` adjusts the
 /// runtime before the bind and is re-applied to every attempt, because the
 /// candidate port differs per attempt.
-pub async fn start_bound_dns_server<F>(mut configure: F) -> BoundServer
+pub async fn start_bound_dns_server<F>(configure: F) -> BoundServer
 where
     F: FnMut(&mut synvoid_dns::runtime_config::DnsRuntimeConfig),
 {

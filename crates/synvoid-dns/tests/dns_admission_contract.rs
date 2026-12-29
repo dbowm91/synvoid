@@ -712,7 +712,7 @@ async fn a_firewall_block_is_the_same_refused_on_every_transport() {
     // from the loopback subnet rules, so `block_internal_ips` alone no longer
     // blocks local verification traffic.
     let block_rule = block_www_example_rule();
-    let blocked = support::start_bound_dns_server_with_server_patch(
+    let mut blocked = support::start_bound_dns_server_with_server_patch(
         |runtime| {
             runtime.authoritative.firewall.enabled = true;
             runtime.authoritative.firewall.block_internal_ips = false;
