@@ -64,13 +64,15 @@ There is no `quic_enable_0rtt` on `[http3]`, and `prefer_post_quantum` belongs t
 
 ## Listener admission budgets
 
-Each HTTP/3 listener allows up to 256 pending QUIC handshakes, with a
-10-second handshake deadline. An independent limit of 1,024 established
-application sessions applies after TLS succeeds and before HTTP/3 setup. When
-that second budget is full, the new connection closes with
-`H3_EXCESSIVE_LOAD` without entering HTTP/3 request handling. These limits are
-currently fixed per listener, not per site. The existing WAF and transport
-stream settings are unchanged.
+Each HTTP/3 listener shares the worker `defaults.ratelimit.global` accept
+budget with plain HTTP and HTTPS: QUIC accepts call the same
+`accept_global_rate_action()` gate before handshake work. Up to 256 pending
+QUIC handshakes may be in flight, with a 10-second handshake deadline. An
+independent limit of 1,024 established application sessions applies after TLS
+succeeds and before HTTP/3 setup. When that second budget is full, the new
+connection closes with `H3_EXCESSIVE_LOAD` without entering HTTP/3 request
+handling. These handshake and session caps are fixed per listener, not per
+site. The existing WAF and transport stream settings are unchanged.
 
 The established-session slot covers HTTP/3 setup and the connection's serve
 loop. It is returned as that loop exits, including during shutdown; QUIC's

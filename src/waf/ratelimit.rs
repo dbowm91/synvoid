@@ -410,13 +410,7 @@ impl RateLimiterManager {
     }
 }
 
-/// Result of [`RateLimiterManager::accept_global_rate_action`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AcceptGlobalRateAction {
-    Allow,
-    DropBlackhole,
-    DropLimited,
-}
+pub use synvoid_waf::access::AcceptGlobalRateAction;
 
 pub struct GlobalConnectionPermit {
     _permit: tokio::sync::OwnedSemaphorePermit,
