@@ -1,23 +1,55 @@
 //! Attach supervisor-owned shared-memory tables in unified server workers.
 //!
 //! The supervisor creates and truncates the backing files; workers must only
-//! call [`synvoid_upstream::SharedRateLimitTable::open_global`].
+//! call [`crate::upstream::SharedRateLimitTable::open_global`].
 
+use crate::upstream::SharedRateLimitTable;
 use synvoid_platform::fs::PlatformPaths;
-use synvoid_upstream::SharedRateLimitTable;
 
 use crate::waf::ratelimit::core::IP_RATE_LIMIT_SLOTS;
 
 use super::fleet_scale;
 
-#[derive(Debug, thiserror::Error)]
+/// Typed failure when a multi-worker fleet cannot attach shared rate-limit state.
+///
+/// `Display`/`Error` are manual: `thiserror` is not entitled under `src/worker` per
+/// `architecture/root_dependency_ownership.md`.
+#[derive(Debug)]
 pub enum WorkerSharedTableError {
-    #[error("multi-worker data plane requires a shared IP rate-limit table: {0}")]
-    RateLimitOpen(#[from] std::io::Error),
-    #[error(
-        "shared rate-limit table has {0} slots; expected {IP_RATE_LIMIT_SLOTS} for multi-worker"
-    )]
+    RateLimitOpen(std::io::Error),
     RateLimitSlotMismatch(usize),
+}
+
+impl std::fmt::Display for WorkerSharedTableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RateLimitOpen(err) => {
+                write!(
+                    f,
+                    "multi-worker data plane requires a shared IP rate-limit table: {err}"
+                )
+            }
+            Self::RateLimitSlotMismatch(slots) => write!(
+                f,
+                "shared rate-limit table has {slots} slots; expected {IP_RATE_LIMIT_SLOTS} for multi-worker"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WorkerSharedTableError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::RateLimitOpen(err) => Some(err),
+            Self::RateLimitSlotMismatch(_) => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for WorkerSharedTableError {
+    fn from(err: std::io::Error) -> Self {
+        Self::RateLimitOpen(err)
+    }
 }
 
 /// Open cross-worker tables before building [`crate::server::UnifiedServer`].
@@ -50,6 +82,7 @@ pub fn attach_worker_shared_tables() -> Result<(), WorkerSharedTableError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::upstream::shared_state::GLOBAL_SHARED_RATELIMIT_TABLE;
     use crate::worker::fleet_scale;
     use std::sync::Mutex;
     use tempfile::TempDir;
@@ -68,16 +101,13 @@ mod tests {
 
         fleet_scale::set_unified_worker_fleet_size(2);
         // Simulate a worker process: clear global then open_existing path.
-        {
-            use synvoid_upstream::shared_state::GLOBAL_SHARED_RATELIMIT_TABLE;
-            *GLOBAL_SHARED_RATELIMIT_TABLE.write() = None;
-        }
+        *GLOBAL_SHARED_RATELIMIT_TABLE.write() = None;
 
         SharedRateLimitTable::open_global(&path).expect("worker open_global");
         assert!(SharedRateLimitTable::get_global().is_some());
 
         fleet_scale::set_unified_worker_fleet_size(1);
-        *synvoid_upstream::shared_state::GLOBAL_SHARED_RATELIMIT_TABLE.write() = None;
+        *GLOBAL_SHARED_RATELIMIT_TABLE.write() = None;
     }
 
     #[test]

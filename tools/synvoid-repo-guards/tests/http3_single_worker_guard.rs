@@ -38,7 +38,10 @@ fn multi_worker_attaches_shared_ip_rate_limit_table() {
     let mut violations = Violations::new();
     for (file, needle) in [
         (startup.as_str(), "attach_worker_shared_tables"),
-        (shared.as_str(), "SharedRateLimitTable::open_global"),
+        (
+            shared.as_str(),
+            "upstream::SharedRateLimitTable::open_global",
+        ),
         (supervisor.as_str(), "unified_server_workers > 1"),
         (supervisor.as_str(), "shared IP rate-limit table"),
     ] {
