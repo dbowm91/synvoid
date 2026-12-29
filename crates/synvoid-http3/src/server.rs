@@ -13,6 +13,7 @@ use synvoid_metrics::WorkerMetrics;
 use synvoid_platform::socket_bind::bind_udp_reuse;
 use synvoid_proxy::Router;
 use synvoid_proxy::UpstreamClientRegistry;
+use synvoid_waf::access::AcceptGlobalRateAction;
 use synvoid_waf::{FloodDecision, FloodProtector};
 
 use crate::Http3WafBackend;
@@ -173,6 +174,20 @@ impl Http3Server {
                 incoming = endpoint.accept() => {
                     match incoming {
                         Some(conn) => {
+                            match self_arc.waf.accept_global_rate_action() {
+                                AcceptGlobalRateAction::Allow => {}
+                                AcceptGlobalRateAction::DropBlackhole => {
+                                    counter!("synvoid.http3.global_blackhole_drop").increment(1);
+                                    conn.ignore();
+                                    continue;
+                                }
+                                AcceptGlobalRateAction::DropLimited => {
+                                    counter!("synvoid.http3.global_rate_limited").increment(1);
+                                    conn.ignore();
+                                    continue;
+                                }
+                            }
+
                             let Ok(permit) = handshakes.clone().try_acquire_owned() else {
                                 counter!("synvoid.http3.handshake.rejected").increment(1);
                                 // Do not spawn work or send an extra packet at capacity.

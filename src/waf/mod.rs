@@ -647,6 +647,10 @@ impl synvoid_waf::access::WafAccess for ReloadingHttp3Waf {
             Box::new(scanner) as Box<dyn synvoid_core::streaming_waf::StreamingWafScanner>
         })
     }
+
+    fn accept_global_rate_action(&self) -> synvoid_waf::access::AcceptGlobalRateAction {
+        self.handle.load().rate_limiter.accept_global_rate_action()
+    }
 }
 
 #[async_trait]
@@ -2195,6 +2199,10 @@ impl synvoid_waf::access::WafAccess for WafCore {
     fn streaming(&self) -> Option<Box<dyn synvoid_core::streaming_waf::StreamingWafScanner>> {
         WafCore::streaming(self)
             .map(|s| Box::new(s) as Box<dyn synvoid_core::streaming_waf::StreamingWafScanner>)
+    }
+
+    fn accept_global_rate_action(&self) -> synvoid_waf::access::AcceptGlobalRateAction {
+        self.rate_limiter.accept_global_rate_action()
     }
 }
 

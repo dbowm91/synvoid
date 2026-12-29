@@ -159,11 +159,12 @@ not after a fixed `blackhole_duration_secs`.
 
 ## Global rate limit on reverse-proxy listeners
 
-Plain HTTP and HTTPS accept loops apply the same **global sliding-window**
-check as the optional raw TCP listener: each accepted connection calls
-`check_global()` on the worker `RateLimiterManager` before per-connection work
-starts. When the global limiter is in **blackhole** mode, accepts are dropped
-without spawning a handler.
+Plain HTTP, HTTPS, and HTTP/3 QUIC accept loops apply the same **global
+sliding-window** check as the optional raw TCP listener: each accepted
+connection calls `accept_global_rate_action()` on the worker
+`RateLimiterManager` (via the HTTP/3 `WafAccess` hook) before per-connection
+handshake work starts. When the global limiter is in **blackhole** mode,
+accepts are dropped without spawning a handler.
 
 Operator knobs are unchanged — tune `[defaults.ratelimit.global]` /
 `blackhole_entry_threshold` semantics documented above. This does **not**
@@ -238,6 +239,8 @@ synvoid.http.global_blackhole_drop          # HTTP accept dropped in global blac
 synvoid.http.global_rate_limited            # HTTP accept dropped by global window
 synvoid.tls.global_blackhole_drop           # HTTPS accept dropped in global blackhole
 synvoid.tls.global_rate_limited             # HTTPS accept dropped by global window
+synvoid.http3.global_blackhole_drop         # HTTP/3 accept dropped in global blackhole
+synvoid.http3.global_rate_limited           # HTTP/3 accept dropped by global window
 ```
 
 ## Tuning Guidelines
