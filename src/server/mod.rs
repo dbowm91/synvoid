@@ -885,28 +885,15 @@ impl UnifiedServer {
     }
 }
 
-/// Whether the running configuration enables runtime mesh.
-///
-/// `MainConfig.mesh` exists only in mesh builds, but *whether a reload is
-/// allowed* must not depend on the build profile: a mesh-capable binary with
-/// mesh disabled applies policy exactly like a non-mesh binary.
-#[cfg(feature = "mesh")]
-fn runtime_mesh_enabled(cfg: &ConfigManager) -> bool {
-    cfg.main.mesh.as_ref().map(|m| m.enabled).unwrap_or(false)
-}
-
-#[cfg(not(feature = "mesh"))]
-fn runtime_mesh_enabled(_cfg: &ConfigManager) -> bool {
-    false
-}
-
 /// Reload configuration and rebuild the WAF policy served from `waf`.
 ///
 /// This is the single reload implementation for the unified server, the
 /// supervisor's IPC reload and the worker-local admin route: one place decides
 /// how config becomes policy, so they cannot diverge. The function re-reads
-/// `main.toml` and every site file, refuses at runtime when mesh is enabled,
-/// and reports what it could not apply. Listener sockets remain startup state —
+/// `main.toml` and every site file and reports what it could not apply.
+/// `[mesh]` identity and transport changes are included in `restart_required`;
+/// WAF policy, sites, and routing reload while mesh runtime stays bound to
+/// startup. Listener sockets remain startup state —
 /// a startup-only change is reported through `restart_required` rather than
 /// silently ignored, while the policy part of the same edit is still applied.
 pub async fn reload_waf_policy(
