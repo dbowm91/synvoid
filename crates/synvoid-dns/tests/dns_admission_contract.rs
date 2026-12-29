@@ -358,12 +358,13 @@ fn is_bind_conflict(message: &str) -> bool {
 async fn start_dot(
     provider: Arc<dyn SecureTransportConfig>,
     runtime: synvoid_dns::DnsRuntimeConfig,
+    extra_firewall_rules: &[DnsFirewallRule],
 ) -> (DotServer, SocketAddr) {
     let mut last_conflict = String::new();
     for _ in 0..BIND_ATTEMPTS {
         let port = candidate_port();
         let mut server = DotServer::new(support::dot_on(port), Some(Arc::clone(&provider)));
-        server.set_dns_server(encrypted_dns_server(&runtime));
+        server.set_dns_server(encrypted_dns_server(&runtime, extra_firewall_rules));
         match server.start().await {
             Ok(()) => return (server, SocketAddr::from(([127, 0, 0, 1], port))),
             Err(error) if is_bind_conflict(&error) => last_conflict = error,
@@ -376,12 +377,13 @@ async fn start_dot(
 async fn start_doh(
     provider: Arc<dyn SecureTransportConfig>,
     runtime: synvoid_dns::DnsRuntimeConfig,
+    extra_firewall_rules: &[DnsFirewallRule],
 ) -> (DohServer, SocketAddr) {
     let mut last_conflict = String::new();
     for _ in 0..BIND_ATTEMPTS {
         let port = candidate_port();
         let mut server = DohServer::new(support::doh_on(port), Some(Arc::clone(&provider)));
-        server.set_dns_server(encrypted_dns_server(&runtime));
+        server.set_dns_server(encrypted_dns_server(&runtime, extra_firewall_rules));
         match server.start().await {
             Ok(()) => return (server, SocketAddr::from(([127, 0, 0, 1], port))),
             Err(error) if is_bind_conflict(&error) => last_conflict = error,
@@ -457,11 +459,12 @@ impl QuicClient {
 async fn start_doq(
     provider: Arc<dyn SecureTransportConfig>,
     runtime: synvoid_dns::DnsRuntimeConfig,
+    extra_firewall_rules: &[DnsFirewallRule],
 ) -> (tokio::task::JoinHandle<()>, SocketAddr) {
     for _ in 0..BIND_ATTEMPTS {
         let port = candidate_port();
         let mut server = DoqServer::new(support::doq_on(port), Some(Arc::clone(&provider)));
-        server.set_dns_server(encrypted_dns_server(&runtime));
+        server.set_dns_server(encrypted_dns_server(&runtime, extra_firewall_rules));
         let handle = tokio::spawn(async move {
             let _ = server.start().await;
         });
@@ -504,12 +507,33 @@ fn runtime_with(
 
 /// A `DnsServer` for the encrypted listeners: same runtime as the test, with
 /// the test zone loaded so an admitted query has something to answer.
-fn encrypted_dns_server(runtime: &synvoid_dns::DnsRuntimeConfig) -> DnsServer {
-    let server = DnsServer::new(runtime.clone(), None, None);
+fn encrypted_dns_server(
+    runtime: &synvoid_dns::DnsRuntimeConfig,
+    extra_firewall_rules: &[DnsFirewallRule],
+) -> DnsServer {
+    let mut server = DnsServer::new(runtime.clone(), None, None);
+    for rule in extra_firewall_rules {
+        server
+            .add_firewall_rule(rule.clone())
+            .expect("add an extra firewall rule before the encrypted listener starts");
+    }
     server
         .load_zones(vec![support::zone_spec(ORIGIN)])
         .expect("load the test zone");
     server
+}
+
+fn block_www_example_rule() -> DnsFirewallRule {
+    DnsFirewallRule {
+        id: "block-www".to_string(),
+        rule_type: DnsFirewallRuleType::Domain,
+        action: DnsFirewallAction::Block,
+        target: "www.example.com".to_string(),
+        ttl: 300,
+        created_at: 0,
+        expires_at: None,
+        enabled: true,
+    }
 }
 
 fn dedicated_rate_limit(runtime: &mut synvoid_dns::DnsRuntimeConfig) {
@@ -684,12 +708,21 @@ async fn a_firewall_block_is_the_same_refused_on_every_transport() {
     );
     open.server.shutdown_runtime();
 
-    // Firewall enabled installs the loopback subnet rule, so every transport
-    // sees the same block for a loopback client.
-    let mut blocked = support::start_bound_dns_server(|runtime| {
-        runtime.authoritative.firewall.enabled = true;
-        runtime.authoritative.firewall.block_internal_ips = true;
-    })
+    // A domain block is exercised on every transport. Loopback clients are exempt
+    // from the loopback subnet rules, so `block_internal_ips` alone no longer
+    // blocks local verification traffic.
+    let block_rule = block_www_example_rule();
+    let mut blocked = support::start_bound_dns_server_with_server_patch(
+        |runtime| {
+            runtime.authoritative.firewall.enabled = true;
+            runtime.authoritative.firewall.block_internal_ips = false;
+        },
+        |server| {
+            server
+                .add_firewall_rule(block_rule.clone())
+                .expect("inject a deterministic block rule");
+        },
+    )
     .await;
     blocked
         .server
@@ -714,24 +747,40 @@ async fn a_firewall_block_is_the_same_refused_on_every_transport() {
 
     let encrypted_runtime = runtime_with(|runtime| {
         runtime.authoritative.firewall.enabled = true;
-        runtime.authoritative.firewall.block_internal_ips = true;
+        runtime.authoritative.firewall.block_internal_ips = false;
     });
+    let block_rules = [block_rule.clone()];
 
-    let (_dot, dot_addr) = start_dot(Arc::clone(&provider), encrypted_runtime.clone()).await;
+    let (_dot, dot_addr) = start_dot(
+        Arc::clone(&provider),
+        encrypted_runtime.clone(),
+        &block_rules,
+    )
+    .await;
     let mut dot_stream = tls_connect(dot_addr, &[]).await.expect("DoT handshake");
     let dot_response = tcp_exchange(&mut dot_stream, &a_query(0x7003, "www.example.com"))
         .await
         .expect("DoT exchange")
         .expect("DoT firewall refusal is a response");
 
-    let (_doh, doh_addr) = start_doh(Arc::clone(&provider), encrypted_runtime.clone()).await;
+    let (_doh, doh_addr) = start_doh(
+        Arc::clone(&provider),
+        encrypted_runtime.clone(),
+        &block_rules,
+    )
+    .await;
     let (doh_status, doh_body) = doh_query(doh_addr, &a_query(0x7004, "www.example.com"))
         .await
         .expect("DoH exchange");
     assert_eq!(doh_status, StatusCode::OK, "a DNS error is still HTTP 200");
     let doh_response = doh_body;
 
-    let (doq_handle, doq_addr) = start_doq(Arc::clone(&provider), encrypted_runtime.clone()).await;
+    let (doq_handle, doq_addr) = start_doq(
+        Arc::clone(&provider),
+        encrypted_runtime.clone(),
+        &block_rules,
+    )
+    .await;
     let (quic_client, doq_response) = doq_query_once(doq_addr, &a_query(0x7005, "www.example.com"))
         .await
         .expect("DoQ exchange");
@@ -763,6 +812,86 @@ async fn a_firewall_block_is_the_same_refused_on_every_transport() {
 
     blocked.server.shutdown_runtime();
     doq_handle.abort();
+}
+
+#[test]
+fn block_internal_ips_allows_loopback_and_public_refuses_private_at_admission() {
+    use std::net::IpAddr;
+    use std::sync::Arc as StdArc;
+
+    use parking_lot::RwLock;
+    use synvoid_dns::firewall::DnsFirewall;
+    use synvoid_dns::runtime_config::DnsFirewallRuntimeConfig;
+
+    let (zones, zone_trie, ecs) = support::setup();
+    let config = DnsFirewallRuntimeConfig {
+        enabled: true,
+        block_internal_ips: true,
+        block_zone_transfers: false,
+    };
+    let firewall = StdArc::new(RwLock::new(
+        DnsFirewall::from_runtime(&config).expect("built-in internal subnet rules"),
+    ));
+    let context = synvoid_dns::server::QueryContext {
+        zones: &zones,
+        zone_trie: &zone_trie,
+        geoip_lookup: None,
+        min_geo_ttl: 0,
+        negative_cache_ttl: 300,
+        cache: None,
+        dnssec: None,
+        signer_name: None,
+        query_validator: None,
+        firewall: Some(&firewall),
+        connection_limits: None,
+        max_idle_time: None,
+        zone_transfer: None,
+        ecs_filter_config: &ecs,
+        rate_limiter: None,
+        rrl_enabled: false,
+        update_handler: None,
+        notify_handler: None,
+        query_coalescer: None,
+        dns64_translator: None,
+        acme_dns_challenges: None,
+        cookie_server: None,
+        #[cfg(feature = "mesh")]
+        mesh_registry: None,
+    };
+
+    let query = a_query(0x7200, "www.example.com");
+
+    match admit(
+        &query,
+        IpAddr::from([127, 0, 0, 1]),
+        TransportKind::Udp,
+        &context,
+    ) {
+        Admission::Allow(_) => {}
+        _ => panic!("loopback must be allowed with block_internal_ips enabled"),
+    }
+
+    match admit(
+        &query,
+        "203.0.113.1".parse().unwrap(),
+        TransportKind::Udp,
+        &context,
+    ) {
+        Admission::Allow(_) => {}
+        _ => panic!("a public client must be allowed"),
+    }
+
+    match admit(
+        &query,
+        "10.4.5.6".parse().unwrap(),
+        TransportKind::Udp,
+        &context,
+    ) {
+        Admission::Reply(reply) => {
+            assert_eq!(response_rcode(&reply), RCODE_REFUSED);
+        }
+        _ => panic!("a private-range client must be refused, not allowed or dropped"),
+    }
 }
 
 /// A firewall rule that blocks a qname is evaluated before the cache, so a
@@ -930,7 +1059,7 @@ async fn a_rate_limited_client_is_refused_on_every_transport() {
         let certificate = test_certificate();
         let provider = StubProvider::from_certificate(&certificate);
         let runtime = runtime_with(dedicated_rate_limit);
-        let (_dot, addr) = start_dot(Arc::clone(&provider), runtime).await;
+        let (_dot, addr) = start_dot(Arc::clone(&provider), runtime, &[]).await;
         let mut stream = tls_connect(addr, &[]).await.expect("DoT handshake");
         for (index, id) in [0x8200u16, 0x8201, 0x8202].iter().enumerate() {
             let response = tcp_exchange(&mut stream, &a_query(*id, "rate.example.com"))
@@ -950,7 +1079,7 @@ async fn a_rate_limited_client_is_refused_on_every_transport() {
         let certificate = test_certificate();
         let provider = StubProvider::from_certificate(&certificate);
         let runtime = runtime_with(dedicated_rate_limit);
-        let (_doh, addr) = start_doh(Arc::clone(&provider), runtime).await;
+        let (_doh, addr) = start_doh(Arc::clone(&provider), runtime, &[]).await;
         let (mut sender, driver) = doh_connect(addr).await.expect("DoH handshake");
         for (index, id) in [0x8300u16, 0x8301, 0x8302].iter().enumerate() {
             let (status, body) = doh_send(&mut sender, &a_query(*id, "rate.example.com"))
@@ -975,7 +1104,7 @@ async fn a_rate_limited_client_is_refused_on_every_transport() {
         let certificate = test_certificate();
         let provider = StubProvider::from_certificate(&certificate);
         let runtime = runtime_with(dedicated_rate_limit);
-        let (handle, addr) = start_doq(Arc::clone(&provider), runtime).await;
+        let (handle, addr) = start_doq(Arc::clone(&provider), runtime, &[]).await;
         let client = QuicClient::connect(addr).await.expect("DoQ handshake");
         for (index, id) in [0x8400u16, 0x8401, 0x8402].iter().enumerate() {
             let response = client
@@ -1011,7 +1140,7 @@ async fn the_encrypted_connection_cap_refuses_the_n_plus_first_and_recovers() {
         // keep the cache out of this test and assert the live path directly.
         runtime.authoritative.cache.enabled = false;
     });
-    let (_dot, addr) = start_dot(Arc::clone(&provider), runtime).await;
+    let (_dot, addr) = start_dot(Arc::clone(&provider), runtime, &[]).await;
 
     // First connection holds the only permit and is served.
     let mut first = tls_connect(addr, &[]).await.expect("first DoT handshake");

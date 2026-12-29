@@ -71,8 +71,9 @@ pub use runtime_config::{
     authoritative_runtime, circuit_breaker_runtime, disabled_doh, disabled_doq, disabled_dot,
     dns_runtime, dns_runtime_on, dnssec_enabled_runtime, dnssec_runtime, doh_on, doq_on, dot_on,
     recursive_cache_runtime, recursive_disabled, recursive_runtime, recursive_runtime_on,
-    recursive_with_acl, recursive_with_upstreams, start_bound_dns_server, tsig_key, zone_spec,
-    AuthoritativeRuntimeBuilder, BoundServer, UNBOUND_TEST_PORT,
+    recursive_with_acl, recursive_with_upstreams, start_bound_dns_server,
+    start_bound_dns_server_with_server_patch, tsig_key, zone_spec, AuthoritativeRuntimeBuilder,
+    BoundServer, UNBOUND_TEST_PORT,
 };
 #[allow(unused_imports)]
 pub use zone::{build_test_zone, update_soa_value, zone_with_records, zone_with_soa};
