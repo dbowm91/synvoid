@@ -272,11 +272,8 @@ mod tests {
         ));
         let cfg = MainConfig::default_config();
         let mgr = Arc::new(crate::plugin::PluginManager::new());
-        let router = RouterHandle::new(assemble_router(
-            &cfg,
-            std::collections::HashMap::new(),
-            mgr,
-        ));
+        let router =
+            RouterHandle::new(assemble_router(&cfg, std::collections::HashMap::new(), mgr));
         // Neither metrics nor drain present → None (preserves old semantics).
         assert!(assemble_http_runtime_context(&waf, &router, &None, &None).is_none());
     }
