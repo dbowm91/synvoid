@@ -469,6 +469,15 @@ fn enforce_production_gate(caller_allowed_dirs: &[String]) -> Result<(), UnsafeN
     config.validate_for_load(caller_allowed_dirs)
 }
 
+/// Merge caller-supplied path allowlist with the global config (same rule as
+/// `validate_for_load`: an empty caller slice inherits `allowed_dirs`).
+fn resolve_allowed_dirs(caller_allowed_dirs: &[String]) -> Vec<String> {
+    if !caller_allowed_dirs.is_empty() {
+        return caller_allowed_dirs.to_vec();
+    }
+    get_global_unsafe_native_config().allowed_dirs.clone()
+}
+
 // ─── Main load function ──────────────────────────────────────────────────────
 
 /// Load an unsafe native extension from a shared library file.
@@ -505,7 +514,8 @@ pub fn load_plugin(
     }
 
     // ── Path validation ──────────────────────────────────────────────────────
-    let canonical_path = match validate_plugin_path(path, allowed_dirs) {
+    let path_allowed_dirs = resolve_allowed_dirs(allowed_dirs);
+    let canonical_path = match validate_plugin_path(path, &path_allowed_dirs) {
         Ok(p) => p,
         Err(e) => {
             record_audit_event(UnsafeNativeAuditEventKind::LoadRejectedPath {
@@ -893,6 +903,36 @@ mod tests {
         );
 
         cleanup(&dir);
+        cleanup(&outside);
+    }
+
+    /// Path-prefix enforcement must inherit global `allowed_dirs` when the caller
+    /// passes an empty slice (matches `load_axum_plugin` / hot-reload paths).
+    #[test]
+    fn test_path_outside_global_allowed_dirs_rejected_with_empty_caller() {
+        let allowed = temp_dir();
+        let outside = temp_dir();
+        let so_path = outside.join("test.so");
+        fs::write(&so_path, b"fake").unwrap();
+
+        let config = UnsafeNativeExtensionConfig {
+            enabled: true,
+            production_mode_override: Some(false),
+            allowed_dirs: vec![allowed.to_str().unwrap().to_string()],
+            ..Default::default()
+        };
+        set_global_unsafe_native_config(config);
+
+        let result = load_plugin(&so_path, &[], None);
+        assert!(result.is_err());
+        let msg = format!("{:?}", result.unwrap_err());
+        assert!(
+            msg.contains("not within any allowed directory"),
+            "Expected path rejection via global allowed_dirs, got: {}",
+            msg
+        );
+
+        cleanup(&allowed);
         cleanup(&outside);
     }
 

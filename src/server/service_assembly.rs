@@ -91,6 +91,7 @@ pub(crate) fn assemble_plugin_runtime(main_config: &MainConfig) -> PluginRuntime
 
     let mut owner = PluginRuntimeOwner::new(Arc::new(crate::plugin::PluginManager::new()));
     owner.load_configured_plugins(&main_config.plugins.wasm.plugins);
+    owner.load_configured_unsafe_native_extensions(&main_config.plugins.unsafe_native);
 
     if let Some(plugin_cfg) = main_config.plugins.wasm.plugins.first() {
         let plugin_dir = std::path::Path::new(&plugin_cfg.path)
