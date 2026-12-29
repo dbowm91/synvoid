@@ -7,7 +7,6 @@ use crate::config::ConfigManager;
 use crate::config::{Http3Config, TunnelConfig};
 use crate::http::HttpServer;
 use crate::proxy::RouterHandle;
-use crate::router::Router;
 use crate::tcp::listener::TcpListenerPool;
 use crate::udp::listener::UdpListenerPool;
 
@@ -849,7 +848,7 @@ impl UnifiedServer {
         let mut server = Http3Server::new(
             plan.addr,
             http3_config,
-            state.router.load(),
+            (*state.router.load()).clone(),
             Arc::new(crate::waf::ReloadingHttp3Waf::new(state.waf.clone())),
             main_config,
             shutdown_rx,

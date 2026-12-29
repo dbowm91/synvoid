@@ -20,7 +20,7 @@ use crate::worker::drain_state::WorkerDrainState;
 use synvoid_config::http::HttpConfig;
 use synvoid_config::MainConfig;
 use synvoid_metrics::WorkerMetrics;
-use synvoid_proxy::{Router, RouterHandle, UpstreamClientRegistry};
+use synvoid_proxy::{RouterHandle, UpstreamClientRegistry};
 use synvoid_waf::{FloodDecision, FloodProtector};
 
 #[cfg(feature = "mesh")]
