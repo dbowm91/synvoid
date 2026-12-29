@@ -39,6 +39,5 @@ pub use synvoid_platform::windows::wintun;
 pub use synvoid_platform::{
     is_admin_required_for_tun, is_daemonize_supported, is_reuse_port_supported,
     is_sandbox_supported, is_signals_supported, is_socket_fd_passing_supported, is_tun_supported,
-    platform, Platform,
-    PlatformError,
+    platform, Platform, PlatformError,
 };

@@ -316,11 +316,7 @@ pub fn Settings(props: &SettingsProps) -> Html {
         );
         m.insert(
             "tunnel".to_string(),
-            vec![
-                ("tunnel", "tunnel"),
-                ("quic", "tunnel"),
-                ("mesh", "tunnel"),
-            ],
+            vec![("tunnel", "tunnel"), ("quic", "tunnel"), ("mesh", "tunnel")],
         );
         m.insert(
             "plugins".to_string(),

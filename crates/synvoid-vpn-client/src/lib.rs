@@ -227,12 +227,9 @@ impl VpnClient {
 
         for mapping in &self.config.port_mappings {
             let local_mapping = LocalPortMapping {
-                local_addr: format!(
-                    "{}:{}",
-                    self.config.local_bind_host, mapping.local_port
-                )
-                .parse()
-                .map_err(|e| format!("Invalid local address: {}", e))?,
+                local_addr: format!("{}:{}", self.config.local_bind_host, mapping.local_port)
+                    .parse()
+                    .map_err(|e| format!("Invalid local address: {}", e))?,
                 remote_port: mapping.remote_port,
                 protocol: match mapping.protocol {
                     config::Protocol::Tcp => Protocol::Tcp,
