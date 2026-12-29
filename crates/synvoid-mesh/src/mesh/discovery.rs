@@ -634,7 +634,7 @@ impl MeshDiscovery {
                         nonce: Some(MeshMessage::generate_nonce()),
                         is_trusted: self.config.is_trusted_node(),
                         quic_port: Some(self.config.get_quic_port()),
-                        wireguard_port: self.config.get_advertised_wireguard_port(),
+                        wireguard_port: None,
                         public_key: self.config.signing_public_key().map(|s| s.into()),
                     });
                 }
@@ -654,7 +654,7 @@ impl MeshDiscovery {
                     nonce: Some(MeshMessage::generate_nonce()),
                     is_trusted: self.config.is_trusted_node(),
                     quic_port: Some(self.config.get_quic_port()),
-                    wireguard_port: self.config.get_advertised_wireguard_port(),
+                    wireguard_port: None,
                     public_key: self.config.signing_public_key().map(|s| s.into()),
                 })
             }

@@ -151,7 +151,7 @@ async fn get_status(State(state): State<Arc<VpnState>>) -> Json<StatusResponse> 
         connected,
         server: config.server_host.clone(),
         port: config.server_port,
-        transport: format!("{:?}", config.transport),
+        transport: "quic".to_string(),
         client_id: config.client_id.clone(),
         port_mappings,
         bytes_sent: stats.bytes_sent,
@@ -195,7 +195,10 @@ async fn connect(
 
     if let Some(t) = req.transport {
         if t.eq_ignore_ascii_case("wireguard") {
-            config = config.with_transport(synvoid::vpn_client::TransportType::WireGuard);
+            return Json(serde_json::json!({
+                "status": "error",
+                "message": "WireGuard transport was removed; use QUIC"
+            }));
         }
     }
 
@@ -408,10 +411,8 @@ fn get_dashboard_html() -> &'static str {
                     </div>
                     <div class="form-group">
                         <label>Transport</label>
-                        <select id="transport">
-                            <option value="quic">QUIC</option>
-                            <option value="wireguard">WireGuard</option>
-                        </select>
+                        <input type="hidden" id="transport" value="quic">
+                        <p class="hint">Transport: QUIC (fixed)</p>
                     </div>
                 </div>
                 <div class="form-group">

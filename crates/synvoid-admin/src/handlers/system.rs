@@ -108,9 +108,6 @@ pub async fn get_capabilities<S: AdminStateProvider>(
     #[cfg(feature = "macos-sandbox")]
     features.push("macOS Sandbox".to_string());
 
-    #[cfg(feature = "wireguard")]
-    features.push("WireGuard".to_string());
-
     Ok(Json(CapabilitiesResponse {
         features,
         platform: std::env::consts::OS.to_string(),

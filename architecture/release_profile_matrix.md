@@ -27,7 +27,6 @@ The **CI profile** is used for routine correctness testing. It avoids expensive 
 | `dns` | Yes | **Supported** | DNSSEC, DoT/DoH/DoQ, zone management |
 | `erased_pool` | Yes | **Supported** | Type-erased HTTP client pool |
 | `swagger-ui` | Yes | **Supported** | OpenAPI documentation UI |
-| `wireguard` | No | **Supported** | WireGuard VPN tunnel |
 | `icmp-filter` | Yes | **Supported** | ICMP flood filtering (nftables/pf/winfw); composition wires `IcmpFilterManager` at worker startup |
 | `icmp-ebpf` | No | **Beta** | eBPF XDP/TC ICMP filter (Linux only, requires kernel BTF + root). **Crate-scoped feature of `synvoid-icmp-filter`, not a root feature.** Compiles cleanly, returns explicit error at runtime when unavailable |
 | `flood-ebpf` | Yes | **Supported** | Root default feature: `aya` + admin flag; Linux runtime tries XDP with userspace fallback |
@@ -35,7 +34,6 @@ The **CI profile** is used for routine correctness testing. It avoids expensive 
 | `audit` | No | **Supported** | Audit logging |
 | `post-quantum` | No | **Beta** | Post-quantum TLS key exchange |
 | `verify-pq` | No | **Beta** | Post-quantum verification |
-| `tun-rs` | No | **Supported** | TUN device support |
 | `buffer` | No | **Supported** | Buffer pool |
 | `rkyv` | No | **Supported** | Rkyv serialization |
 | `macos-sandbox` | No | **Experimental** | macOS Seatbelt via deprecated `sandbox_init` (opt-in; not App Sandbox) |
@@ -51,13 +49,13 @@ The **CI profile** is used for routine correctness testing. It avoids expensive 
 
 | Platform | CI Verification | Build Features | Test Suite |
 |----------|----------------|----------------|------------|
-| Linux x86_64 (glibc) | Routine (`cargo xtask verify`) | `wireguard,icmp-filter` | Full |
-| Linux x86_64 (musl) | Routine (`cargo xtask verify`) | `wireguard,icmp-filter` | Full |
-| Linux aarch64 | Manual local | `wireguard` | Cross-compile only |
-| macOS x86_64 | Manual local | `wireguard` | Cross-compile only |
-| macOS aarch64 | Manual local | `wireguard` | Cross-compile only |
-| Windows x86_64 | Manual local | `wireguard` | Cross-compile only |
-| FreeBSD x86_64 | Manual local | `wireguard` | Build + limited tests |
+| Linux x86_64 (glibc) | Routine (`cargo xtask verify`) | `icmp-filter` | Full |
+| Linux x86_64 (musl) | Routine (`cargo xtask verify`) | `icmp-filter` | Full |
+| Linux aarch64 | Manual local | — | Cross-compile only |
+| macOS x86_64 | Manual local | — | Cross-compile only |
+| macOS aarch64 | Manual local | — | Cross-compile only |
+| Windows x86_64 | Manual local | — | Cross-compile only |
+| FreeBSD x86_64 | Manual local | — | Build + limited tests |
 
 ## eBPF Feature Classification
 

@@ -1,6 +1,6 @@
 # Tunnel Support
 
-> **Note:** WireGuard support is feature-gated (`wireguard` feature). The kernel backend is stubbed (`is_kernel_wireguard_available()` hardcodes `false`, and no `wireguard-control` dependency exists); the userspace boringtun backend is implemented but only reachable when a TUN device is present. QUIC Tunnels are the primary production transport for site-to-site connectivity.
+> **Note:** Site-to-site and node-to-origin connectivity use **QUIC tunnels** and **mesh** transport only. In-tree WireGuard has been removed (classical EC crypto; prior implementation was incomplete).
 
 SynVoid supports multiple tunnel types for site-to-site connectivity and WAF clustering:
 
@@ -141,24 +141,9 @@ synvoid_tunnel_udp_tunnels_active
 synvoid_tcp_quic_tunnel_streams_opened
 synvoid_tcp_quic_tunnel_streams_closed
 
-# WireGuard (stubbed backend — metrics exist, functionality does not)
-synvoid_tunnel_wireguard_running
-synvoid_tunnel_wireguard_server_enabled
 ```
 
 Note the earlier `synvoid_tunnel_quic_sessions` name does not exist; the session gauges are `synvoid_tunnel_quic_server_active_sessions` and `synvoid_tunnel_quic_client_sessions`.
-
-## WireGuard (Feature-Gated, Stubbed)
-
-WireGuard support is behind the `wireguard` Cargo feature (which pulls in `defguard_boringtun`; `wireguard-control` is **not** a dependency in the current manifest). The kernel backend is stubbed; the userspace backend is implemented but gated on TUN availability:
-
-- **Kernel backend** (`wireguard/kernel.rs`): `is_kernel_wireguard_available()` returns a hardcoded `false`, and `get_wireguard_stats` returns an error. No `wireguard-control` / netlink dependency exists.
-- **Userspace backend** (`wireguard/userspace.rs`): Uses `defguard_boringtun` for Noise framing with a working `start_boringtun()` path. It is selected only when `is_userspace_available()` is true, which requires both the `wireguard` feature and a TUN device node (`/dev/net/tun` on Linux, `/dev/tun` on macOS/BSD; always false on other platforms).
-- **TUN device** (`wireguard/tun.rs`): Linux/BSD/macOS paths attempt a real TUN open; the remaining platforms return `io::ErrorKind::Unsupported` / `Unsupported` errors with "TUN support requires platform-specific dependencies (not yet available)".
-
-So on a Linux host with `/dev/net/tun` and `--features wireguard`, the userspace backend is reachable; on a host without a TUN node, or without the feature, WireGuard remains unavailable.
-
-To compile with the WireGuard feature: `cargo check -p synvoid-tunnel --features wireguard`
 
 ## Use Cases
 

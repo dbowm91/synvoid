@@ -61,7 +61,7 @@ The `synvoid-config` crate (`crates/synvoid-config/`) owns configuration loading
 | Module | File | Responsibility |
 |--------|------|----------------|
 | **network** | `network.rs` | TCP/UDP defaults, Tarpit configuration |
-| **tunnel** | `tunnel.rs` | WireGuard VPN, QUIC tunnel, mesh integration |
+| **tunnel** | `tunnel.rs` | QUIC tunnel, mesh integration |
 | **mesh** | `mesh.rs` | DHT/mesh networking, node identity, routing |
 
 ### Protection & Traffic Modules
@@ -122,7 +122,7 @@ pub struct MainConfig {
     pub security: MainSecurityConfig,   // IPC signing, security headers
     pub geoip: GeoIpConfig,             // GeoIP database + country allow/block (Phase 138; `enabled` defaults false)
     pub static_config: Option<MainStaticConfig>,
-    pub tunnel: TunnelConfig,           // WireGuard + QUIC tunnel
+    pub tunnel: TunnelConfig,           // QUIC tunnel + optional mesh
     pub plugins: PluginConfig,          // WASM plugin configuration
     pub serverless: ServerlessConfig,   // Serverless function config
     pub upgrade: Option<UpgradeConfig>,
@@ -600,13 +600,11 @@ rkyv = []          # Rkyv serialization (optional)
 | `socket-handoff` | Socket handoff support | None | **On** |
 | `erased_pool` | Erased connection pool | None | **On** |
 | `swagger-ui` | OpenAPI Swagger UI | `utoipa-swagger-ui` | **On** |
-| `wireguard` | WireGuard VPN tunnel | `defguard_boringtun` | **Off** |
 | `flood-ebpf` | eBPF SYN flood protection (Linux XDP attempt + userspace fallback) | `aya` | **On** (default) |
 | `origin_key_exchange` | Origin key exchange protocol | None | **Off** |
 | `audit` | Audit logging enhancements | None | **Off** |
 | `post-quantum` | Post-quantum TLS | `rustls-post-quantum` | **Off** |
 | `verify-pq` | Post-quantum verification | None | **Off** |
-| `tun-rs` | TUN interface support | None | **Off** |
 | `buffer` | Buffer pool (via synvoid-utils) | `synvoid-utils/buffer` | **Off** |
 | `rkyv` | Rkyv serialization | None | **Off** |
 | `macos-sandbox` | macOS Seatbelt (experimental, deprecated `sandbox_init`) | None | **Off** |

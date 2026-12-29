@@ -3,10 +3,7 @@ mod events;
 mod local_listener;
 mod stats;
 
-pub use config::{
-    ClientPortMapping, ReconnectConfig, TransportType, VpnClientConfig,
-    WireGuardClientTransportConfig,
-};
+pub use config::{ClientPortMapping, ReconnectConfig, VpnClientConfig};
 pub use events::{VpnEvent, VpnEventCallback};
 pub use local_listener::{LocalListener, LocalPortMapping, Protocol};
 pub use stats::{VpnStats, VpnStatsTracker};
@@ -18,33 +15,23 @@ use std::time::Duration;
 use dashmap::DashMap;
 use metrics::{counter, gauge};
 use quinn::Connection;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::broadcast;
 
-use synvoid_platform::{self as platform, Platform};
+use synvoid_platform::Platform;
 use synvoid_tunnel::quic::framing::{read_message_default, write_message};
 use synvoid_tunnel::quic::messages::{DatagramCapabilities, PortMapping, TunnelMessage};
 use synvoid_tunnel::quic::validation::JitteredBackoff;
 use synvoid_tunnel::quic::QuicRuntime;
-use synvoid_tunnel::wireguard::WireGuardRuntime;
-use synvoid_tunnel::TunnelTransport;
 
 #[derive(Debug, Clone)]
 pub struct PlatformInfo {
     pub platform: Platform,
-    pub tun_available: bool,
-    pub wireguard_supported: bool,
-}
-
-pub enum VpnConnection {
-    Quic { session: VpnSession },
-    WireGuard,
 }
 
 pub struct VpnClient {
     config: VpnClientConfig,
-    quic_runtime: Option<Arc<QuicRuntime>>,
-    wg_runtime: Option<Arc<Mutex<WireGuardRuntime>>>,
-    connection: Option<VpnConnection>,
+    quic_runtime: Arc<QuicRuntime>,
+    session: Option<VpnSession>,
     local_listeners: Arc<DashMap<String, LocalListener>>,
     shutdown_tx: broadcast::Sender<()>,
     event_callback: Option<VpnEventCallback>,
@@ -80,53 +67,15 @@ impl VpnClient {
     pub fn new(config: VpnClientConfig) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (shutdown_tx, _) = broadcast::channel(1);
 
-        if config.transport == TransportType::WireGuard
-            && !platform::is_wireguard_userspace_supported()
-        {
-            return Err(format!(
-                "WireGuard is not supported on this platform ({}). Use QUIC transport instead.",
-                platform::platform().libc_name()
-            )
-            .into());
-        }
-
-        if config.transport == TransportType::WireGuard && !platform::is_tun_supported() {
-            tracing::warn!(
-                "TUN support not detected on this platform. WireGuard may not work properly. \
-                Consider using QUIC transport instead."
-            );
-        }
-
-        if config.transport == TransportType::WireGuard && platform::is_admin_required_for_tun() {
-            tracing::info!("WireGuard requires administrator/root privileges on this platform");
-        }
-
-        let quic_runtime = if config.transport == TransportType::Quic {
-            let quic_config = config.to_quic_config();
-            let runtime = QuicRuntime::new(quic_config)?
-                .with_timeouts(300, 25)
-                .with_connect_timeout(config.connect_timeout_ms);
-            Some(Arc::new(runtime))
-        } else {
-            None
-        };
-
-        let wg_runtime = if config.transport == TransportType::WireGuard {
-            if let Some(ref wg_config) = config.wireguard {
-                let runtime = WireGuardRuntime::new(wg_config.to_wireguard_config())?;
-                Some(Arc::new(Mutex::new(runtime)))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let quic_config = config.to_quic_config();
+        let runtime = QuicRuntime::new(quic_config)?
+            .with_timeouts(300, 25)
+            .with_connect_timeout(config.connect_timeout_ms);
 
         Ok(Self {
             config,
-            quic_runtime,
-            wg_runtime,
-            connection: None,
+            quic_runtime: Arc::new(runtime),
+            session: None,
             local_listeners: Arc::new(DashMap::new()),
             shutdown_tx,
             event_callback: None,
@@ -147,17 +96,6 @@ impl VpnClient {
 
     pub async fn connect(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.stats.reset().await;
-        match self.config.transport {
-            TransportType::Quic => self.connect_quic().await,
-            TransportType::WireGuard => self.connect_wireguard().await,
-        }
-    }
-
-    async fn connect_quic(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let runtime = self
-            .quic_runtime
-            .as_ref()
-            .ok_or_else(|| "QUIC runtime not initialized".to_string())?;
 
         let server_addr = format!("{}:{}", self.config.server_host, self.config.server_port);
         let server_name = self
@@ -168,7 +106,10 @@ impl VpnClient {
 
         tracing::info!("Connecting to VPN server at {}", server_addr);
 
-        let quic_conn = runtime.connect_to_peer(&server_addr, server_name).await?;
+        let quic_conn = self
+            .quic_runtime
+            .connect_to_peer(&server_addr, server_name)
+            .await?;
         let connection = quic_conn
             .connection
             .clone()
@@ -199,7 +140,7 @@ impl VpnClient {
             client_id: self.config.client_id.clone(),
             auth_token: self.config.auth_token.clone(),
             mappings: port_mappings,
-            supports_datagrams: runtime.is_datagram_enabled(),
+            supports_datagrams: self.quic_runtime.is_datagram_enabled(),
         };
         write_message(&mut send_stream, &hello).await?;
 
@@ -230,7 +171,7 @@ impl VpnClient {
                     access_level: access_level_str.clone(),
                 };
 
-                self.connection = Some(VpnConnection::Quic { session });
+                self.session = Some(session);
 
                 counter!("synvoid.vpn.client.connected").increment(1);
                 gauge!("synvoid.vpn.client.sessions").set(1.0);
@@ -252,54 +193,20 @@ impl VpnClient {
         }
     }
 
-    async fn connect_wireguard(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let runtime = self
-            .wg_runtime
-            .as_ref()
-            .ok_or_else(|| "WireGuard runtime not initialized".to_string())?;
-
-        tracing::info!("Starting WireGuard VPN connection");
-
-        let mut rt = runtime.lock().await;
-        rt.start().await?;
-
-        self.connection = Some(VpnConnection::WireGuard);
-
-        counter!("synvoid.vpn.client.wireguard.connected").increment(1);
-        gauge!("synvoid.vpn.client.wireguard.status").set(1.0);
-
-        tracing::info!("WireGuard VPN connection established");
-
-        Ok(())
-    }
-
     pub async fn disconnect(&mut self) {
-        let session_id = self.connection.as_ref().map(|c| match c {
-            VpnConnection::Quic { session } => session.id.clone(),
-            VpnConnection::WireGuard => "wireguard".to_string(),
-        });
+        let session_id = self.session.as_ref().map(|s| s.id.clone());
 
-        match self.connection.take() {
-            Some(VpnConnection::Quic { session }) => {
-                session.connection.close(0u32.into(), b"Client disconnect");
-                counter!("synvoid.vpn.client.disconnected").increment(1);
-                gauge!("synvoid.vpn.client.sessions").set(0.0);
-            }
-            Some(VpnConnection::WireGuard) => {
-                if let Some(runtime) = &self.wg_runtime {
-                    let mut rt = runtime.lock().await;
-                    rt.stop().await;
-                }
-                counter!("synvoid.vpn.client.wireguard.disconnected").increment(1);
-                gauge!("synvoid.vpn.client.wireguard.status").set(0.0);
-            }
-            None => {}
+        if let Some(session) = self.session.take() {
+            session.connection.close(0u32.into(), b"Client disconnect");
+            counter!("synvoid.vpn.client.disconnected").increment(1);
+            gauge!("synvoid.vpn.client.sessions").set(0.0);
         }
 
-        if let Some(_id) = session_id {
+        if let Some(id) = session_id {
             self.emit_event(VpnEvent::Disconnected {
                 reason: "client_disconnect".to_string(),
             });
+            tracing::debug!("VPN session {} disconnected", id);
         }
 
         self.stats.disconnected().await;
@@ -314,47 +221,40 @@ impl VpnClient {
     }
 
     async fn setup_port_mappings(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        match &self.connection {
-            Some(VpnConnection::Quic { session }) => {
-                for mapping in &self.config.port_mappings {
-                    let local_mapping = LocalPortMapping {
-                        local_addr: format!(
-                            "{}:{}",
-                            self.config.local_bind_host, mapping.local_port
-                        )
-                        .parse()
-                        .map_err(|e| format!("Invalid local address: {}", e))?,
-                        remote_port: mapping.remote_port,
-                        protocol: match mapping.protocol {
-                            config::Protocol::Tcp => Protocol::Tcp,
-                            config::Protocol::Udp => Protocol::Udp,
-                        },
-                        upstream_host: mapping
-                            .upstream_host
-                            .clone()
-                            .unwrap_or_else(|| "127.0.0.1".to_string()),
-                        identifier: mapping.identifier(),
-                    };
+        let Some(session) = self.session.as_ref() else {
+            return Ok(());
+        };
 
-                    let listener = LocalListener::new(
-                        local_mapping,
-                        session.connection.clone(),
-                        session.datagram_capabilities,
-                    );
+        for mapping in &self.config.port_mappings {
+            let local_mapping = LocalPortMapping {
+                local_addr: format!("{}:{}", self.config.local_bind_host, mapping.local_port)
+                    .parse()
+                    .map_err(|e| format!("Invalid local address: {}", e))?,
+                remote_port: mapping.remote_port,
+                protocol: match mapping.protocol {
+                    config::Protocol::Tcp => Protocol::Tcp,
+                    config::Protocol::Udp => Protocol::Udp,
+                },
+                upstream_host: mapping
+                    .upstream_host
+                    .clone()
+                    .unwrap_or_else(|| "127.0.0.1".to_string()),
+                identifier: mapping.identifier(),
+            };
 
-                    let identifier = listener.identifier().to_string();
-                    listener.start().await?;
+            let listener = LocalListener::new(
+                local_mapping,
+                session.connection.clone(),
+                session.datagram_capabilities,
+            );
 
-                    self.local_listeners.insert(identifier.clone(), listener);
-                    counter!("synvoid.vpn.client.port_mappings").increment(1);
+            let identifier = listener.identifier().to_string();
+            listener.start().await?;
 
-                    tracing::info!("Port mapping established: {}", identifier);
-                }
-            }
-            Some(VpnConnection::WireGuard) => {
-                tracing::info!("WireGuard mode: port mappings handled via IP routing");
-            }
-            None => {}
+            self.local_listeners.insert(identifier.clone(), listener);
+            counter!("synvoid.vpn.client.port_mappings").increment(1);
+
+            tracing::info!("Port mapping established: {}", identifier);
         }
 
         Ok(())
@@ -364,44 +264,40 @@ impl VpnClient {
         &self,
         mapping: ClientPortMapping,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        match &self.connection {
-            Some(VpnConnection::Quic { session }) => {
-                let local_mapping = LocalPortMapping {
-                    local_addr: format!("{}:{}", self.config.local_bind_host, mapping.local_port)
-                        .parse()
-                        .map_err(|e| format!("Invalid local address: {}", e))?,
-                    remote_port: mapping.remote_port,
-                    protocol: match mapping.protocol {
-                        config::Protocol::Tcp => Protocol::Tcp,
-                        config::Protocol::Udp => Protocol::Udp,
-                    },
-                    upstream_host: mapping
-                        .upstream_host
-                        .clone()
-                        .unwrap_or_else(|| "127.0.0.1".to_string()),
-                    identifier: mapping.identifier(),
-                };
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| "VPN not connected".to_string())?;
 
-                let listener = LocalListener::new(
-                    local_mapping,
-                    session.connection.clone(),
-                    session.datagram_capabilities,
-                );
+        let local_mapping = LocalPortMapping {
+            local_addr: format!("{}:{}", self.config.local_bind_host, mapping.local_port)
+                .parse()
+                .map_err(|e| format!("Invalid local address: {}", e))?,
+            remote_port: mapping.remote_port,
+            protocol: match mapping.protocol {
+                config::Protocol::Tcp => Protocol::Tcp,
+                config::Protocol::Udp => Protocol::Udp,
+            },
+            upstream_host: mapping
+                .upstream_host
+                .clone()
+                .unwrap_or_else(|| "127.0.0.1".to_string()),
+            identifier: mapping.identifier(),
+        };
 
-                let identifier = listener.identifier().to_string();
-                listener.start().await?;
+        let listener = LocalListener::new(
+            local_mapping,
+            session.connection.clone(),
+            session.datagram_capabilities,
+        );
 
-                self.local_listeners.insert(identifier.clone(), listener);
-                counter!("synvoid.vpn.client.port_mappings").increment(1);
+        let identifier = listener.identifier().to_string();
+        listener.start().await?;
 
-                tracing::info!("Added port mapping: {}", identifier);
-            }
-            Some(VpnConnection::WireGuard) => {
-                tracing::warn!("Port mappings not supported in WireGuard mode");
-            }
-            None => {}
-        }
+        self.local_listeners.insert(identifier.clone(), listener);
+        counter!("synvoid.vpn.client.port_mappings").increment(1);
 
+        tracing::info!("Added port mapping: {}", identifier);
         Ok(())
     }
 
@@ -421,33 +317,16 @@ impl VpnClient {
     }
 
     pub fn session(&self) -> Option<&VpnSession> {
-        match &self.connection {
-            Some(VpnConnection::Quic { session }) => Some(session),
-            _ => None,
-        }
+        self.session.as_ref()
     }
 
     pub fn is_connected(&self) -> bool {
-        self.connection.is_some()
-    }
-
-    pub fn transport_type(&self) -> TransportType {
-        self.config.transport
-    }
-
-    pub fn is_tun_available() -> bool {
-        synvoid_tunnel::tun::is_tun_available()
-    }
-
-    pub fn supports_wireguard() -> bool {
-        platform::is_wireguard_userspace_supported()
+        self.session.is_some()
     }
 
     pub fn platform_info() -> PlatformInfo {
         PlatformInfo {
-            platform: platform::platform(),
-            tun_available: Self::is_tun_available(),
-            wireguard_supported: Self::supports_wireguard(),
+            platform: synvoid_platform::platform(),
         }
     }
 
@@ -505,36 +384,22 @@ impl VpnClient {
                         tracing::error!("Failed to setup port mappings: {}", e);
                     }
 
-                    match &self.connection {
-                        Some(VpnConnection::Quic { session }) => {
-                            let connection = session.connection.clone();
-                            let mut shutdown_rx_inner = self.shutdown_tx.subscribe();
+                    let connection = self
+                        .session
+                        .as_ref()
+                        .map(|s| s.connection.clone())
+                        .expect("session exists after connect");
+                    let mut shutdown_rx_inner = self.shutdown_tx.subscribe();
 
-                            tokio::select! {
-                                _ = connection.closed() => {
-                                    tracing::info!("VPN connection lost");
-                                }
-                                _ = shutdown_rx_inner.recv() => {
-                                    tracing::info!("Shutdown requested");
-                                    self.stop_all_listeners();
-                                    return Ok(());
-                                }
-                            }
+                    tokio::select! {
+                        _ = connection.closed() => {
+                            tracing::info!("VPN connection lost");
                         }
-                        Some(VpnConnection::WireGuard) => {
-                            let mut shutdown_rx_inner = self.shutdown_tx.subscribe();
-                            tokio::select! {
-                                _ = tokio::time::sleep(Duration::from_secs(60)) => {
-                                    tracing::trace!("WireGuard connection check");
-                                }
-                                _ = shutdown_rx_inner.recv() => {
-                                    tracing::info!("Shutdown requested");
-                                    self.stop_all_listeners();
-                                    return Ok(());
-                                }
-                            }
+                        _ = shutdown_rx_inner.recv() => {
+                            tracing::info!("Shutdown requested");
+                            self.stop_all_listeners();
+                            return Ok(());
                         }
-                        None => {}
                     }
 
                     self.stop_all_listeners();

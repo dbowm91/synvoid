@@ -316,13 +316,7 @@ pub fn Settings(props: &SettingsProps) -> Html {
         );
         m.insert(
             "tunnel".to_string(),
-            vec![
-                ("tunnel", "tunnel"),
-                ("vpn", "tunnel"),
-                ("wireguard", "tunnel"),
-                ("quic", "tunnel"),
-                ("mesh", "tunnel"),
-            ],
+            vec![("tunnel", "tunnel"), ("quic", "tunnel"), ("mesh", "tunnel")],
         );
         m.insert(
             "plugins".to_string(),
@@ -5018,28 +5012,23 @@ fn TunnelSection() -> Html {
     let saving = use_state(|| false);
 
     let enabled = use_state(|| false);
-    let vpn_enabled = use_state(|| false);
     let quic_enabled = use_state(|| false);
-    let listen_port = use_state(|| "51820".to_string());
+    let listen_port = use_state(|| "51821".to_string());
 
     let original_enabled = use_state(|| false);
-    let original_vpn_enabled = use_state(|| false);
     let original_quic_enabled = use_state(|| false);
-    let original_listen_port = use_state(|| "51820".to_string());
+    let original_listen_port = use_state(|| "51821".to_string());
 
     let is_dirty = *enabled != *original_enabled
-        || *vpn_enabled != *original_vpn_enabled
         || *quic_enabled != *original_quic_enabled
         || *listen_port != *original_listen_port;
 
     use_effect_with((), {
         let loading = loading.clone();
         let enabled = enabled.clone();
-        let vpn_enabled = vpn_enabled.clone();
         let quic_enabled = quic_enabled.clone();
         let listen_port = listen_port.clone();
         let original_enabled = original_enabled.clone();
-        let original_vpn_enabled = original_vpn_enabled.clone();
         let original_quic_enabled = original_quic_enabled.clone();
         let original_listen_port = original_listen_port.clone();
         move |_| {
@@ -5053,12 +5042,6 @@ fn TunnelSection() -> Html {
                         if let Some(v) = config.get("enabled").and_then(|v| v.as_bool()) {
                             enabled.set(v);
                             original_enabled.set(v);
-                        }
-                        if let Some(vpn) = config.get("vpn") {
-                            if let Some(v) = vpn.get("enabled").and_then(|v| v.as_bool()) {
-                                vpn_enabled.set(v);
-                                original_vpn_enabled.set(v);
-                            }
                         }
                         if let Some(quic) = config.get("quic") {
                             if let Some(v) = quic.get("enabled").and_then(|v| v.as_bool()) {
@@ -5089,16 +5072,12 @@ fn TunnelSection() -> Html {
     let on_save = {
         let saving = saving.clone();
         let enabled = enabled.clone();
-        let vpn_enabled = vpn_enabled.clone();
         let quic_enabled = quic_enabled.clone();
         let listen_port = listen_port.clone();
         Callback::from(move |_| {
             let config = serde_json::json!({
                 "config": {
                     "enabled": *enabled,
-                    "vpn": {
-                        "enabled": *vpn_enabled,
-                    },
                     "quic": {
                         "enabled": *quic_enabled,
                         "port": num!(&(*listen_port), u16, "QUIC listen port", 1, 65535),
@@ -5148,27 +5127,6 @@ fn TunnelSection() -> Html {
 
             <div class="flex items-center justify-between py-2">
                 <div>
-                    <p class="text-primary font-medium">{ "WireGuard VPN" }</p>
-                    <p class="text-sm text-secondary">{ "Enable WireGuard VPN support" }</p>
-                </div>
-                <button
-                    onclick={{
-                        let vpn_enabled = vpn_enabled.clone();
-                        Callback::from(move |_: MouseEvent| {
-                            vpn_enabled.set(!*vpn_enabled);
-                        })
-                    }}
-                    role="switch"
-                    aria-checked={if *vpn_enabled { "true" } else { "false" }}
-                    aria-label="WireGuard VPN"
-                    class={format!("relative w-10 h-6 rounded-full expand-hit {}", if *vpn_enabled { "bg-action-600" } else {         "bg-tertiary border border-default" })}
-                >
-                    <span class={format!("absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform {}", if *vpn_enabled { "translate-x-5" } else { "translate-x-0" })} />
-                </button>
-            </div>
-
-            <div class="flex items-center justify-between py-2">
-                <div>
                     <p class="text-primary font-medium">{ "QUIC Tunnel" }</p>
                     <p class="text-sm text-secondary">{ "Enable QUIC-based tunnel support" }</p>
                 </div>
@@ -5198,7 +5156,7 @@ fn TunnelSection() -> Html {
                 badge={restart_badge()}
             />
 
-            <p class="text-sm text-secondary">{ "Note: Full tunnel configuration requires advanced setup. Configure WireGuard peers, QUIC certificates, and mesh settings via config file." }</p>
+            <p class="text-sm text-secondary">{ "Note: Full tunnel configuration requires advanced setup. Configure QUIC certificates and mesh settings via config file." }</p>
 
             <div class="flex justify-end">
                 <button

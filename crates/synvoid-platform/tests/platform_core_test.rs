@@ -6,7 +6,7 @@ use synvoid_platform::fs::{set_dir_permissions, set_file_permissions, SecureDir}
 use synvoid_platform::{
     is_admin_required_for_tun, is_daemonize_supported, is_reuse_port_supported,
     is_sandbox_supported, is_signals_supported, is_socket_fd_passing_supported, is_tun_supported,
-    is_wireguard_kernel_supported, is_wireguard_userspace_supported, platform, Platform,
+    platform, Platform,
 };
 
 #[test]
@@ -39,14 +39,6 @@ fn test_platform_capability_consistency() {
     assert_eq!(current.is_unix(), is_daemonize_supported());
     assert_eq!(current.supports_reuse_port(), is_reuse_port_supported());
     assert_eq!(current.supports_tun(), is_tun_supported());
-    assert_eq!(
-        current.supports_wireguard_userspace(),
-        is_wireguard_userspace_supported()
-    );
-    assert_eq!(
-        current.supports_wireguard_kernel(),
-        is_wireguard_kernel_supported()
-    );
     assert_eq!(
         current.is_admin_required_for_tun(),
         is_admin_required_for_tun()

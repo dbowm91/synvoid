@@ -98,7 +98,7 @@ pub use traffic::{
 pub use tunnel::{
     PortMappingConfig, QuicVpnAccessConfig, QuicVpnClientConfig, TunnelConfig,
     TunnelQuicClientConfig, TunnelQuicConfig, TunnelQuicPeerConfig, TunnelQuicServerConfig,
-    TunnelVpnConfig, VpnAccessLevel, WireGuardPeerConfig,
+    VpnAccessLevel,
 };
 pub use upgrade::UpgradeConfig;
 pub use upload::{UploadAllowedTypesDefaults, UploadDefaults, YARA_EXECUTION_MODES};

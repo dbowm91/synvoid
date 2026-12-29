@@ -134,7 +134,7 @@ pub const SECTIONS: &[(&str, ConfigSectionDoc)] = &[
         "tunnel",
         ConfigSectionDoc {
             title: "Tunnel/VPN",
-            description: "WireGuard VPN and QUIC tunnel settings",
+            description: "QUIC tunnel and mesh settings",
         },
     ),
     (

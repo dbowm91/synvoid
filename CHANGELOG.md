@@ -6,6 +6,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Se
 
 ## [Unreleased]
 
+### Removed
+
+- **In-tree WireGuard.** Removed the optional `wireguard` and `tun-rs` Cargo
+  features, the `synvoid-tunnel` WireGuard/TUN modules, WireGuard VPN client
+  mode, `[tunnel.vpn]` configuration, and operator docs advertising WireGuard as
+  a supported transport. Node-to-origin connectivity remains **QUIC tunnels**
+  and **mesh** (QUIC). UDP/TCP traffic classification for WireGuard-shaped
+  packets is unchanged.
+
 ### Security
 
 WAF, bot-protection and multi-service audit follow-up (`plans/waf_security_multiservice_audit_followup_roadmap.md`).

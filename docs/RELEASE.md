@@ -155,7 +155,6 @@ Full details in [`docs/PLATFORM_SUPPORT.md`](PLATFORM_SUPPORT.md).
 | CPU Core Pinning (`sched_setaffinity`) | Yes | No | No | No |
 | Landlock/Seccomp sandboxing | Yes | No | No | No |
 | eBPF ICMP filter (`icmp-ebpf`) | Yes (Beta) | No | No | No |
-| WireGuard tunnel | Yes | Yes | Yes | Yes |
 
 ## 5. Release Artifacts
 

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
-description = "VPN client for WireGuard tunnels"
+description = "QUIC VPN client for SynVoid tunnels"
 
 [dependencies]
 synvoid-config = { path = "../synvoid-config" , version = "0.1" }

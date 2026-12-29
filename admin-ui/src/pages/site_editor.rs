@@ -1856,7 +1856,7 @@ fn TunnelTab(_props: &TunnelTabProps) -> Html {
                 <div class="space-y-3">
                     <ToggleField label="Enable Tunnel" enabled=false />
                     <ReadOnlyInput label="Tunnel Port" name="tunnel_port" value="8443" input_type="number" help="Port for tunnel connections" />
-                    <SelectWithTooltip label="Protocol" name="tunnel_proto" value="wireguard" options={vec![("wireguard".to_string(), "WireGuard".to_string()), ("quic".to_string(), "QUIC".to_string())]} help="Tunnel protocol" tooltip_title="" tooltip_content="" disabled=true />
+                    <SelectWithTooltip label="Protocol" name="tunnel_proto" value="quic" options={vec![("quic".to_string(), "QUIC".to_string())]} help="Tunnel protocol" tooltip_title="" tooltip_content="" disabled=true />
                 </div>
             </div>
             <div>

@@ -138,7 +138,6 @@ transitive notices are accepted below rather than silenced with broader ignores
 | Crate | Alternative | Status | Notes |
 |-------|-------------|--------|-------|
 | `bincode` | `postcard` | **Partial** | Transitive only (admin-ui yew chain: `bincode` 1.3.3; `yara-x 1.23.0`: `bincode` 2.0.1); no direct root/workspace edge since Phase 31 cleanup; postcard handles primary serialization |
-| `basic-toml` | None | Acceptable | Build-time only via `uniffi` → `askama_derive` in the `defguard_boringtun` build (no runtime input) |
 | `paste` | None | Acceptable | Transitive via utoipa |
 | `proc-macro-error` | None | Acceptable | Compile-time only via yew-macro 0.23 (latest release) |
 | `proc-macro-error2` | None | Acceptable | Compile-time only via `hax-lib` in the libcrux PQ chain |
@@ -467,11 +466,9 @@ The following security measures are enabled by default in production builds:
 | `socket-handoff` | Supported | Graceful connection migration via FD passing |
 | `erased_pool` | Supported | Type-erased HTTP/2 connection pooling |
 | `swagger-ui` | Supported | API documentation UI (dev only, disable in production) |
-| `wireguard` | Supported | WireGuard VPN tunnel for mesh transport |
 | `icmp-filter` | Supported | ICMP flood filtering (nftables/pf/winfw) |
 | `origin_key_exchange` | Supported | Signed HTTP integrity verification |
 | `audit` | Supported | Audit logging for admin mutations |
-| `tun-rs` | Supported | TUN device support |
 | `buffer` | Supported | Sharded buffer pool with ABA-safe design |
 | `rkyv` | Supported | Zero-copy serialization for DNS/DHT types |
 | `macos-sandbox` | Experimental | macOS Seatbelt via deprecated `sandbox_init` (opt-in; not App Sandbox; Linux is the production strict-isolation target) |

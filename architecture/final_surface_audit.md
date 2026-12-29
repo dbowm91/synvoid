@@ -206,7 +206,6 @@ delivery acknowledgement and never canonical commit success. See
 | dns | `--features dns` | Yes | Yes | DNS server with DNSSEC |
 | mesh,dns | `--features mesh,dns` | Yes | Yes | Full feature set |
 | post-quantum | `--features post-quantum` | Yes | No | PQ TLS key exchange |
-| wireguard | `--features wireguard` | Yes | No | WireGuard VPN tunnel |
 | icmp-filter | `--features icmp-filter` | Yes | No | ICMP flood filtering |
 | flood-ebpf | default / `--features flood-ebpf` | Yes | Default | eBPF SYN flood attempt (Linux); userspace fallback |
 | buffer | `--features buffer` | Yes | No | Buffer pool in synvoid-utils |
@@ -363,7 +362,7 @@ delivery acknowledgement and never canonical commit success. See
 | Key/Section | Type | File | Feature Gate | Notes |
 |-------------|------|------|-------------|-------|
 | `mesh` | `MeshConfig` | `crates/synvoid-config/src/mesh.rs:663` | `mesh` | node_id, role, seeds, peers, tls, threat_intel, yara_rules, supervision |
-| `[tunnel]` | `TunnelConfig` | `crates/synvoid-config/src/tunnel.rs:8` | None | enabled, vpn (WireGuard), quic, mesh |
+| `[tunnel]` | `TunnelConfig` | `crates/synvoid-config/src/tunnel.rs:8` | None | enabled, quic, mesh |
 | `[dns]` | `DnsConfig` | `crates/synvoid-config/src/dns/mod.rs` | `dns` | enabled, mode, listen, zones, dnssec, rate_limit |
 
 ### Process & Logging

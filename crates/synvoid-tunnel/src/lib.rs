@@ -2,29 +2,17 @@ pub mod quic;
 pub mod quic_adapter;
 pub mod router;
 pub mod serialization;
-pub mod tun;
 pub mod udp_manager;
 pub mod upstream;
-pub mod wireguard;
 
 pub use quic::{
     QuicConnection, QuicRuntime, QuicTunnelRegistry, TunnelSessionInfo, QUIC_TUNNEL_REGISTRY,
 };
 pub use router::{TunnelBackend, TunnelMapping, TunnelRouteSession, TunnelRouter};
-pub use tun::{
-    is_tun_available, AsyncTunDevice, TunConfig, TunInterface, TunPacket, TunProtocol, TunReader,
-    TunWriter,
-};
 pub use udp_manager::{
     ActiveUdpTunnel, PendingRequest, UdpResponse, UdpTunnelConfig, UdpTunnelManager,
 };
 pub use upstream::TunnelUpstreamResolver;
-pub use wireguard::{
-    detect_available_implementation, generate_keypair, is_wireguard_available, WgImplementation,
-    WgSessionInfo, WireGuardClient, WireGuardClientConfig, WireGuardConfig, WireGuardPeerConfig,
-    WireGuardRuntime, WireGuardServer, WireGuardServerConfig, WireGuardServerWrapper,
-    WG_TUNNEL_REGISTRY,
-};
 
 use std::collections::HashMap;
 
@@ -37,7 +25,6 @@ use synvoid_config::TunnelConfig;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunnelType {
     Quic,
-    WireGuard,
 }
 
 #[derive(Debug, Clone, Default)]

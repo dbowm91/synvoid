@@ -763,8 +763,6 @@ pub struct MeshConfig {
 pub struct TunnelConfig {
     #[serde(rename = "enabled")]
     pub enabled: Option<bool>,
-    #[serde(rename = "wireguard_enabled")]
-    pub wireguard_enabled: Option<bool>,
     #[serde(rename = "quic_enabled")]
     pub quic_enabled: Option<bool>,
     #[serde(rename = "listen_port")]
