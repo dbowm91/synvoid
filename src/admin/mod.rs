@@ -448,6 +448,7 @@ pub(crate) fn build_router_from_state(
             state.clone(),
             middleware::auth_middleware_with_state,
         ))
+        .layer(axum::middleware::from_fn(middleware::agent_scope_middleware))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             middleware::csrf_middleware,

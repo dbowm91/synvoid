@@ -336,3 +336,125 @@ upstream_allowlist = ["http://127.0.0.1"]
     assert!(ids.contains(&"owned.test"));
     assert!(!ids.contains(&"foreign.test"));
 }
+
+#[tokio::test]
+async fn agent_token_cannot_reach_operator_admin_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sites")).unwrap();
+    std::fs::write(
+        dir.path().join("main.toml"),
+        r#"
+[server]
+bind_address = "127.0.0.1"
+
+[fallback]
+upstream = "http://127.0.0.1:9"
+
+[admin]
+enabled = true
+token = "test_admin_token_that_is_at_least_32_chars_long"
+
+[logging]
+level = "info"
+
+[metrics]
+enabled = false
+
+[defaults]
+
+[agent_deploy]
+enabled = true
+upstream_allowlist = ["http://127.0.0.1"]
+"#,
+    )
+    .unwrap();
+
+    let agent_token = "agent_secret_token_32_chars_minimum_xx";
+    let (router, _) = setup_router(dir.path(), agent_token, "agent-a").await;
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/stats/summary")
+                .header("authorization", format!("Bearer {agent_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/config/reload")
+                .header("authorization", format!("Bearer {agent_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn agent_create_response_includes_data_plane_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sites")).unwrap();
+    std::fs::write(
+        dir.path().join("main.toml"),
+        r#"
+[server]
+bind_address = "127.0.0.1"
+
+[fallback]
+upstream = "http://127.0.0.1:9"
+
+[admin]
+enabled = true
+token = "test_admin_token_that_is_at_least_32_chars_long"
+
+[logging]
+level = "info"
+
+[metrics]
+enabled = false
+
+[defaults]
+
+[agent_deploy]
+enabled = true
+upstream_allowlist = ["http://127.0.0.1"]
+"#,
+    )
+    .unwrap();
+
+    let agent_token = "agent_secret_token_32_chars_minimum_xx";
+    let (router, _) = setup_router(dir.path(), agent_token, "agent-a").await;
+
+    let create = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/agent/sites")
+                .header("authorization", format!("Bearer {agent_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"domains":["app.agent.test"],"default_upstream":"http://127.0.0.1:9001"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create.status(), StatusCode::OK);
+    let json = body_json(create).await;
+    assert!(json.get("data_plane").is_some());
+    assert_eq!(
+        json.get("data_plane")
+            .and_then(|v| v.get("applied"))
+            .and_then(|v| v.as_bool()),
+        Some(false),
+        "standalone admin test router has no worker data plane"
+    );
+}

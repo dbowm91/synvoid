@@ -202,6 +202,25 @@ pub async fn auth_middleware_with_state(
     StatusCode::UNAUTHORIZED.into_response()
 }
 
+/// Restrict agent bearer credentials to `/api/agent/*` only.
+pub async fn agent_scope_middleware(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let is_agent = request
+        .extensions()
+        .get::<super::handlers::common::AuthenticatedUser>()
+        .is_some_and(|user| user.role == super::handlers::common::RequiredRole::Agent);
+
+    if is_agent && !path.starts_with("/api/agent/") {
+        tracing::warn!(
+            path = %path,
+            "Agent credential attempted to reach a non-agent admin route"
+        );
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    next.run(request).await
+}
+
 pub async fn csrf_middleware(
     axum::extract::State(state): axum::extract::State<std::sync::Arc<super::state::AdminState>>,
     request: Request,

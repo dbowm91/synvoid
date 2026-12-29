@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use synvoid_admin::agent::site_proxy_upstream;
 use synvoid_core::admin_mutation::{
@@ -17,6 +17,13 @@ use synvoid_core::admin_mutation::{
 use utoipa::ToSchema;
 
 use super::sites::{SiteDetail, SiteInfo};
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AgentSiteMutationResponse {
+    #[serde(flatten)]
+    pub site: SiteDetail,
+    pub data_plane: crate::server::site_routing_apply::SiteRoutingApplyOutcome,
+}
 
 async fn require_agent_deploy(state: &AdminState) -> Result<(), StatusCode> {
     let enabled = state.process.config.read().await.main.agent_deploy.enabled;
@@ -69,6 +76,22 @@ async fn audit_site_mutation(
         event_id: None,
     };
     state.audit.log_audit_event(&event);
+}
+
+async fn apply_owned_sites_data_plane(
+    state: &AdminState,
+    touched_site_ids: &[String],
+) -> crate::server::site_routing_apply::SiteRoutingApplyOutcome {
+    let (main, sites) = {
+        let cfg = state.process.config.read().await;
+        (cfg.main.clone(), cfg.sites.clone())
+    };
+    crate::server::site_routing_apply::apply_if_attached(
+        &main,
+        sites,
+        state.policy_reload_shared.as_ref(),
+        touched_site_ids,
+    )
 }
 
 pub async fn list_agent_sites(
@@ -214,9 +237,14 @@ pub async fn create_agent_site(
     )
     .await;
 
-    Ok(Json(SiteDetail {
-        id: site_id,
-        config: serde_json::to_value(&site_config).unwrap_or(serde_json::Value::Null),
+    let data_plane = apply_owned_sites_data_plane(&state, &[site_id.clone()]).await;
+
+    Ok(Json(AgentSiteMutationResponse {
+        site: SiteDetail {
+            id: site_id,
+            config: serde_json::to_value(&site_config).unwrap_or(serde_json::Value::Null),
+        },
+        data_plane,
     })
     .into_response())
 }
@@ -231,7 +259,7 @@ pub async fn update_agent_site(
     AuthUser(user): AuthUser,
     Path(site_id): Path<String>,
     Json(req): Json<AgentUpdateSiteRequest>,
-) -> Result<Json<SiteDetail>, StatusCode> {
+) -> Result<Json<AgentSiteMutationResponse>, StatusCode> {
     require_agent_deploy(&state).await?;
     let allowlist = state
         .process
@@ -302,9 +330,14 @@ pub async fn update_agent_site(
     )
     .await;
 
-    Ok(Json(SiteDetail {
-        id: site_id,
-        config: serde_json::to_value(&site_config).unwrap_or(serde_json::Value::Null),
+    let data_plane = apply_owned_sites_data_plane(&state, &[site_id.clone()]).await;
+
+    Ok(Json(AgentSiteMutationResponse {
+        site: SiteDetail {
+            id: site_id,
+            config: serde_json::to_value(&site_config).unwrap_or(serde_json::Value::Null),
+        },
+        data_plane,
     }))
 }
 
@@ -347,7 +380,75 @@ pub async fn delete_agent_site(
     )
     .await;
 
+    let _data_plane = apply_owned_sites_data_plane(&state, &[site_id]).await;
+
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AgentApplyResponse {
+    pub data_plane: crate::server::site_routing_apply::SiteRoutingApplyOutcome,
+}
+
+/// Re-publish in-memory site configuration to the worker router without a full
+/// `POST /api/config/reload` disk scan.
+pub async fn apply_agent_data_plane(
+    State(state): State<Arc<AdminState>>,
+    AuthUser(user): AuthUser,
+) -> Result<Json<AgentApplyResponse>, StatusCode> {
+    require_agent_deploy(&state).await?;
+
+    let touched: Vec<String> = {
+        let cfg = state.process.config.read().await;
+        cfg.sites
+            .iter()
+            .filter(|(_, site)| site_visible_to(&user, site))
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+
+    let data_plane = apply_owned_sites_data_plane(&state, &touched).await;
+    Ok(Json(AgentApplyResponse { data_plane }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AgentUpstreamCheckResponse {
+    pub site_id: String,
+    pub status: String,
+    pub message: String,
+}
+
+pub async fn check_agent_site_upstream(
+    State(state): State<Arc<AdminState>>,
+    AuthUser(user): AuthUser,
+    Path(site_id): Path<String>,
+) -> Result<Json<AgentUpstreamCheckResponse>, StatusCode> {
+    require_agent_deploy(&state).await?;
+
+    let upstream_url = {
+        let config = state.process.config.read().await;
+        let site = config.sites.get(&site_id).ok_or(StatusCode::NOT_FOUND)?;
+        if !site_visible_to(&user, site) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        site.site.upstream.default.clone()
+    };
+
+    let is_healthy = super::upstreams::check_upstream_tcp_public(&upstream_url).await;
+
+    Ok(Json(AgentUpstreamCheckResponse {
+        site_id,
+        status: if is_healthy {
+            "healthy".to_string()
+        } else {
+            "unhealthy".to_string()
+        },
+        message: if is_healthy {
+            format!("Upstream {upstream_url} is healthy")
+        } else {
+            format!("Upstream {upstream_url} is unreachable")
+        },
+    }))
 }
 
 pub async fn get_agent_sites_stats(

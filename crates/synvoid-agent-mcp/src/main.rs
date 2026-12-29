@@ -105,6 +105,8 @@ fn list_tools() -> Value {
             {"name": "update_agent_site", "description": "Replace site config for an owned site", "inputSchema": {"type": "object", "properties": {"site_id": {"type": "string"}, "config": {"type": "object"}}, "required": ["site_id", "config"]}},
             {"name": "delete_agent_site", "description": "Delete an owned site", "inputSchema": {"type": "object", "properties": {"site_id": {"type": "string"}}, "required": ["site_id"]}},
             {"name": "get_agent_site_stats", "description": "Per-site traffic stats for owned sites", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "apply_agent_data_plane", "description": "Re-publish in-memory owned site config to the worker router (no full config reload)", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "check_agent_site_upstream", "description": "TCP reachability check for an owned site's default upstream", "inputSchema": {"type": "object", "properties": {"site_id": {"type": "string"}}, "required": ["site_id"]}},
         ]
     })
 }
@@ -161,6 +163,29 @@ fn call_tool(cfg: &Config, name: &str, args: &Value) -> Result<Value, String> {
             Ok(val)
         }
         "get_agent_site_stats" => agent_get(cfg, "/api/agent/stats/sites"),
+        "apply_agent_data_plane" => {
+            let (status, val) = agent_json(cfg, "POST", "/api/agent/apply", None)?;
+            if status >= 400 {
+                return Err(format!("HTTP {status}: {val}"));
+            }
+            Ok(val)
+        }
+        "check_agent_site_upstream" => {
+            let site_id = args
+                .get("site_id")
+                .and_then(|v| v.as_str())
+                .ok_or("site_id required")?;
+            let (status, val) = agent_json(
+                cfg,
+                "POST",
+                &format!("/api/agent/sites/{site_id}/check-upstream"),
+                None,
+            )?;
+            if status >= 400 {
+                return Err(format!("HTTP {status}: {val}"));
+            }
+            Ok(val)
+        }
         other => Err(format!("unknown tool: {other}")),
     }
 }
