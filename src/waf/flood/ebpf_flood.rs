@@ -392,6 +392,28 @@ impl EbpfSynFloodProtector {
     }
 }
 
+impl crate::waf::flood::SynFloodBackend for EbpfSynFloodProtector {
+    fn check_syn(&self, ip: IpAddr) -> FloodDecision {
+        EbpfSynFloodProtector::check_syn(self, ip)
+    }
+
+    fn register_half_open(&self, ip: IpAddr) {
+        EbpfSynFloodProtector::register_half_open(self, ip);
+    }
+
+    fn register_ack(&self, ip: IpAddr) {
+        EbpfSynFloodProtector::register_ack(self, ip);
+    }
+
+    fn complete_half_open(&self, ip: IpAddr) {
+        EbpfSynFloodProtector::complete_half_open(self, ip);
+    }
+
+    fn get_stats(&self) -> SynFloodStats {
+        EbpfSynFloodProtector::get_stats(self)
+    }
+}
+
 #[derive(Debug)]
 pub enum EbpfFloodError {
     NotAvailable(String),
