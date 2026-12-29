@@ -13,7 +13,7 @@ The `FloodProtector` (`crates/synvoid-waf/src/flood/mod.rs:127`) provides compre
 #### SYN Flood Protection
 - **Half-open connection tracking:** Tracks incomplete TCP connections via `SynFloodProtector`
 - **Per-IP rate limiting:** Default 50 SYNs/sec per IP, 10,000 SYNs/sec global
-- **eBPF backend (Linux only):** Optional kernel-level tracking when `flood-ebpf` feature is enabled
+- **eBPF backend (Linux only):** Default profile tries kernel-level XDP SYN filtering when `flood-ebpf` is enabled (default); falls back to userspace on attach/load failure
 - **Userspace backend:** Default fallback using atomic counters
 
 #### Per-IP Connection Limiting
@@ -213,11 +213,11 @@ evaluation on borrowed inputs, so no stage spawns tasks or runs in parallel.
 
 ### eBPF Integration (Linux Only)
 
-eBPF-based flood protection is available via the `flood-ebpf` feature on Linux only (`src/waf/flood/mod.rs:3-4`).
+eBPF-based flood protection is wired at listener startup via `src/waf/flood/compose.rs` on Linux when `flood-ebpf` is enabled (default); see `src/waf/flood/mod.rs` for the module gate.
 
 **Availability:**
 - Conditionally compiled with `#[cfg(all(target_os = "linux", feature = "flood-ebpf"))]`
-- Enabled via `flood-ebpf` Cargo feature flag
+- `flood-ebpf` is on by default; disable at build time to compile userspace-only flood protection
 - Provides kernel-level traffic filtering via `src/waf/flood/ebpf_flood.rs`
 
 **Benefits:**

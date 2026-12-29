@@ -55,6 +55,26 @@ When a client initiates a TCP connection, it sends a SYN packet. The server resp
 | `half_open_max` | 1000 | Max half-open connections |
 | `half_open_per_ip_max` | 10 | Max half-open per IP |
 
+### Kernel XDP path (default Linux builds)
+
+Default release binaries include the `flood-ebpf` feature. On Linux, the
+unified server builds one shared listener flood protector at startup
+(`src/waf/flood/compose.rs`) and **attempts** to attach the XDP SYN filter.
+Default binaries embed the object produced from `ebpf-flood/` (see
+`assets/ebpf/synvoid-flood.bpf` and `scripts/build-ebpf-flood.sh`). Operators
+may override disk paths under `/usr/lib/synvoid/ebpf/`. Accept-path checks still
+run in userspace when the kernel program is not active.
+
+| Outcome | Behavior |
+|---------|----------|
+| XDP attach succeeds | SYN drops can occur in the driver; accept loops keep userspace checks as a safety net |
+| Missing privileges, unsupported kernel, or attach error | Logged at `info`/`warn`; **userspace** SYN/half-open limits unchanged |
+| Non-Linux build | eBPF code is not compiled; userspace protection only |
+
+Startup **never** aborts solely because XDP could not attach. To omit eBPF
+compile-time support, build with `--no-default-features` (plus needed features)
+or disable the `flood-ebpf` feature explicitly.
+
 ## Connection Rate Limiting
 
 Prevents connection exhaustion:
@@ -295,12 +315,18 @@ per_second = 200
 
 ## Optional ICMP volumetric control (`icmp-filter` feature)
 
-The `icmp-filter` Cargo feature (not in default features) adds nftables-based
-ICMP rate control for Linux lab hosts. It complements userspace accept caps but
-does not ship enabled in production binaries unless the operator builds with
-that feature. Qualification evidence for PR #56-style integrated runs should
-note when `icmp-filter` was exercised (`cargo test -p synvoid-icmp-filter
---test nft_native_qualification`, feature-gated).
+ICMP volumetric filtering is **not** in the default Cargo profile. Enable it in
+two steps:
+
+1. Build with `--features icmp-filter` (fails closed on `[icmp_filter]` config if
+   the feature is absent).
+2. Set `[icmp_filter] enabled = true` in `main.toml`.
+
+Linux uses nftables as the primary backend. The separate **Beta**
+`synvoid-icmp-filter` crate feature `icmp-ebpf` can add an eBPF TC/XDP ICMP path;
+it is **not** enabled by default and falls back to nftables when load/attach fails.
+Qualification evidence should note which backend ran (`cargo test -p
+synvoid-icmp-filter --test nft_native_qualification` for nftables).
 
 ## See Also
 

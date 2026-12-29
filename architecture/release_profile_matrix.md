@@ -30,7 +30,7 @@ The **CI profile** is used for routine correctness testing. It avoids expensive 
 | `wireguard` | No | **Supported** | WireGuard VPN tunnel |
 | `icmp-filter` | No | **Supported** | ICMP flood filtering (nftables/pf/winfw) |
 | `icmp-ebpf` | No | **Beta** | eBPF XDP/TC ICMP filter (Linux only, requires kernel BTF + root). **Crate-scoped feature of `synvoid-icmp-filter`, not a root feature.** Compiles cleanly, returns explicit error at runtime when unavailable |
-| `flood-ebpf` | No | **Supported** | Root feature (Cargo.toml:34) enabling `aya` + `synvoid-admin/flood-ebpf` for eBPF flood protection |
+| `flood-ebpf` | Yes | **Supported** | Root default feature: `aya` + admin flag; Linux runtime tries XDP with userspace fallback |
 | `origin_key_exchange` | No | **Supported** | Signed HTTP integrity |
 | `audit` | No | **Supported** | Audit logging |
 | `post-quantum` | No | **Beta** | Post-quantum TLS key exchange |

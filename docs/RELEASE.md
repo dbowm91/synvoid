@@ -109,7 +109,7 @@ sixth release profile.
 
 ### Default features
 
-The default profile enables: `socket-handoff`, `mesh`, `dns`, `erased_pool`, `swagger-ui`.
+The default profile enables: `socket-handoff`, `mesh`, `dns`, `erased_pool`, `swagger-ui`, `flood-ebpf`.
 
 ### Beta features
 
@@ -120,7 +120,12 @@ Beta features are functional and compile cleanly but have limited real-world val
 | `icmp-ebpf` | Linux only | Requires kernel BTF, CAP_NET_ADMIN or root, precompiled eBPF object. Falls back to nftables when unavailable |
 | `post-quantum` | Any | **Marker feature only** — wires `synvoid-http-client/post-quantum` and `synvoid-admin/post-quantum` for *outbound* egress. It is not an inbound TLS switch: `synvoid-tls` unconditionally enables rustls `prefer-post-quantum`, so inbound hybrid PQ key exchange is always available regardless of this flag. |
 | `verify-pq` | Any | Post-quantum verification |
-| `flood-ebpf` | Linux only | **Unreachable.** `ebpf-flood/` is not a workspace member, this is not a default feature, and `EbpfFlood` has no construction site. Do not advertise eBPF/XDP flood protection as a working capability. |
+
+Default builds include `flood-ebpf` on Linux: listener startup attempts XDP SYN
+filtering and **falls back to userspace flood limits** when the kernel program
+cannot load or attach (missing privileges, unsupported kernel, non-Linux host).
+Startup does not fail closed on XDP attach errors. The `ebpf-flood/` kernel crate
+is built out-of-tree (`cd ebpf-flood && cargo build`), not as a workspace member.
 
 To build with a Beta feature:
 
@@ -274,8 +279,7 @@ The following items are known limitations or tracked exceptions that operators s
 
 | Item | Classification | Impact | Notes |
 |------|---------------|--------|-------|
-| `flood-ebpf` eBPF/XDP flood protection | **Unreachable** | Advertised feature that is not built or constructed | `ebpf-flood/` is not a workspace member, `flood-ebpf` is not a default feature, and `EbpfFlood` has no construction site. Do not list it as a capability. |
-| `icmp-ebpf` eBPF ICMP filter | **Beta** | Feature-gated, not in default profile | Requires Linux with kernel BTF, CAP_NET_ADMIN or root, precompiled eBPF object. Falls back to nftables when unavailable |
+| `icmp-ebpf` eBPF ICMP filter | **Beta** | Not in default profile (`icmp-filter` is also opt-in) | Crate feature on `synvoid-icmp-filter`, separate from root defaults. Requires Linux with kernel BTF, CAP_NET_ADMIN or root. Falls back to nftables when unavailable; startup does not require eBPF |
 | `--all-features` workspace check | **Tracked exception** | Does not pass `cargo check --all-features` | `synvoid-icmp-filter` eBPF dependency resolution fails in `--all-features` mode. Individual crate checks pass. Not in default profile |
 | wasmtime 48.0.9 (via official yara-x 1.23.0); direct 36.0.21 LTS | **Tracked** | Named exceptions in `deny.toml` (mirrored in `.cargo/audit.toml`) | YARA compilation only for the transitive line; both lines version-patched (direct 36.0.21 LTS and transitive 48.0.9, including RUSTSEC-2026-0573 / -0566 / -0569 / -0571 plus the October 2026 Wasmtime batch). The temporary yara-x compat fork was retired in Phase 01. Remaining exceptions: `rsa` 0071 (direct 0.9 paths; Marvin decrypt unreachable — yara-x now uses patched rsa 0.10), `rkyv` 0235 (minifier-internal sourcemaps only), build-only `zip 3.0.0` via utoipa-swagger-ui, and seven unmaintained notices (`chrono` 0543 added 2026-11-20, no patched release). Reviewed: 2026-11-20; Re-audit: 2027-02-10 (unmaintained: 2027-04-10). See `architecture/dependency_security_baseline_phase25.md` §16 |
 | Email alerting | **Not implemented** | No such channel exists | `src/admin/alerting/mod.rs` implements **webhook delivery only** (`send_webhook_internal`, `pending_webhooks`). There is no SMTP/email transport and no email config key — the previously cited "stub at mod.rs:349" no longer matches the file. Use a webhook receiver. |

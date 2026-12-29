@@ -601,7 +601,7 @@ rkyv = []          # Rkyv serialization (optional)
 | `erased_pool` | Erased connection pool | None | **On** |
 | `swagger-ui` | OpenAPI Swagger UI | `utoipa-swagger-ui` | **On** |
 | `wireguard` | WireGuard VPN tunnel | `defguard_boringtun` | **Off** |
-| `flood-ebpf` | eBPF flood protection | `aya` | **Off** |
+| `flood-ebpf` | eBPF SYN flood protection (Linux XDP attempt + userspace fallback) | `aya` | **On** (default) |
 | `origin_key_exchange` | Origin key exchange protocol | None | **Off** |
 | `audit` | Audit logging enhancements | None | **Off** |
 | `post-quantum` | Post-quantum TLS | `rustls-post-quantum` | **Off** |

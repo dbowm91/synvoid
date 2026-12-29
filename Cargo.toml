@@ -22,7 +22,7 @@ name = "server"
 path = "src/bin/server.rs"
 
 [features]
-default = ["socket-handoff", "mesh", "dns", "erased_pool", "swagger-ui"]
+default = ["socket-handoff", "mesh", "dns", "erased_pool", "swagger-ui", "flood-ebpf"]
 dns = ["synvoid-config/dns", "synvoid-tls/dns", "synvoid-dns", "synvoid-dns/mesh", "synvoid-http/dns", "synvoid-admin/dns"]
 # Phase 30: opt-in PKCS#11/HSM backing for DNSSEC via the keystore custody
 # boundary. Off by default so normal builds carry no `cryptoki` in the
@@ -318,6 +318,7 @@ aya = { version = "0.13", optional = true }
 [build-dependencies]
 tonic-prost-build = "0.14"
 chrono = "0.4"
+aya-build = "0.2.1"
 
 # Fuzzing
 [profile.dev]

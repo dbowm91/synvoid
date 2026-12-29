@@ -35,6 +35,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
+      # Default builds ship bundled SYN-flood bytecode; skip live BPF rebuild in CI.
+      AYA_BUILD_SKIP: "1"
     steps:
       # Pinned third-party Actions (Phase 25 reproducible baseline).
       # Each pin is an immutable commit SHA; the trailing comment records

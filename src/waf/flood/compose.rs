@@ -92,7 +92,8 @@ mod tests {
     use crate::config::MainConfig;
 
     #[test]
-    fn build_succeeds_without_flood_ebpf_feature() {
+    #[cfg(not(feature = "flood-ebpf"))]
+    fn build_uses_userspace_when_flood_ebpf_feature_disabled() {
         let main_config = MainConfig::default_config();
         let protector = build_listener_flood_protector(&main_config);
         assert_eq!(protector.backend(), FloodBackend::Userspace);
