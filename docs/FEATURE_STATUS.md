@@ -56,17 +56,16 @@ These features are supported but not in the default profile. Enable them via fea
 This is correct for the shipped public authoritative profile
 (`examples/dns/authoritative_public.toml`), but three things are worth knowing:
 
-- **Loopback is included and is not separately controllable.** There is no knob
-  to exempt `127.0.0.0/8` or `::1/128`; they are inseparable from the other seven.
-  One flag governs all eight.
-- **The failure mode is silence.** The block happens at firewall admission, so a
-  refused client sees **no SERVFAIL and no REFUSED** — just no answer at all. A
-  timeout or an empty response is the expected symptom.
-- **Local verification needs an in-memory override, not a config flag.** Any
-  harness that queries over loopback must override `block_internal_ips` to
-  `false` in the parsed `DnsConfig` value while leaving the shipped file and its
-  zone data unchanged. `tests/dns_zone_startup_activation.rs` does exactly this
-  and asserts both directions.
+- **Loopback rules stay installed, but loopback clients are exempt.** `127.0.0.0/8`
+  and `::1/128` remain in the built-in set for rebinding posture; a client whose
+  source address is already loopback (typical local admin and mesh tooling) is not
+  blocked by those two rules. Private ranges (`10/8`, `172.16/12`, `192.168/16`,
+  link-local, ULA) still match any client in those subnets.
+- **Blocked clients receive REFUSED, not silence.** Firewall admission answers
+  with DNS `REFUSED` on every transport (UDP, TCP, DoT, DoH, DoQ). A blocked
+  private-range client should not hang until timeout.
+- **Operators can observe blocks.** Admission logs a warning with the matched rule
+  id and increments `dns_firewall_queries_blocked_total{rule="…"}`.
 
 `[dns.firewall] block_zone_transfers = true` is separate and installs a ninth
 rule, `block_axfr` (opcode `0x2`). These nine rules are defined in exactly one

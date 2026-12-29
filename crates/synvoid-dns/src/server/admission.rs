@@ -228,6 +228,11 @@ pub fn admit<'a>(
                         rule = %decision.rule_id,
                         "DNS query blocked by firewall"
                     );
+                    metrics::counter!(
+                        "dns_firewall_queries_blocked_total",
+                        "rule" => decision.rule_id.clone()
+                    )
+                    .increment(1);
                     return reply(query, wire::RCODE_REFUSED);
                 }
             }

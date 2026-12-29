@@ -533,6 +533,19 @@ pub async fn start_bound_dns_server<F>(mut configure: F) -> BoundServer
 where
     F: FnMut(&mut synvoid_dns::runtime_config::DnsRuntimeConfig),
 {
+    start_bound_dns_server_with_server_patch(configure, |_| {}).await
+}
+
+/// Like [`start_bound_dns_server`], with a hook to mutate the server after
+/// construction and before `start()` (for example to append firewall rules).
+pub async fn start_bound_dns_server_with_server_patch<F, P>(
+    mut configure: F,
+    mut patch: P,
+) -> BoundServer
+where
+    F: FnMut(&mut synvoid_dns::runtime_config::DnsRuntimeConfig),
+    P: FnMut(&mut synvoid_dns::server::DnsServer),
+{
     let mut last_conflict = String::new();
 
     for _ in 0..BIND_ATTEMPTS {
@@ -541,6 +554,7 @@ where
         configure(&mut runtime);
 
         let mut server = synvoid_dns::server::DnsServer::new(runtime, None, None);
+        patch(&mut server);
         match server.start().await {
             Ok(()) => {
                 return BoundServer { server, port };

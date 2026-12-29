@@ -294,6 +294,9 @@ impl DnsFirewall {
                 }
             }
             DnsFirewallRuleType::Subnet => {
+                if exempt_loopback_client_from_loopback_subnet_rule(&rule.id, client_ip) {
+                    return RuleEvaluation::No;
+                }
                 if let Ok(cidr) = rule.target.parse::<ipnetwork::IpNetwork>() {
                     if cidr.contains(client_ip) {
                         return RuleEvaluation::Yes;
@@ -603,6 +606,13 @@ impl RuleIndeterminate {
     }
 }
 
+/// Loopback subnet rules exist for public authoritative rebinding posture
+/// (`block_loopback`, `block_ipv6_loopback`). A client whose address is already
+/// loopback is local/mesh debugging traffic, not an off-host rebinding source.
+fn exempt_loopback_client_from_loopback_subnet_rule(rule_id: &str, client_ip: IpAddr) -> bool {
+    client_ip.is_loopback() && matches!(rule_id, "block_loopback" | "block_ipv6_loopback")
+}
+
 /// Stable short name for an action, for decision reasons.
 fn action_name(action: &DnsFirewallAction) -> &'static str {
     match action {
@@ -733,6 +743,65 @@ impl std::str::FromStr for TimeWindow {
 // Deleting rather than correcting: a second copy of the internal-IP rule set
 // would need manual synchronisation forever and would be a subtler trap than
 // the divergent one it replaces. The live, config-driven rules are defined in
-// exactly one place — `DnsServer::new`
-// (`crates/synvoid-dns/src/server/mod.rs`) — and that stays the single source
-// of truth.
+// exactly one place — `DnsFirewall::from_runtime` in this module — and that
+// stays the single source of truth.
+
+#[cfg(test)]
+mod block_internal_ips_tests {
+    use super::*;
+    use crate::parsed_query::ParsedDnsQuery;
+    use crate::runtime_config::DnsFirewallRuntimeConfig;
+    use std::net::IpAddr;
+
+    fn sample_query() -> ParsedDnsQuery<'static> {
+        let bytes: &'static [u8] = &[
+            0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, b'e',
+            b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00,
+            0x01,
+        ];
+        ParsedDnsQuery::parse(bytes).expect("fixture query")
+    }
+
+    fn firewall_with_internal_blocks() -> DnsFirewall {
+        let config = DnsFirewallRuntimeConfig {
+            enabled: true,
+            block_internal_ips: true,
+            block_zone_transfers: false,
+        };
+        DnsFirewall::from_runtime(&config).expect("built-in rules")
+    }
+
+    #[test]
+    fn block_internal_ips_allows_loopback_client() {
+        let fw = firewall_with_internal_blocks();
+        let parsed = sample_query();
+        let client: IpAddr = "127.0.0.1".parse().unwrap();
+        let decision = fw
+            .evaluate_query(&parsed, client, "www.example.com")
+            .unwrap();
+        assert_eq!(decision.action, DnsFirewallAction::Allow);
+    }
+
+    #[test]
+    fn block_internal_ips_blocks_private_client() {
+        let fw = firewall_with_internal_blocks();
+        let parsed = sample_query();
+        let client: IpAddr = "10.1.2.3".parse().unwrap();
+        let decision = fw
+            .evaluate_query(&parsed, client, "www.example.com")
+            .unwrap();
+        assert_eq!(decision.action, DnsFirewallAction::Block);
+        assert_eq!(decision.rule_id, "block_internal_ips");
+    }
+
+    #[test]
+    fn block_internal_ips_allows_public_client() {
+        let fw = firewall_with_internal_blocks();
+        let parsed = sample_query();
+        let client: IpAddr = "203.0.113.50".parse().unwrap();
+        let decision = fw
+            .evaluate_query(&parsed, client, "www.example.com")
+            .unwrap();
+        assert_eq!(decision.action, DnsFirewallAction::Allow);
+    }
+}

@@ -2521,4 +2521,21 @@ impl DnsServer {
         });
         signing
     }
+
+    /// Append a firewall rule while the server is still mutable.
+    ///
+    /// Call before [`DnsServer::start`]; once listener tasks are spawned the
+    /// firewall `Arc` is shared and further rules cannot be added.
+    pub fn add_firewall_rule(
+        &mut self,
+        rule: super::firewall::DnsFirewallRule,
+    ) -> Result<(), String> {
+        let Some(firewall) = self.firewall.as_mut() else {
+            return Err("DNS firewall is disabled".to_string());
+        };
+        let unique = Arc::get_mut(firewall).ok_or_else(|| {
+            "DNS firewall is already shared; add rules before start()".to_string()
+        })?;
+        unique.get_mut().add_rule(rule)
+    }
 }

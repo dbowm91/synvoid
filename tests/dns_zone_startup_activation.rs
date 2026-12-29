@@ -27,9 +27,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use synvoid::server::dns_runtime_config::dns_runtime_config_from_persisted;
-use synvoid_config::dns::{
-    DnsConfig, DnsFirewallConfig, DnsRecordEntry, DnsRecordType, DnsZoneEntry,
-};
+use synvoid_config::dns::{DnsConfig, DnsRecordEntry, DnsRecordType, DnsZoneEntry};
 use synvoid_dns::server::DnsServer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -276,17 +274,11 @@ async fn shipped_example_zone_becomes_a_served_authoritative_zone() {
     server.shutdown_runtime();
 }
 
-/// P-2: the shipped public profile blocks loopback, and the symptom is *silence*.
-///
-/// `block_internal_ips = true` installs 8 `Subnet`/`Block` rules, two of which are
-/// `block_loopback` (`127.0.0.0/8`) and `block_ipv6_loopback` (`::1/128`). On a
-/// `Block` decision the TCP handler `continue`s **before writing anything**
-/// (`crates/synvoid-dns/src/server/query.rs`), so the client is not refused — it
-/// is left waiting. An operator sees a timeout, not a SERVFAIL. This is the
-/// operator-visible consequence the residual recorded, and the reason a doc note
-/// is the right remedy rather than a config knob.
+/// The shipped public profile keeps `block_internal_ips` on, but loopback clients
+/// are exempt from the loopback subnet rules so local verification over
+/// `127.0.0.1` still receives answers.
 #[tokio::test]
-async fn the_public_profile_refuses_loopback_without_writing_a_response() {
+async fn the_public_profile_answers_loopback_when_block_internal_ips_is_enabled() {
     let config = shipped_public_dns_config();
 
     // Non-vacuity: both halves of this test depend on the shipped profile really
@@ -313,48 +305,21 @@ async fn the_public_profile_refuses_loopback_without_writing_a_response() {
         server.get_zones().keys()
     );
 
-    // The blocked direction: no frame arrives at all within the window.
-    let answered = tokio::time::timeout(
-        Duration::from_millis(1_500),
-        query(port, 0x2b2b, "www.example.com"),
-    )
-    .await;
-    assert!(
-        answered.is_err(),
-        "a loopback client must be dropped at firewall admission without a \
-         response; the handler writes nothing on Block, so any reply here means \
-         the internal-IP block did not apply"
-    );
-
-    server.shutdown_runtime();
-
-    // The paired direction: the *same* profile and the *same* zone data, with
-    // only an in-memory `block_internal_ips` override, answers normally. This is
-    // the pattern `docs/FEATURE_STATUS.md` documents for local verification, and
-    // it is what makes the assertion above attributable to the firewall.
-    let relaxed = DnsConfig {
-        firewall: DnsFirewallConfig {
-            block_internal_ips: false,
-            ..config.firewall
-        },
-        ..config
-    };
-    let (mut relaxed_server, relaxed_port) = start_with_zones(&relaxed).await;
-    let response = query(relaxed_port, 0x2c2c, "www.example.com").await;
+    let response = query(port, 0x2b2b, "www.example.com").await;
 
     let flags = u16::from_be_bytes([response[2], response[3]]);
     assert_eq!(
         flags & 0x000f,
         0,
-        "the relaxed profile must answer without an error rcode, got flags {flags:#06x}"
+        "a loopback client must not be refused by block_internal_ips, got flags {flags:#06x}"
     );
     let ancount = u16::from_be_bytes([response[6], response[7]]);
     assert!(
         ancount >= 1,
-        "the relaxed profile must answer the declared A record, ancount={ancount}"
+        "the shipped profile must answer the declared A record over loopback, ancount={ancount}"
     );
 
-    relaxed_server.shutdown_runtime();
+    server.shutdown_runtime();
 }
 
 /// A zone with no records is rejected by config validation, before it can ever
