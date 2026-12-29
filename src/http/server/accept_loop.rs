@@ -126,9 +126,10 @@ pub(super) async fn run_accept_loop(
                             }
                         }
 
-                        let router = runtime.router.clone();
+                        let router_handle = runtime.router.clone();
+                        let router = router_handle.load();
                         // Seed the connection context; production H1 refreshes
-                        // the WAF snapshot for each request.
+                        // the WAF and router snapshots for each request.
                         let alt_svc = runtime.alt_svc.clone();
                         let main_config = runtime.main_config.clone();
                         let drain_state = runtime.drain_state.clone();
@@ -231,7 +232,8 @@ pub(super) async fn run_accept_loop(
                             local_addr,
                             drain_state.clone(),
                         )
-                        .with_waf_refresh(Arc::new(move || waf.load()));
+                        .with_waf_refresh(Arc::new(move || waf.load()))
+                        .with_router_refresh(Arc::new(move || router_handle.load()));
                         let policy = eggserve_policy.clone();
                         let state = eggserve_state.clone();
                         let context =

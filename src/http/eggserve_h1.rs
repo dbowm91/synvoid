@@ -729,6 +729,7 @@ where
 pub struct EggserveH1Service<W, D> {
     ctx: NeutralServiceContext<W, D>,
     waf_refresh: Option<Arc<dyn Fn() -> Arc<W> + Send + Sync>>,
+    router_refresh: Option<Arc<dyn Fn() -> Arc<synvoid_proxy::Router> + Send + Sync>>,
     conn_shutdown: ConnectionShutdown,
     ja4_hash: Option<String>,
     forwarded_protocol: ForwardedProtocol,
@@ -752,6 +753,7 @@ impl<W, D> EggserveH1Service<W, D> {
         Self {
             ctx,
             waf_refresh: None,
+            router_refresh: None,
             conn_shutdown,
             ja4_hash,
             forwarded_protocol,
@@ -763,6 +765,14 @@ impl<W, D> EggserveH1Service<W, D> {
 
     pub fn with_waf_refresh(mut self, refresh: Arc<dyn Fn() -> Arc<W> + Send + Sync>) -> Self {
         self.waf_refresh = Some(refresh);
+        self
+    }
+
+    pub fn with_router_refresh(
+        mut self,
+        refresh: Arc<dyn Fn() -> Arc<synvoid_proxy::Router> + Send + Sync>,
+    ) -> Self {
+        self.router_refresh = Some(refresh);
         self
     }
 
@@ -856,6 +866,9 @@ where
         let mut ctx = self.ctx.clone();
         if let Some(refresh) = &self.waf_refresh {
             ctx.waf = refresh();
+        }
+        if let Some(refresh) = &self.router_refresh {
+            ctx.router = refresh();
         }
 
         let response = super::service_core::handle_neutral_request(

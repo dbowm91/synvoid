@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use crate::config::MainConfig;
+use crate::proxy::RouterHandle;
 use crate::router::Router;
 use crate::waf::WafHandle;
 use synvoid_http::runtime::HttpRuntimeContext;
@@ -122,7 +123,7 @@ pub(crate) fn assemble_router(
 /// pre-Phase-04 inline block).
 pub(crate) fn assemble_http_runtime_context(
     waf: &WafHandle,
-    router: &Arc<Router>,
+    router: &RouterHandle,
     metrics: &Option<Arc<WorkerMetrics>>,
     drain: &Option<Arc<WorkerDrainState>>,
 ) -> Option<AssembledHttpContext> {
@@ -271,7 +272,8 @@ mod tests {
         ));
         let cfg = MainConfig::default_config();
         let mgr = Arc::new(crate::plugin::PluginManager::new());
-        let router = Arc::new(assemble_router(&cfg, std::collections::HashMap::new(), mgr));
+        let router =
+            RouterHandle::new(assemble_router(&cfg, std::collections::HashMap::new(), mgr));
         // Neither metrics nor drain present → None (preserves old semantics).
         assert!(assemble_http_runtime_context(&waf, &router, &None, &None).is_none());
     }

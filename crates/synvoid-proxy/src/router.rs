@@ -1447,6 +1447,34 @@ impl Default for Router {
     }
 }
 
+use arc_swap::ArcSwap;
+
+/// Atomic, generation-swappable request router for hot reload.
+///
+/// Callers take one [`Arc<Router>`] snapshot per request (or per connection
+/// when paired with [`RouteMemo`] epoch checks) so routing and upstream tables
+/// can change without restarting listeners.
+#[derive(Clone)]
+pub struct RouterHandle {
+    inner: Arc<ArcSwap<Router>>,
+}
+
+impl RouterHandle {
+    pub fn new(router: Router) -> Self {
+        Self {
+            inner: Arc::new(ArcSwap::from_pointee(router)),
+        }
+    }
+
+    pub fn load(&self) -> Arc<Router> {
+        self.inner.load_full()
+    }
+
+    pub fn store(&self, router: Router) {
+        self.inner.store(Arc::new(router));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1586,6 +1614,23 @@ mod tests {
         assert_eq!(site_of(after), "example.com");
         assert_eq!(
             upstream_of(replacement.route_with_memo(&mut memo, "example.com", "/", None)),
+            "http://127.0.0.1:9002"
+        );
+    }
+
+    #[test]
+    fn router_handle_store_publishes_a_new_epoch() {
+        let first = router(vec![site(&["example.com"], "http://127.0.0.1:9001")]);
+        let handle = RouterHandle::new(first);
+        let epoch_before = handle.load().epoch();
+        let replacement = router(vec![site(&["example.com"], "http://127.0.0.1:9002")]);
+        handle.store(replacement);
+        assert!(
+            handle.load().epoch() > epoch_before,
+            "store must publish a new router generation"
+        );
+        assert_eq!(
+            upstream_of(handle.load().route("example.com", "/")),
             "http://127.0.0.1:9002"
         );
     }

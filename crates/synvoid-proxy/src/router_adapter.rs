@@ -1,6 +1,4 @@
-use std::sync::Arc;
-
-use crate::router::{BackendType, RouteResult, RouteTarget, Router};
+use crate::router::{BackendType, RouteResult, RouteTarget, RouterHandle};
 use crate::routing::RouteResolver;
 use synvoid_core::request::RequestContext;
 use synvoid_core::routing::{RouteResolution, RouteTarget as CoreRouteTarget};
@@ -8,11 +6,11 @@ use synvoid_core::routing::{RouteResolution, RouteTarget as CoreRouteTarget};
 /// Adapter that implements [`RouteResolver`] for the root [`Router`].
 #[derive(Clone)]
 pub struct RouterRouteResolver {
-    router: Arc<Router>,
+    router: RouterHandle,
 }
 
 impl RouterRouteResolver {
-    pub fn new(router: Arc<Router>) -> Self {
+    pub fn new(router: RouterHandle) -> Self {
         Self { router }
     }
 }
@@ -24,7 +22,7 @@ impl RouteResolver for RouterRouteResolver {
         let host = ctx.host.as_deref().unwrap_or("");
         let path = ctx.path.as_deref().unwrap_or("/");
 
-        let result = self.router.route(host, path);
+        let result = self.router.load().route(host, path);
 
         match result {
             RouteResult::Found(target) => Ok(map_route_target(target)),

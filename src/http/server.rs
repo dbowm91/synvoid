@@ -20,8 +20,7 @@ use crate::worker::drain_state::WorkerDrainState;
 use synvoid_config::http::HttpConfig;
 use synvoid_config::MainConfig;
 use synvoid_metrics::WorkerMetrics;
-use synvoid_proxy::Router;
-use synvoid_proxy::UpstreamClientRegistry;
+use synvoid_proxy::{RouterHandle, UpstreamClientRegistry};
 use synvoid_waf::{FloodDecision, FloodProtector};
 
 #[cfg(feature = "mesh")]
@@ -74,7 +73,7 @@ pub(crate) struct HttpAppBackends {
 #[derive(Clone)]
 #[allow(dead_code)]
 pub(crate) struct HttpServerRuntime {
-    pub router: Arc<Router>,
+    pub router: RouterHandle,
     pub waf: WafHandle,
     pub flood_protector: Option<Arc<FloodProtector>>,
     pub http_config: HttpConfig,
@@ -110,7 +109,7 @@ pub struct HttpServer {
 impl HttpServer {
     pub fn new(
         addr: SocketAddr,
-        router: Router,
+        router: RouterHandle,
         waf: WafHandle,
         http_config: HttpConfig,
         shutdown_rx: broadcast::Receiver<()>,
@@ -119,7 +118,7 @@ impl HttpServer {
         let max_connections = http_config.max_connections as usize;
 
         let runtime = HttpServerRuntime {
-            router: Arc::new(router),
+            router,
             waf,
             flood_protector: None,
             http_config,
@@ -157,6 +156,11 @@ impl HttpServer {
 
     pub fn with_listener_plan(mut self, plan: synvoid_config::HttpListenerPlan) -> Self {
         self.runtime.listener_id = Some(plan.id.to_string());
+        self
+    }
+
+    pub fn with_upstream_client_registry(mut self, registry: Arc<UpstreamClientRegistry>) -> Self {
+        self.runtime.upstream_client_registry = registry;
         self
     }
 

@@ -64,6 +64,7 @@ pub use proxy_crate::ResponseSizeError;
 pub use proxy_crate::RouteResult;
 pub use proxy_crate::RouteTarget;
 pub use proxy_crate::Router;
+pub use proxy_crate::RouterHandle;
 pub use proxy_crate::RouterRouteResolver;
 pub use proxy_crate::TeeBody;
 pub use proxy_crate::UpstreamClientRegistry;

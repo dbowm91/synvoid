@@ -6,7 +6,7 @@ use tokio::sync::{broadcast, Mutex, RwLock};
 use crate::config::ConfigManager;
 use crate::config::{Http3Config, TunnelConfig};
 use crate::http::HttpServer;
-use crate::router::Router;
+use crate::proxy::RouterHandle;
 use crate::tcp::listener::TcpListenerPool;
 use crate::udp::listener::UdpListenerPool;
 
@@ -58,10 +58,19 @@ pub use runtime_handles::{
 };
 pub use startup_plan::{UnifiedServerStartupPlan, UnifiedServerStartupPlanError};
 
+/// Handles used when applying a hot config reload (routing + upstream clients).
+#[derive(Clone)]
+pub struct PolicyReloadShared {
+    pub router: RouterHandle,
+    pub upstream_clients: Arc<crate::proxy::UpstreamClientRegistry>,
+    pub plugin_manager: Arc<crate::plugin::PluginManager>,
+}
+
 #[derive(Clone)]
 pub(crate) struct ServerSharedState {
     pub(crate) config: Arc<RwLock<ConfigManager>>,
-    pub(crate) router: Arc<Router>,
+    pub(crate) router: RouterHandle,
+    pub(crate) upstream_client_registry: Arc<crate::proxy::UpstreamClientRegistry>,
     pub(crate) waf: WafHandle,
     pub(crate) flood_protector: Option<Arc<FloodProtector>>,
     pub(crate) drain_state: Option<Arc<WorkerDrainState>>,
@@ -137,6 +146,9 @@ pub struct UnifiedServer {
 
     /// Honeypot runtime state for `/health`, set after WAF init.
     honeypot_runtime: Arc<parking_lot::RwLock<Option<Arc<crate::honeypot_port::HoneypotRuntime>>>>,
+
+    /// Populated when the data plane starts; used by IPC/admin reload paths.
+    policy_reload: Arc<std::sync::RwLock<Option<PolicyReloadShared>>>,
 }
 
 impl UnifiedServer {
@@ -228,7 +240,12 @@ impl UnifiedServer {
             ),
             upload_health: Arc::new(parking_lot::RwLock::new(None)),
             honeypot_runtime: Arc::new(parking_lot::RwLock::new(None)),
+            policy_reload: Arc::new(std::sync::RwLock::new(None)),
         })
+    }
+
+    pub fn policy_reload_shared(&self) -> Option<PolicyReloadShared> {
+        self.policy_reload.read().ok()?.clone()
     }
 
     pub fn with_drain_state(mut self, drain_state: Arc<WorkerDrainState>) -> Self {
@@ -463,16 +480,25 @@ impl UnifiedServer {
         let plugin_manager = plugin_owner.manager().clone();
 
         // ── Router ──────────────────────────────────────────────────
+        let upstream_client_registry = Arc::new(crate::proxy::UpstreamClientRegistry::new());
         let router = {
             let cfg = config.read().await;
             let main_config = cfg.main.clone();
             let sites = cfg.sites.clone();
-            Arc::new(service_assembly::assemble_router(
+            RouterHandle::new(service_assembly::assemble_router(
                 &main_config,
                 sites,
-                plugin_manager,
+                plugin_manager.clone(),
             ))
         };
+
+        if let Ok(mut slot) = self.policy_reload.write() {
+            *slot = Some(PolicyReloadShared {
+                router: router.clone(),
+                upstream_clients: upstream_client_registry.clone(),
+                plugin_manager,
+            });
+        }
 
         // ── HTTP runtime context ────────────────────────────────────
         let http_runtime_context = service_assembly::assemble_http_runtime_context(
@@ -485,6 +511,7 @@ impl UnifiedServer {
         let shared_state = Arc::new(ServerSharedState {
             config: config.clone(),
             router: router.clone(),
+            upstream_client_registry: upstream_client_registry.clone(),
             waf: waf.clone(),
             flood_protector: self.flood_protector.clone(),
             drain_state: self.drain_state.clone(),
@@ -644,14 +671,15 @@ impl UnifiedServer {
 
         let mut server = HttpServer::new(
             plan.addr,
-            (*state.router).clone(),
+            state.router.clone(),
             state.waf.clone(),
             http_config,
             shutdown_rx,
             main_config,
         )
         .with_tcp_listener(std_listener)
-        .with_listener_plan(plan);
+        .with_listener_plan(plan)
+        .with_upstream_client_registry(state.upstream_client_registry.clone());
 
         if let Some(fp) = state.flood_protector.clone() {
             server = server.with_flood_protector(fp);
@@ -752,7 +780,7 @@ impl UnifiedServer {
             plan.addr,
             tls_config,
             cert_resolver,
-            (*state.router).clone(),
+            state.router.clone(),
             state.waf.clone(),
             http_config,
             main_config,
@@ -760,7 +788,8 @@ impl UnifiedServer {
         )
         .with_tcp_listener(std_listener)
         .with_listener_plan(plan)
-        .with_tenant_server_configs(Arc::new(tenant_configs));
+        .with_tenant_server_configs(Arc::new(tenant_configs))
+        .with_upstream_client_registry(state.upstream_client_registry.clone());
 
         if let Some(alt_svc) = alt_svc {
             server = server.with_alt_svc(alt_svc);
@@ -819,7 +848,7 @@ impl UnifiedServer {
         let mut server = Http3Server::new(
             plan.addr,
             http3_config,
-            (*state.router).clone(),
+            (*state.router.load()).clone(),
             Arc::new(crate::waf::ReloadingHttp3Waf::new(state.waf.clone())),
             main_config,
             shutdown_rx,
@@ -856,58 +885,25 @@ impl UnifiedServer {
     }
 }
 
-/// Whether the running configuration enables runtime mesh.
-///
-/// `MainConfig.mesh` exists only in mesh builds, but *whether a reload is
-/// allowed* must not depend on the build profile: a mesh-capable binary with
-/// mesh disabled applies policy exactly like a non-mesh binary.
-#[cfg(feature = "mesh")]
-fn runtime_mesh_enabled(cfg: &ConfigManager) -> bool {
-    cfg.main.mesh.as_ref().map(|m| m.enabled).unwrap_or(false)
-}
-
-#[cfg(not(feature = "mesh"))]
-fn runtime_mesh_enabled(_cfg: &ConfigManager) -> bool {
-    false
-}
-
 /// Reload configuration and rebuild the WAF policy served from `waf`.
 ///
 /// This is the single reload implementation for the unified server, the
 /// supervisor's IPC reload and the worker-local admin route: one place decides
 /// how config becomes policy, so they cannot diverge. The function re-reads
-/// `main.toml` and every site file, refuses at runtime when mesh is enabled,
-/// and reports what it could not apply. Listener sockets remain startup state —
+/// `main.toml` and every site file and reports what it could not apply.
+/// `[mesh]` identity and transport changes are included in `restart_required`;
+/// WAF policy, sites, and routing reload while mesh runtime stays bound to
+/// startup. Listener sockets remain startup state —
 /// a startup-only change is reported through `restart_required` rather than
 /// silently ignored, while the policy part of the same edit is still applied.
 pub async fn reload_waf_policy(
     waf: &crate::waf::WafHandle,
     config: &RwLock<ConfigManager>,
     worker_count: usize,
+    policy_reload: Option<&PolicyReloadShared>,
 ) -> crate::waf::ReloadOutcome {
     let worker_count = worker_count.max(1);
     let mut cfg = config.write().await;
-
-    // Runtime mesh owns policy propagation. Refusing here — not in a caller
-    // behind a build feature — keeps one implementation in every profile and
-    // makes the refusal part of the typed outcome rather than a success
-    // message.
-    if runtime_mesh_enabled(&cfg) {
-        tracing::warn!("Configuration reload refused: runtime mesh is enabled");
-        return crate::waf::ReloadOutcome {
-            waf_rebuilt: false,
-            policy_generation: waf.generation(),
-            restart_required: Vec::new(),
-            failed: Vec::new(),
-            main_reloaded: false,
-            mimes_reloaded: false,
-            mimes_error: None,
-            detector_error: None,
-            hot_reload_unsupported: Some(
-                "mesh enabled: hot reload refused; restart the worker".to_string(),
-            ),
-        };
-    }
 
     let before = cfg.clone();
     let report = match cfg.reload_from_disk() {
@@ -950,6 +946,7 @@ pub async fn reload_waf_policy(
     // construction. Projection may read the GeoIP database (once per reload),
     // and a reload must not block config readers while that happens.
     let main = cfg.main.clone();
+    let sites = cfg.sites.clone();
     let mimes_config = main.mimes.clone();
     drop(cfg);
 
@@ -1003,6 +1000,16 @@ pub async fn reload_waf_policy(
     let detector_error = rebuilt.detector_error;
     let policy_generation = waf.store(rebuilt.core);
     let failed = report.failures();
+
+    if let Some(shared) = policy_reload {
+        let router =
+            service_assembly::assemble_router(&main, sites.clone(), shared.plugin_manager.clone());
+        shared.router.store(router);
+        for site_id in sites.keys() {
+            shared.upstream_clients.invalidate(site_id);
+        }
+    }
+
     tracing::info!(
         policy_generation,
         main_reloaded = true,
@@ -1010,6 +1017,7 @@ pub async fn reload_waf_policy(
         failed = failed.len(),
         mimes_reloaded,
         detector_error = detector_error.is_some(),
+        router_reloaded = policy_reload.is_some(),
         "Configuration reloaded; WAF policy rebuilt"
     );
     crate::waf::ReloadOutcome {

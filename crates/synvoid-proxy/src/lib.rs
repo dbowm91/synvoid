@@ -44,7 +44,7 @@ pub use retry::{
     calculate_backoff, is_connection_error, is_idempotent_method, is_retryable_status,
     is_timeout_error, should_retry_request,
 };
-pub use router::{BackendType, RouteResult, RouteTarget, Router};
+pub use router::{BackendType, RouteResult, RouteTarget, Router, RouterHandle};
 pub use router_adapter::RouterRouteResolver;
 pub use server::{ProxyResponse, ProxyServer, QuicTunnelSender, WafDecision};
 pub use site_proxy_cache::{

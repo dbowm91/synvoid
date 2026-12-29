@@ -292,6 +292,9 @@ pub struct AdminState {
     /// Live WAF handle, attached by the worker composition root for health and reload reporting.
     pub waf_handle: Option<crate::waf::WafHandle>,
 
+    /// Routing/upstream reload targets when the data plane has started.
+    pub policy_reload_shared: Option<crate::server::PolicyReloadShared>,
+
     /// Upload-validator capability report attached by composition after
     /// startup. `/health` reports `upload.capabilities` from this handle.
     ///
@@ -439,6 +442,7 @@ impl AdminState {
             #[cfg(feature = "dns")]
             dns_health: Arc::new(RwLock::new(None)),
             waf_handle: None,
+            policy_reload_shared: None,
             upload_health: Arc::new(RwLock::new(None)),
             honeypot_runtime: Arc::new(RwLock::new(None)),
             honeypot_controller: Arc::new(RwLock::new(None)),
@@ -457,6 +461,11 @@ impl AdminState {
 
     pub fn with_waf_handle(mut self, handle: crate::waf::WafHandle) -> Self {
         self.waf_handle = Some(handle);
+        self
+    }
+
+    pub fn with_policy_reload_shared(mut self, shared: crate::server::PolicyReloadShared) -> Self {
+        self.policy_reload_shared = Some(shared);
         self
     }
 
