@@ -237,7 +237,7 @@ pub async fn create_agent_site(
     )
     .await;
 
-    let data_plane = apply_owned_sites_data_plane(&state, &[site_id.clone()]).await;
+    let data_plane = apply_owned_sites_data_plane(&state, std::slice::from_ref(&site_id)).await;
 
     Ok(Json(AgentSiteMutationResponse {
         site: SiteDetail {
@@ -330,7 +330,7 @@ pub async fn update_agent_site(
     )
     .await;
 
-    let data_plane = apply_owned_sites_data_plane(&state, &[site_id.clone()]).await;
+    let data_plane = apply_owned_sites_data_plane(&state, std::slice::from_ref(&site_id)).await;
 
     Ok(Json(AgentSiteMutationResponse {
         site: SiteDetail {
@@ -380,7 +380,7 @@ pub async fn delete_agent_site(
     )
     .await;
 
-    let _data_plane = apply_owned_sites_data_plane(&state, &[site_id]).await;
+    let _data_plane = apply_owned_sites_data_plane(&state, std::slice::from_ref(&site_id)).await;
 
     Ok(StatusCode::NO_CONTENT)
 }
