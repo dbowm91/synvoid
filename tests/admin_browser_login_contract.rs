@@ -55,7 +55,6 @@ async fn router_with_browser_auth(enabled: bool, seed_user: bool) -> LoginTestRo
             None,
             None,
             None,
-            None,
             #[cfg(feature = "mesh")]
             None,
             #[cfg(feature = "icmp-filter")]
