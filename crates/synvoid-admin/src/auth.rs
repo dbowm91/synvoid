@@ -484,6 +484,7 @@ mod multi_hash_tests {
     }
 }
 
+#[cfg(test)]
 mod admin_token_result_tests {
     use super::{verify_admin_token_async, AdminTokenResult, ADMIN_MIN_DELAY};
     use std::time::Instant;
