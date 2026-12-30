@@ -843,6 +843,46 @@ pub struct MeshAdminStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeshTopologyMetrics {
+    pub total_requests: u64,
+    pub mesh_messages_per_sec: f64,
+    pub average_peer_latency_ms: f32,
+    pub trust_chain_coverage: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeshClusterTopology {
+    pub version: u64,
+    pub total_peers: usize,
+    pub global_nodes: Vec<serde_json::Value>,
+    pub edge_nodes: Vec<serde_json::Value>,
+    pub metrics: MeshTopologyMetrics,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeshDhtStats {
+    pub node_id: String,
+    pub total_peers: usize,
+    pub bucket_count: usize,
+    pub record_count: usize,
+    pub pending_announces: usize,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeshRaftStatus {
+    pub node_id: u64,
+    pub leader_id: Option<u64>,
+    pub term: u64,
+    pub last_log_index: u64,
+    pub last_applied_index: u64,
+    pub membership: Vec<u64>,
+    pub is_leader: bool,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeriveSigningKeyRequest {
     pub genesis_key_base64: String,
 }

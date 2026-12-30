@@ -119,10 +119,16 @@ pub struct UnifiedServer {
     pub(crate) tunnel_router: Option<Arc<Mutex<TunnelRouter>>>,
     pub(crate) tunnel_config: Option<TunnelConfig>,
     pub(crate) drain_state: Option<Arc<WorkerDrainState>>,
+    /// Installed after mesh startup on the unified worker; read by listeners
+    /// and the admin control plane.
     #[cfg(feature = "mesh")]
-    pub(crate) mesh_transport: Option<Arc<crate::mesh::transport::MeshTransportManager>>,
+    mesh_transport:
+        Arc<parking_lot::RwLock<Option<Arc<crate::mesh::transport::MeshTransportManager>>>>,
     #[cfg(feature = "mesh")]
     pub(crate) mesh_proxy: Arc<std::sync::OnceLock<Arc<crate::mesh::MeshProxy>>>,
+    /// Rule-feed runtime for admin `/rules/*`; patterns may also arrive via
+    /// supervisor IPC when supervised.
+    rule_feed_manager: Arc<parking_lot::RwLock<Option<Arc<crate::waf::RuleFeedManagerForWaf>>>>,
     pub(crate) metrics: Option<Arc<WorkerMetrics>>,
     pub(crate) ipc: Option<Arc<tokio::sync::Mutex<crate::process::ipc_transport::IpcStream>>>,
     pub(crate) worker_id: Option<WorkerId>,
@@ -223,9 +229,10 @@ impl UnifiedServer {
             tunnel_config: plan.tunnel_config,
             drain_state: None,
             #[cfg(feature = "mesh")]
-            mesh_transport,
+            mesh_transport: Arc::new(parking_lot::RwLock::new(mesh_transport)),
             #[cfg(feature = "mesh")]
             mesh_proxy: Arc::new(std::sync::OnceLock::new()),
+            rule_feed_manager: Arc::new(parking_lot::RwLock::new(None)),
             metrics: None,
             ipc: None,
             worker_id: None,
@@ -313,6 +320,33 @@ impl UnifiedServer {
     #[cfg(feature = "mesh")]
     pub fn get_mesh_proxy(&self) -> Option<Arc<crate::mesh::MeshProxy>> {
         self.mesh_proxy.get().cloned()
+    }
+
+    /// Attach the mesh transport manager after worker mesh init.
+    #[cfg(feature = "mesh")]
+    pub fn set_mesh_transport_manager(
+        &self,
+        manager: Option<Arc<crate::mesh::transport::MeshTransportManager>>,
+    ) {
+        *self.mesh_transport.write() = manager;
+    }
+
+    /// The live mesh transport manager, when mesh startup succeeded.
+    #[cfg(feature = "mesh")]
+    pub fn get_mesh_transport_manager(
+        &self,
+    ) -> Option<Arc<crate::mesh::transport::MeshTransportManager>> {
+        self.mesh_transport.read().clone()
+    }
+
+    /// Attach the rule-feed manager for admin rule-feed routes.
+    pub fn set_rule_feed_manager(&self, manager: Option<Arc<crate::waf::RuleFeedManagerForWaf>>) {
+        *self.rule_feed_manager.write() = manager;
+    }
+
+    /// The rule-feed manager, when rule-feed init succeeded.
+    pub fn get_rule_feed_manager(&self) -> Option<Arc<crate::waf::RuleFeedManagerForWaf>> {
+        self.rule_feed_manager.read().clone()
     }
 
     pub fn get_serverless_manager(
@@ -547,7 +581,7 @@ impl UnifiedServer {
             flood_protector: self.flood_protector.clone(),
             drain_state: self.drain_state.clone(),
             #[cfg(feature = "mesh")]
-            mesh_transport: self.mesh_transport.clone(),
+            mesh_transport: self.get_mesh_transport_manager(),
             #[cfg(feature = "mesh")]
             mesh_proxy: self.mesh_proxy.clone(),
             metrics: self.metrics.clone(),
