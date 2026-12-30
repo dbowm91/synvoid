@@ -149,9 +149,10 @@ async fn run_admin_tls_http(
     mut shutdown_rx: broadcast::Receiver<()>,
 ) -> Result<(), String> {
     use hyper_util::rt::TokioIo;
+    use hyper_util::service::TowerToHyperService;
     use tower::Service;
 
-    let mut make_service = router.into_make_service_with_connect_info::<SocketAddr>();
+    let make_service = router.into_make_service_with_connect_info::<SocketAddr>();
     loop {
         tokio::select! {
             _ = shutdown_rx.recv() => break,
@@ -165,14 +166,16 @@ async fn run_admin_tls_http(
                     let Ok(tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    let Ok(mut service) = make_service.call(remote).await else {
-                        return;
-                    };
+                    let service = make_service
+                        .call(remote)
+                        .await
+                        .expect("make_service is infallible");
                     let io = TokioIo::new(tls);
+                    let mut hyper_service = TowerToHyperService::new(service);
                     let _ = hyper_util::server::conn::auto::Builder::new(
                         hyper_util::rt::TokioExecutor::new(),
                     )
-                    .serve_connection(io, &mut service)
+                    .serve_connection(io, &mut hyper_service)
                     .await;
                 });
             }
