@@ -28,8 +28,8 @@ pub use audit::{AuditLog, AuditState, ConfigVersion, ConfigVersionManager};
 pub use auth::{
     hash_admin_token, hash_admin_token_with_cost, verify_admin_token,
     verify_admin_token_against_hashes_async, verify_admin_token_against_slots_async,
-    verify_admin_token_async, verify_dummy_admin_token_async, AdminBearerSlot,
-    AdminTokenResult, BearerTokenRole,
+    verify_admin_token_async, verify_dummy_admin_token_async, AdminBearerSlot, AdminTokenResult,
+    BearerTokenRole,
 };
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 pub use metrics::start_metrics_publisher;
@@ -225,22 +225,21 @@ pub(crate) fn build_admin_state(
 
     let mut bearer_slots: Vec<AdminBearerSlot> = Vec::new();
     let mut seen_plain: HashSet<String> = HashSet::new();
-    let mut push_slot =
-        |plain: String, role: BearerTokenRole, name: String| -> Option<()> {
-            if !seen_plain.insert(plain.clone()) {
-                return Some(());
+    let mut push_slot = |plain: String, role: BearerTokenRole, name: String| -> Option<()> {
+        if !seen_plain.insert(plain.clone()) {
+            return Some(());
+        }
+        match hash_admin_token(&plain) {
+            Ok(hash) => {
+                bearer_slots.push(AdminBearerSlot { hash, role, name });
+                Some(())
             }
-            match hash_admin_token(&plain) {
-                Ok(hash) => {
-                    bearer_slots.push(AdminBearerSlot { hash, role, name });
-                    Some(())
-                }
-                Err(e) => {
-                    tracing::error!("Failed to hash admin token: {}", e);
-                    None
-                }
+            Err(e) => {
+                tracing::error!("Failed to hash admin token: {}", e);
+                None
             }
-        };
+        }
+    };
 
     if push_slot(
         admin_cfg.resolve_token(),

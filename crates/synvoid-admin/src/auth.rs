@@ -155,10 +155,7 @@ pub async fn verify_admin_token_against_slots_async(
             .ok()
             .flatten();
             matched.map_or(AdminTokenResult::Invalid, |(role, token_name)| {
-                AdminTokenResult::Valid {
-                    role,
-                    token_name,
-                }
+                AdminTokenResult::Valid { role, token_name }
             })
         }
         None => AdminTokenResult::Busy,
@@ -568,13 +565,11 @@ mod admin_token_result_tests {
         assert!(!AdminTokenResult::Busy.is_valid());
         assert!(!AdminTokenResult::Invalid.is_busy());
         assert!(!AdminTokenResult::Invalid.is_valid());
-        assert!(
-            AdminTokenResult::Valid {
-                role: BearerTokenRole::Admin,
-                token_name: String::new(),
-            }
-            .is_valid()
-        );
+        assert!(AdminTokenResult::Valid {
+            role: BearerTokenRole::Admin,
+            token_name: String::new(),
+        }
+        .is_valid());
     }
 
     #[tokio::test]

@@ -34,8 +34,8 @@ async fn router_with_browser_auth(enabled: bool, seed_user: bool) -> LoginTestRo
             synvoid_auth::UserRole::Admin,
             vec![],
         )
-            .await
-            .expect("create user");
+        .await
+        .expect("create user");
     }
     let mut manager = ConfigManager::new(dir.path().to_path_buf());
     manager.main.admin.browser_auth = AdminBrowserAuthConfig { enabled };

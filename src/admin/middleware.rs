@@ -17,7 +17,11 @@ use synvoid_admin::auth::BearerTokenRole;
 pub use synvoid_admin::rate_limit::ClientIp;
 
 /// Exact match only: unauthenticated password login when browser auth is enabled.
-fn browser_password_login_is_public(path: &str, method: &axum::http::Method, enabled: bool) -> bool {
+fn browser_password_login_is_public(
+    path: &str,
+    method: &axum::http::Method,
+    enabled: bool,
+) -> bool {
     enabled && method == axum::http::Method::POST && path == "/api/auth/login"
 }
 
