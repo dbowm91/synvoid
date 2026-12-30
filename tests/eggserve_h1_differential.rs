@@ -394,6 +394,8 @@ fn lane_context(
         #[cfg(feature = "mesh")]
         mesh_proxy: None,
         serverless_manager: None,
+        #[cfg(feature = "dns")]
+        acme_http01: None,
     }
 }
 
