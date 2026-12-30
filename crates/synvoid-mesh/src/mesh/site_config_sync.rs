@@ -27,9 +27,8 @@ pub fn site_config_sync_signing_bytes(
     timestamp: u64,
     config_json: &[u8],
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(
-        SITE_CONFIG_SYNC_DOMAIN.len() + site_id.len() + config_json.len() + 32,
-    );
+    let mut out =
+        Vec::with_capacity(SITE_CONFIG_SYNC_DOMAIN.len() + site_id.len() + config_json.len() + 32);
     push_len_prefixed(&mut out, SITE_CONFIG_SYNC_DOMAIN.as_bytes());
     push_len_prefixed(&mut out, site_id.as_bytes());
     out.extend_from_slice(&config_version.to_be_bytes());

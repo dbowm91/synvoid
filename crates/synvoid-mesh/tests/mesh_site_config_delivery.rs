@@ -429,9 +429,7 @@ async fn tampered_config_body_breaks_signature() {
     let ack = send_sync_and_read_ack(&edge, &origin.node_id, &message).await;
     match ack {
         MeshMessage::SiteConfigAck {
-            accepted,
-            reason,
-            ..
+            accepted, reason, ..
         } => {
             assert!(!accepted, "tampered body must be rejected");
             assert!(
