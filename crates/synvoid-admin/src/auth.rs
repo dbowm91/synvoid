@@ -512,8 +512,7 @@ mod tests {
 mod multi_hash_tests {
     use super::{
         hash_admin_token, verify_admin_token_against_hashes_async,
-        verify_admin_token_against_slots_async, AdminBearerSlot, AdminTokenResult,
-        BearerTokenRole,
+        verify_admin_token_against_slots_async, AdminBearerSlot, AdminTokenResult, BearerTokenRole,
     };
 
     #[tokio::test]
