@@ -279,10 +279,6 @@ mod tests {
     #[test]
     fn test_validate_session_cookie_no_cookie() {
         let headers = axum::http::HeaderMap::new();
-        let config_dir = std::env::temp_dir();
-        let config = std::sync::Arc::new(tokio::sync::RwLock::new(
-            crate::config::ConfigManager::new(config_dir),
-        ));
         let state = ws_test_state(crate::admin::test_admin_token_hashes());
         assert!(!validate_session_cookie(&headers, &state));
     }
@@ -296,20 +292,12 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
-        let config_dir = std::env::temp_dir();
-        let config = std::sync::Arc::new(tokio::sync::RwLock::new(
-            crate::config::ConfigManager::new(config_dir),
-        ));
         let state = ws_test_state(crate::admin::test_admin_token_hashes());
         assert!(!validate_session_cookie(&headers, &state));
     }
 
     #[test]
     fn test_validate_session_cookie_valid_session() {
-        let config_dir = std::env::temp_dir();
-        let config = std::sync::Arc::new(tokio::sync::RwLock::new(
-            crate::config::ConfigManager::new(config_dir),
-        ));
         let state = ws_test_state(crate::admin::test_admin_token_hashes());
         let session_id = state.create_session();
 
@@ -324,10 +312,6 @@ mod tests {
 
     #[test]
     fn test_no_synvoid_ws_token_cookie_accepted() {
-        let config_dir = std::env::temp_dir();
-        let config = std::sync::Arc::new(tokio::sync::RwLock::new(
-            crate::config::ConfigManager::new(config_dir),
-        ));
         let state = ws_test_state(crate::admin::test_admin_token_hashes());
 
         let mut headers = axum::http::HeaderMap::new();
