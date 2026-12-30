@@ -510,7 +510,11 @@ mod tests {
 
 #[cfg(test)]
 mod multi_hash_tests {
-    use super::{hash_admin_token, verify_admin_token_against_hashes_async, AdminTokenResult};
+    use super::{
+        hash_admin_token, verify_admin_token_against_hashes_async,
+        verify_admin_token_against_slots_async, AdminBearerSlot, AdminTokenResult,
+        BearerTokenRole,
+    };
 
     #[tokio::test]
     async fn accepts_any_configured_hash() {
@@ -552,7 +556,7 @@ mod multi_hash_tests {
 
 #[cfg(test)]
 mod admin_token_result_tests {
-    use super::{verify_admin_token_async, AdminTokenResult, ADMIN_MIN_DELAY};
+    use super::{verify_admin_token_async, AdminTokenResult, BearerTokenRole, ADMIN_MIN_DELAY};
     use std::time::Instant;
 
     #[test]
