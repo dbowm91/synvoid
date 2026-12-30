@@ -499,9 +499,9 @@ async fn site_config_sync_without_receiver_is_rejected() {
             accepted, reason, ..
         } => {
             assert!(!accepted, "config must not apply without a local sink");
-            assert_eq!(
-                reason, "no_callback",
-                "receiver must explain missing apply wiring"
+            assert!(
+                reason.as_ref() == "no_callback",
+                "receiver must explain missing apply wiring, got {reason:?}"
             );
         }
         other => panic!("expected SiteConfigAck, got {other:?}"),
