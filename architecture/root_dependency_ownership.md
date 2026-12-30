@@ -115,7 +115,7 @@ reference fails the guard until the row is reclassified with a reason.
 | synvoid-utils | throughout | composition_runtime | default | Shared utilities (DrainFlag, buffer, IP utils) | keep | admin, http, lib, utils, waf, worker |
 | synvoid-core | waf, proxy, utils | composition_runtime | default | Core WAF and proxy types + canonical URL decoding (`synvoid_core::url` re-exported by `src/utils.rs`, Phase 35 — no second copy) | keep | admin, supervisor, utils, waf, worker |
 | synvoid-tarpit | tarpit | composition_runtime | default | Tarpit Markov chain generation | keep | tarpit, waf |
-| synvoid-auth | waf | compat_facade | default | Canonical AuthManager/session/CSRF/lockout in synvoid_auth; root auth/ removed Phase 03; consumed from src/waf | keep | waf |
+| synvoid-auth | admin, waf | compat_facade | default | Canonical AuthManager/session/CSRF/lockout in synvoid_auth; root auth/ removed Phase 03; consumed from src/waf; optional browser login (`[admin.browser_auth]`) wires `AuthManager` in `src/admin` | keep | admin, waf |
 | synvoid-challenge | server, waf | compat_facade | default | Canonical ChallengeManager/ChallengeConfig/mesh-PoW in synvoid_challenge; root challenge/ removed Phase 03; consumed from src/server, src/waf | keep | server, waf |
 | synvoid-waf | waf | composition_runtime | default | WAF rule engine and detection | keep | http, server, waf |
 | synvoid-rate-limit | waf, utils | composition_runtime | default | Shared lock-free rate-limit mechanism (Phase 33): sliding windows + neutral contracts consumed by root WAF composition (ratelimit core, ASN tracker); `utils/ratelimit` is a compat re-export over it | keep | utils, waf |
