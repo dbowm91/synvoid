@@ -107,21 +107,82 @@ async fn read_only_named_token_allows_get_but_not_post() {
         .expect("get");
     assert_eq!(get.status(), StatusCode::OK);
 
-    let post = router
+    let put = router
         .oneshot(
             Request::builder()
-                .method("POST")
-                .uri("/api/auth/session")
+                .method("PUT")
+                .uri("/api/config/log-level")
                 .header(
                     "authorization",
                     "Bearer read_only_ci_token_at_least_32_chars!!",
                 )
-                .body(Body::empty())
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"level":"debug"}"#))
                 .unwrap(),
         )
         .await
-        .expect("post");
-    assert_eq!(post.status(), StatusCode::FORBIDDEN);
+        .expect("put");
+    assert_eq!(
+        put.status(),
+        StatusCode::FORBIDDEN,
+        "read-only token must be blocked by bearer scope middleware"
+    );
+}
+
+#[tokio::test]
+async fn admin_named_token_passes_bearer_scope_on_mutating_config_route() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut manager = ConfigManager::new(dir.path().to_path_buf());
+    manager.main.admin.api_tokens.insert(
+        "carton".to_string(),
+        AdminApiTokenEntry {
+            token: NAMED.to_string(),
+            token_env: None,
+            role: AdminApiTokenRole::Admin,
+        },
+    );
+    let (router, _) = tokio::task::spawn_blocking(move || {
+        let config = Arc::new(tokio::sync::RwLock::new(manager));
+        create_admin_router_with_state(
+            config,
+            PRIMARY.to_string(),
+            AdminCorsConfig::default(),
+            AdminRateLimitConfig {
+                requests_per_minute: u32::MAX,
+                burst: u32::MAX,
+            },
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            #[cfg(feature = "mesh")]
+            None,
+            #[cfg(feature = "icmp-filter")]
+            None,
+        )
+    })
+    .await
+    .expect("router build");
+
+    let put = router
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config/log-level")
+                .header("authorization", format!("Bearer {NAMED}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"level":"info"}"#))
+                .unwrap(),
+        )
+        .await
+        .expect("put");
+    assert_ne!(
+        put.status(),
+        StatusCode::FORBIDDEN,
+        "admin named token must not be blocked by bearer scope middleware"
+    );
 }
 
 #[tokio::test]

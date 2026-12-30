@@ -516,16 +516,19 @@ pub(crate) fn build_router_from_state(
         );
     }
 
+    // Scope middleware must sit inside auth (added before it): the last `.layer`
+    // runs first on ingress, so auth wraps the handlers and the scope checks
+    // read the `AuthenticatedUser` extension auth inserted.
     let protected_api = api_router
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            middleware::auth_middleware_with_state,
-        ))
         .layer(axum::middleware::from_fn(
             middleware::agent_scope_middleware,
         ))
         .layer(axum::middleware::from_fn(
             middleware::bearer_scope_middleware,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::auth_middleware_with_state,
         ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
