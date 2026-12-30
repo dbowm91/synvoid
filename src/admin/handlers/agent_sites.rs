@@ -127,12 +127,44 @@ async fn replicate_agent_site_if_enabled(
     }
 }
 
+#[cfg(feature = "mesh")]
+async fn replicate_agent_site_delete_if_enabled(
+    state: &AdminState,
+    site_id: &str,
+) -> PropagationStatus {
+    use super::sites::maybe_replicate_site_delete;
+
+    let Some(deliveries) = maybe_replicate_site_delete(state, site_id).await else {
+        return PropagationStatus::NotApplicable;
+    };
+
+    match deliveries {
+        Ok(results) if results.is_empty() => PropagationStatus::AppliedLocalOnly,
+        Ok(results) if results.iter().all(|d| d.result.is_ok()) => {
+            PropagationStatus::QueuedBestEffort
+        }
+        Ok(_) => PropagationStatus::QueuedBestEffort,
+        Err(error) => {
+            tracing::warn!("Agent site delete mesh replication for {site_id} failed: {error}");
+            PropagationStatus::FailedToQueue
+        }
+    }
+}
+
 #[cfg(not(feature = "mesh"))]
 async fn replicate_agent_site_if_enabled(
     _state: &AdminState,
     _site_id: &str,
     _toml_content: &str,
     _site_config: &crate::config::site::SiteConfig,
+) -> PropagationStatus {
+    PropagationStatus::NotApplicable
+}
+
+#[cfg(not(feature = "mesh"))]
+async fn replicate_agent_site_delete_if_enabled(
+    _state: &AdminState,
+    _site_id: &str,
 ) -> PropagationStatus {
     PropagationStatus::NotApplicable
 }
@@ -441,13 +473,14 @@ pub async fn delete_agent_site(
         config.sites.remove(&site_id);
     }
 
+    let propagation = replicate_agent_site_delete_if_enabled(&state, &site_id).await;
     audit_site_mutation(
         &state,
         &user,
         &site_id,
         "agent_delete_site",
         AdminMutationStatus::Applied,
-        PropagationStatus::NotApplicable,
+        propagation,
     )
     .await;
 

@@ -4144,6 +4144,27 @@ impl MeshTransport {
             }
         }
 
+        if config_json.is_empty() {
+            let tx_to_send = {
+                let tx_option = self.site_config_sync_tx.read();
+                tx_option.clone()
+            };
+            let Some(tx) = tx_to_send else {
+                tracing::warn!("No site config sync callback configured");
+                return SiteConfigApply::rejected("no_callback");
+            };
+            if tx.send((site_id.to_string(), None, None)).await.is_err() {
+                return SiteConfigApply::rejected("apply_failed");
+            }
+            self.site_config_applied_versions
+                .insert(site_id.to_string(), config_version);
+            return SiteConfigApply {
+                accepted: true,
+                applied_version: Some(config_version),
+                reason: String::new(),
+            };
+        }
+
         let tx_to_send = {
             let tx_option = self.site_config_sync_tx.read();
             tx_option.clone()
@@ -4157,7 +4178,7 @@ impl MeshTransport {
         if tx
             .send((
                 site_id.to_string(),
-                config_json.to_string(),
+                Some(config_json.to_string()),
                 proxy_cache_preferences.cloned(),
             ))
             .await
