@@ -39,6 +39,7 @@ pub mod plugin_runtime;
 pub mod resources;
 pub mod runtime_handles;
 pub mod service_assembly;
+pub mod site_routing_apply;
 pub mod startup_plan;
 pub mod upstream_site_pools;
 pub mod waf_handler;

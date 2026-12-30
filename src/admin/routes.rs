@@ -76,6 +76,14 @@ pub(crate) fn agent_routes() -> AdminRouter {
             "/agent/stats/sites",
             get(handlers::agent_sites::get_agent_sites_stats),
         )
+        .route(
+            "/agent/apply",
+            post(handlers::agent_sites::apply_agent_data_plane),
+        )
+        .route(
+            "/agent/sites/{site_id}/check-upstream",
+            post(handlers::agent_sites::check_agent_site_upstream),
+        )
 }
 
 /// Sites + upstreams (always available).

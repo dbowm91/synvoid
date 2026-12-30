@@ -119,6 +119,17 @@ pub(crate) fn assemble_router(
     Router::new(main_config, sites).with_plugin_manager(plugin_manager)
 }
 
+/// Rebuild routing tables from an in-memory site snapshot while reusing CPU
+/// minifier and plugin infrastructure from the live router generation.
+pub(crate) fn assemble_router_preserving_infra(
+    main_config: &MainConfig,
+    sites: std::collections::HashMap<String, crate::config::site::SiteConfig>,
+    plugin_manager: Arc<crate::plugin::PluginManager>,
+    previous: &Router,
+) -> Router {
+    Router::rebuild_from_sites(main_config, sites, previous).with_plugin_manager(plugin_manager)
+}
+
 /// Build the shared HTTP runtime context when both metrics and drain state
 /// are present. Returns `None` when either is absent (same semantics as the
 /// pre-Phase-04 inline block).

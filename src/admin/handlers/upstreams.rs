@@ -158,6 +158,10 @@ pub async fn trigger_health_check(
     }))
 }
 
+pub(crate) async fn check_upstream_tcp_public(url: &str) -> bool {
+    check_upstream_tcp(url).await
+}
+
 async fn check_upstream_tcp(url: &str) -> bool {
     let host_port = url
         .strip_prefix("http://")
