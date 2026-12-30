@@ -18,11 +18,30 @@ use utoipa::ToSchema;
 
 use super::sites::{SiteDetail, SiteInfo};
 
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SiteRoutingApplyOutcome {
+    pub applied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router_epoch: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_reason: Option<String>,
+}
+
+impl From<crate::server::site_routing_apply::SiteRoutingApplyResult> for SiteRoutingApplyOutcome {
+    fn from(value: crate::server::site_routing_apply::SiteRoutingApplyResult) -> Self {
+        Self {
+            applied: value.applied,
+            router_epoch: value.router_epoch,
+            skipped_reason: value.skipped_reason,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AgentSiteMutationResponse {
     #[serde(flatten)]
     pub site: SiteDetail,
-    pub data_plane: crate::server::site_routing_apply::SiteRoutingApplyOutcome,
+    pub data_plane: SiteRoutingApplyOutcome,
 }
 
 async fn require_agent_deploy(state: &AdminState) -> Result<(), StatusCode> {
@@ -81,7 +100,7 @@ async fn audit_site_mutation(
 async fn apply_owned_sites_data_plane(
     state: &AdminState,
     touched_site_ids: &[String],
-) -> crate::server::site_routing_apply::SiteRoutingApplyOutcome {
+) -> SiteRoutingApplyOutcome {
     let (main, sites) = {
         let cfg = state.process.config.read().await;
         (cfg.main.clone(), cfg.sites.clone())
@@ -92,6 +111,7 @@ async fn apply_owned_sites_data_plane(
         state.policy_reload_shared.as_ref(),
         touched_site_ids,
     )
+    .into()
 }
 
 pub async fn list_agent_sites(
@@ -387,7 +407,7 @@ pub async fn delete_agent_site(
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AgentApplyResponse {
-    pub data_plane: crate::server::site_routing_apply::SiteRoutingApplyOutcome,
+    pub data_plane: SiteRoutingApplyOutcome,
 }
 
 /// Re-publish in-memory site configuration to the worker router without a full

@@ -8,24 +8,19 @@
 
 use std::collections::HashMap;
 
-use serde::Serialize;
-use utoipa::ToSchema;
-
 use crate::config::{site::SiteConfig, MainConfig};
 
 use super::service_assembly;
 use super::PolicyReloadShared;
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct SiteRoutingApplyOutcome {
+#[derive(Debug, Clone)]
+pub struct SiteRoutingApplyResult {
     pub applied: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub router_epoch: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped_reason: Option<String>,
 }
 
-impl SiteRoutingApplyOutcome {
+impl SiteRoutingApplyResult {
     fn skipped(reason: impl Into<String>) -> Self {
         Self {
             applied: false,
@@ -41,7 +36,7 @@ pub fn apply_in_memory(
     sites: HashMap<String, SiteConfig>,
     policy_reload: &PolicyReloadShared,
     touched_site_ids: &[String],
-) -> SiteRoutingApplyOutcome {
+) -> SiteRoutingApplyResult {
     let previous = policy_reload.router.load();
     let router = service_assembly::assemble_router_preserving_infra(
         main,
@@ -75,7 +70,7 @@ pub fn apply_in_memory(
         "In-memory site routing applied to data plane"
     );
 
-    SiteRoutingApplyOutcome {
+    SiteRoutingApplyResult {
         applied: true,
         router_epoch: Some(epoch),
         skipped_reason: None,
@@ -88,10 +83,10 @@ pub fn apply_if_attached(
     sites: HashMap<String, SiteConfig>,
     policy_reload: Option<&PolicyReloadShared>,
     touched_site_ids: &[String],
-) -> SiteRoutingApplyOutcome {
+) -> SiteRoutingApplyResult {
     match policy_reload {
         Some(shared) => apply_in_memory(main, sites, shared, touched_site_ids),
-        None => SiteRoutingApplyOutcome::skipped(
+        None => SiteRoutingApplyResult::skipped(
             "no worker data plane attached; persist site config and reload/rehash to serve",
         ),
     }
