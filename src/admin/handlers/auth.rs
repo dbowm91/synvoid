@@ -2,13 +2,15 @@ use axum::{
     extract::State,
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use std::sync::Arc;
 use synvoid_auth::AuthError;
 
 use super::super::state::AdminState;
+use crate::admin::auth::AdminTokenResult;
+use crate::admin::middleware::ClientIp;
 use crate::admin::SESSION_COOKIE_NAME;
 use hex;
 use sha2::Digest;
@@ -37,9 +39,9 @@ pub async fn create_session(
     // minimum-delay padding, so no second dummy bcrypt is added on failure.
     // `Busy` is a server condition and must not be reported as 401.
     match state.verify_admin_bearer_token(token).await {
-        r if r.is_valid() => {}
-        r if r.is_busy() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        _ => return StatusCode::UNAUTHORIZED.into_response(),
+        AdminTokenResult::Valid { .. } => {}
+        AdminTokenResult::Busy => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        AdminTokenResult::Invalid => return StatusCode::UNAUTHORIZED.into_response(),
     }
 
     let session_id = state.create_session();
@@ -110,6 +112,7 @@ pub struct PasswordLoginRequest {
 /// Username/password session bootstrap when `[admin.browser_auth] enabled = true`.
 pub async fn login_with_password(
     State(state): State<Arc<AdminState>>,
+    Extension(client_ip): Extension<ClientIp>,
     headers: axum::http::HeaderMap,
     Json(req): Json<PasswordLoginRequest>,
 ) -> Response {
@@ -121,12 +124,10 @@ pub async fn login_with_password(
             .into_response();
     };
 
-    let client_ip = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .map(str::to_string);
+    if super::super::auth::AUTH_RATE_LIMITER.is_locked(&client_ip.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+
     let user_agent = headers
         .get(axum::http::header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
@@ -136,14 +137,19 @@ pub async fn login_with_password(
         .verify_login(
             &req.username,
             &req.password,
-            client_ip.as_deref(),
+            Some(client_ip.0.as_str()),
             user_agent.as_deref(),
         )
         .await
     {
-        Ok(_) => {}
+        Ok(_) => {
+            super::super::auth::AUTH_RATE_LIMITER.record_success(&client_ip.0);
+        }
         Err(AuthError::AuthBackendBusy) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        _ => return StatusCode::UNAUTHORIZED.into_response(),
+        _ => {
+            super::super::auth::AUTH_RATE_LIMITER.record_failure(&client_ip.0);
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
     }
 
     let session_id = state.create_session();

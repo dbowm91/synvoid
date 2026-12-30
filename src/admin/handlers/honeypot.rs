@@ -421,7 +421,7 @@ mod tests {
         )));
         Arc::new(AdminState::new(
             config,
-            crate::admin::test_admin_token_hashes(),
+            crate::admin::test_admin_bearer_slots(),
         ))
     }
 

@@ -69,9 +69,9 @@ async fn require_auth(state: &WebDavState, headers: &HeaderMap) -> Result<(), St
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
     match verify_admin_token_async(token, &state.admin_token_hash).await {
-        r if r.is_valid() => {}
-        r if r.is_busy() => return Err(StatusCode::SERVICE_UNAVAILABLE),
-        _ => return Err(StatusCode::UNAUTHORIZED),
+        synvoid_admin::auth::AdminTokenResult::Valid { .. } => {}
+        synvoid_admin::auth::AdminTokenResult::Busy => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        synvoid_admin::auth::AdminTokenResult::Invalid => return Err(StatusCode::UNAUTHORIZED),
     }
 
     Ok(())

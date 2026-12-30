@@ -9,7 +9,9 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 use synvoid::admin::create_admin_router_with_state;
-use synvoid::config::admin::{AdminApiTokenEntry, AdminCorsConfig, AdminRateLimitConfig};
+use synvoid::config::admin::{
+    AdminApiTokenEntry, AdminApiTokenRole, AdminCorsConfig, AdminRateLimitConfig,
+};
 use synvoid::config::ConfigManager;
 
 const PRIMARY: &str = "test_admin_token_that_is_at_least_32_chars_long";
@@ -50,6 +52,76 @@ async fn router_with_named_token() -> Router {
     .await
     .expect("router build");
     router
+}
+
+#[tokio::test]
+async fn read_only_named_token_allows_get_but_not_post() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut manager = ConfigManager::new(dir.path().to_path_buf());
+    manager.main.admin.api_tokens.insert(
+        "ci".to_string(),
+        AdminApiTokenEntry {
+            token: "read_only_ci_token_at_least_32_chars!!".to_string(),
+            token_env: None,
+            role: AdminApiTokenRole::ReadOnly,
+        },
+    );
+    let (router, _) = tokio::task::spawn_blocking(move || {
+        let config = Arc::new(tokio::sync::RwLock::new(manager));
+        create_admin_router_with_state(
+            config,
+            PRIMARY.to_string(),
+            AdminCorsConfig::default(),
+            AdminRateLimitConfig {
+                requests_per_minute: u32::MAX,
+                burst: u32::MAX,
+            },
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            #[cfg(feature = "mesh")]
+            None,
+            #[cfg(feature = "icmp-filter")]
+            None,
+        )
+    })
+    .await
+    .expect("router build");
+    let get = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/health")
+                .header(
+                    "authorization",
+                    "Bearer read_only_ci_token_at_least_32_chars!!",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("get");
+    assert_eq!(get.status(), StatusCode::OK);
+
+    let post = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/session")
+                .header(
+                    "authorization",
+                    "Bearer read_only_ci_token_at_least_32_chars!!",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("post");
+    assert_eq!(post.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

@@ -222,8 +222,8 @@ pub struct WafTrackingState {
 
 #[derive(Clone)]
 pub struct SecurityState {
-    /// Bcrypt hashes for `[admin].token` and every `[admin.api_tokens]` entry.
-    pub admin_token_hashes: Arc<Vec<String>>,
+    /// Bcrypt hashes and roles for `[admin].token` and `[admin.api_tokens]`.
+    pub admin_bearer_slots: Arc<Vec<synvoid_admin::auth::AdminBearerSlot>>,
     pub csrf_tokens: Arc<RwLock<std::collections::HashMap<String, CsrfTokenData>>>,
     pub sessions: Arc<RwLock<std::collections::HashMap<String, SessionData>>>,
     pub rate_limiter: Option<Arc<AdminRateLimiter>>,
@@ -326,6 +326,8 @@ pub struct AdminState {
 
     /// synvoid-auth store for optional browser username/password login.
     pub browser_auth: Option<Arc<synvoid_auth::AuthManager>>,
+    /// Mirrors `[admin.browser_auth].enabled` even when the auth store failed to load.
+    pub browser_password_login_enabled: bool,
 }
 
 #[derive(Clone)]
@@ -386,7 +388,7 @@ const SESSION_TTL_SECS: u64 = 3600;
 impl AdminState {
     pub fn new(
         config: Arc<TokioRwLock<ConfigManager>>,
-        admin_token_hashes: Arc<Vec<String>>,
+        admin_bearer_slots: Arc<Vec<synvoid_admin::auth::AdminBearerSlot>>,
     ) -> Self {
         Self {
             metrics: MetricsState {
@@ -413,7 +415,7 @@ impl AdminState {
                 behavioral_intel_manager: None,
             },
             security: SecurityState {
-                admin_token_hashes,
+                admin_bearer_slots,
                 csrf_tokens: Arc::new(RwLock::new(std::collections::HashMap::new())),
                 sessions: Arc::new(RwLock::new(std::collections::HashMap::new())),
                 rate_limiter: None,
@@ -456,11 +458,17 @@ impl AdminState {
             site_logs: crate::log_controller::global_site_log_registry(),
             agent_credentials: synvoid_admin::agent::SharedAgentCredentials::default(),
             browser_auth: None,
+            browser_password_login_enabled: false,
         }
     }
 
-    pub fn with_browser_auth(mut self, auth: Option<Arc<synvoid_auth::AuthManager>>) -> Self {
+    pub fn with_browser_auth(
+        mut self,
+        auth: Option<Arc<synvoid_auth::AuthManager>>,
+        enabled: bool,
+    ) -> Self {
         self.browser_auth = auth;
+        self.browser_password_login_enabled = enabled;
         self
     }
 
@@ -468,9 +476,9 @@ impl AdminState {
         &self,
         token: &str,
     ) -> crate::admin::auth::AdminTokenResult {
-        crate::admin::auth::verify_admin_token_against_hashes_async(
+        crate::admin::auth::verify_admin_token_against_slots_async(
             token,
-            &self.security.admin_token_hashes,
+            &self.security.admin_bearer_slots,
         )
         .await
     }
@@ -1505,7 +1513,7 @@ mod tests {
         let config = Arc::new(TokioRwLock::new(crate::config::ConfigManager::new(
             config_dir,
         )));
-        AdminState::new(config, crate::admin::test_admin_token_hashes())
+        AdminState::new(config, crate::admin::test_admin_bearer_slots())
     }
 
     /// M3 design A hook: a record whose site owns a `[logging] path` reaches

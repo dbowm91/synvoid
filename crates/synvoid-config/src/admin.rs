@@ -34,6 +34,15 @@ pub struct AdminCorsConfig {
     pub allow_headers: Option<Vec<String>>,
 }
 
+/// Least-privilege class for a named `[admin.api_tokens]` entry.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminApiTokenRole {
+    #[default]
+    Admin,
+    ReadOnly,
+}
+
 /// Named admin API bearer token (in addition to `[admin].token`).
 #[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
 pub struct AdminApiTokenEntry {
@@ -41,6 +50,11 @@ pub struct AdminApiTokenEntry {
     pub token: String,
     #[serde(default)]
     pub token_env: Option<String>,
+    /// `admin` (default) grants full operator API access; `read_only` allows
+    /// safe reads only (GET/HEAD/OPTIONS). Carton and other writers should use
+    /// `admin` or the primary token.
+    #[serde(default)]
+    pub role: AdminApiTokenRole,
 }
 
 impl AdminApiTokenEntry {
@@ -515,6 +529,18 @@ mod tests {
         } else {
             assert!(config.validate().is_ok());
         }
+    }
+
+    #[test]
+    fn api_token_read_only_role_deserializes() {
+        let entry: AdminApiTokenEntry = toml::from_str(
+            r#"
+            token = "abcdefghijklmnopqrstuvwxyz0123456789abcd"
+            role = "read_only"
+            "#,
+        )
+        .expect("parse");
+        assert_eq!(entry.role, AdminApiTokenRole::ReadOnly);
     }
 
     #[test]

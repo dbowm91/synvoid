@@ -13,6 +13,8 @@ pub type OptionalAuth = Option<TypedHeader<Authorization<Bearer>>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequiredRole {
     Admin,
+    /// Named `[admin.api_tokens]` entry with `role = "read_only"` — GET-safe only.
+    ReadOnly,
     Agent,
     User,
 }
@@ -30,6 +32,14 @@ impl AuthenticatedUser {
         Self {
             username: "admin".to_string(),
             role: RequiredRole::Admin,
+            agent_id: None,
+        }
+    }
+
+    pub fn read_only_named(token_name: impl Into<String>) -> Self {
+        Self {
+            username: token_name.into(),
+            role: RequiredRole::ReadOnly,
             agent_id: None,
         }
     }

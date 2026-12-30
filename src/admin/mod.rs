@@ -27,8 +27,9 @@ pub use agent_mint::mint_agent_token;
 pub use audit::{AuditLog, AuditState, ConfigVersion, ConfigVersionManager};
 pub use auth::{
     hash_admin_token, hash_admin_token_with_cost, verify_admin_token,
-    verify_admin_token_against_hashes_async, verify_admin_token_async,
-    verify_dummy_admin_token_async, AdminTokenResult,
+    verify_admin_token_against_hashes_async, verify_admin_token_against_slots_async,
+    verify_admin_token_async, verify_dummy_admin_token_async, AdminBearerSlot,
+    AdminTokenResult, BearerTokenRole,
 };
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 pub use metrics::start_metrics_publisher;
@@ -216,28 +217,61 @@ pub(crate) fn build_admin_state(
         )
     };
 
-    let mut plains = admin_cfg.resolve_all_bearer_tokens();
-    if !admin_token.is_empty() && !plains.contains(&admin_token) {
-        plains.push(admin_token);
-    }
-    plains.sort();
-    plains.dedup();
+    use crate::config::admin::AdminApiTokenRole;
+    use std::collections::HashSet;
+    use synvoid_admin::auth::{AdminBearerSlot, BearerTokenRole};
 
-    let mut token_hashes = Vec::new();
-    for plain in plains {
-        match hash_admin_token(&plain) {
-            Ok(h) => token_hashes.push(h),
-            Err(e) => {
-                tracing::error!("Failed to hash admin token: {}", e);
+    let browser_password_login_enabled = admin_cfg.browser_auth.enabled;
+
+    let mut bearer_slots: Vec<AdminBearerSlot> = Vec::new();
+    let mut seen_plain: HashSet<String> = HashSet::new();
+    let mut push_slot =
+        |plain: String, role: BearerTokenRole, name: String| -> Option<()> {
+            if !seen_plain.insert(plain.clone()) {
+                return Some(());
+            }
+            match hash_admin_token(&plain) {
+                Ok(hash) => {
+                    bearer_slots.push(AdminBearerSlot { hash, role, name });
+                    Some(())
+                }
+                Err(e) => {
+                    tracing::error!("Failed to hash admin token: {}", e);
+                    None
+                }
+            }
+        };
+
+    if push_slot(
+        admin_cfg.resolve_token(),
+        BearerTokenRole::Admin,
+        "primary".to_string(),
+    )
+    .is_none()
+    {
+        return None;
+    }
+    for (name, entry) in &admin_cfg.api_tokens {
+        if let Some(plain) = entry.resolve() {
+            let role = match entry.role {
+                AdminApiTokenRole::Admin => BearerTokenRole::Admin,
+                AdminApiTokenRole::ReadOnly => BearerTokenRole::ReadOnly,
+            };
+            if push_slot(plain, role, name.clone()).is_none() {
                 return None;
             }
         }
     }
-    if token_hashes.is_empty() {
+    if !admin_token.is_empty() {
+        if push_slot(admin_token, BearerTokenRole::Admin, "runtime".to_string()).is_none() {
+            return None;
+        }
+    }
+    if bearer_slots.is_empty() {
         tracing::error!("No admin bearer tokens configured");
         return None;
     }
-    let token_hashes = Arc::new(token_hashes);
+    let bearer_slots = Arc::new(bearer_slots);
 
     let config_versions = ConfigVersionManager::new(config_dir.clone());
     let agent_credentials = synvoid_admin::agent::SharedAgentCredentials::new(
@@ -255,7 +289,7 @@ pub(crate) fn build_admin_state(
         None
     };
 
-    let state_builder = AdminState::new(config, token_hashes)
+    let state_builder = AdminState::new(config, bearer_slots)
         .with_config_versions(config_versions)
         .with_probe_tracker(probe_tracker)
         .with_suspicious_word_tracker(suspicious_word_tracker)
@@ -277,7 +311,7 @@ pub(crate) fn build_admin_state(
     let state_builder = state_builder
         .with_secure_cookie(secure_cookie)
         .with_agent_credentials(agent_credentials)
-        .with_browser_auth(browser_auth)
+        .with_browser_auth(browser_auth, browser_password_login_enabled)
         .with_audit_dir(config_dir.join("admin_audit"));
 
     #[cfg(feature = "mesh")]
@@ -491,6 +525,9 @@ pub(crate) fn build_router_from_state(
         .layer(axum::middleware::from_fn(
             middleware::agent_scope_middleware,
         ))
+        .layer(axum::middleware::from_fn(
+            middleware::bearer_scope_middleware,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             middleware::csrf_middleware,
@@ -655,11 +692,12 @@ async fn health_check(
 }
 
 #[cfg(test)]
-pub(crate) fn test_admin_token_hashes() -> Arc<Vec<String>> {
-    Arc::new(vec![hash_admin_token(
-        "test_admin_token_that_is_at_least_32_chars_long",
-    )
-    .expect("hash")])
+pub(crate) fn test_admin_bearer_slots() -> Arc<Vec<AdminBearerSlot>> {
+    Arc::new(vec![AdminBearerSlot {
+        hash: hash_admin_token("test_admin_token_that_is_at_least_32_chars_long").expect("hash"),
+        role: BearerTokenRole::Admin,
+        name: "test".to_string(),
+    }])
 }
 
 #[cfg(test)]
@@ -673,7 +711,7 @@ mod health_tests {
         let config = Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
             dir.path().to_path_buf(),
         )));
-        let state = Arc::new(AdminState::new(config, test_admin_token_hashes()));
+        let state = Arc::new(AdminState::new(config, test_admin_bearer_slots()));
 
         // YARA disabled: the validator is built without an executor, but its
         // capability report still owns the live health handle.
@@ -749,7 +787,7 @@ mod router_layer_order_tests {
             dir.path().to_path_buf(),
         )));
         let state = Arc::new(
-            AdminState::new(config, test_admin_token_hashes())
+            AdminState::new(config, test_admin_bearer_slots())
                 .with_yara_rate_limiter(Some(Arc::new(YaraRateLimiter::new(1, 1, 1, 60)))),
         );
 
@@ -801,7 +839,7 @@ mod ocsp_health_tests {
         let config = Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
             dir.path().to_path_buf(),
         )));
-        let state = Arc::new(AdminState::new(config.clone(), test_admin_token_hashes()));
+        let state = Arc::new(AdminState::new(config.clone(), test_admin_bearer_slots()));
 
         // Stapling is enabled by default but no staple is configured.
         let (_, Json(body)) = health_check(State(state.clone())).await;
@@ -859,7 +897,7 @@ mod tenancy_health_tests {
             site_with_own_log("declared-b", "/var/log/synvoid/declared-b.log"),
         );
         let config = Arc::new(tokio::sync::RwLock::new(manager));
-        let state = Arc::new(AdminState::new(config, test_admin_token_hashes()));
+        let state = Arc::new(AdminState::new(config, test_admin_bearer_slots()));
 
         let sink_dir = tempfile::tempdir().expect("temp sink dir");
         let registry = state.site_log_sink();

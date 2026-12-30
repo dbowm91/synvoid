@@ -56,12 +56,12 @@ async fn validate_bearer_token(headers: &HeaderMap, state: &AdminState) -> Resul
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
     match state.verify_admin_bearer_token(bearer_token).await {
-        r if r.is_valid() => Ok(()),
+        crate::admin::auth::AdminTokenResult::Valid { .. } => Ok(()),
         // Overload is a server condition, not a bad credential: 503, distinct
         // from 401 so a saturated bcrypt pool is not reported as an auth
         // failure.
-        r if r.is_busy() => Err(StatusCode::SERVICE_UNAVAILABLE),
-        _ => Err(StatusCode::UNAUTHORIZED),
+        crate::admin::auth::AdminTokenResult::Busy => Err(StatusCode::SERVICE_UNAVAILABLE),
+        crate::admin::auth::AdminTokenResult::Invalid => Err(StatusCode::UNAUTHORIZED),
     }
 }
 
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn test_validate_session_cookie_no_cookie() {
         let headers = axum::http::HeaderMap::new();
-        let state = ws_test_state(crate::admin::test_admin_token_hashes());
+        let state = ws_test_state(crate::admin::test_admin_bearer_slots());
         assert!(!validate_session_cookie(&headers, &state));
     }
 
@@ -292,13 +292,13 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
-        let state = ws_test_state(crate::admin::test_admin_token_hashes());
+        let state = ws_test_state(crate::admin::test_admin_bearer_slots());
         assert!(!validate_session_cookie(&headers, &state));
     }
 
     #[test]
     fn test_validate_session_cookie_valid_session() {
-        let state = ws_test_state(crate::admin::test_admin_token_hashes());
+        let state = ws_test_state(crate::admin::test_admin_bearer_slots());
         let session_id = state.create_session();
 
         let mut headers = axum::http::HeaderMap::new();
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn test_no_synvoid_ws_token_cookie_accepted() {
-        let state = ws_test_state(crate::admin::test_admin_token_hashes());
+        let state = ws_test_state(crate::admin::test_admin_bearer_slots());
 
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("cookie", "synvoid_ws_token=some_raw_token".parse().unwrap());

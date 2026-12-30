@@ -58,6 +58,12 @@ owners = ["synvoid-admin"]
 reason = "validates named admin.api_tokens bearer authentication"
 
 [[test]]
+name = "admin_browser_login_contract"
+class = "composition"
+owners = ["synvoid-admin", "synvoid-auth"]
+reason = "validates browser password login middleware exemptions and lockout"
+
+[[test]]
 name = "admin_stats_bridge"
 class = "composition"
 owners = ["synvoid-admin", "synvoid-metrics"]
