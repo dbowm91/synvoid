@@ -348,20 +348,30 @@ When a session expires (401/403 response), the frontend clears local state and r
 
 ### HTTPS
 
-For production, enable TLS on admin port:
+The admin UI and agent API share one listener on `[admin].bind_address`:`[admin].port`.
+
+When `[tls].enabled = true`, that listener serves **HTTPS** using the same
+certificate material as the data plane (`[tls].cert_path` / `[tls].key_path`
+or ACME). There is no separate admin-only TLS section.
 
 ```toml
 [admin]
 enabled = true
+bind_address = "0.0.0.0"
 port = 8443
 
 [tls]
 enabled = true
-cert_path = "/etc/synvoid/certs/admin.crt"
-key_path = "/etc/synvoid/certs/admin.key"
+cert_path = "/etc/synvoid/certs/fullchain.pem"
+key_path = "/etc/synvoid/certs/privkey.pem"
 ```
 
-With TLS enabled, the session cookie includes `Secure` attribute.
+Binding to a non-loopback address without TLS fails startup unless you set
+`admin.allow_insecure_bind = true` (development/lab only). Carton and other
+remote callers should target `https://` when TLS is enabled.
+
+With `[admin].secure_cookie = true` (default), session cookies include the
+`Secure` attribute; use HTTPS or terminate TLS in front of the admin port.
 
 ## Customization
 

@@ -377,6 +377,18 @@ impl MainConfig {
         self.fallback.validate()?;
         self.logging.validate()?;
         self.admin.validate()?;
+        if self.admin.enabled
+            && !super::admin::AdminConfig::is_loopback_bind(&self.admin.bind_address)
+            && !self.tls.enabled
+            && !self.admin.allow_insecure_bind
+        {
+            return Err(ConfigValidationError {
+                field: "admin.bind_address".to_string(),
+                message: "Admin API on a non-loopback address requires [tls].enabled = true \
+                            or admin.allow_insecure_bind = true"
+                    .to_string(),
+            });
+        }
         self.agent_deploy.validate()?;
         // Phase 04: the admin panel is worker-local. Make the multi-worker
         // acknowledgement explicit at the top level so a config that also
@@ -522,6 +534,7 @@ impl MainConfig {
                 rate_limit: AdminRateLimitConfig::default(),
                 trusted_proxies: Vec::new(),
                 secure_cookie: true,
+                allow_insecure_bind: false,
             },
             logging: LoggingConfig::default(),
             metrics: MetricsConfig {
@@ -820,6 +833,28 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn admin_public_bind_requires_tls_or_explicit_insecure_flag() {
+        let mut cfg = MainConfig::default_config();
+        cfg.admin.token = TEST_TOKEN.to_string();
+        cfg.admin.token_env_var = None;
+        cfg.admin.enabled = true;
+        cfg.admin.bind_address = "0.0.0.0".to_string();
+        cfg.tls.enabled = false;
+
+        let err = cfg
+            .validate()
+            .expect_err("public admin without TLS must fail closed");
+        assert!(
+            err.field.contains("admin.bind_address"),
+            "unexpected field: {}",
+            err.field
+        );
+
+        cfg.admin.allow_insecure_bind = true;
+        cfg.validate().expect("explicit insecure opt-in must pass");
+    }
+
     fn worker_sandbox_round_trips_through_the_main_config() {
         use crate::security::WorkerSandboxMode;
 

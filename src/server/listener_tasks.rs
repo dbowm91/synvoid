@@ -8,6 +8,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use tokio::sync::broadcast;
+use tower::ServiceExt;
+
 use super::runtime_handles::{
     spawn_registered, spawn_registered_unit, RuntimeHandleClass, UnifiedServerRuntimeHandles,
 };
@@ -124,6 +127,60 @@ pub(crate) async fn spawn_http_listeners(
     }
 }
 
+async fn run_admin_plain_http(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    mut shutdown_rx: broadcast::Receiver<()>,
+) -> Result<(), String> {
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = shutdown_rx.recv().await;
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+async fn run_admin_tls_http(
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    router: axum::Router,
+    mut shutdown_rx: broadcast::Receiver<()>,
+) -> Result<(), String> {
+    use hyper_util::rt::TokioIo;
+
+    let make_service = router.into_make_service_with_connect_info::<SocketAddr>();
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.recv() => break,
+            accepted = listener.accept() => {
+                let Ok((tcp, remote)) = accepted else {
+                    continue;
+                };
+                let acceptor = acceptor.clone();
+                let make_service = make_service.clone();
+                tokio::spawn(async move {
+                    let Ok(tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let Ok(mut service) = make_service.oneshot(remote) else {
+                        return;
+                    };
+                    let io = TokioIo::new(tls);
+                    let _ = hyper_util::server::conn::auto::Builder::new(
+                        hyper_util::rt::TokioExecutor::new(),
+                    )
+                    .serve_connection(io, &mut service)
+                    .await;
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Spawn the admin HTTP API when `[admin] enabled=true`.
 ///
 /// Serves `create_admin_router` on `bind_address:port` with the standard
@@ -143,15 +200,23 @@ pub(crate) async fn spawn_admin_service(
         let cfg = server.config.read().await;
         cfg.main.admin.clone()
     };
-    if !admin_config
-        .bind_address
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
-    {
-        tracing::warn!(
-            addr = %addr,
-            "Admin API bound to a non-loopback address; session cookies follow [admin] secure_cookie"
-        );
+    let admin_use_tls = {
+        let cfg = server.config.read().await;
+        cfg.main.tls.enabled
+    };
+
+    if !synvoid_config::admin::AdminConfig::is_loopback_bind(&admin_config.bind_address) {
+        if admin_use_tls {
+            tracing::info!(
+                addr = %addr,
+                "Admin API bound to a non-loopback address with TLS from [tls]"
+            );
+        } else {
+            tracing::warn!(
+                addr = %addr,
+                "Admin API bound to a non-loopback address without TLS (admin.allow_insecure_bind); session cookies follow [admin] secure_cookie"
+            );
+        }
     }
 
     let std_listener = match synvoid_platform::socket_bind::bind_tcp_reuse(addr) {
@@ -257,27 +322,49 @@ pub(crate) async fn spawn_admin_service(
     );
     crate::admin::middleware::set_trusted_proxies(admin_trusted_proxies);
 
+    let admin_tls_acceptor = if admin_use_tls {
+        let Some(resolver) = server.cert_resolver.clone() else {
+            tracing::error!(
+                "[tls].enabled is true but no certificate resolver is available; admin API disabled"
+            );
+            return;
+        };
+        match crate::tls::server::create_tls_acceptor(&server.tls_config, &resolver) {
+            Ok(acceptor) => Some(acceptor),
+            Err(error) => {
+                tracing::error!(
+                    error = %error,
+                    "Failed to build admin TLS acceptor; admin API disabled"
+                );
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
     let mut shutdown_rx = server.shutdown_tx.subscribe();
-    tracing::info!(addr = %addr, "Starting admin API");
+    if admin_tls_acceptor.is_some() {
+        tracing::info!(addr = %addr, "Starting admin API (HTTPS)");
+    } else {
+        tracing::info!(addr = %addr, "Starting admin API (HTTP)");
+    }
     spawn_registered(
         handles,
-        "admin",
+        if admin_tls_acceptor.is_some() {
+            "admin-tls"
+        } else {
+            "admin"
+        },
         RuntimeHandleClass::ProtocolListener,
         async move {
             // `into_make_service_with_connect_info` is load-bearing: the
             // admin rate limiter and audit log key by client IP from the
-            // `ConnectInfo` extension. Plain `axum::serve` never populates
-            // it, which collapsed every client into a single global
-            // "unknown" bucket (60/min shared across all operators/tabs).
-            axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(async move {
-                let _ = shutdown_rx.recv().await;
-            })
-            .await
-            .map_err(|e| e.to_string())
+            // `ConnectInfo` extension.
+            match admin_tls_acceptor {
+                Some(acceptor) => run_admin_tls_http(listener, acceptor, router, shutdown_rx).await,
+                None => run_admin_plain_http(listener, router, shutdown_rx).await,
+            }
         },
     );
 
