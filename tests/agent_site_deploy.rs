@@ -373,6 +373,7 @@ upstream_allowlist = ["http://127.0.0.1"]
     let (router, _) = setup_router(dir.path(), agent_token, "agent-a").await;
 
     let resp = router
+        .clone()
         .oneshot(
             Request::builder()
                 .uri("/api/stats/summary")
