@@ -484,6 +484,33 @@ async fn zero_peer_startup_is_reported() {
     node.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn site_config_sync_without_receiver_is_rejected() {
+    let (origin, edge, signer) = start_pair_with_signer().await;
+
+    let site_id = SERVICE_ID;
+    let body = "[site]\ndomains = [\"fleet.example\"]\n";
+    let message = signed_site_config(&signer, site_id, 1, body, &origin.node_id);
+
+    let ack = send_sync_and_read_ack(&edge, &origin.node_id, &message).await;
+
+    match ack {
+        MeshMessage::SiteConfigAck {
+            accepted, reason, ..
+        } => {
+            assert!(!accepted, "config must not apply without a local sink");
+            assert!(
+                reason.as_ref() == "no_callback",
+                "receiver must explain missing apply wiring, got {reason:?}"
+            );
+        }
+        other => panic!("expected SiteConfigAck, got {other:?}"),
+    }
+
+    edge.stop().await;
+    origin.stop().await;
+}
+
 /// Guards the role mapping used by status output: the origin fixture really is
 /// an ORIGIN and the edge really is an EDGE.
 #[test]

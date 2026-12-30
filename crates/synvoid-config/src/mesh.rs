@@ -640,6 +640,12 @@ pub struct MeshConfig {
     /// Worker-level mesh supervision configuration.
     #[serde(default)]
     pub supervision: MeshSupervisionConfig,
+    /// When `true`, operator and agent site writes fan out over mesh site-config
+    /// sync to other origins and this process registers the apply receiver.
+    /// Default `false`: each POP applies configuration locally (for example via
+    /// the agent API on every admin URL). See `docs/SITE_REPLICATION.md`.
+    #[serde(default)]
+    pub site_config_replication: bool,
     #[serde(skip)]
     pub cached_pow: Arc<RwLock<Option<(u64, std::time::Instant)>>>,
 }
@@ -680,6 +686,7 @@ impl Default for MeshConfig {
             origin_signing_key: None,
             authority_freshness: AuthorityFreshnessConfig::default(),
             supervision: MeshSupervisionConfig::default(),
+            site_config_replication: false,
             cached_pow: Arc::new(RwLock::new(None)),
         }
     }
@@ -936,6 +943,12 @@ impl MeshConfig {
     pub fn validate(&self) -> Result<(), crate::validation::ConfigValidationError> {
         use crate::validation::ConfigValidationError;
         self.supervision.validate()?;
+        if self.site_config_replication && !self.enabled {
+            return Err(ConfigValidationError {
+                field: "mesh.site_config_replication".to_string(),
+                message: "site_config_replication requires mesh.enabled = true".to_string(),
+            });
+        }
         if let Some(ref mode) = self.tls.mode {
             if !matches!(mode.as_str(), "strict" | "tofu" | "permissive") {
                 return Err(ConfigValidationError {
@@ -953,6 +966,11 @@ impl MeshConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_config_replication_default_is_false() {
+        assert!(!MeshConfig::default().site_config_replication);
+    }
 
     #[test]
     fn mesh_supervision_config_defaults() {

@@ -249,6 +249,21 @@ pub(crate) async fn spawn_admin_service(
         admin_state.set_dns_health(dns_server.health_checker());
     }
 
+    #[cfg(feature = "mesh")]
+    {
+        let replication_enabled = {
+            let cfg = state.config.read().await;
+            cfg.main
+                .mesh
+                .as_ref()
+                .is_some_and(|m| m.enabled && m.site_config_replication)
+        };
+        if replication_enabled {
+            admin_state.setup_site_config_sync().await;
+            tracing::info!("Mesh site-config replication apply receiver registered");
+        }
+    }
+
     let router = crate::admin::build_router_from_state(
         admin_state.clone(),
         admin_cors,
