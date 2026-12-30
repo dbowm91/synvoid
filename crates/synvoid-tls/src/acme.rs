@@ -503,6 +503,68 @@ impl AcmeManager {
     pub fn http_challenges(&self) -> Arc<DashMap<String, String>> {
         self.http_challenges.clone()
     }
+
+    /// Register domains that already have `{cache_dir}/{domain}.pem` so renewal runs.
+    pub fn seed_managed_from_cache(&self) {
+        if !self.config.enabled {
+            return;
+        }
+        let cache_dir = self
+            .config
+            .cache_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/var/lib/synvoid/acme"));
+        for domain in &self.config.domains {
+            let cert_path = cache_dir.join(format!("{}.pem", domain));
+            if !cert_path.exists() {
+                continue;
+            }
+            let Ok(pem) = std::fs::read_to_string(&cert_path) else {
+                continue;
+            };
+            let expires_at = parse_cert_expiry(&pem)
+                .unwrap_or_else(|_| SystemTime::now() + Duration::from_secs(90 * 24 * 3600));
+            self.managed_certs.write().insert(
+                domain.clone(),
+                ManagedCert {
+                    domain: domain.clone(),
+                    expires_at,
+                },
+            );
+        }
+    }
+
+    /// Request certificates for every domain in `tls.acme.domains` after account init.
+    pub async fn issue_configured_domains(&self) -> Result<(), AcmeError> {
+        if !self.config.enabled {
+            return Ok(());
+        }
+        if self.config.domains.is_empty() {
+            return Ok(());
+        }
+        if !self.config.staging && !self.config.terms_of_service_agreed {
+            tracing::warn!(
+                "ACME: terms_of_service_agreed is false — skipping automatic certificate requests"
+            );
+            return Ok(());
+        }
+        if self.account.read().is_none() {
+            return Err(AcmeError::Config(
+                "ACME account not initialized before issuance".into(),
+            ));
+        }
+
+        for domain in self.config.domains.clone() {
+            tracing::info!("ACME: requesting certificate for {}", domain);
+            match self.request_certificate(&domain).await {
+                Ok(_) => tracing::info!("ACME: certificate issued for {}", domain),
+                Err(e) => {
+                    tracing::error!("ACME: failed to issue certificate for {}: {}", domain, e);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn parse_cert_expiry(pem: &str) -> Result<SystemTime, String> {

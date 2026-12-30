@@ -2616,14 +2616,17 @@ fn AcmeSection() -> Html {
     let staging = use_state(|| false);
     let cache_dir = use_state(|| "".to_string());
     let terms_of_service_agreed = use_state(|| false);
+    let challenge_type = use_state(|| "http01".to_string());
 
     use_effect_with((), {
         let loading = loading.clone();
         let enabled = enabled.clone();
         let email = email.clone();
+        let domains = domains.clone();
         let staging = staging.clone();
         let cache_dir = cache_dir.clone();
         let terms_of_service_agreed = terms_of_service_agreed.clone();
+        let challenge_type = challenge_type.clone();
         move |_| {
             wasm_bindgen_futures::spawn_local(async move {
                 let api = ApiService::new();
@@ -2638,6 +2641,13 @@ fn AcmeSection() -> Html {
                         if let Some(v) = config.get("email").and_then(|v| v.as_str()) {
                             email.set(v.to_string());
                         }
+                        if let Some(v) = config.get("domains").and_then(|v| v.as_array()) {
+                            let joined: Vec<String> = v
+                                .iter()
+                                .filter_map(|d| d.as_str().map(|s| s.to_string()))
+                                .collect();
+                            domains.set(joined.join(", "));
+                        }
                         if let Some(v) = config.get("staging").and_then(|v| v.as_bool()) {
                             staging.set(v);
                         }
@@ -2649,6 +2659,9 @@ fn AcmeSection() -> Html {
                             .and_then(|v| v.as_bool())
                         {
                             terms_of_service_agreed.set(v);
+                        }
+                        if let Some(v) = config.get("challenge_type").and_then(|v| v.as_str()) {
+                            challenge_type.set(v.to_string());
                         }
                     }
                 }
@@ -2669,6 +2682,7 @@ fn AcmeSection() -> Html {
         let staging = staging.clone();
         let cache_dir = cache_dir.clone();
         let terms_of_service_agreed = terms_of_service_agreed.clone();
+        let challenge_type = challenge_type.clone();
         Callback::from(move |_| {
             let domain_list: Vec<String> = domains
                 .split(',')
@@ -2683,6 +2697,7 @@ fn AcmeSection() -> Html {
                     "staging": *staging,
                     "cache_dir": if (*cache_dir).is_empty() { serde_json::Value::Null } else { serde_json::Value::String((*cache_dir).clone()) },
                     "terms_of_service_agreed": *terms_of_service_agreed,
+                    "challenge_type": (*challenge_type).clone(),
                 }
             });
             let saving = saving.clone();
@@ -2748,6 +2763,26 @@ fn AcmeSection() -> Html {
                         on_change={Callback::from(move |v: String| domains.set(v))}
                         placeholder="example.com, www.example.com (comma-separated)"
                     />
+                </div>
+
+                <div>
+                    <label class="block text-sm font-medium text-primary mb-1">{ "Challenge Type" }</label>
+                    <select
+                        class="w-full rounded-lg border border-default bg-secondary text-primary px-3 py-2"
+                        onchange={{
+                            let challenge_type = challenge_type.clone();
+                            Callback::from(move |e: Event| {
+                                if let Some(target) = e.target() {
+                                    if let Ok(select) = target.dyn_into::<web_sys::HtmlSelectElement>() {
+                                        challenge_type.set(select.value());
+                                    }
+                                }
+                            })
+                        }}
+                    >
+                        <option value="http01" selected={*challenge_type == "http01"}>{ "HTTP-01" }</option>
+                        <option value="dns01" selected={*challenge_type == "dns01"}>{ "DNS-01" }</option>
+                    </select>
                 </div>
 
                 <div>

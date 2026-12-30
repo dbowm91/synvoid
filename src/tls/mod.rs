@@ -29,6 +29,8 @@ pub use server::HttpsServer;
 #[cfg(feature = "dns")]
 pub use synvoid_tls::AcmeDnsChallenge;
 pub use synvoid_tls::AcmeManager;
+
+pub mod acme_http01;
 pub use synvoid_tls::CertResolver;
 pub use synvoid_tls::InternalTlsConfig as ServerTlsConfig;
 

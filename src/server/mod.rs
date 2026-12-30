@@ -89,6 +89,8 @@ pub(crate) struct ServerSharedState {
     pub(crate) request_log_sink: synvoid_http::RequestLogSinkHandle,
     pub(crate) serverless_manager: Option<Arc<crate::serverless::manager::ServerlessManager>>,
     pub(crate) app_servers: Arc<RwLock<HashMap<String, Arc<crate::app_server::GranianSupervisor>>>>,
+    #[cfg(feature = "dns")]
+    pub(crate) acme_http01: Option<Arc<dyn synvoid_http::AcmeHttp01Challenge>>,
     pub(crate) _http_runtime_context: Option<
         HttpRuntimeContext<
             RootWafProcessor,
@@ -357,6 +359,19 @@ impl UnifiedServer {
     }
 
     #[cfg(feature = "dns")]
+    pub fn acme_http01_handler(&self) -> Option<Arc<dyn synvoid_http::AcmeHttp01Challenge>> {
+        let manager = self
+            .acme_manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()?
+            .clone();
+        Some(Arc::new(crate::tls::acme_http01::AcmeManagerHttp01(
+            manager,
+        )))
+    }
+
+    #[cfg(feature = "dns")]
     pub fn setup_acme(&self) -> Option<Arc<AcmeManager>> {
         let tls_config = self.tls_config.clone();
         let cert_resolver = self.cert_resolver.as_ref()?;
@@ -365,10 +380,22 @@ impl UnifiedServer {
             return None;
         }
 
-        let acme_config = tls_config.acme.clone();
-        let resolver = cert_resolver.clone();
-
-        let acme_manager = Arc::new(AcmeManager::new(acme_config, resolver));
+        let acme_manager = {
+            let mut guard = self
+                .acme_manager
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(existing) = guard.as_ref() {
+                existing.clone()
+            } else {
+                let created = Arc::new(AcmeManager::new(
+                    tls_config.acme.clone(),
+                    cert_resolver.clone(),
+                ));
+                *guard = Some(created.clone());
+                created
+            }
+        };
 
         let ipc = self.ipc.as_ref()?;
         let worker_id = self.worker_id?;
@@ -398,11 +425,7 @@ impl UnifiedServer {
         // NOTE: ACME init + renewal task is spawned in run() via handles,
         // not here. This method only creates the manager and wires the callback.
 
-        tracing::info!("ACME manager created");
-        *self
-            .acme_manager
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(acme_manager.clone());
+        tracing::info!("ACME manager ready");
         Some(acme_manager)
     }
 
@@ -591,6 +614,8 @@ impl UnifiedServer {
             request_log_sink: synvoid_http::empty_sink_handle(),
             serverless_manager: self.serverless_manager.clone(),
             app_servers: self.app_servers.clone(),
+            #[cfg(feature = "dns")]
+            acme_http01: self.acme_http01_handler(),
             _http_runtime_context: http_runtime_context,
         });
 
@@ -788,6 +813,11 @@ impl UnifiedServer {
         }
 
         server = server.with_app_servers(Some(state.app_servers.clone()));
+
+        #[cfg(feature = "dns")]
+        {
+            server = server.with_acme_http01(state.acme_http01.clone());
+        }
 
         // NOTE (eggbench qualification): the HTTP listener serves on all
         // profiles. A `#[cfg(not(feature = "mesh"))] let _ = server;`

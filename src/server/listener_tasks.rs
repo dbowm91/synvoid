@@ -490,12 +490,17 @@ pub(crate) fn spawn_acme_service(
             RuntimeHandleClass::Maintenance,
             async move {
                 tokio::select! {
-                    result = acme_clone.init() => {
+                    result = async {
+                        acme_clone.init().await?;
+                        acme_clone.seed_managed_from_cache();
+                        if let Err(e) = acme_clone.issue_configured_domains().await {
+                            tracing::error!("ACME bootstrap issuance failed: {}", e);
+                        }
+                        acme_clone.spawn_renewal_task();
+                        Ok::<(), crate::tls::acme::AcmeError>(())
+                    } => {
                         match result {
-                            Ok(()) => {
-                                acme_clone.spawn_renewal_task();
-                                Ok(())
-                            }
+                            Ok(()) => Ok(()),
                             Err(e) => {
                                 tracing::error!("Failed to initialize ACME manager: {}", e);
                                 Err(e.to_string())

@@ -1,13 +1,17 @@
+use std::convert::Infallible;
 use std::net::IpAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use http::header;
 use http::Response;
 use http_body_util::combinators::BoxBody;
-use std::convert::Infallible;
+use http_body_util::BodyExt;
+use http_body_util::Full;
 
 use synvoid_config::MainConfig;
 
+use crate::acme_http01::AcmeHttp01Challenge;
 use crate::inbound::InboundRequest;
 use crate::internal_endpoint_dispatch::{dispatch_internal_endpoint, InternalEndpointDispatch};
 use crate::request_parse::sanitize_and_resolve_client_ip;
@@ -37,6 +41,7 @@ pub struct RequestFrontdoorContext<D> {
     pub drain_state: Option<Arc<D>>,
     pub alt_svc: Option<String>,
     pub main_config: Arc<MainConfig>,
+    pub acme_http01: Option<Arc<dyn AcmeHttp01Challenge>>,
     #[cfg(feature = "mesh")]
     pub mesh_config: Option<Arc<MeshConfig>>,
     #[cfg(feature = "mesh")]
@@ -52,6 +57,7 @@ pub async fn prepare_request_frontdoor<D: HttpDrainControl>(
         drain_state,
         alt_svc,
         main_config,
+        acme_http01,
         #[cfg(feature = "mesh")]
         mesh_config,
         #[cfg(feature = "mesh")]
@@ -90,6 +96,25 @@ pub async fn prepare_request_frontdoor<D: HttpDrainControl>(
         }
         InternalEndpointDispatch::NotHandled(req) => req,
     };
+
+    if let Some(ref acme) = acme_http01 {
+        if let Some(key_authorization) = acme.acme_http01_response(&path) {
+            tracing::debug!(
+                "Serving ACME HTTP-01 challenge at {} (from {})",
+                path,
+                client_ip
+            );
+            let response = Response::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(Full::new(Bytes::from(key_authorization)).boxed())
+                .unwrap_or_else(|e| {
+                    tracing::error!("Failed to build ACME HTTP-01 response: {}", e);
+                    crate::response_builder::fallback_error_boxed()
+                });
+            return Ok(RequestFrontdoorOutcome::Respond(response));
+        }
+    }
 
     #[cfg(feature = "mesh")]
     let req = match maybe_handle_special_request_paths(

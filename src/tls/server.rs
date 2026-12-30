@@ -464,10 +464,10 @@ impl HttpsServer {
             },
         );
 
-        if let Some(watch_dir) = &self.config.watch_dir {
+        for watch_dir in self.cert_resolver.certificate_watch_directories() {
             synvoid_tls::cert_resolver::watch_for_cert_changes(
                 self.cert_resolver.clone(),
-                watch_dir.clone(),
+                watch_dir,
             );
         }
 
@@ -824,6 +824,8 @@ impl HttpsServer {
                                                 #[cfg(feature = "mesh")]
                                                 mesh_proxy: mesh_proxy_h1.clone(),
                                                 serverless_manager: serverless_manager_h1.clone(),
+                                                #[cfg(feature = "dns")]
+                                                acme_http01: None,
                                             };
                                             let waf_refresh_handle = waf.clone();
                                             let router_refresh_handle = router_handle.clone();
@@ -1067,6 +1069,7 @@ impl HttpsServer {
             serverless_manager.clone(),
             Arc::clone(&upstream_client_registry),
             ja4_hash.clone(),
+            None,
         )
         .await?;
 

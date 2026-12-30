@@ -3,6 +3,7 @@
 //! Provides HTTP/1.1 and HTTP/2 server pipeline components, body helpers,
 //! header helpers, and response construction primitives.
 
+pub mod acme_http01;
 pub mod app_server_backend_dispatch;
 pub mod axum_dynamic_dispatch;
 pub mod backend_dispatch;
@@ -59,6 +60,7 @@ pub mod wasm_filter_dispatch;
 pub mod websocket_dispatch;
 pub mod websocket_upgrade_dispatch;
 
+pub use acme_http01::{parse_acme_http01_token, AcmeHttp01Challenge, ACME_HTTP01_CHALLENGE_PREFIX};
 pub use app_server_backend_dispatch::maybe_handle_app_server_backend;
 pub use axum_dynamic_dispatch::{maybe_handle_axum_dynamic_backend, AxumDynamicRouterLookup};
 pub use backend_dispatch::{

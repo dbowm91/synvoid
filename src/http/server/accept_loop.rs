@@ -222,6 +222,8 @@ pub(super) async fn run_accept_loop(
                             #[cfg(feature = "mesh")]
                             mesh_proxy,
                             serverless_manager,
+                            #[cfg(feature = "dns")]
+                            acme_http01: runtime.acme_http01.clone(),
                         };
                         let waf = runtime.waf.clone();
                         let service = crate::http::eggserve_h1::EggserveH1Service::new(
