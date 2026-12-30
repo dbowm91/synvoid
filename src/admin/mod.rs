@@ -26,7 +26,8 @@ mod ws;
 pub use agent_mint::mint_agent_token;
 pub use audit::{AuditLog, AuditState, ConfigVersion, ConfigVersionManager};
 pub use auth::{
-    hash_admin_token, hash_admin_token_with_cost, verify_admin_token, verify_admin_token_async,
+    hash_admin_token, hash_admin_token_with_cost, verify_admin_token,
+    verify_admin_token_against_hashes_async, verify_admin_token_async,
     verify_dummy_admin_token_async, AdminTokenResult,
 };
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
@@ -206,22 +207,57 @@ pub(crate) fn build_admin_state(
     #[cfg(feature = "mesh")] mesh_transport: Option<Arc<MeshTransport>>,
     #[cfg(feature = "icmp-filter")] icmp_filter: Option<Arc<TokioRwLock<IcmpFilterManager>>>,
 ) -> Option<Arc<AdminState>> {
-    let token_hash = match hash_admin_token(&admin_token) {
-        Ok(h) => h,
-        Err(e) => {
-            tracing::error!("Failed to hash admin token: {}", e);
-            return None;
-        }
+    let (config_dir, admin_cfg, secure_cookie) = {
+        let cfg = config.blocking_read();
+        (
+            cfg.config_dir.clone(),
+            cfg.main.admin.clone(),
+            cfg.main.admin.secure_cookie,
+        )
     };
 
-    let config_dir = config.blocking_read().config_dir.clone();
+    let mut plains = admin_cfg.resolve_all_bearer_tokens();
+    if !admin_token.is_empty() && !plains.contains(&admin_token) {
+        plains.push(admin_token);
+    }
+    plains.sort();
+    plains.dedup();
+
+    let mut token_hashes = Vec::new();
+    for plain in plains {
+        match hash_admin_token(&plain) {
+            Ok(h) => token_hashes.push(h),
+            Err(e) => {
+                tracing::error!("Failed to hash admin token: {}", e);
+                return None;
+            }
+        }
+    }
+    if token_hashes.is_empty() {
+        tracing::error!("No admin bearer tokens configured");
+        return None;
+    }
+    let token_hashes = Arc::new(token_hashes);
+
     let config_versions = ConfigVersionManager::new(config_dir.clone());
     let agent_credentials = synvoid_admin::agent::SharedAgentCredentials::new(
         synvoid_admin::agent::AgentCredentialStore::load_from_dir(&config_dir),
     );
-    let secure_cookie = config.blocking_read().main.admin.secure_cookie;
+    let browser_auth = if admin_cfg.browser_auth.enabled {
+        match synvoid_auth::AuthManager::try_new(config_dir.clone(), 3600, 3, 300) {
+            Ok(manager) => Some(Arc::new(manager)),
+            Err(e) => {
+                tracing::error!(
+                    "Admin browser_auth enabled but auth store failed to load: {e}"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
 
-    let state_builder = AdminState::new(config, token_hash)
+    let state_builder = AdminState::new(config, token_hashes)
         .with_config_versions(config_versions)
         .with_probe_tracker(probe_tracker)
         .with_suspicious_word_tracker(suspicious_word_tracker)
@@ -242,7 +278,9 @@ pub(crate) fn build_admin_state(
     };
     let state_builder = state_builder
         .with_secure_cookie(secure_cookie)
-        .with_agent_credentials(agent_credentials);
+        .with_agent_credentials(agent_credentials)
+        .with_browser_auth(browser_auth)
+        .with_audit_dir(config_dir.join("admin_audit"));
 
     #[cfg(feature = "mesh")]
     let state_builder = state_builder
@@ -252,7 +290,11 @@ pub(crate) fn build_admin_state(
     #[cfg(feature = "icmp-filter")]
     let state_builder = state_builder.with_icmp_filter(icmp_filter);
 
-    Some(Arc::new(state_builder))
+    let state = Arc::new(state_builder);
+    if let Err(e) = state.load_audit_logs() {
+        tracing::warn!("Failed to load admin audit log from disk: {e}");
+    }
+    Some(state)
 }
 
 /// Resolve the admin UI asset directory deterministically, independent of process CWD.
@@ -615,6 +657,13 @@ async fn health_check(
 }
 
 #[cfg(test)]
+pub(crate) fn test_admin_token_hashes() -> Arc<Vec<String>> {
+    Arc::new(vec![
+        hash_admin_token("test_admin_token_that_is_at_least_32_chars_long").expect("hash"),
+    ])
+}
+
+#[cfg(test)]
 mod health_tests {
     use super::*;
     use synvoid_upload::{UploadHealthStage, UploadValidator};
@@ -625,7 +674,7 @@ mod health_tests {
         let config = Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
             dir.path().to_path_buf(),
         )));
-        let state = Arc::new(AdminState::new(config, "test_admin_token".to_string()));
+        let state = Arc::new(AdminState::new(config, test_admin_token_hashes()));
 
         // YARA disabled: the validator is built without an executor, but its
         // capability report still owns the live health handle.
@@ -701,7 +750,7 @@ mod router_layer_order_tests {
             dir.path().to_path_buf(),
         )));
         let state = Arc::new(
-            AdminState::new(config, "test_admin_token".to_string())
+            AdminState::new(config, test_admin_token_hashes())
                 .with_yara_rate_limiter(Some(Arc::new(YaraRateLimiter::new(1, 1, 1, 60)))),
         );
 
@@ -753,10 +802,7 @@ mod ocsp_health_tests {
         let config = Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
             dir.path().to_path_buf(),
         )));
-        let state = Arc::new(AdminState::new(
-            config.clone(),
-            "test_admin_token".to_string(),
-        ));
+        let state = Arc::new(AdminState::new(config.clone(), test_admin_token_hashes()));
 
         // Stapling is enabled by default but no staple is configured.
         let (_, Json(body)) = health_check(State(state.clone())).await;
@@ -814,7 +860,7 @@ mod tenancy_health_tests {
             site_with_own_log("declared-b", "/var/log/synvoid/declared-b.log"),
         );
         let config = Arc::new(tokio::sync::RwLock::new(manager));
-        let state = Arc::new(AdminState::new(config, "test_admin_token".to_string()));
+        let state = Arc::new(AdminState::new(config, test_admin_token_hashes()));
 
         let sink_dir = tempfile::tempdir().expect("temp sink dir");
         let registry = state.site_log_sink();

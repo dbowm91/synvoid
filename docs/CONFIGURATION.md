@@ -1198,6 +1198,17 @@ Rebuild with the named feature or remove the unsupported section. Mesh
 `restart_enabled = true` and any non-default restart tuning (restart is not
 implemented).
 
+## DNS production default
+
+The authoritative DNS subsystem is **off by default**: `[dns] enabled = false`
+(serde default). Production deployments that only need HTTP/WAF should leave
+DNS disabled unless you intentionally run the in-process DNS server. Enabling
+DNS binds listeners and activates zone material from configuration; changing
+`[dns]` through the admin API persists to `main.toml` but does **not**
+hot-reload the running DNS server — restart the worker or run
+`synvoid --rehash` after DNS edits (see `AdminMutationResult.propagation =
+deferred` on `PUT /api/config/dns`).
+
 ## DNS features that fail closed
 
 Inside the `dns` section, deferred features reject *activation* with a typed

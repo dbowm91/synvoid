@@ -433,6 +433,21 @@ async fn dns_config_redacts_secrets_and_put_preserves_an_omitted_secret() {
         "PUT with an omitted secret must be accepted"
     );
 
+    let put_body = response_json(response).await;
+    assert_eq!(
+        put_body["status"], "applied",
+        "DNS config is persisted locally"
+    );
+    assert_eq!(
+        put_body["propagation"], "deferred",
+        "DNS runtime does not hot-reload: {put_body}"
+    );
+    let message = put_body["message"].as_str().unwrap_or("");
+    assert!(
+        message.contains("rehash") || message.contains("restart"),
+        "operator message must name restart/rehash: {message}"
+    );
+
     {
         let stored = state.process.config.read().await;
         assert_eq!(stored.main.dns.port, 5353, "the update was applied");

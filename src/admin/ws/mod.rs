@@ -19,7 +19,6 @@ pub fn is_canonical_ws_path(path: &str) -> bool {
     path == WS_METRICS_PATH || path == WS_LOGS_PATH
 }
 
-use super::auth::verify_admin_token_async;
 use super::state::AdminState;
 use axum::{
     extract::{
@@ -49,14 +48,17 @@ fn get_cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         })
 }
 
-async fn validate_bearer_token(headers: &HeaderMap, admin_token: &str) -> Result<(), StatusCode> {
+async fn validate_bearer_token(
+    headers: &HeaderMap,
+    state: &AdminState,
+) -> Result<(), StatusCode> {
     let bearer_token = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    match verify_admin_token_async(bearer_token, admin_token).await {
+    match state.verify_admin_bearer_token(bearer_token).await {
         r if r.is_valid() => Ok(()),
         // Overload is a server condition, not a bad credential: 503, distinct
         // from 401 so a saturated bcrypt pool is not reported as an auth
@@ -78,7 +80,7 @@ pub async fn ws_metrics_handler(
     State(state): State<Arc<AdminState>>,
     headers: HeaderMap,
 ) -> Response {
-    let has_valid_auth = validate_bearer_token(&headers, &state.security.admin_token)
+    let has_valid_auth = validate_bearer_token(&headers, &state)
         .await
         .is_ok()
         || validate_session_cookie(&headers, &state);
@@ -101,7 +103,7 @@ pub async fn ws_logs_handler(
     State(state): State<Arc<AdminState>>,
     headers: HeaderMap,
 ) -> Response {
-    let has_valid_auth = validate_bearer_token(&headers, &state.security.admin_token)
+    let has_valid_auth = validate_bearer_token(&headers, &state)
         .await
         .is_ok()
         || validate_session_cookie(&headers, &state);
@@ -214,11 +216,23 @@ async fn handle_logs_socket(socket: WebSocket, broadcaster: Arc<broadcaster::Bro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    fn ws_test_state(hashes: Arc<Vec<String>>) -> AdminState {
+        let config_dir = std::env::temp_dir();
+        let config = std::sync::Arc::new(tokio::sync::RwLock::new(
+            crate::config::ConfigManager::new(config_dir),
+        ));
+        AdminState::new(config, hashes)
+    }
 
     #[tokio::test]
     async fn test_validate_bearer_token_no_header() {
         let headers = axum::http::HeaderMap::new();
-        let result = validate_bearer_token(&headers, "test_hash").await;
+        let state = ws_test_state(Arc::new(vec![
+            crate::admin::auth::hash_admin_token("x".repeat(32).as_str()).unwrap(),
+        ]));
+        let result = validate_bearer_token(&headers, &state).await;
         assert!(result.is_err());
         assert_eq!(result.unwrap_err(), StatusCode::UNAUTHORIZED);
     }
@@ -230,7 +244,10 @@ mod tests {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(AUTHORIZATION, "Basic abc".parse().unwrap());
 
-        let result = validate_bearer_token(&headers, "test_hash").await;
+        let state = ws_test_state(Arc::new(vec![
+            crate::admin::auth::hash_admin_token("x".repeat(32).as_str()).unwrap(),
+        ]));
+        let result = validate_bearer_token(&headers, &state).await;
         assert!(result.is_err());
     }
 
@@ -238,13 +255,14 @@ mod tests {
     async fn test_validate_bearer_token_wrong_token() {
         use axum::http::header::AUTHORIZATION;
 
-        let token = "correct_token";
+        let token = "correct_token_that_is_at_least_32_chars!!";
         let hash = crate::admin::auth::hash_admin_token(token).unwrap();
 
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(AUTHORIZATION, format!("Bearer {}", hash).parse().unwrap());
 
-        let result = validate_bearer_token(&headers, "wrong_token").await;
+        let state = ws_test_state(Arc::new(vec![hash]));
+        let result = validate_bearer_token(&headers, &state).await;
         assert!(result.is_err());
     }
 
@@ -252,13 +270,14 @@ mod tests {
     async fn test_validate_bearer_token_correct() {
         use axum::http::header::AUTHORIZATION;
 
-        let token = "my_admin_token";
+        let token = "my_admin_token_that_is_at_least_32_chars!!";
         let hash = crate::admin::auth::hash_admin_token(token).unwrap();
 
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(AUTHORIZATION, format!("Bearer {}", token).parse().unwrap());
 
-        let result = validate_bearer_token(&headers, &hash).await;
+        let state = ws_test_state(Arc::new(vec![hash]));
+        let result = validate_bearer_token(&headers, &state).await;
         assert!(result.is_ok());
     }
 
@@ -269,7 +288,7 @@ mod tests {
         let config = std::sync::Arc::new(tokio::sync::RwLock::new(
             crate::config::ConfigManager::new(config_dir),
         ));
-        let state = crate::admin::state::AdminState::new(config, "test".to_string());
+        let state = ws_test_state(crate::admin::test_admin_token_hashes());
         assert!(!validate_session_cookie(&headers, &state));
     }
 
@@ -286,7 +305,7 @@ mod tests {
         let config = std::sync::Arc::new(tokio::sync::RwLock::new(
             crate::config::ConfigManager::new(config_dir),
         ));
-        let state = crate::admin::state::AdminState::new(config, "test".to_string());
+        let state = ws_test_state(crate::admin::test_admin_token_hashes());
         assert!(!validate_session_cookie(&headers, &state));
     }
 
@@ -296,7 +315,7 @@ mod tests {
         let config = std::sync::Arc::new(tokio::sync::RwLock::new(
             crate::config::ConfigManager::new(config_dir),
         ));
-        let state = crate::admin::state::AdminState::new(config, "test".to_string());
+        let state = ws_test_state(crate::admin::test_admin_token_hashes());
         let session_id = state.create_session();
 
         let mut headers = axum::http::HeaderMap::new();
@@ -314,7 +333,7 @@ mod tests {
         let config = std::sync::Arc::new(tokio::sync::RwLock::new(
             crate::config::ConfigManager::new(config_dir),
         ));
-        let state = crate::admin::state::AdminState::new(config, "test".to_string());
+        let state = ws_test_state(crate::admin::test_admin_token_hashes());
 
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("cookie", "synvoid_ws_token=some_raw_token".parse().unwrap());

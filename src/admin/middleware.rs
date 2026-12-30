@@ -147,7 +147,7 @@ pub async fn auth_middleware_with_state(
         .map(|t| t.to_string());
 
     if let Some(token) = bearer_token {
-        match super::auth::verify_admin_token_async(&token, &state.security.admin_token).await {
+        match state.verify_admin_bearer_token(&token).await {
             super::auth::AdminTokenResult::Valid => {
                 super::auth::AUTH_RATE_LIMITER.record_success(client_ip);
                 request

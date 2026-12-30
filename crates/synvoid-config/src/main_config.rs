@@ -11,7 +11,11 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "icmp-filter")]
 use crate::icmp_filter::IcmpFilterConfig;
 
-use super::admin::{AdminConfig, AdminCorsConfig, AdminRateLimitConfig, MetricsConfig};
+use std::collections::HashMap;
+
+use super::admin::{
+    AdminBrowserAuthConfig, AdminConfig, AdminCorsConfig, AdminRateLimitConfig, MetricsConfig,
+};
 use super::defaults::DefaultsConfig;
 #[cfg(feature = "dns")]
 use super::dns::DnsConfig;
@@ -529,6 +533,8 @@ impl MainConfig {
                 bind_address: "127.0.0.1".to_string(),
                 token: String::new(),
                 token_env_var: Some("SYNVOID_ADMIN_TOKEN".to_string()),
+                api_tokens: HashMap::new(),
+                browser_auth: AdminBrowserAuthConfig::default(),
                 bcrypt_cost: 12,
                 cors: AdminCorsConfig::default(),
                 rate_limit: AdminRateLimitConfig::default(),

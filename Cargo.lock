@@ -8190,6 +8190,7 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
+ "subtle",
  "synvoid-app-server",
  "synvoid-config",
  "synvoid-core",

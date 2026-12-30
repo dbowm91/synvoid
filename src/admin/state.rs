@@ -222,7 +222,8 @@ pub struct WafTrackingState {
 
 #[derive(Clone)]
 pub struct SecurityState {
-    pub admin_token: String,
+    /// Bcrypt hashes for `[admin].token` and every `[admin.api_tokens]` entry.
+    pub admin_token_hashes: Arc<Vec<String>>,
     pub csrf_tokens: Arc<RwLock<std::collections::HashMap<String, CsrfTokenData>>>,
     pub sessions: Arc<RwLock<std::collections::HashMap<String, SessionData>>>,
     pub rate_limiter: Option<Arc<AdminRateLimiter>>,
@@ -322,6 +323,9 @@ pub struct AdminState {
     site_logs: Arc<crate::log_controller::SiteLogRegistry>,
 
     pub agent_credentials: synvoid_admin::agent::SharedAgentCredentials,
+
+    /// synvoid-auth store for optional browser username/password login.
+    pub browser_auth: Option<Arc<synvoid_auth::AuthManager>>,
 }
 
 #[derive(Clone)]
@@ -380,7 +384,7 @@ const SESSION_ID_BYTES: usize = 32;
 const SESSION_TTL_SECS: u64 = 3600;
 
 impl AdminState {
-    pub fn new(config: Arc<TokioRwLock<ConfigManager>>, admin_token: String) -> Self {
+    pub fn new(config: Arc<TokioRwLock<ConfigManager>>, admin_token_hashes: Arc<Vec<String>>) -> Self {
         Self {
             metrics: MetricsState {
                 metrics_broadcaster: Arc::new(Broadcaster::new(100)),
@@ -406,7 +410,7 @@ impl AdminState {
                 behavioral_intel_manager: None,
             },
             security: SecurityState {
-                admin_token,
+                admin_token_hashes,
                 csrf_tokens: Arc::new(RwLock::new(std::collections::HashMap::new())),
                 sessions: Arc::new(RwLock::new(std::collections::HashMap::new())),
                 rate_limiter: None,
@@ -448,7 +452,24 @@ impl AdminState {
             honeypot_controller: Arc::new(RwLock::new(None)),
             site_logs: crate::log_controller::global_site_log_registry(),
             agent_credentials: synvoid_admin::agent::SharedAgentCredentials::default(),
+            browser_auth: None,
         }
+    }
+
+    pub fn with_browser_auth(mut self, auth: Option<Arc<synvoid_auth::AuthManager>>) -> Self {
+        self.browser_auth = auth;
+        self
+    }
+
+    pub async fn verify_admin_bearer_token(
+        &self,
+        token: &str,
+    ) -> crate::admin::auth::AdminTokenResult {
+        crate::admin::auth::verify_admin_token_against_hashes_async(
+            token,
+            &self.security.admin_token_hashes,
+        )
+        .await
     }
 
     pub fn with_agent_credentials(
@@ -1481,7 +1502,7 @@ mod tests {
         let config = Arc::new(TokioRwLock::new(crate::config::ConfigManager::new(
             config_dir,
         )));
-        AdminState::new(config, "test_admin_token".to_string())
+        AdminState::new(config, crate::admin::test_admin_token_hashes())
     }
 
     /// M3 design A hook: a record whose site owns a `[logging] path` reaches

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -32,6 +34,40 @@ pub struct AdminCorsConfig {
     pub allow_headers: Option<Vec<String>>,
 }
 
+/// Named admin API bearer token (in addition to `[admin].token`).
+#[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
+pub struct AdminApiTokenEntry {
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub token_env: Option<String>,
+}
+
+impl AdminApiTokenEntry {
+    pub fn resolve(&self) -> Option<String> {
+        if let Some(ref env_var) = self.token_env {
+            if let Ok(env_token) = std::env::var(env_var) {
+                if env_token.len() >= MIN_TOKEN_LENGTH {
+                    return Some(env_token);
+                }
+            }
+        }
+        if !self.token.is_empty() {
+            return Some(self.token.clone());
+        }
+        None
+    }
+}
+
+/// Optional username/password login for browser sessions (synvoid-auth).
+#[derive(Debug, Deserialize, Serialize, Clone, Default, JsonSchema)]
+pub struct AdminBrowserAuthConfig {
+    /// When true, `POST /api/auth/login` accepts username/password credentials
+    /// stored under `<config_dir>/auth/` via synvoid-auth.
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
 pub struct AdminConfig {
     #[serde(default = "default_admin_enabled")]
@@ -44,6 +80,11 @@ pub struct AdminConfig {
     pub token: String,
     #[serde(default)]
     pub token_env_var: Option<String>,
+    /// Additional named bearer tokens accepted alongside `[admin].token`.
+    #[serde(default)]
+    pub api_tokens: HashMap<String, AdminApiTokenEntry>,
+    #[serde(default)]
+    pub browser_auth: AdminBrowserAuthConfig,
     #[serde(default = "default_bcrypt_cost")]
     pub bcrypt_cost: u32,
     #[serde(default)]
@@ -107,6 +148,8 @@ impl Default for AdminConfig {
             bind_address: default_admin_bind(),
             token: default_admin_token(),
             token_env_var: None,
+            api_tokens: HashMap::new(),
+            browser_auth: AdminBrowserAuthConfig::default(),
             bcrypt_cost: default_bcrypt_cost(),
             cors: AdminCorsConfig::default(),
             rate_limit: AdminRateLimitConfig::default(),
@@ -140,6 +183,44 @@ impl AdminConfig {
             return self.token.clone();
         }
         Self::generate_token()
+    }
+
+    /// Every distinct bearer secret that should authenticate admin API clients.
+    pub fn resolve_all_bearer_tokens(&self) -> Vec<String> {
+        let mut tokens = vec![self.resolve_token()];
+        for entry in self.api_tokens.values() {
+            if let Some(t) = entry.resolve() {
+                tokens.push(t);
+            }
+        }
+        tokens.sort();
+        tokens.dedup();
+        tokens
+    }
+
+    fn validate_token_value(field: &str, token: &str) -> Result<(), ConfigValidationError> {
+        if token.len() < MIN_TOKEN_LENGTH {
+            return Err(ConfigValidationError {
+                field: field.to_string(),
+                message: format!(
+                    "Admin token must be at least {} characters for security.",
+                    MIN_TOKEN_LENGTH
+                ),
+            });
+        }
+        let token_lower = token.to_lowercase();
+        for pattern in WEAK_TOKEN_PATTERNS {
+            if token_lower.contains(pattern) {
+                return Err(ConfigValidationError {
+                    field: field.to_string(),
+                    message: format!(
+                        "Admin token contains weak pattern '{}'. Use a cryptographically random token.",
+                        pattern
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     fn generate_token() -> String {
@@ -197,27 +278,16 @@ impl AdminConfig {
             });
         }
 
-        let token = self.resolve_token();
+        Self::validate_token_value("admin.token", &self.resolve_token())?;
 
-        if token.len() < MIN_TOKEN_LENGTH {
-            return Err(ConfigValidationError {
-                field: "admin.token".to_string(),
-                message: format!(
-                    "Admin token must be at least {} characters for security.",
-                    MIN_TOKEN_LENGTH
-                ),
-            });
-        }
-
-        let token_lower = token.to_lowercase();
-        for pattern in WEAK_TOKEN_PATTERNS {
-            if token_lower.contains(pattern) {
+        for (name, entry) in &self.api_tokens {
+            if let Some(token) = entry.resolve() {
+                Self::validate_token_value(&format!("admin.api_tokens.{name}"), &token)?;
+            } else if !entry.token.is_empty() || entry.token_env.is_some() {
                 return Err(ConfigValidationError {
-                    field: "admin.token".to_string(),
-                    message: format!(
-                        "Admin token contains weak pattern '{}'. Use a cryptographically random token.",
-                        pattern
-                    ),
+                    field: format!("admin.api_tokens.{name}"),
+                    message: "Named admin API token is empty or its token_env is unset."
+                        .to_string(),
                 });
             }
         }

@@ -7,6 +7,7 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
 
 pub const MAX_AUTH_ATTEMPTS: usize = 5;
 pub const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(300);
@@ -88,6 +89,45 @@ impl AdminTokenResult {
 ///
 /// The minimum-delay padding is applied on every path, including `Busy`, so
 /// overload is not distinguishable from a credential check by latency.
+/// Verify a bearer token against any configured bcrypt hash. Every hash is
+/// checked so a match position does not leak via early exit.
+pub async fn verify_admin_token_against_hashes_async(
+    token: &str,
+    hashes: &[String],
+) -> AdminTokenResult {
+    if hashes.is_empty() {
+        return AdminTokenResult::Invalid;
+    }
+    let start = std::time::Instant::now();
+    let outcome = match acquire_admin_permit().await {
+        Some(_permit) => {
+            let token = token.to_string();
+            let hashes = hashes.to_vec();
+            let valid = tokio::task::spawn_blocking(move || {
+                let mut matched = 0u8;
+                for hash in &hashes {
+                    if bcrypt::verify(&token, hash).unwrap_or(false) {
+                        matched = 1;
+                    }
+                }
+                bool::from(matched.ct_eq(&1u8))
+            })
+            .await
+            .unwrap_or(false);
+            if valid {
+                AdminTokenResult::Valid
+            } else {
+                AdminTokenResult::Invalid
+            }
+        }
+        None => AdminTokenResult::Busy,
+    };
+    if start.elapsed() < ADMIN_MIN_DELAY {
+        tokio::time::sleep(ADMIN_MIN_DELAY - start.elapsed()).await;
+    }
+    outcome
+}
+
 pub async fn verify_admin_token_async(token: &str, hash: &str) -> AdminTokenResult {
     let start = std::time::Instant::now();
     let outcome = match acquire_admin_permit().await {
@@ -428,6 +468,22 @@ mod tests {
 }
 
 #[cfg(test)]
+mod multi_hash_tests {
+    use super::{hash_admin_token, verify_admin_token_against_hashes_async, AdminTokenResult};
+
+    #[tokio::test]
+    async fn accepts_any_configured_hash() {
+        let primary = "primary_admin_token_at_least_32_chars!";
+        let named = "named_ci_token_also_at_least_32_chars!!";
+        let hashes = vec![
+            hash_admin_token(primary).unwrap(),
+            hash_admin_token(named).unwrap(),
+        ];
+        let result = verify_admin_token_against_hashes_async(named, &hashes).await;
+        assert_eq!(result, AdminTokenResult::Valid);
+    }
+}
+
 mod admin_token_result_tests {
     use super::{verify_admin_token_async, AdminTokenResult, ADMIN_MIN_DELAY};
     use std::time::Instant;

@@ -9,7 +9,7 @@ impl MeshConfig {
                 self.seeds = config_defaults::default_global_seeds();
             }
             if self.connection.min_peer_connections == 0 {
-                self.connection.min_peer_connections = 3;
+                self.connection.min_peer_connections = 1;
             }
             if self.connection.max_peer_connections == 0 {
                 self.connection.max_peer_connections = 20;
