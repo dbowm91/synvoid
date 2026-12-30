@@ -13,8 +13,10 @@ fn fleet_default_disables_mesh_site_replication() {
 
 #[test]
 fn replication_flag_requires_mesh_enabled() {
-    let mut mesh = MeshConfig::default();
-    mesh.site_config_replication = true;
+    let mesh = MeshConfig {
+        site_config_replication: true,
+        ..Default::default()
+    };
     let err = mesh
         .validate()
         .expect_err("replication without mesh is invalid");
