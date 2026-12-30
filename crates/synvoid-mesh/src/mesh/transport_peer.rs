@@ -4153,11 +4153,7 @@ impl MeshTransport {
                 tracing::warn!("No site config sync callback configured");
                 return SiteConfigApply::rejected("no_callback");
             };
-            if tx
-                .send((site_id.to_string(), None, None))
-                .await
-                .is_err()
-            {
+            if tx.send((site_id.to_string(), None, None)).await.is_err() {
                 return SiteConfigApply::rejected("apply_failed");
             }
             self.site_config_applied_versions

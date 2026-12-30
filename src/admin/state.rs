@@ -747,11 +747,7 @@ impl AdminState {
 
                 let config_path = {
                     let cfg = config.read().await;
-<<<<<<< HEAD
                     synvoid_config::site_config_sync::site_config_path(&cfg.sites_dir, &site_id)
-=======
-                    super::handlers::common::config_path(&cfg.sites_dir, &site_id)
->>>>>>> 75e1c221 (M3/M5: mesh site delete tombstones and router apply after sync)
                 };
 
                 let touched = std::slice::from_ref(&site_id);
@@ -779,7 +775,8 @@ impl AdminState {
                         let final_config_json = if let Some(prefs) = proxy_cache_preferences {
                             match serde_json::from_str::<serde_json::Value>(&body) {
                                 Ok(mut config) => {
-                                    let prefs_obj = serde_json::to_value(&prefs).unwrap_or_default();
+                                    let prefs_obj =
+                                        serde_json::to_value(&prefs).unwrap_or_default();
                                     config["proxy_cache_preferences"] = prefs_obj;
                                     serde_json::to_string(&config).unwrap_or(body.clone())
                                 }
@@ -791,12 +788,11 @@ impl AdminState {
 
                         {
                             let _guard = config_write_lock.write().await;
-                            if let Err(e) =
-                                super::handlers::common::write_config_file_secure(
-                                    &config_path,
-                                    &final_config_json,
-                                )
-                                .await
+                            if let Err(e) = super::handlers::common::write_config_file_secure(
+                                &config_path,
+                                &final_config_json,
+                            )
+                            .await
                             {
                                 tracing::error!(
                                     "Failed to write synced site config for {}: {}",
@@ -815,7 +811,10 @@ impl AdminState {
                                 e
                             );
                         } else {
-                            tracing::info!("Successfully applied synced site config for {}", site_id);
+                            tracing::info!(
+                                "Successfully applied synced site config for {}",
+                                site_id
+                            );
                             crate::http::invalidate_image_rights_cache_for_site(&site_id);
                         }
                     }

@@ -453,7 +453,11 @@ pub async fn delete_site(
 
     #[cfg(feature = "mesh")]
     if let Some(deliveries) = maybe_replicate_site_delete(&state, &site_id).await {
-        if !deliveries.as_ref().map(|d| d.iter().all(|o| o.result.is_ok())).unwrap_or(false) {
+        if !deliveries
+            .as_ref()
+            .map(|d| d.iter().all(|o| o.result.is_ok()))
+            .unwrap_or(false)
+        {
             tracing::warn!(
                 "Site delete for {} replicated with failures: {:?}",
                 site_id,
