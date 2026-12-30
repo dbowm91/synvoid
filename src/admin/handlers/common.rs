@@ -57,7 +57,7 @@ pub async fn require_role(
 }
 
 pub fn config_path(config_dir: &std::path::Path, site_id: &str) -> std::path::PathBuf {
-    config_dir.join(format!("{}.toml", site_id.replace('.', "_")))
+    synvoid_config::site_config_sync::site_config_path(config_dir, site_id)
 }
 
 /// Write a config file with restrictive `0o600` permissions (see L-02).

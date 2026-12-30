@@ -41,6 +41,7 @@ pub mod security;
 pub mod security_challenge;
 pub mod service_target;
 pub mod session;
+pub mod site_config_sync;
 pub mod threat_intel;
 pub mod threat_intel_policy;
 pub mod tier_key_encryption;

@@ -19,6 +19,7 @@ use support::fixture::{two_node_pair, FixtureNode, TwoNodePair, SERVICE_ID};
 use synvoid_mesh::backend::{initialize_mesh_transports, MeshBackendPool};
 use synvoid_mesh::config::{MeshConfig, MeshNodeRole};
 use synvoid_mesh::lifecycle::{MeshStartupPolicy, MeshStartupReport};
+use synvoid_mesh::mesh::site_config_sync::site_config_sync_signing_bytes;
 use synvoid_mesh::protocol::{MeshMessage, MeshMessageSigner};
 use synvoid_mesh::proxy::MeshProxy;
 use synvoid_mesh::topology::MeshTopology;
@@ -196,7 +197,11 @@ async fn start_pair_with_signer() -> (StartedNode, StartedNode, Arc<MeshMessageS
 
     let mut edge_config = edge.config.clone();
     point_edge_at_origin(&mut edge_config, origin.port, &origin_id);
-    let signer = Arc::new(MeshMessageSigner::new([7u8; 32]));
+    // The session binds the identity key, so the signer must match the sender's
+    // mesh identity — same rule as `mesh_honeypot_control`.
+    let signer = Arc::new(MeshMessageSigner::new(
+        edge_config.signing_seed().expect("fixture identity seed"),
+    ));
     let edge = start_node(edge_config, Some(signer.clone())).await;
 
     wait_for_registered_peer(&edge, &origin_id).await;
@@ -207,10 +212,8 @@ async fn start_pair_with_signer() -> (StartedNode, StartedNode, Arc<MeshMessageS
 
 /// Builds a `SiteConfigSync` with the production signing shape.
 ///
-/// `source_node_id` is the site's owner as recorded in the receiving node's
-/// topology: in this two-node fixture the origin owns `SERVICE_ID` on itself,
-/// and the origin gate authorizes by site ownership. Binding the signer to the
-/// physical peer is Phase 04's concern.
+/// `source_node_id` must equal the authenticated sending peer; the origin gate
+/// authorizes that peer against site ownership in topology.
 fn signed_site_config(
     signer: &MeshMessageSigner,
     site_id: &str,
@@ -219,13 +222,8 @@ fn signed_site_config(
     source_node_id: &str,
 ) -> MeshMessage {
     let timestamp = MeshMessage::generate_timestamp();
-    let sign_data = format!(
-        "{}:{}:{}:{}",
-        site_id,
-        version,
-        config_json.len(),
-        timestamp
-    );
+    let payload =
+        site_config_sync_signing_bytes(site_id, version, timestamp, config_json.as_bytes());
     MeshMessage::SiteConfigSync {
         request_id: MeshMessage::generate_nonce(),
         site_id: site_id.into(),
@@ -233,7 +231,7 @@ fn signed_site_config(
         config_json: config_json.into(),
         timestamp,
         source_node_id: source_node_id.into(),
-        signature: signer.sign(sign_data.as_bytes()),
+        signature: signer.sign(&payload),
         signer_public_key: Some(signer.get_public_key()),
         proxy_cache_preferences: None,
     }
@@ -393,6 +391,58 @@ async fn stale_site_config_is_rejected() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tampered_config_body_breaks_signature() {
+    let (origin, edge, signer) = start_pair_with_signer().await;
+    let _applied = register_site_config_sink(&origin);
+
+    let site_id = SERVICE_ID;
+    let body = "[site]\ndomains = [\"blog.example\"]\n";
+    let signed = signed_site_config(&signer, site_id, 3, body, &origin.node_id);
+    let message = match signed {
+        MeshMessage::SiteConfigSync {
+            request_id,
+            site_id,
+            config_version,
+            timestamp,
+            source_node_id,
+            signature,
+            signer_public_key,
+            proxy_cache_preferences,
+            ..
+        } => MeshMessage::SiteConfigSync {
+            request_id,
+            site_id,
+            config_version,
+            // Body changed after signing — signature must not verify.
+            config_json: format!("{body}\n# tampered").into(),
+            timestamp,
+            source_node_id,
+            signature,
+            signer_public_key,
+            proxy_cache_preferences,
+        },
+        other => panic!("signed_site_config must yield SiteConfigSync, got {other:?}"),
+    };
+
+    let ack = send_sync_and_read_ack(&edge, &origin.node_id, &message).await;
+    match ack {
+        MeshMessage::SiteConfigAck {
+            accepted, reason, ..
+        } => {
+            assert!(!accepted, "tampered body must be rejected");
+            assert!(
+                reason.contains("invalid_signature"),
+                "rejection reason must name signature failure, got {reason}"
+            );
+        }
+        other => panic!("expected SiteConfigAck, got {other:?}"),
+    }
+
+    edge.stop().await;
+    origin.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn oversized_site_config_is_rejected() {
     let TwoNodePair { origin, .. } = two_node_pair();
     let origin = start_node(origin.config, None).await;
@@ -482,6 +532,63 @@ async fn zero_peer_startup_is_reported() {
     );
 
     node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn site_config_sync_rejects_spoofed_source_node_id() {
+    let (origin, edge, signer) = start_pair_with_signer().await;
+    let _applied = register_site_config_sink(&origin);
+
+    let site_id = SERVICE_ID;
+    let body = "[site]\ndomains = [\"spoof.example\"]\n";
+    // Edge is authenticated but claims the origin's node id in the payload field.
+    let message = signed_site_config(&signer, site_id, 4, body, &origin.node_id);
+
+    let ack = send_sync_and_read_ack(&edge, &origin.node_id, &message).await;
+    match ack {
+        MeshMessage::SiteConfigAck {
+            accepted, reason, ..
+        } => {
+            assert!(!accepted, "spoofed source_node_id must be rejected");
+            assert_eq!(
+                reason.as_ref(),
+                "unauthorized",
+                "rejection must name unauthorized, got {reason:?}"
+            );
+        }
+        other => panic!("expected SiteConfigAck, got {other:?}"),
+    }
+
+    edge.stop().await;
+    origin.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn site_config_sync_rejects_non_origin_peer() {
+    let (origin, edge, signer) = start_pair_with_signer().await;
+    let _applied = register_site_config_sink(&origin);
+
+    let site_id = SERVICE_ID;
+    let body = "[site]\ndomains = [\"edge.example\"]\n";
+    let message = signed_site_config(&signer, site_id, 5, body, &edge.node_id);
+
+    let ack = send_sync_and_read_ack(&edge, &origin.node_id, &message).await;
+    match ack {
+        MeshMessage::SiteConfigAck {
+            accepted, reason, ..
+        } => {
+            assert!(!accepted, "non-origin peer must not apply site config");
+            assert_eq!(
+                reason.as_ref(),
+                "unauthorized",
+                "rejection must name unauthorized, got {reason:?}"
+            );
+        }
+        other => panic!("expected SiteConfigAck, got {other:?}"),
+    }
+
+    edge.stop().await;
+    origin.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

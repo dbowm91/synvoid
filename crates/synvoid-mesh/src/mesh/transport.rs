@@ -2125,14 +2125,13 @@ impl MeshTransport {
                 let timestamp = MeshMessage::generate_timestamp();
 
                 let (signature, signer_public_key) = if let Some(ref signer) = signer {
-                    let msg = format!(
-                        "{}:{}:{}:{}",
-                        site_id,
+                    let payload = crate::mesh::site_config_sync::site_config_sync_signing_bytes(
+                        &site_id,
                         config_version,
-                        config_json.len(),
-                        timestamp
+                        timestamp,
+                        config_json.as_bytes(),
                     );
-                    (signer.sign(msg.as_bytes()), Some(signer.get_public_key()))
+                    (signer.sign(&payload), Some(signer.get_public_key()))
                 } else {
                     (Vec::new(), None)
                 };

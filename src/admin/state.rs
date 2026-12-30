@@ -746,8 +746,7 @@ impl AdminState {
 
                 let config_path = {
                     let cfg = config.read().await;
-                    cfg.sites_dir
-                        .join(format!("{}.toml", site_id.replace('.', "_")))
+                    synvoid_config::site_config_sync::site_config_path(&cfg.sites_dir, &site_id)
                 };
 
                 let final_config_json = if let Some(prefs) = proxy_cache_preferences {
