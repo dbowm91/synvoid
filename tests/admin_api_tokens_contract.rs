@@ -49,7 +49,7 @@ async fn router_with_named_token() -> Router {
     })
     .await
     .expect("router build");
-    router.expect("admin state")
+    router
 }
 
 #[tokio::test]
