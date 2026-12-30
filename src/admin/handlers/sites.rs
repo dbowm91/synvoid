@@ -145,6 +145,19 @@ pub(crate) async fn mesh_site_config_replication_enabled(
         .is_some_and(|m| m.enabled && m.site_config_replication)
 }
 
+async fn apply_local_sites_data_plane(state: &AdminState, touched_site_ids: &[String]) {
+    let (main, sites) = {
+        let cfg = state.process.config.read().await;
+        (cfg.main.clone(), cfg.sites.clone())
+    };
+    let _ = crate::server::site_routing_apply::apply_if_attached(
+        &main,
+        sites,
+        state.policy_reload_shared.as_ref(),
+        touched_site_ids,
+    );
+}
+
 /// Fan site configuration to peer origins when mesh replication is enabled.
 #[cfg(feature = "mesh")]
 pub(crate) async fn broadcast_site_config_to_mesh_origins(
@@ -175,6 +188,24 @@ pub(crate) async fn broadcast_site_config_to_mesh_origins(
 }
 
 #[cfg(feature = "mesh")]
+pub(crate) async fn broadcast_site_delete_to_mesh_origins(
+    state: &AdminState,
+    site_id: &str,
+) -> Result<Vec<synvoid_mesh::transport::OriginDelivery>, String> {
+    let mesh_transport = state
+        .mesh
+        .mesh_transport
+        .as_ref()
+        .ok_or_else(|| "mesh transport unavailable".to_string())?;
+
+    let version = mesh_transport.next_site_config_version(site_id);
+    mesh_transport
+        .broadcast_site_delete_to_origins(site_id, version)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(feature = "mesh")]
 pub(crate) async fn maybe_replicate_site_config(
     state: &AdminState,
     site_id: &str,
@@ -185,6 +216,17 @@ pub(crate) async fn maybe_replicate_site_config(
         return None;
     }
     Some(broadcast_site_config_to_mesh_origins(state, site_id, toml_content, site_config).await)
+}
+
+#[cfg(feature = "mesh")]
+pub(crate) async fn maybe_replicate_site_delete(
+    state: &AdminState,
+    site_id: &str,
+) -> Option<Result<Vec<synvoid_mesh::transport::OriginDelivery>, String>> {
+    if !mesh_site_config_replication_enabled(&state.process.config).await {
+        return None;
+    }
+    Some(broadcast_site_delete_to_mesh_origins(state, site_id).await)
 }
 
 #[utoipa::path(
@@ -342,6 +384,8 @@ pub async fn create_site(
     drop(config);
     drop(_guard);
 
+    apply_local_sites_data_plane(&state, std::slice::from_ref(&site_id)).await;
+
     #[cfg(feature = "mesh")]
     if let Some(deliveries) = maybe_replicate_site_config(
         &state,
@@ -402,6 +446,21 @@ pub async fn delete_site(
 
     let mut config = state.process.config.write().await;
     config.sites.remove(&site_id);
+    drop(config);
+    drop(_guard);
+
+    apply_local_sites_data_plane(&state, std::slice::from_ref(&site_id)).await;
+
+    #[cfg(feature = "mesh")]
+    if let Some(deliveries) = maybe_replicate_site_delete(&state, &site_id).await {
+        if !deliveries.as_ref().map(|d| d.iter().all(|o| o.result.is_ok())).unwrap_or(false) {
+            tracing::warn!(
+                "Site delete for {} replicated with failures: {:?}",
+                site_id,
+                deliveries
+            );
+        }
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -485,6 +544,8 @@ pub async fn update_site(
     );
     drop(state_config);
     drop(_guard);
+
+    apply_local_sites_data_plane(&state, std::slice::from_ref(&site_id)).await;
 
     #[cfg(feature = "mesh")]
     if let Some(deliveries) = maybe_replicate_site_config(

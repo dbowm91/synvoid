@@ -732,13 +732,14 @@ impl AdminState {
 
         let (tx, mut rx) = tokio::sync::mpsc::channel::<(
             String,
-            String,
+            Option<String>,
             Option<crate::mesh::protocol::ProxyCachePreferences>,
         )>(32);
         mesh_transport.set_site_config_sync_callback(tx);
 
         let config = self.process.config.clone();
         let config_write_lock = self.metrics.config_write_lock.clone();
+        let policy_reload = self.policy_reload_shared.clone();
 
         tokio::spawn(async move {
             while let Some((site_id, config_json, proxy_cache_preferences)) = rx.recv().await {
@@ -746,41 +747,90 @@ impl AdminState {
 
                 let config_path = {
                     let cfg = config.read().await;
+<<<<<<< HEAD
                     synvoid_config::site_config_sync::site_config_path(&cfg.sites_dir, &site_id)
+=======
+                    super::handlers::common::config_path(&cfg.sites_dir, &site_id)
+>>>>>>> 75e1c221 (M3/M5: mesh site delete tombstones and router apply after sync)
                 };
 
-                let final_config_json = if let Some(prefs) = proxy_cache_preferences {
-                    match serde_json::from_str::<serde_json::Value>(&config_json) {
-                        Ok(mut config) => {
-                            let prefs_obj = serde_json::to_value(&prefs).unwrap_or_default();
-                            config["proxy_cache_preferences"] = prefs_obj;
-                            serde_json::to_string(&config).unwrap_or(config_json.clone())
+                let touched = std::slice::from_ref(&site_id);
+
+                match config_json {
+                    None => {
+                        let _guard = config_write_lock.write().await;
+                        if let Err(e) = tokio::fs::remove_file(&config_path).await {
+                            if e.kind() != std::io::ErrorKind::NotFound {
+                                tracing::error!(
+                                    "Failed to remove synced site config for {}: {}",
+                                    site_id,
+                                    e
+                                );
+                                continue;
+                            }
                         }
-                        Err(_) => config_json.clone(),
+                        let mut cfg = config.write().await;
+                        cfg.sites.remove(&site_id);
+                        drop(cfg);
+                        drop(_guard);
+                        tracing::info!("Removed synced site {}", site_id);
                     }
-                } else {
-                    config_json.clone()
+                    Some(body) => {
+                        let final_config_json = if let Some(prefs) = proxy_cache_preferences {
+                            match serde_json::from_str::<serde_json::Value>(&body) {
+                                Ok(mut config) => {
+                                    let prefs_obj = serde_json::to_value(&prefs).unwrap_or_default();
+                                    config["proxy_cache_preferences"] = prefs_obj;
+                                    serde_json::to_string(&config).unwrap_or(body.clone())
+                                }
+                                Err(_) => body.clone(),
+                            }
+                        } else {
+                            body.clone()
+                        };
+
+                        {
+                            let _guard = config_write_lock.write().await;
+                            if let Err(e) =
+                                super::handlers::common::write_config_file_secure(
+                                    &config_path,
+                                    &final_config_json,
+                                )
+                                .await
+                            {
+                                tracing::error!(
+                                    "Failed to write synced site config for {}: {}",
+                                    site_id,
+                                    e
+                                );
+                                continue;
+                            }
+                        }
+
+                        let mut cfg = config.write().await;
+                        if let Err(e) = cfg.load_site(config_path.clone()) {
+                            tracing::error!(
+                                "Failed to reload synced site config for {}: {}",
+                                site_id,
+                                e
+                            );
+                        } else {
+                            tracing::info!("Successfully applied synced site config for {}", site_id);
+                            crate::http::invalidate_image_rights_cache_for_site(&site_id);
+                        }
+                    }
+                }
+
+                let (main, sites) = {
+                    let cfg = config.read().await;
+                    (cfg.main.clone(), cfg.sites.clone())
                 };
-
-                {
-                    let _guard = config_write_lock.write().await;
-                    if let Err(e) = tokio::fs::write(&config_path, &final_config_json).await {
-                        tracing::error!(
-                            "Failed to write synced site config for {}: {}",
-                            site_id,
-                            e
-                        );
-                        continue;
-                    }
-                }
-
-                let mut cfg = config.write().await;
-                if let Err(e) = cfg.load_site(std::path::PathBuf::from(&config_path)) {
-                    tracing::error!("Failed to reload synced site config for {}: {}", site_id, e);
-                } else {
-                    tracing::info!("Successfully applied synced site config for {}", site_id);
-                    crate::http::invalidate_image_rights_cache_for_site(&site_id);
-                }
+                let _ = crate::server::site_routing_apply::apply_if_attached(
+                    &main,
+                    sites,
+                    policy_reload.as_ref(),
+                    touched,
+                );
             }
         });
     }

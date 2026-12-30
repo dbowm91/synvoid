@@ -270,7 +270,9 @@ fn register_site_config_sink(
     let sink = applied.clone();
     tokio::spawn(async move {
         while let Some((site_id, config_json, _prefs)) = rx.recv().await {
-            sink.lock().await.push((site_id, config_json));
+            if let Some(body) = config_json {
+                sink.lock().await.push((site_id, body));
+            }
         }
     });
     applied

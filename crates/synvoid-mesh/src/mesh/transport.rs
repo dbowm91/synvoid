@@ -188,7 +188,7 @@ pub struct MeshTransport {
             Option<
                 mpsc::Sender<(
                     String,
-                    String,
+                    Option<String>,
                     Option<crate::protocol::ProxyCachePreferences>,
                 )>,
             >,
@@ -1222,7 +1222,7 @@ impl MeshTransport {
         &self,
         tx: mpsc::Sender<(
             String,
-            String,
+            Option<String>,
             Option<crate::protocol::ProxyCachePreferences>,
         )>,
     ) {
@@ -2236,6 +2236,16 @@ impl MeshTransport {
         }
 
         Ok(deliveries)
+    }
+
+    /// Tombstone fan-out: peers remove the site file and drop in-memory config.
+    pub async fn broadcast_site_delete_to_origins(
+        &self,
+        site_id: &str,
+        config_version: u64,
+    ) -> Result<Vec<OriginDelivery>, MeshTransportError> {
+        self.broadcast_site_config_to_origins(site_id, "", config_version, None)
+            .await
     }
 
     /// Next config version for `site_id`, monotonic within this node.
