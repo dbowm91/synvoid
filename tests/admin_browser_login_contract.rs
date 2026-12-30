@@ -102,7 +102,7 @@ async fn password_login_without_cookie_issues_session_and_csrf() {
 #[tokio::test]
 async fn bad_password_returns_401_and_counts_toward_lockout() {
     let LoginTestRouter { router, .. } = router_with_browser_auth(true, true).await;
-    for i in 0..MAX_AUTH_ATTEMPTS {
+    for _ in 0..MAX_AUTH_ATTEMPTS {
         let response = router
             .clone()
             .oneshot(
