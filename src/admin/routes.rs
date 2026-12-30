@@ -489,6 +489,7 @@ pub(crate) fn system_process_routes() -> AdminRouter {
         .route("/theme/css", get(handlers::theme::get_theme_css))
         .route("/theme/presets", get(handlers::theme::get_theme_presets))
         .route("/auth/session", post(handlers::auth::create_session))
+        .route("/auth/login", post(handlers::auth::login_with_password))
         .route("/auth/csrf", get(handlers::auth::get_csrf_token))
         .route("/auth/session", delete(handlers::auth::delete_session))
         .route("/", get(handlers::api_discovery::get_api_discovery))

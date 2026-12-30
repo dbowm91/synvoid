@@ -19,9 +19,11 @@ role = 1  # or 2 for global/directory nodes
 
 # Optional: customize connection settings
 [tunnel.mesh.connection]
-min_peer_connections = 3
+min_peer_connections = 1
 max_peer_connections = 20
 ```
+
+Changing mesh identity, seeds, `[tunnel.mesh]` transport settings, or connection defaults requires a **process restart** (or supervisor-driven worker restart). They are not applied by WAF `POST /api/config/reload`. After editing `main.toml`, run `synvoid --rehash` or restart the worker so `init_mesh` / `MeshTransport` rebuilds from the new config.
 
 ## Overview
 
@@ -303,7 +305,7 @@ network_id = "production"
 keepalive_interval_secs = 10     # default: 10
 announce_interval_secs = 30      # default: 30
 health_check_interval_secs = 30  # default: 30
-min_peer_connections = 3         # default: 3
+min_peer_connections = 1         # default: 1
 max_peer_connections = 20        # default: 20
 ```
 
@@ -611,6 +613,18 @@ with server verification disabled, so `mode` selects how the mesh treats peer
 identity; it cannot disable transport verification. `ca_path` is therefore
 required whenever mesh is enabled, and a configured `ca_path` is now used as
 the client's trust anchor instead of the platform store.
+
+### Site TLS certificate mesh messages (unwired)
+
+The mesh protocol defines `SiteTlsCertSync`, `SiteTlsCertRequest`, and
+`SiteTlsCertResponse` for distributing site TLS certificates between nodes.
+**No handler in this tree consumes or emits these messages** — site TLS
+remains **per POP** (local ACME, uploaded certs, or operator workflow).
+
+For multi-POP fleets, plan certificate issuance so validation reaches every
+edge (HTTP-01 must hit any POP that terminates the name). Native ACME
+automation is tracked separately (coordinate with PR #81); do not assume mesh
+will push certificates until a future milestone wires these message types.
 
 ### TLS Passthrough and WAF Enforcement
 

@@ -25,6 +25,7 @@ utoipa = { version = "6", features = ["axum_extras", "chrono"] }
 utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"], optional = true }
 chrono = { version = "0.4", features = ["serde"] }
 bcrypt = "0.19"
+subtle = "2"
 parking_lot = "0.12"
 metrics-024 = { package = "metrics", version = "0.24" }
 tower = { version = "0.5", features = ["util"] }

@@ -412,7 +412,7 @@ If issues persist:
    ```toml
    [tunnel.mesh.connection]
    max_peer_connections = 10
-   min_peer_connections = 2
+   min_peer_connections = 1
    ```
 
 2. Bound per-peer streaming concurrency (the `MeshConnectionConfig` knobs that

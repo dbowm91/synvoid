@@ -419,7 +419,10 @@ mod tests {
         let config = Arc::new(tokio::sync::RwLock::new(crate::config::ConfigManager::new(
             config_dir.to_path_buf(),
         )));
-        Arc::new(AdminState::new(config, "test_admin_token".to_string()))
+        Arc::new(AdminState::new(
+            config,
+            crate::admin::test_admin_bearer_slots(),
+        ))
     }
 
     /// Loopback-only runtime config on an exact port with a temp database.

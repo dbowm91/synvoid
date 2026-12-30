@@ -7,7 +7,6 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
 pub const MAX_AUTH_ATTEMPTS: usize = 5;
 pub const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(300);
 const AUTH_WINDOW_DURATION: Duration = Duration::from_secs(60);
@@ -56,6 +55,22 @@ async fn acquire_admin_permit() -> Option<tokio::sync::OwnedSemaphorePermit> {
     }
 }
 
+/// Least-privilege class for a configured bearer secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BearerTokenRole {
+    Admin,
+    ReadOnly,
+}
+
+/// One bcrypt hash plus entitlement for a configured admin bearer token.
+#[derive(Debug, Clone)]
+pub struct AdminBearerSlot {
+    pub hash: String,
+    pub role: BearerTokenRole,
+    /// Config map key (`primary` for `[admin].token`) for audit attribution.
+    pub name: String,
+}
+
 /// Typed admin-token verification outcome.
 ///
 /// `Busy` must stay distinguishable from `Invalid`: overload is a server
@@ -63,20 +78,23 @@ async fn acquire_admin_permit() -> Option<tokio::sync::OwnedSemaphorePermit> {
 /// (401, count). The Basic-Auth sibling
 /// (`synvoid_auth::BasicAuthResult::BackendBusy`) exists for exactly this
 /// reason and maps to 503.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminTokenResult {
-    Valid,
+    Valid {
+        role: BearerTokenRole,
+        token_name: String,
+    },
     Invalid,
     /// The bounded crypto pool was saturated; nobody was authenticated.
     Busy,
 }
 
 impl AdminTokenResult {
-    pub const fn is_valid(self) -> bool {
-        matches!(self, Self::Valid)
+    pub fn is_valid(&self) -> bool {
+        matches!(self, Self::Valid { .. })
     }
 
-    pub const fn is_busy(self) -> bool {
+    pub fn is_busy(&self) -> bool {
         matches!(self, Self::Busy)
     }
 }
@@ -88,6 +106,66 @@ impl AdminTokenResult {
 ///
 /// The minimum-delay padding is applied on every path, including `Busy`, so
 /// overload is not distinguishable from a credential check by latency.
+/// Verify a bearer token against any configured bcrypt hash. Every hash is
+/// checked so a match position does not leak via early exit.
+pub async fn verify_admin_token_against_hashes_async(
+    token: &str,
+    hashes: &[String],
+) -> AdminTokenResult {
+    if hashes.is_empty() {
+        return AdminTokenResult::Invalid;
+    }
+    let slots: Vec<AdminBearerSlot> = hashes
+        .iter()
+        .map(|hash| AdminBearerSlot {
+            hash: hash.clone(),
+            role: BearerTokenRole::Admin,
+            name: String::new(),
+        })
+        .collect();
+    verify_admin_token_against_slots_async(token, &slots).await
+}
+
+/// Verify a bearer token against configured slots. Every hash is checked so
+/// match position does not leak via early exit.
+pub async fn verify_admin_token_against_slots_async(
+    token: &str,
+    slots: &[AdminBearerSlot],
+) -> AdminTokenResult {
+    if slots.is_empty() {
+        return AdminTokenResult::Invalid;
+    }
+    let start = std::time::Instant::now();
+    let outcome = match acquire_admin_permit().await {
+        Some(_permit) => {
+            let token = token.to_string();
+            let slots = slots.to_vec();
+            let matched = tokio::task::spawn_blocking(move || {
+                let mut role: Option<BearerTokenRole> = None;
+                let mut name: Option<String> = None;
+                for slot in &slots {
+                    if bcrypt::verify(&token, &slot.hash).unwrap_or(false) {
+                        role = Some(slot.role);
+                        name = Some(slot.name.clone());
+                    }
+                }
+                role.zip(name)
+            })
+            .await
+            .ok()
+            .flatten();
+            matched.map_or(AdminTokenResult::Invalid, |(role, token_name)| {
+                AdminTokenResult::Valid { role, token_name }
+            })
+        }
+        None => AdminTokenResult::Busy,
+    };
+    if start.elapsed() < ADMIN_MIN_DELAY {
+        tokio::time::sleep(ADMIN_MIN_DELAY - start.elapsed()).await;
+    }
+    outcome
+}
+
 pub async fn verify_admin_token_async(token: &str, hash: &str) -> AdminTokenResult {
     let start = std::time::Instant::now();
     let outcome = match acquire_admin_permit().await {
@@ -100,7 +178,10 @@ pub async fn verify_admin_token_async(token: &str, hash: &str) -> AdminTokenResu
             .await
             .unwrap_or(false);
             if valid {
-                AdminTokenResult::Valid
+                AdminTokenResult::Valid {
+                    role: BearerTokenRole::Admin,
+                    token_name: String::new(),
+                }
             } else {
                 AdminTokenResult::Invalid
             }
@@ -428,8 +509,53 @@ mod tests {
 }
 
 #[cfg(test)]
+mod multi_hash_tests {
+    use super::{
+        hash_admin_token, verify_admin_token_against_hashes_async,
+        verify_admin_token_against_slots_async, AdminBearerSlot, AdminTokenResult, BearerTokenRole,
+    };
+
+    #[tokio::test]
+    async fn accepts_any_configured_hash() {
+        let primary = "primary_admin_token_at_least_32_chars!";
+        let named = "named_ci_token_also_at_least_32_chars!!";
+        let hashes = vec![
+            hash_admin_token(primary).unwrap(),
+            hash_admin_token(named).unwrap(),
+        ];
+        let result = verify_admin_token_against_hashes_async(named, &hashes).await;
+        assert!(matches!(
+            result,
+            AdminTokenResult::Valid {
+                role: BearerTokenRole::Admin,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn slots_carry_read_only_role() {
+        let plain = "read_only_token_at_least_32_chars!!";
+        let hash = hash_admin_token(plain).unwrap();
+        let slots = vec![AdminBearerSlot {
+            hash,
+            role: BearerTokenRole::ReadOnly,
+            name: "ci".to_string(),
+        }];
+        let result = verify_admin_token_against_slots_async(plain, &slots).await;
+        assert_eq!(
+            result,
+            AdminTokenResult::Valid {
+                role: BearerTokenRole::ReadOnly,
+                token_name: "ci".to_string(),
+            }
+        );
+    }
+}
+
+#[cfg(test)]
 mod admin_token_result_tests {
-    use super::{verify_admin_token_async, AdminTokenResult, ADMIN_MIN_DELAY};
+    use super::{verify_admin_token_async, AdminTokenResult, BearerTokenRole, ADMIN_MIN_DELAY};
     use std::time::Instant;
 
     #[test]
@@ -442,7 +568,11 @@ mod admin_token_result_tests {
         assert!(!AdminTokenResult::Busy.is_valid());
         assert!(!AdminTokenResult::Invalid.is_busy());
         assert!(!AdminTokenResult::Invalid.is_valid());
-        assert!(AdminTokenResult::Valid.is_valid());
+        assert!(AdminTokenResult::Valid {
+            role: BearerTokenRole::Admin,
+            token_name: String::new(),
+        }
+        .is_valid());
     }
 
     #[tokio::test]
@@ -450,7 +580,13 @@ mod admin_token_result_tests {
         let hash = super::hash_admin_token("correct-horse-battery-staple").unwrap();
         let start = Instant::now();
         let result = verify_admin_token_async("correct-horse-battery-staple", &hash).await;
-        assert_eq!(result, AdminTokenResult::Valid);
+        assert!(matches!(
+            result,
+            AdminTokenResult::Valid {
+                role: BearerTokenRole::Admin,
+                ..
+            }
+        ));
         assert!(
             start.elapsed() >= ADMIN_MIN_DELAY,
             "min-delay padding must apply on the success path too"

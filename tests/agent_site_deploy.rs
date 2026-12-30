@@ -376,6 +376,23 @@ upstream_allowlist = ["http://127.0.0.1"]
         .clone()
         .oneshot(
             Request::builder()
+                .uri("/api/health")
+                .header("authorization", format!("Bearer {agent_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "agent bearer must not reach operator health"
+    );
+
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
                 .uri("/api/stats/summary")
                 .header("authorization", format!("Bearer {agent_token}"))
                 .body(Body::empty())

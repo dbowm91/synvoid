@@ -94,7 +94,7 @@ impl AgentCredentialStore {
                 continue;
             }
             match verify_admin_token_async(token, &record.token_hash).await {
-                AdminTokenResult::Valid => return Some(record.id.clone()),
+                AdminTokenResult::Valid { .. } => return Some(record.id.clone()),
                 AdminTokenResult::Busy => return None,
                 AdminTokenResult::Invalid => {}
             }
@@ -134,7 +134,7 @@ impl SharedAgentCredentials {
         let hashes = self.read().enabled_token_hashes();
         for (id, hash) in hashes {
             match verify_admin_token_async(token, &hash).await {
-                AdminTokenResult::Valid => return Some(id),
+                AdminTokenResult::Valid { .. } => return Some(id),
                 AdminTokenResult::Busy => return None,
                 AdminTokenResult::Invalid => {}
             }

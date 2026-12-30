@@ -232,6 +232,20 @@ impl<T> AdminMutationResult<T> {
         }
     }
 
+    /// Config (or similar) persisted locally but not applied to the live runtime
+    /// until restart or `synvoid --rehash`.
+    pub fn applied_persisted_restart_required(target: T, message: impl Into<String>) -> Self {
+        Self {
+            status: AdminMutationStatus::Applied,
+            target,
+            local_store_mutated: true,
+            propagation: PropagationStatus::Deferred,
+            event_id: None,
+            audit_id: None,
+            message: message.into(),
+        }
+    }
+
     /// Create an applied result with propagation queued.
     pub fn applied_with_propagation(
         target: T,

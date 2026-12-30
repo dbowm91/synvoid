@@ -28,6 +28,13 @@ fn redact_admin_token(config: &mut serde_json::Value) {
     if let serde_json::Value::Object(ref mut map) = config {
         if let Some(serde_json::Value::Object(ref mut admin)) = map.get_mut("admin") {
             admin.remove("token");
+            if let Some(serde_json::Value::Object(ref mut tokens)) = admin.get_mut("api_tokens") {
+                for (_name, entry) in tokens.iter_mut() {
+                    if let serde_json::Value::Object(ref mut fields) = entry {
+                        fields.remove("token");
+                    }
+                }
+            }
         }
     }
 }
@@ -1911,7 +1918,13 @@ pub async fn update_dns_config(
         config.main.dns = dns_config;
     }
     persist_with_snapshot(&state, "DNS config updated").await?;
-    Ok(Json(config_mutation("DNS config updated.")))
+    Ok(Json(
+        AdminMutationResult::applied_persisted_restart_required(
+            "config".to_string(),
+            "DNS configuration saved to main.toml. The running DNS server does not hot-reload; \
+             run `synvoid --rehash` or restart the worker to apply.",
+        ),
+    ))
 }
 
 // --- Rate limits config ---

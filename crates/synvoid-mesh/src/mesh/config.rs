@@ -476,7 +476,7 @@ pub struct MeshConnectionConfig {
 }
 
 fn default_min_peers() -> usize {
-    3
+    1
 }
 
 fn default_max_peers() -> usize {
@@ -598,7 +598,7 @@ fn default_max_peer_http_response_trailer_bytes() -> usize {
 impl Default for MeshConnectionConfig {
     fn default() -> Self {
         Self {
-            min_peer_connections: 3,
+            min_peer_connections: 1,
             max_peer_connections: 20,
             connection_score_weights: ConnectionScoreWeights::default(),
             health_check_interval_secs: 30,

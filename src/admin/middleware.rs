@@ -12,8 +12,18 @@ use std::net::IpAddr;
 use std::sync::LazyLock;
 
 use crate::admin::SESSION_COOKIE_NAME;
+use synvoid_admin::auth::BearerTokenRole;
 
 pub use synvoid_admin::rate_limit::ClientIp;
+
+/// Exact match only: unauthenticated password login when browser auth is enabled.
+fn browser_password_login_is_public(
+    path: &str,
+    method: &axum::http::Method,
+    enabled: bool,
+) -> bool {
+    enabled && method == axum::http::Method::POST && path == "/api/auth/login"
+}
 
 async fn authenticate_agent_bearer(
     state: &super::state::AdminState,
@@ -139,6 +149,14 @@ pub async fn auth_middleware_with_state(
         return (axum::http::StatusCode::TOO_MANY_REQUESTS, response).into_response();
     }
 
+    if browser_password_login_is_public(
+        path,
+        request.method(),
+        state.browser_password_login_enabled,
+    ) {
+        return next.run(request).await;
+    }
+
     let bearer_token: Option<String> = request
         .headers()
         .get(axum::http::header::AUTHORIZATION)
@@ -147,12 +165,16 @@ pub async fn auth_middleware_with_state(
         .map(|t| t.to_string());
 
     if let Some(token) = bearer_token {
-        match super::auth::verify_admin_token_async(&token, &state.security.admin_token).await {
-            super::auth::AdminTokenResult::Valid => {
+        match state.verify_admin_bearer_token(&token).await {
+            super::auth::AdminTokenResult::Valid { role, token_name } => {
                 super::auth::AUTH_RATE_LIMITER.record_success(client_ip);
-                request
-                    .extensions_mut()
-                    .insert(super::handlers::common::AuthenticatedUser::admin());
+                let user = match role {
+                    BearerTokenRole::Admin => super::handlers::common::AuthenticatedUser::admin(),
+                    BearerTokenRole::ReadOnly => {
+                        super::handlers::common::AuthenticatedUser::read_only_named(token_name)
+                    }
+                };
+                request.extensions_mut().insert(user);
                 return next.run(request).await;
             }
             // Overload is a server condition: 503, and deliberately NOT counted
@@ -221,6 +243,31 @@ pub async fn agent_scope_middleware(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
+/// Restrict read-only bearer credentials to safe HTTP methods.
+pub async fn bearer_scope_middleware(request: Request, next: Next) -> Response {
+    let is_mutation = matches!(
+        request.method().as_str(),
+        "POST" | "PUT" | "PATCH" | "DELETE"
+    );
+    if is_mutation {
+        if let Some(user) = request
+            .extensions()
+            .get::<super::handlers::common::AuthenticatedUser>()
+        {
+            if user.role == super::handlers::common::RequiredRole::ReadOnly {
+                tracing::warn!(
+                    principal = %user.username,
+                    path = %request.uri().path(),
+                    "Read-only admin token attempted a mutating request"
+                );
+                return StatusCode::FORBIDDEN.into_response();
+            }
+        }
+    }
+
+    next.run(request).await
+}
+
 pub async fn csrf_middleware(
     axum::extract::State(state): axum::extract::State<std::sync::Arc<super::state::AdminState>>,
     request: Request,
@@ -228,6 +275,10 @@ pub async fn csrf_middleware(
 ) -> Response {
     let path = request.uri().path();
     let method = request.method();
+
+    if browser_password_login_is_public(path, method, state.browser_password_login_enabled) {
+        return next.run(request).await;
+    }
 
     // CSRF applies to state-changing methods only. Exemptions are exact
     // `/api`-namespaced paths: the previous bare `/stats` and `/config/schema`
