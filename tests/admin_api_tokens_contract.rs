@@ -25,6 +25,7 @@ async fn router_with_named_token() -> Router {
         AdminApiTokenEntry {
             token: NAMED.to_string(),
             token_env: None,
+            ..Default::default()
         },
     );
     let (router, _) = tokio::task::spawn_blocking(move || {
