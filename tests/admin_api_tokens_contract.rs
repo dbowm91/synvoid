@@ -82,7 +82,6 @@ async fn read_only_named_token_allows_get_but_not_post() {
             None,
             None,
             None,
-            None,
             #[cfg(feature = "mesh")]
             None,
             #[cfg(feature = "icmp-filter")]
