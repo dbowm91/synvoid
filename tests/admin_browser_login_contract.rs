@@ -118,11 +118,7 @@ async fn bad_password_returns_401_and_counts_toward_lockout() {
             )
             .await
             .expect("login attempt");
-        if i + 1 < MAX_AUTH_ATTEMPTS {
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        } else {
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        }
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let _ = response.into_body().collect().await;
     }
     let locked = router
