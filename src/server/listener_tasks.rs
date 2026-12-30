@@ -142,48 +142,6 @@ async fn run_admin_plain_http(
     .map_err(|e| e.to_string())
 }
 
-async fn run_admin_tls_http(
-    listener: tokio::net::TcpListener,
-    acceptor: tokio_rustls::TlsAcceptor,
-    router: axum::Router,
-    mut shutdown_rx: broadcast::Receiver<()>,
-) -> Result<(), String> {
-    use hyper_util::rt::TokioIo;
-    use hyper_util::service::TowerToHyperService;
-    use tower::Service;
-
-    let make_service = router.into_make_service_with_connect_info::<SocketAddr>();
-    loop {
-        tokio::select! {
-            _ = shutdown_rx.recv() => break,
-            accepted = listener.accept() => {
-                let Ok((tcp, remote)) = accepted else {
-                    continue;
-                };
-                let acceptor = acceptor.clone();
-                let mut make_service = make_service.clone();
-                tokio::spawn(async move {
-                    let Ok(tls) = acceptor.accept(tcp).await else {
-                        return;
-                    };
-                    let service = make_service
-                        .call(remote)
-                        .await
-                        .expect("make_service is infallible");
-                    let io = TokioIo::new(tls);
-                    let mut hyper_service = TowerToHyperService::new(service);
-                    let _ = hyper_util::server::conn::auto::Builder::new(
-                        hyper_util::rt::TokioExecutor::new(),
-                    )
-                    .serve_connection(io, &mut hyper_service)
-                    .await;
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Spawn the admin HTTP API when `[admin] enabled=true`.
 ///
 /// Serves `create_admin_router` on `bind_address:port` with the standard
@@ -365,7 +323,15 @@ pub(crate) async fn spawn_admin_service(
             // admin rate limiter and audit log key by client IP from the
             // `ConnectInfo` extension.
             match admin_tls_acceptor {
-                Some(acceptor) => run_admin_tls_http(listener, acceptor, router, shutdown_rx).await,
+                Some(acceptor) => {
+                    crate::tls::admin_listener::serve_admin_tls(
+                        listener,
+                        acceptor,
+                        router,
+                        shutdown_rx,
+                    )
+                    .await
+                }
                 None => run_admin_plain_http(listener, router, shutdown_rx).await,
             }
         },
