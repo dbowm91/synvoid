@@ -129,12 +129,12 @@ each stage yields `Option<StagedOutcome>` (`WafDecision` directive +
 `EnforcementCandidate`); outcomes fold through the canonical reducer with no
 allocation on the allow path.
 
-1. **Cheap local policy:** rate limit, endpoint policy. Block-store admission
-   is checked at the worker composition root before this pipeline runs, never
-   here (the former always-`None` `check_block_store` stage was removed in
-   Phase 19), so request-path code gains no mutation capability. A future
-   admission claim would map to `BlockStore/blocklisted` and participate in
-   reduction.
+1. **Cheap local policy:** rate limit, endpoint policy. Block-store and enabled
+   IP-feed admission run in canonical HTTP preflight (`worker_admission.rs`)
+   before this pipeline, never here (the former always-`None`
+   `check_block_store` stage was removed in Phase 19). Admissions record
+   `BlockStore`/`blocklisted` or `IpFeed`/`ip_feed_blocked` metrics and return
+   403 without entering `check_request_full`.
 2. **Challenge/bot/rate/flood candidates:** honeypot, bot protection, flood.
 3. **Expensive attack inspection — conditional.** Skipped when stages 1–2
    already selected `Drop` or `Block`: attack inspection produces

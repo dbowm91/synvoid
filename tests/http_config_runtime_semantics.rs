@@ -20,7 +20,7 @@ use synvoid_config::theme::ThemeConfig;
 use synvoid_config::{HttpConfig, MainConfig};
 use synvoid_http::{
     prepare_request_preflight, BufferedRequestWaf, ChallengePathWaf, EarlyWafHooks, RequestBodyWaf,
-    RequestPreflightOutcome,
+    RequestPreflightOutcome, WorkerIpAdmission,
 };
 use synvoid_proxy::Router;
 use synvoid_waf::ConnectionLimiter;
@@ -37,6 +37,8 @@ impl EarlyWafHooks for StubWaf {
         false
     }
 }
+
+impl WorkerIpAdmission for StubWaf {}
 
 impl RequestBodyWaf for StubWaf {
     fn streaming(&self) -> Option<Box<dyn synvoid_http::shared_handler::StreamingWafScanner>> {

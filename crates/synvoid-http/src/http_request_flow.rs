@@ -33,6 +33,7 @@ use crate::streaming_request_fast_path::StreamingRequestFastPathOutcome;
 use crate::traffic_control::{maybe_enforce_request_traffic_limits, TrafficControlOutcome};
 use crate::BufferedRequestWaf;
 use crate::HttpDrainControl;
+use crate::WorkerIpAdmission;
 
 pub type RequestLogFn = fn(
     Option<Arc<Mutex<synvoid_ipc::AsyncIpcStream>>>,
@@ -84,7 +85,7 @@ pub async fn prepare_http_request_flow<W, D>(
     ja4_hash: Option<String>,
 ) -> Result<HttpRequestFlowOutcome, hyper::Error>
 where
-    W: BufferedRequestWaf + crate::RequestBodyWaf + Send + Sync + 'static,
+    W: BufferedRequestWaf + WorkerIpAdmission + crate::RequestBodyWaf + Send + Sync + 'static,
     D: HttpDrainControl + Send + Sync + 'static,
 {
     let request_preparation_started_at = Instant::now();

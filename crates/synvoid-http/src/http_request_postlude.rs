@@ -24,7 +24,7 @@ use crate::request_preparation::PreparedRequest;
 use crate::response_helpers::{into_wire_response, WireResponse};
 use crate::upload_validation_dispatch::UploadValidationWaf;
 use crate::wasm_filter_dispatch::WafErrorPageRenderer;
-use crate::BufferedRequestWaf;
+use crate::{BufferedRequestWaf, WorkerIpAdmission};
 
 #[derive(Clone)]
 struct RequestMetricsAdapter {
@@ -141,6 +141,7 @@ pub async fn handle_http_request_postlude<
 ) -> Result<WireResponse, hyper::Error>
 where
     W: BufferedRequestWaf
+        + WorkerIpAdmission
         + WafCoreBackend
         + UploadValidationWaf
         + WafErrorPageRenderer

@@ -110,6 +110,7 @@ pub async fn handle_neutral_request<W, D>(
 ) -> Result<WireResponse, hyper::Error>
 where
     W: synvoid_http::BufferedRequestWaf
+        + synvoid_http::WorkerIpAdmission
         + synvoid_http::RequestBodyWaf
         + synvoid_proxy::protocol::trait_def::WafCoreBackend
         + synvoid_http::UploadValidationWaf

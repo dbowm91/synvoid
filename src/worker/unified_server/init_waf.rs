@@ -20,6 +20,17 @@ pub fn start_waf_background_tasks(unified_server: &Arc<UnifiedServer>) {
     unified_server.get_waf().start_background_tasks();
 }
 
+/// Attach the worker `BlockStore` to WAF HTTP admission (read-only).
+pub fn wire_worker_admission_block_store(unified_server: &Arc<UnifiedServer>) {
+    let Some(block_store) = unified_server.get_block_store() else {
+        return;
+    };
+    let adapter = crate::waf::adapters::BlockStoreAdapter::new(block_store);
+    unified_server
+        .get_waf()
+        .install_block_list_store(synvoid_waf::traits::ErasedBlockStore::new(adapter));
+}
+
 /// Build the [`UploadValidator`] from main config defaults and register it
 /// as the WAF's upload validator.
 ///

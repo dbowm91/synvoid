@@ -18,9 +18,11 @@ Worker admission (block store) → … → WafCore stages → dispatch
 ```
 
 **IP blocking** for already-blocked addresses is enforced at **worker admission**
-(block store), before `check_request_full`. `[ip_feeds]` and threat-intel mesh
-feeds are separate from the bot detector; they do not drive the bot stage as a
-single “reputation” pass.
+(block store and enabled `[ip_feeds]` lists), before `check_request_full`.
+Admission checks the global scope before routing and the site scope after a
+route match. Threat-intel mesh feeds populate the block store; they are separate
+from the bot detector and do not drive the bot stage as a single “reputation”
+pass.
 
 **Behavioral timing / URL entropy** contributes to **attack-detection anomaly
 scoring** (`BehavioralEngine` inside `AttackDetector`), not to the bot

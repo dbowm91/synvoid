@@ -237,6 +237,11 @@ impl IpFeedManager {
     pub fn is_enabled(&self) -> bool {
         self.config.enabled
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_insert_ip(&self, ip: IpAddr) {
+        self.blocked_ips.write().insert(ip);
+    }
 }
 
 pub struct MultiFeedManager {

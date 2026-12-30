@@ -58,6 +58,7 @@ pub mod waf_decision;
 pub mod wasm_filter_dispatch;
 pub mod websocket_dispatch;
 pub mod websocket_upgrade_dispatch;
+pub mod worker_admission;
 
 pub use app_server_backend_dispatch::maybe_handle_app_server_backend;
 pub use axum_dynamic_dispatch::{maybe_handle_axum_dynamic_backend, AxumDynamicRouterLookup};
@@ -150,3 +151,6 @@ pub use wasm_filter_dispatch::{
 };
 pub use websocket_dispatch::{handle_websocket_to_appserver, handle_websocket_tunnel};
 pub use websocket_upgrade_dispatch::maybe_handle_websocket_upgrade;
+pub use worker_admission::{
+    maybe_deny_worker_ip_admission, WorkerAdmissionDeny, WorkerIpAdmission, GLOBAL_ADMISSION_SCOPE,
+};

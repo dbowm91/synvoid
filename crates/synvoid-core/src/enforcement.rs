@@ -123,6 +123,8 @@ pub enum EnforcementSource {
     MeshDerived,
     /// ASN scraping policy enforcement.
     AsnPolicy,
+    /// Configured IP reputation feed (`[ip_feeds]`).
+    IpFeed,
 }
 
 impl EnforcementSource {
@@ -140,6 +142,7 @@ impl EnforcementSource {
             Self::OperatorManual => "operator_manual",
             Self::MeshDerived => "mesh_derived",
             Self::AsnPolicy => "asn_policy",
+            Self::IpFeed => "ip_feed",
         }
     }
 }
@@ -192,6 +195,8 @@ pub enum EnforcementReason {
     AsnScrapingBlocked,
     /// Fail-closed fallback for an unsupported/malformed outcome.
     UnsupportedOutcome,
+    /// Client IP matched a configured IP feed blocklist.
+    IpFeedBlocked,
 }
 
 impl EnforcementReason {
@@ -216,6 +221,7 @@ impl EnforcementReason {
             Self::MeshBlocked => "mesh_blocked",
             Self::AsnScrapingBlocked => "asn_scraping_blocked",
             Self::UnsupportedOutcome => "unsupported_outcome",
+            Self::IpFeedBlocked => "ip_feed_blocked",
         }
     }
 }
@@ -341,10 +347,12 @@ mod tests {
             "streaming_body"
         );
         assert_eq!(EnforcementSource::AsnPolicy.as_str(), "asn_policy");
+        assert_eq!(EnforcementSource::IpFeed.as_str(), "ip_feed");
         assert_eq!(
             EnforcementReason::AsnScrapingBlocked.as_str(),
             "asn_scraping_blocked"
         );
+        assert_eq!(EnforcementReason::IpFeedBlocked.as_str(), "ip_feed_blocked");
     }
 
     #[test]
@@ -378,6 +386,7 @@ mod tests {
             EnforcementSource::OperatorManual,
             EnforcementSource::MeshDerived,
             EnforcementSource::AsnPolicy,
+            EnforcementSource::IpFeed,
         ];
         for source in sources {
             let code = source.as_str();
@@ -405,6 +414,7 @@ mod tests {
             EnforcementReason::MeshBlocked,
             EnforcementReason::AsnScrapingBlocked,
             EnforcementReason::UnsupportedOutcome,
+            EnforcementReason::IpFeedBlocked,
         ];
         for reason in reasons {
             let code = reason.as_str();

@@ -198,6 +198,7 @@ pub async fn build_worker_startup(
     super::init_apps::wait_after_granian_spawn().await;
 
     // ---- Phase 7: WAF ----
+    super::init_waf::wire_worker_admission_block_store(&unified_server);
     super::init_waf::start_waf_background_tasks(&unified_server);
     super::init_waf::init_rule_feed_for_admin(&shared_config, &unified_server).await;
     let upload_health = super::init_waf::init_upload_validator(&shared_config).await?;

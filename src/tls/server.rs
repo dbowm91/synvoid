@@ -1431,7 +1431,7 @@ mod tests {
     };
     use synvoid_http::{
         prepare_request_preflight, BufferedRequestWaf, ChallengePathWaf, EarlyWafHooks,
-        RequestBodyWaf, RequestPreflightOutcome,
+        RequestBodyWaf, RequestPreflightOutcome, WorkerIpAdmission,
     };
     use synvoid_tls::tenant::HandshakeFacts;
     use synvoid_tls::{ClientAuthPolicy, HandshakePolicy, TenantConfigPlan, TenantServerConfigs};
@@ -1818,6 +1818,8 @@ mod tests {
     }
 
     struct Phase02Waf;
+
+    impl WorkerIpAdmission for Phase02Waf {}
 
     impl EarlyWafHooks for Phase02Waf {
         fn verify_trust_token(&self, _client_ip: std::net::IpAddr, _token: &str) -> bool {

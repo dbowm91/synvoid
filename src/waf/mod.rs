@@ -571,6 +571,8 @@ pub struct WafCore {
     pub request_services: ArcSwapOption<RequestServices>,
     pub flood_protector: Option<Arc<FloodProtector>>,
     pub trust_token_key: [u8; 32],
+    /// Worker admission reads block state here (not inside `check_request_full`).
+    block_list: ArcSwapOption<synvoid_waf::traits::ErasedBlockStore>,
 }
 
 /// Root composition alias: `WafCore` is application wiring over `synvoid-waf`.
@@ -806,6 +808,7 @@ impl WafCore {
         rebuilt.honeypot_ban_duration_secs = previous.honeypot_ban_duration_secs;
         rebuilt.request_services = ArcSwapOption::new(previous.request_services.load_full());
         rebuilt.flood_protector = previous.flood_protector.clone();
+        rebuilt.block_list.store(previous.block_list.load_full());
         if carry_asn_tracker {
             rebuilt.asn_tracker = previous.asn_tracker.clone();
         } else if previous.asn_tracker.is_some() || next_asn_config.is_some() {
@@ -973,7 +976,13 @@ impl WafCore {
             request_services: ArcSwapOption::new(None),
             flood_protector: None, // Initialized separately usually
             trust_token_key,
+            block_list: ArcSwapOption::empty(),
         }
+    }
+
+    /// Wire the worker-local block store for HTTP admission (composition root).
+    pub fn install_block_list_store(&self, store: synvoid_waf::traits::ErasedBlockStore) {
+        self.block_list.store(Some(Arc::new(store)));
     }
 
     /// Full request enforcement pipeline.
@@ -1972,6 +1981,29 @@ impl synvoid_http::request_parse::EarlyWafHooks for WafCore {
     }
 }
 
+impl synvoid_http::WorkerIpAdmission for WafCore {
+    fn worker_ip_admission_denied(
+        &self,
+        ip: &IpAddr,
+        site_scope: &str,
+    ) -> Option<synvoid_http::WorkerAdmissionDeny> {
+        if self.whitelist.contains(ip) {
+            return None;
+        }
+        if let Some(store) = self.block_list.load_full() {
+            if store.is_blocked(ip, site_scope).is_some() {
+                return Some(synvoid_http::WorkerAdmissionDeny::BlockStore);
+            }
+        }
+        if let Some(feed) = &self.ip_feed {
+            if feed.is_blocked(ip) {
+                return Some(synvoid_http::WorkerAdmissionDeny::IpFeed);
+            }
+        }
+        None
+    }
+}
+
 impl synvoid_http::ChallengePathWaf for WafCore {
     fn generate_challenge_page(
         &self,
@@ -2344,6 +2376,130 @@ pub fn yara_rule_snapshot() -> Arc<yara_snapshot::WorkerYaraRuleSnapshot> {
             snapshot
         })
         .clone()
+}
+
+#[cfg(test)]
+mod worker_admission_tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+    use synvoid_http::WorkerIpAdmission;
+    use synvoid_waf::traits::ErasedBlockStore;
+
+    fn minimal_core(ip_feed: Option<Arc<IpFeedManager>>) -> WafCore {
+        use crate::config::defaults::{GlobalRateLimitConfig, IpRateLimitConfig};
+        use crate::config::limits::RateLimitMemoryConfig;
+        use crate::config::traffic::BandwidthConfig;
+
+        let mut core = WafCore::new(WafCoreConfig {
+            rate_config: RateLimitConfigStore {
+                ip: IpRateLimitConfig::default(),
+                global: GlobalRateLimitConfig {
+                    per_second: 10_000,
+                    per_minute: 100_000,
+                    per_5min: 500_000,
+                    max_connections: 10_000,
+                },
+                cleanup_interval_secs: 0,
+            },
+            memory_config: RateLimitMemoryConfig::default(),
+            bot_config: BotDefaults::default(),
+            endpoint_config: BlockedDefaults::default(),
+            waf_config: WafConfig::new(
+                false,
+                false,
+                "/login".to_string(),
+                false,
+                false,
+                TestModeConfig::default(),
+                3600,
+            ),
+            challenge_config: crate::waf::assembly::challenge_config_from(
+                &BotDefaults::default(),
+                &crate::config::defaults::PowChallengeDefaults::default(),
+                &crate::config::defaults::CssChallengeDefaults::default(),
+                &crate::theme::ThemeConfig::default(),
+                &crate::config::defaults::ChallengeDefaults::default(),
+            ),
+            whitelist: Vec::new(),
+            attack_detection_config: Some(AttackDetectionConfig::default()),
+            auth_manager: None,
+            threat_level_config: None,
+            ip_feed_config: None,
+            probe_config: None,
+            suspicious_words_config: None,
+            upstream_errors_config: None,
+            traffic_shaping_config: None,
+            bandwidth_config: BandwidthConfig::default(),
+            asn_scraping_config: None,
+            geoip: None,
+            geoip_identity: crate::waf::asn_tracker::ProviderIdentity::default(),
+            data_dir: None,
+            test_mode: TestModeConfig::default(),
+            tarpit_defaults: None,
+            error_pages: crate::config::defaults::ErrorPagesDefaults::default(),
+            error_page_theme: crate::theme::ThemeConfig::default(),
+        });
+        core.ip_feed = ip_feed;
+        core
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn block_store_admission_denies_before_waf_stage() {
+        let store = crate::block_store::BlockStore::new(
+            true,
+            None,
+            synvoid_config::DenyListLimitsConfig::default(),
+        );
+        let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+        let provenance = BlockProvenance {
+            kind: BlockProvenanceKind::Test,
+            source: Some("worker_admission_tests".to_string()),
+        };
+        assert!(store.block_ip_with_provenance(ip, "global", 3600, "global", provenance.clone()));
+        let core = minimal_core(None);
+        core.install_block_list_store(ErasedBlockStore::new(
+            crate::waf::adapters::BlockStoreAdapter::new(Arc::new(store)),
+        ));
+        assert_eq!(
+            core.worker_ip_admission_denied(&ip, "global"),
+            Some(synvoid_http::WorkerAdmissionDeny::BlockStore)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ip_feed_admission_denies_when_enabled_feed_lists_client() {
+        let feed = IpFeedManager::new(crate::config::IpFeedConfig::default());
+        let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 55));
+        feed.test_insert_ip(ip);
+        let core = minimal_core(Some(feed));
+        assert_eq!(
+            core.worker_ip_admission_denied(&ip, "global"),
+            Some(synvoid_http::WorkerAdmissionDeny::IpFeed)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn whitelist_skips_block_store_admission() {
+        use std::collections::HashSet;
+
+        let store = crate::block_store::BlockStore::new(
+            true,
+            None,
+            synvoid_config::DenyListLimitsConfig::default(),
+        );
+        let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 8));
+        let provenance = BlockProvenance {
+            kind: BlockProvenanceKind::Test,
+            source: None,
+        };
+        store.block_ip_with_provenance(ip, "listed", 0, "global", provenance);
+        let mut core = minimal_core(None);
+        core.whitelist = Arc::new(HashSet::from([ip]));
+        core.install_block_list_store(ErasedBlockStore::new(
+            crate::waf::adapters::BlockStoreAdapter::new(Arc::new(store)),
+        ));
+        assert!(core.worker_ip_admission_denied(&ip, "global").is_none());
+    }
 }
 
 #[cfg(test)]

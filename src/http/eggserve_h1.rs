@@ -793,6 +793,7 @@ impl<W, D> EggserveH1Service<W, D> {
 impl<W, D> EggserveH1Service<W, D>
 where
     W: synvoid_http::BufferedRequestWaf
+        + synvoid_http::WorkerIpAdmission
         + synvoid_http::RequestBodyWaf
         + synvoid_proxy::protocol::trait_def::WafCoreBackend
         + synvoid_http::UploadValidationWaf
@@ -890,6 +891,7 @@ where
 impl<W, D> eggserve_server::Service for EggserveH1Service<W, D>
 where
     W: synvoid_http::BufferedRequestWaf
+        + synvoid_http::WorkerIpAdmission
         + synvoid_http::RequestBodyWaf
         + synvoid_proxy::protocol::trait_def::WafCoreBackend
         + synvoid_http::UploadValidationWaf

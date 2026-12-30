@@ -26,6 +26,9 @@ use crate::streaming_request_fast_path::{
 };
 use crate::streaming_waf_decision::{maybe_handle_streaming_waf_decision, TarpitStream};
 use crate::traffic_control::ConnectionTokenGuard;
+use crate::worker_admission::{
+    maybe_deny_worker_ip_admission, WorkerIpAdmission, GLOBAL_ADMISSION_SCOPE,
+};
 
 #[derive(Clone)]
 struct ChallengeRequestScheme(bool);
@@ -215,7 +218,7 @@ pub async fn prepare_request_preflight<W, LogFn, DropFn>(
     _on_drop: DropFn,
 ) -> Result<RequestPreflightOutcome, hyper::Error>
 where
-    W: BufferedRequestWaf + Send + Sync + 'static,
+    W: BufferedRequestWaf + WorkerIpAdmission + Send + Sync + 'static,
     LogFn: FnMut(u16, &str, bool, &str, &str, Option<&str>) + Send + 'static,
     DropFn: FnMut() + Send + 'static,
 {
@@ -315,10 +318,28 @@ where
             ),
         ));
     }
+
+    if let Some(response) = maybe_deny_worker_ip_admission(
+        waf.as_ref(),
+        client_ip,
+        GLOBAL_ADMISSION_SCOPE,
+        &alt_svc,
+        main_config.as_ref(),
+    ) {
+        on_log(
+            403,
+            &host,
+            false,
+            method.as_str(),
+            &path,
+            user_agent.as_deref(),
+        );
+        return Ok(RequestPreflightOutcome::Respond(response));
+    }
+
     // Trust-token bypass is evaluated here; the former always-`Pass` early WAF
-    // stage was removed in Phase 19 (block-store admission lives in the worker
-    // composition root). Every request proceeds directly to routing and the
-    // full buffered/streaming WAF dispatch below.
+    // stage was removed in Phase 19. Block-store and IP-feed admission run
+    // above (global scope) and again after route resolution (site scope).
     let skip_waf = should_skip_waf_from_trust_cookie(waf.as_ref(), client_ip, cookies_ref);
     if skip_waf {
         tracing::debug!(
@@ -372,6 +393,24 @@ where
             ));
         }
     };
+
+    if let Some(response) = maybe_deny_worker_ip_admission(
+        waf.as_ref(),
+        client_ip,
+        target.site_id.as_ref(),
+        &alt_svc,
+        main_config.as_ref(),
+    ) {
+        on_log(
+            403,
+            &host,
+            false,
+            method.as_str(),
+            &path,
+            user_agent.as_deref(),
+        );
+        return Ok(RequestPreflightOutcome::Respond(response));
+    }
 
     // Corrective phase 02 (audit finding C2), decision D-C2 = A: a site that
     // requires client authentication is bound to the handshake that actually
@@ -889,7 +928,7 @@ pub async fn prepare_request_before_buffered_waf<
     ja4_hash: Option<String>,
 ) -> Result<RequestPreparationOutcome, hyper::Error>
 where
-    W: BufferedRequestWaf + Send + Sync + 'static,
+    W: BufferedRequestWaf + WorkerIpAdmission + Send + Sync + 'static,
     PreflightLogFn: FnMut(u16, &str, bool, &str, &str, Option<&str>) + Send + 'static,
     PreflightDropFn: FnMut() + Send + 'static,
     OnLimitLogFn: FnMut(u16, u64, &str, &str, &str, Option<&str>, bool) + Send + 'static,
