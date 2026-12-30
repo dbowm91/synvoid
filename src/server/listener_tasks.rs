@@ -9,7 +9,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use tokio::sync::broadcast;
-use tower::ServiceExt;
 
 use super::runtime_handles::{
     spawn_registered, spawn_registered_unit, RuntimeHandleClass, UnifiedServerRuntimeHandles,
@@ -150,8 +149,9 @@ async fn run_admin_tls_http(
     mut shutdown_rx: broadcast::Receiver<()>,
 ) -> Result<(), String> {
     use hyper_util::rt::TokioIo;
+    use tower::Service;
 
-    let make_service = router.into_make_service_with_connect_info::<SocketAddr>();
+    let mut make_service = router.into_make_service_with_connect_info::<SocketAddr>();
     loop {
         tokio::select! {
             _ = shutdown_rx.recv() => break,
@@ -160,12 +160,12 @@ async fn run_admin_tls_http(
                     continue;
                 };
                 let acceptor = acceptor.clone();
-                let make_service = make_service.clone();
+                let mut make_service = make_service.clone();
                 tokio::spawn(async move {
                     let Ok(tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    let Ok(mut service) = make_service.oneshot(remote) else {
+                    let Ok(mut service) = make_service.call(remote).await else {
                         return;
                     };
                     let io = TokioIo::new(tls);
@@ -343,7 +343,7 @@ pub(crate) async fn spawn_admin_service(
         None
     };
 
-    let mut shutdown_rx = server.shutdown_tx.subscribe();
+    let shutdown_rx = server.shutdown_tx.subscribe();
     if admin_tls_acceptor.is_some() {
         tracing::info!(addr = %addr, "Starting admin API (HTTPS)");
     } else {

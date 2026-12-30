@@ -74,7 +74,8 @@ tokio = { workspace = true }
 hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server-graceful", "http1", "http2", "client", "client-legacy"] }
 # hyper-rustls: Phase 31 removed; owned by synvoid-http-client (egress TLS)
-# tower: Phase 31 moved to [dev-dependencies] (test-only: tower::ServiceExt::oneshot in admin contract tests)
+# tower: production admin TLS accept loop (`MakeService::call`); tests use dev-dep `util` for `oneshot`
+tower = { workspace = true }
 tower-http = { version = "0.6", features = ["fs", "cors"] }
 axum = { version = "0.8", features = ["ws", "macros", "json"] }
 # axum-extra: Phase 31 removed; 0 root src uses (canonical use in domain crates)
