@@ -854,6 +854,7 @@ mod tests {
         cfg.validate().expect("explicit insecure opt-in must pass");
     }
 
+    #[test]
     fn worker_sandbox_round_trips_through_the_main_config() {
         use crate::security::WorkerSandboxMode;
 
