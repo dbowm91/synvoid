@@ -384,7 +384,10 @@ const SESSION_ID_BYTES: usize = 32;
 const SESSION_TTL_SECS: u64 = 3600;
 
 impl AdminState {
-    pub fn new(config: Arc<TokioRwLock<ConfigManager>>, admin_token_hashes: Arc<Vec<String>>) -> Self {
+    pub fn new(
+        config: Arc<TokioRwLock<ConfigManager>>,
+        admin_token_hashes: Arc<Vec<String>>,
+    ) -> Self {
         Self {
             metrics: MetricsState {
                 metrics_broadcaster: Arc::new(Broadcaster::new(100)),

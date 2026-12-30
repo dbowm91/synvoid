@@ -48,10 +48,7 @@ fn get_cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         })
 }
 
-async fn validate_bearer_token(
-    headers: &HeaderMap,
-    state: &AdminState,
-) -> Result<(), StatusCode> {
+async fn validate_bearer_token(headers: &HeaderMap, state: &AdminState) -> Result<(), StatusCode> {
     let bearer_token = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -80,9 +77,7 @@ pub async fn ws_metrics_handler(
     State(state): State<Arc<AdminState>>,
     headers: HeaderMap,
 ) -> Response {
-    let has_valid_auth = validate_bearer_token(&headers, &state)
-        .await
-        .is_ok()
+    let has_valid_auth = validate_bearer_token(&headers, &state).await.is_ok()
         || validate_session_cookie(&headers, &state);
 
     if !has_valid_auth {
@@ -103,9 +98,7 @@ pub async fn ws_logs_handler(
     State(state): State<Arc<AdminState>>,
     headers: HeaderMap,
 ) -> Response {
-    let has_valid_auth = validate_bearer_token(&headers, &state)
-        .await
-        .is_ok()
+    let has_valid_auth = validate_bearer_token(&headers, &state).await.is_ok()
         || validate_session_cookie(&headers, &state);
 
     if !has_valid_auth {
@@ -229,9 +222,10 @@ mod tests {
     #[tokio::test]
     async fn test_validate_bearer_token_no_header() {
         let headers = axum::http::HeaderMap::new();
-        let state = ws_test_state(Arc::new(vec![
-            crate::admin::auth::hash_admin_token("x".repeat(32).as_str()).unwrap(),
-        ]));
+        let state = ws_test_state(Arc::new(vec![crate::admin::auth::hash_admin_token(
+            "x".repeat(32).as_str(),
+        )
+        .unwrap()]));
         let result = validate_bearer_token(&headers, &state).await;
         assert!(result.is_err());
         assert_eq!(result.unwrap_err(), StatusCode::UNAUTHORIZED);
@@ -244,9 +238,10 @@ mod tests {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(AUTHORIZATION, "Basic abc".parse().unwrap());
 
-        let state = ws_test_state(Arc::new(vec![
-            crate::admin::auth::hash_admin_token("x".repeat(32).as_str()).unwrap(),
-        ]));
+        let state = ws_test_state(Arc::new(vec![crate::admin::auth::hash_admin_token(
+            "x".repeat(32).as_str(),
+        )
+        .unwrap()]));
         let result = validate_bearer_token(&headers, &state).await;
         assert!(result.is_err());
     }

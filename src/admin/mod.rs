@@ -247,9 +247,7 @@ pub(crate) fn build_admin_state(
         match synvoid_auth::AuthManager::try_new(config_dir.clone(), 3600, 3, 300) {
             Ok(manager) => Some(Arc::new(manager)),
             Err(e) => {
-                tracing::error!(
-                    "Admin browser_auth enabled but auth store failed to load: {e}"
-                );
+                tracing::error!("Admin browser_auth enabled but auth store failed to load: {e}");
                 None
             }
         }
@@ -658,9 +656,10 @@ async fn health_check(
 
 #[cfg(test)]
 pub(crate) fn test_admin_token_hashes() -> Arc<Vec<String>> {
-    Arc::new(vec![
-        hash_admin_token("test_admin_token_that_is_at_least_32_chars_long").expect("hash"),
-    ])
+    Arc::new(vec![hash_admin_token(
+        "test_admin_token_that_is_at_least_32_chars_long",
+    )
+    .expect("hash")])
 }
 
 #[cfg(test)]
