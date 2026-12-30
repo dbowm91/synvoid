@@ -5,6 +5,7 @@
 //! on root HTTP infrastructure. See `architecture/root_module_ledger.md` before
 //! adding new implementation here.
 
+pub mod admin_listener;
 pub mod server;
 
 // Composition: the configured site table becomes the per-tenant handshake

@@ -57,6 +57,10 @@ pub struct AdminConfig {
     /// - `false`: Never set `Secure` (for plain HTTP development only).
     #[serde(default = "default_secure_cookie")]
     pub secure_cookie: bool,
+    /// When `true`, permits binding the admin/agent API to a non-loopback
+    /// address without `[tls].enabled`. Leave `false` on production POPs.
+    #[serde(default)]
+    pub allow_insecure_bind: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, JsonSchema)]
@@ -108,11 +112,22 @@ impl Default for AdminConfig {
             rate_limit: AdminRateLimitConfig::default(),
             trusted_proxies: Vec::new(),
             secure_cookie: default_secure_cookie(),
+            allow_insecure_bind: false,
         }
     }
 }
 
 impl AdminConfig {
+    pub fn is_loopback_bind(bind_address: &str) -> bool {
+        if matches!(bind_address, "127.0.0.1" | "::1" | "localhost") {
+            return true;
+        }
+        bind_address
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+    }
+
     pub fn resolve_token(&self) -> String {
         if let Some(ref env_var) = self.token_env_var {
             if let Ok(env_token) = std::env::var(env_var) {

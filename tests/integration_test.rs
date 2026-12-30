@@ -1892,6 +1892,7 @@ mod ipc_serialization_tests {
                 rate_limit: AdminRateLimitConfig::default(),
                 trusted_proxies: vec![],
                 secure_cookie: false,
+                allow_insecure_bind: false,
             };
             assert!(config.validate().is_ok());
         }
@@ -1909,6 +1910,7 @@ mod ipc_serialization_tests {
                 rate_limit: AdminRateLimitConfig::default(),
                 trusted_proxies: vec![],
                 secure_cookie: false,
+                allow_insecure_bind: false,
             };
             let err = config.validate().unwrap_err();
             assert_eq!(err.field, "admin.port");
@@ -1927,6 +1929,7 @@ mod ipc_serialization_tests {
                 rate_limit: AdminRateLimitConfig::default(),
                 trusted_proxies: vec![],
                 secure_cookie: false,
+                allow_insecure_bind: false,
             };
             let err = config.validate().unwrap_err();
             assert_eq!(err.field, "admin.bcrypt_cost");
@@ -1945,6 +1948,7 @@ mod ipc_serialization_tests {
                 rate_limit: AdminRateLimitConfig::default(),
                 trusted_proxies: vec![],
                 secure_cookie: false,
+                allow_insecure_bind: false,
             };
             let err = config.validate().unwrap_err();
             assert_eq!(err.field, "admin.bcrypt_cost");
@@ -1963,6 +1967,7 @@ mod ipc_serialization_tests {
                 rate_limit: AdminRateLimitConfig::default(),
                 trusted_proxies: vec![],
                 secure_cookie: false,
+                allow_insecure_bind: false,
             };
             let err = config.validate().unwrap_err();
             assert_eq!(err.field, "admin.token");
@@ -1986,6 +1991,7 @@ mod ipc_serialization_tests {
                 rate_limit: AdminRateLimitConfig::default(),
                 trusted_proxies: vec![],
                 secure_cookie: false,
+                allow_insecure_bind: false,
             };
             let err = config.validate().unwrap_err();
             assert!(err.message.contains("at least"));
@@ -2004,6 +2010,7 @@ mod ipc_serialization_tests {
                 rate_limit: AdminRateLimitConfig::default(),
                 trusted_proxies: vec![],
                 secure_cookie: false,
+                allow_insecure_bind: false,
             };
             let result = config.validate();
             assert!(result.is_err());
