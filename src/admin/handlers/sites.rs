@@ -133,6 +133,60 @@ fn site_delivery_response(
         .into_response()
 }
 
+/// Fleet default: each POP applies site files locally (agent API, operator UI).
+#[cfg(feature = "mesh")]
+pub(crate) async fn mesh_site_config_replication_enabled(
+    config: &Arc<tokio::sync::RwLock<crate::config::ConfigManager>>,
+) -> bool {
+    let cfg = config.read().await;
+    cfg.main
+        .mesh
+        .as_ref()
+        .is_some_and(|m| m.enabled && m.site_config_replication)
+}
+
+/// Fan site configuration to peer origins when mesh replication is enabled.
+#[cfg(feature = "mesh")]
+pub(crate) async fn broadcast_site_config_to_mesh_origins(
+    state: &AdminState,
+    site_id: &str,
+    toml_content: &str,
+    site_config: &crate::config::site::SiteConfig,
+) -> Result<Vec<synvoid_mesh::transport::OriginDelivery>, String> {
+    let mesh_transport = state
+        .mesh
+        .mesh_transport
+        .as_ref()
+        .ok_or_else(|| "mesh transport unavailable".to_string())?;
+
+    mesh_transport.publish_single_site_transform_config(site_id, site_config);
+
+    let proxy_cache_preferences = site_config
+        .proxy
+        .cache
+        .as_ref()
+        .map(crate::mesh::protocol::ProxyCachePreferences::from);
+
+    let version = mesh_transport.next_site_config_version(site_id);
+    mesh_transport
+        .broadcast_site_config_to_origins(site_id, toml_content, version, proxy_cache_preferences)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(feature = "mesh")]
+pub(crate) async fn maybe_replicate_site_config(
+    state: &AdminState,
+    site_id: &str,
+    toml_content: &str,
+    site_config: &crate::config::site::SiteConfig,
+) -> Option<Result<Vec<synvoid_mesh::transport::OriginDelivery>, String>> {
+    if !mesh_site_config_replication_enabled(&state.process.config).await {
+        return None;
+    }
+    Some(broadcast_site_config_to_mesh_origins(state, site_id, toml_content, site_config).await)
+}
+
 #[utoipa::path(
     get,
     path = "/sites",
@@ -285,38 +339,29 @@ pub async fn create_site(
         .map(crate::mesh::protocol::ProxyCachePreferences::from);
     #[cfg(not(feature = "mesh"))]
     let proxy_cache_preferences: Option<()> = None;
-    let _ = &toml_content_for_broadcast;
-    let _ = &site_id_for_broadcast;
-    let _ = &proxy_cache_preferences;
     drop(config);
     drop(_guard);
 
     #[cfg(feature = "mesh")]
-    if let Some(ref mesh_transport) = state.mesh.mesh_transport {
-        // Local serving picks up the new config immediately; only the
-        // cross-origin confirmation is awaited below.
-        mesh_transport.publish_single_site_transform_config(&site_id, &site_config);
-
-        // The fanout is bounded (one stream round-trip per origin) and is
-        // awaited: a fire-and-forget task reported success the admin request
-        // had already returned, hiding origins that never applied the config.
-        let version = mesh_transport.next_site_config_version(&site_id_for_broadcast);
-        let deliveries = mesh_transport
-            .broadcast_site_config_to_origins(
-                &site_id_for_broadcast,
-                &toml_content_for_broadcast,
-                version,
-                proxy_cache_preferences,
-            )
-            .await
-            .map_err(|error| error.to_string());
-
+    if let Some(deliveries) = maybe_replicate_site_config(
+        &state,
+        &site_id_for_broadcast,
+        &toml_content_for_broadcast,
+        &site_config,
+    )
+    .await
+    {
         return Ok(site_delivery_response(
             &site_id,
             serde_json::to_value(&site_config).unwrap_or(serde_json::Value::Null),
             deliveries,
         ));
     }
+    let _ = (
+        site_id_for_broadcast,
+        toml_content_for_broadcast,
+        proxy_cache_preferences,
+    );
 
     Ok(Json(SiteDetail {
         id: site_id,
@@ -442,26 +487,21 @@ pub async fn update_site(
     drop(_guard);
 
     #[cfg(feature = "mesh")]
-    if let Some(ref mesh_transport) = state.mesh.mesh_transport {
-        // Local serving picks up the new config immediately; only the
-        // cross-origin confirmation is awaited below.
-        mesh_transport.publish_single_site_transform_config(&site_id, &config);
-
-        // Same bounded, awaited fanout as create: the admin status code is the
-        // delivery result, not the local send result.
-        let version = mesh_transport.next_site_config_version(&site_id_for_broadcast);
-        let deliveries = mesh_transport
-            .broadcast_site_config_to_origins(
-                &site_id_for_broadcast,
-                &toml_content_for_broadcast,
-                version,
-                proxy_cache_preferences,
-            )
-            .await
-            .map_err(|error| error.to_string());
-
+    if let Some(deliveries) = maybe_replicate_site_config(
+        &state,
+        &site_id_for_broadcast,
+        &toml_content_for_broadcast,
+        &config,
+    )
+    .await
+    {
         return Ok(site_delivery_response(&site_id, req.config, deliveries));
     }
+    let _ = (
+        site_id_for_broadcast,
+        toml_content_for_broadcast,
+        proxy_cache_preferences,
+    );
 
     Ok(Json(SiteDetail {
         id: site_id,

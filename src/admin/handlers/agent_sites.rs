@@ -69,7 +69,8 @@ async fn audit_site_mutation(
     site_id: &str,
     action: &str,
     status: AdminMutationStatus,
-) {
+    propagation_status: PropagationStatus,
+) -> PropagationStatus {
     let authority = if user.role.is_admin() {
         AdminMutationAuthority::AdminManual
     } else {
@@ -91,10 +92,49 @@ async fn audit_site_mutation(
         requested_state: None,
         resulting_state: None,
         mutation_status: status,
-        propagation_status: PropagationStatus::NotApplicable,
+        propagation_status,
         event_id: None,
     };
     state.audit.log_audit_event(&event);
+    propagation_status
+}
+
+#[cfg(feature = "mesh")]
+async fn replicate_agent_site_if_enabled(
+    state: &AdminState,
+    site_id: &str,
+    toml_content: &str,
+    site_config: &crate::config::site::SiteConfig,
+) -> PropagationStatus {
+    use super::sites::maybe_replicate_site_config;
+
+    let Some(deliveries) =
+        maybe_replicate_site_config(state, site_id, toml_content, site_config).await
+    else {
+        return PropagationStatus::NotApplicable;
+    };
+
+    match deliveries {
+        Ok(results) if results.is_empty() => PropagationStatus::AppliedLocalOnly,
+        Ok(results) if results.iter().all(|d| d.result.is_ok()) => {
+            PropagationStatus::QueuedBestEffort
+        }
+        Ok(_) => PropagationStatus::QueuedBestEffort,
+        Err(error) => {
+            tracing::warn!("Agent site mesh replication for {site_id} failed: {error}");
+            PropagationStatus::FailedToQueue
+        }
+    }
+}
+
+#[cfg(not(feature = "mesh"))]
+async fn replicate_agent_site_if_enabled(
+    _state: &AdminState,
+    _site_id: &str,
+    _toml_content: &str,
+    _site_config: &crate::config::site::SiteConfig,
+) -> PropagationStatus {
+    PropagationStatus::NotApplicable
 }
 
 async fn apply_owned_sites_data_plane(
@@ -192,6 +232,7 @@ pub async fn create_agent_site(
             req.domains.first().unwrap_or(&"new".into()),
             "agent_create_site",
             AdminMutationStatus::InvalidRejected,
+            PropagationStatus::NotApplicable,
         )
         .await;
         return Err(StatusCode::BAD_REQUEST);
@@ -235,6 +276,7 @@ pub async fn create_agent_site(
 
     let toml_content =
         toml::to_string_pretty(&site_config).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let toml_for_replicate = toml_content.clone();
 
     let _guard = state.metrics.config_write_lock.write().await;
     super::common::write_config_file_secure(&config_path, toml_content)
@@ -248,12 +290,15 @@ pub async fn create_agent_site(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 
+    let propagation =
+        replicate_agent_site_if_enabled(&state, &site_id, &toml_for_replicate, &site_config).await;
     audit_site_mutation(
         &state,
         &user,
         &site_id,
         "agent_create_site",
         AdminMutationStatus::Applied,
+        propagation,
     )
     .await;
 
@@ -305,6 +350,7 @@ pub async fn update_agent_site(
             &site_id,
             "agent_update_site",
             AdminMutationStatus::InvalidRejected,
+            PropagationStatus::NotApplicable,
         )
         .await;
         return Err(StatusCode::BAD_REQUEST);
@@ -328,6 +374,7 @@ pub async fn update_agent_site(
 
     let toml_content =
         toml::to_string_pretty(&site_config).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let toml_for_replicate = toml_content.clone();
 
     let _guard = state.metrics.config_write_lock.write().await;
     super::common::write_config_file_secure(&config_path, toml_content)
@@ -341,12 +388,15 @@ pub async fn update_agent_site(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 
+    let propagation =
+        replicate_agent_site_if_enabled(&state, &site_id, &toml_for_replicate, &site_config).await;
     audit_site_mutation(
         &state,
         &user,
         &site_id,
         "agent_update_site",
         AdminMutationStatus::Applied,
+        propagation,
     )
     .await;
 
@@ -397,6 +447,7 @@ pub async fn delete_agent_site(
         &site_id,
         "agent_delete_site",
         AdminMutationStatus::Applied,
+        PropagationStatus::NotApplicable,
     )
     .await;
 
