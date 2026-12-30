@@ -833,7 +833,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn admin_public_bind_requires_tls_or_explicit_insecure_flag() {
         let mut cfg = MainConfig::default_config();
         cfg.admin.token = TEST_TOKEN.to_string();
