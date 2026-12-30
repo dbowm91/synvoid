@@ -210,22 +210,30 @@ async fn handle_logs_socket(socket: WebSocket, broadcaster: Arc<broadcaster::Bro
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use synvoid_admin::auth::{AdminBearerSlot, BearerTokenRole};
 
-    fn ws_test_state(hashes: Arc<Vec<String>>) -> AdminState {
+    fn ws_test_state(slots: Arc<Vec<AdminBearerSlot>>) -> AdminState {
         let config_dir = std::env::temp_dir();
         let config = std::sync::Arc::new(tokio::sync::RwLock::new(
             crate::config::ConfigManager::new(config_dir),
         ));
-        AdminState::new(config, hashes)
+        AdminState::new(config, slots)
+    }
+
+    fn single_admin_slot(hash: String) -> Arc<Vec<AdminBearerSlot>> {
+        Arc::new(vec![AdminBearerSlot {
+            hash,
+            role: BearerTokenRole::Admin,
+            name: "test".to_string(),
+        }])
     }
 
     #[tokio::test]
     async fn test_validate_bearer_token_no_header() {
         let headers = axum::http::HeaderMap::new();
-        let state = ws_test_state(Arc::new(vec![crate::admin::auth::hash_admin_token(
-            "x".repeat(32).as_str(),
-        )
-        .unwrap()]));
+        let state = ws_test_state(single_admin_slot(
+            crate::admin::auth::hash_admin_token("x".repeat(32).as_str()).unwrap(),
+        ));
         let result = validate_bearer_token(&headers, &state).await;
         assert!(result.is_err());
         assert_eq!(result.unwrap_err(), StatusCode::UNAUTHORIZED);
@@ -238,10 +246,9 @@ mod tests {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(AUTHORIZATION, "Basic abc".parse().unwrap());
 
-        let state = ws_test_state(Arc::new(vec![crate::admin::auth::hash_admin_token(
-            "x".repeat(32).as_str(),
-        )
-        .unwrap()]));
+        let state = ws_test_state(single_admin_slot(
+            crate::admin::auth::hash_admin_token("x".repeat(32).as_str()).unwrap(),
+        ));
         let result = validate_bearer_token(&headers, &state).await;
         assert!(result.is_err());
     }
@@ -256,7 +263,7 @@ mod tests {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(AUTHORIZATION, format!("Bearer {}", hash).parse().unwrap());
 
-        let state = ws_test_state(Arc::new(vec![hash]));
+        let state = ws_test_state(single_admin_slot(hash));
         let result = validate_bearer_token(&headers, &state).await;
         assert!(result.is_err());
     }
@@ -271,7 +278,7 @@ mod tests {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(AUTHORIZATION, format!("Bearer {}", token).parse().unwrap());
 
-        let state = ws_test_state(Arc::new(vec![hash]));
+        let state = ws_test_state(single_admin_slot(hash));
         let result = validate_bearer_token(&headers, &state).await;
         assert!(result.is_ok());
     }
