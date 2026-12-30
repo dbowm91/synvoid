@@ -26,6 +26,7 @@ pub mod security;
 pub mod server;
 pub mod serverless;
 pub mod site;
+pub mod site_config_sync;
 pub mod site_log_paths;
 pub mod theme;
 pub mod tls;

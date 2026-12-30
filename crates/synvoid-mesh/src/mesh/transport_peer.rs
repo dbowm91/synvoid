@@ -4033,7 +4033,7 @@ impl MeshTransport {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn handle_site_config_sync(
         &self,
-        _from_peer: &str,
+        from_peer: &str,
         _request_id: &str,
         site_id: &str,
         config_version: u64,
@@ -4073,55 +4073,36 @@ impl MeshTransport {
             return SiteConfigApply::rejected("unsigned");
         }
 
-        let public_key = match signer_public_key {
-            Some(pk) => pk,
-            None => {
-                tracing::warn!(
-                    "Site config sync from {} has signature but no public key - rejecting",
-                    source_node_id
-                );
-                return SiteConfigApply::rejected("unsigned");
-            }
-        };
+        if signer_public_key.is_none() {
+            tracing::debug!(
+                peer = from_peer,
+                site_id,
+                "SiteConfigSync omits signer_public_key (backward-compatible wire)"
+            );
+        }
 
-        let sign_data = format!(
-            "{}:{}:{}:{}",
+        let payload = crate::mesh::site_config_sync::site_config_sync_signing_bytes(
             site_id,
             config_version,
-            config_json.len(),
-            timestamp
+            timestamp,
+            config_json.as_bytes(),
         );
 
-        let verified = match base64::Engine::decode(
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            public_key,
-        ) {
-            Ok(pubkey_bytes) => {
-                let result = synvoid_integrity::signing::verify_ed25519_raw(
-                    &pubkey_bytes,
-                    &sign_data,
-                    signature,
+        let verified = match self.verify_peer_message_signature(from_peer, &payload, signature) {
+            Ok(()) => {
+                tracing::info!(
+                    "Site config sync signature verified for site {} from peer {}",
+                    site_id,
+                    from_peer
                 );
-                if result {
-                    tracing::info!(
-                        "Site config sync signature verified for site {} from {}",
-                        site_id,
-                        source_node_id
-                    );
-                } else {
-                    tracing::warn!(
-                        "Site config sync signature verification FAILED for site {} from {}",
-                        site_id,
-                        source_node_id
-                    );
-                }
-                result
+                true
             }
-            Err(e) => {
+            Err(error) => {
                 tracing::warn!(
-                    "Failed to decode public key for site config sync from {}: {}",
-                    source_node_id,
-                    e
+                    "Site config sync signature verification FAILED for site {} from peer {}: {}",
+                    site_id,
+                    from_peer,
+                    error
                 );
                 false
             }
@@ -4129,8 +4110,8 @@ impl MeshTransport {
 
         if !verified {
             tracing::warn!(
-                "Rejected site config sync from {} due to invalid signature",
-                source_node_id
+                "Rejected site config sync from peer {} due to invalid signature",
+                from_peer
             );
             return SiteConfigApply::rejected("invalid_signature");
         }
