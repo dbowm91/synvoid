@@ -4051,15 +4051,24 @@ impl MeshTransport {
             source_node_id
         );
 
+        if source_node_id != from_peer {
+            tracing::warn!(
+                "Site config sync source_node_id {} does not match authenticated peer {} - rejecting",
+                source_node_id,
+                from_peer
+            );
+            return SiteConfigApply::rejected("unauthorized");
+        }
+
         let is_valid_origin = {
             let origins = self.topology.find_all_origins_for_site(site_id).await;
-            origins.contains(&source_node_id.to_string())
+            origins.contains(&from_peer.to_string())
         };
 
         if !is_valid_origin {
             tracing::warn!(
-                "Site config sync from {} who is not an origin for site {} - rejecting",
-                source_node_id,
+                "Site config sync from peer {} who is not an origin for site {} - rejecting",
+                from_peer,
                 site_id
             );
             return SiteConfigApply::rejected("unauthorized");
