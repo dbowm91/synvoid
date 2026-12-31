@@ -2,8 +2,25 @@ name: aarch64 release
 
 on:
   pull_request:
+    paths: &aarch64_release_paths
+      - .github/workflows/aarch64-release.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - build.rs
+      - crates/**
+      - src/**
+      - static/**
+      - rules/**
+      - admin-ui/dist/**
+      - config/**
+      - root.hints
+      - assets/**
   push:
     branches: [main]
+    paths: *aarch64_release_paths
+    tags:
+      - "**"
   workflow_dispatch:
 
 concurrency:
@@ -24,8 +41,11 @@ jobs:
       RUST_BACKTRACE: 1
       # Default builds ship bundled SYN-flood bytecode; skip live BPF rebuild in CI.
       AYA_BUILD_SKIP: "1"
+      PACKAGE_BASENAME: synvoid-aarch64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Free runner disk space
         run: |
@@ -50,32 +70,63 @@ jobs:
             protobuf-compiler
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Record build host
         run: |
           {
-            echo '## aarch64-unknown-linux-gnu release binary'
+            echo '## aarch64-unknown-linux-gnu release bundle'
             echo "- Source SHA: $GITHUB_SHA"
             echo "- Runner: $RUNNER_OS / $RUNNER_ARCH"
             echo "- Host triple: $(rustc -vV | sed -n 's/^host: //p')"
             echo "- Kernel: $(uname -a)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build release binary
+      - name: Build release binaries
         env:
           # Keep opt-level 3; skip LTO on ARM CI to avoid hour-long links and OOM kills.
           CARGO_PROFILE_RELEASE_LTO: "false"
-        run: cargo build --locked --release --bin synvoid
+        run: |
+          cargo build --locked --release --bin synvoid
+          cargo build --locked --release -p synvoid-jail-runtime --bins
 
       - name: Assert ELF architecture
         run: |
           triple="$(rustc -vV | sed -n 's/^host: //p')"
           test "$triple" = "aarch64-unknown-linux-gnu"
-          file target/release/synvoid | grep -E 'ELF (64-bit|64 bit).*aarch64'
+          for bin in synvoid synvoid-wasm-jail synvoid-yara-jail; do
+            file "target/release/$bin" | grep -E 'ELF (64-bit|64 bit).*aarch64'
+          done
 
-      - name: Upload aarch64 release binary
+      - name: Assemble release tree
+        run: |
+          set -euo pipefail
+          root="dist/${PACKAGE_BASENAME}"
+          rm -rf dist
+          mkdir -p "$root/bin"
+          install -m 755 target/release/synvoid "$root/bin/"
+          install -m 755 target/release/synvoid-wasm-jail "$root/bin/"
+          install -m 755 target/release/synvoid-yara-jail "$root/bin/"
+          cp -a admin-ui/dist "$root/admin-ui/"
+          cp -a static rules config root.hints "$root/"
+          cp -a config/honeypot_endpoints.txt "$root/honeypot_endpoints.txt"
+
+      - name: Package tar.gz and checksum
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA::12}"
+          archive="${PACKAGE_BASENAME}-${short_sha}.tar.gz"
+          tar -C dist -czf "$archive" "${PACKAGE_BASENAME}"
+          sha256sum "$archive" | tee "${archive}.sha256"
+          ls -la "$archive" "${archive}.sha256"
+
+      - name: Upload aarch64 release bundle
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: synvoid-aarch64-unknown-linux-gnu-${{ github.run_id }}
-          path: target/release/synvoid
+          name: ${{ env.PACKAGE_BASENAME }}-${{ github.run_id }}
+          path: |
+            ${{ env.PACKAGE_BASENAME }}-*.tar.gz
+            ${{ env.PACKAGE_BASENAME }}-*.tar.gz.sha256
           if-no-files-found: error
+          retention-days: 14
