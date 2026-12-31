@@ -263,6 +263,58 @@ async fn simultaneous_startup_establishes_peer() {
     edge_started.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_startup_with_mutual_seeds_establishes_peer() {
+    let TwoNodePair {
+        mut origin,
+        mut edge,
+    } = two_node_pair();
+    assert_transport_inputs(&origin);
+    assert_transport_inputs(&edge);
+
+    let listener_a = std::net::TcpListener::bind("127.0.0.1:0").expect("bind origin port");
+    let listener_b = std::net::TcpListener::bind("127.0.0.1:0").expect("bind edge port");
+    let origin_port = listener_a.local_addr().expect("origin addr").port();
+    let edge_port = listener_b.local_addr().expect("edge addr").port();
+    drop((listener_a, listener_b));
+
+    let origin_id = origin.node_id.clone();
+    let edge_id = edge.node_id.clone();
+
+    origin.config.port = origin_port;
+    edge.config.port = edge_port;
+    use synvoid_mesh::config::MeshSeedNode;
+    origin.config.seeds.push(MeshSeedNode {
+        address: format!("127.0.0.1:{edge_port}"),
+        node_id: Some(edge_id.clone()),
+        ..MeshSeedNode::default()
+    });
+    edge.config.seeds[0].address = format!("127.0.0.1:{origin_port}");
+    edge.config.seeds[0].node_id = Some(origin_id.clone());
+
+    let origin_config = origin.config;
+    let edge_config = edge.config;
+
+    let (origin_started, edge_started) = tokio::join!(
+        start_node_with_policy(origin_config, MeshStartupPolicy::default()),
+        start_node_with_policy(edge_config, MeshStartupPolicy::require_peers(60)),
+    );
+
+    let origin_started = origin_started.expect("origin mesh startup");
+    let edge_started = edge_started.expect("edge mesh startup");
+
+    assert!(
+        edge_started.report.connected_peer_count > 0,
+        "edge saw no peer; degraded: {:?}",
+        edge_started.report.degraded_reasons
+    );
+    wait_for_registered_peer(&origin_started, &edge_id).await;
+    wait_for_registered_peer(&edge_started, &origin_id).await;
+
+    origin_started.stop().await;
+    edge_started.stop().await;
+}
+
 async fn start_node_with_policy(
     config: MeshConfig,
     policy: MeshStartupPolicy,
