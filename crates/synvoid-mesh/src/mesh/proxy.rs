@@ -44,6 +44,27 @@ use crate::stubs::metrics::bandwidth::get_global_bandwidth_tracker_or_log;
 use crate::topology::{MeshTopology, PeerStatus};
 use crate::transport::MeshTransport;
 use synvoid_proxy::headers::is_hop_by_hop_header_name;
+
+fn is_client_forwarding_header(name: &http::HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "x-forwarded-for" | "x-real-ip" | "forwarded" | "x-forwarded-proto" | "x-forwarded-host"
+    )
+}
+
+/// Preserve the client's `Host` when failing over to a loopback upstream; only
+/// fall back to the upstream authority when the mesh hop carried no host.
+fn local_upstream_host_header(
+    header_pairs: &[(http::HeaderName, http::HeaderValue)],
+    upstream_authority: &str,
+) -> String {
+    header_pairs
+        .iter()
+        .find(|(name, _)| *name == http::header::HOST)
+        .and_then(|(_, value)| value.to_str().ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| upstream_authority.to_string())
+}
 use synvoid_proxy_cache::key::CacheKeyBuilder;
 use synvoid_proxy_cache::ProxyCache;
 use synvoid_proxy_cache::ProxyCacheSettings;
@@ -1498,7 +1519,7 @@ impl MeshProxy {
         &self,
         upstream_id: &str,
         req: Request<B>,
-        _meta: Option<&ClientMetadata>,
+        meta: Option<&ClientMetadata>,
     ) -> Result<Response<BoxBody<Bytes, Infallible>>, MeshProxyError>
     where
         B: HttpBody + Send,
@@ -1543,22 +1564,33 @@ impl MeshProxy {
             .map_err(|e| MeshProxyError::SendFailed(format!("failed to read body: {:?}", e)))?
             .to_bytes();
 
-        let host_header = match base.port() {
+        let upstream_authority = match base.port() {
             Some(port) if port != 80 && port != 443 => {
                 format!("{}:{}", base.host_str().unwrap_or("127.0.0.1"), port)
             }
             _ => base.host_str().unwrap_or("127.0.0.1").to_string(),
         };
+        let host_header = local_upstream_host_header(&header_pairs, &upstream_authority);
 
         let mut builder = Request::builder()
             .method(method)
             .uri(target.as_str())
-            .header(http::header::HOST, host_header);
+            .header(http::header::HOST, &host_header);
         for (name, value) in header_pairs.iter() {
-            if name == http::header::HOST || is_hop_by_hop_header_name(name) {
+            if *name == http::header::HOST
+                || is_hop_by_hop_header_name(name)
+                || is_client_forwarding_header(name)
+            {
                 continue;
             }
             builder = builder.header(name, value);
+        }
+
+        if let Some(meta) = meta {
+            builder = builder
+                .header("X-Forwarded-For", meta.client_ip.to_string())
+                .header("X-Real-IP", meta.client_ip.to_string())
+                .header("X-Forwarded-Proto", meta.proto.as_str());
         }
 
         let outbound = builder
@@ -2372,6 +2404,30 @@ mod tests {
         let result = weighted_shuffle(single.clone());
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].node_id, "only");
+    }
+
+    #[test]
+    fn local_upstream_host_prefers_client_host_over_upstream_authority() {
+        let pairs = vec![(
+            http::header::HOST,
+            http::HeaderValue::from_static("trial.two-node.invalid"),
+        )];
+        assert_eq!(
+            local_upstream_host_header(&pairs, "127.0.0.1:19001"),
+            "trial.two-node.invalid"
+        );
+        assert_eq!(
+            local_upstream_host_header(&[], "127.0.0.1:19001"),
+            "127.0.0.1:19001"
+        );
+    }
+
+    #[test]
+    fn client_forwarding_headers_are_not_reused_on_local_failover() {
+        assert!(is_client_forwarding_header(
+            &http::HeaderName::from_static("x-forwarded-for")
+        ));
+        assert!(!is_client_forwarding_header(&http::header::USER_AGENT));
     }
 
     #[test]
