@@ -39,8 +39,8 @@ mod behavioral {
     use http::{HeaderMap, Method, StatusCode};
     use synvoid_config::{HttpConfig, MainConfig};
     use synvoid_http::{
-        mesh_hop_client_metadata, mesh_hop_request_from_buffered, maybe_handle_buffered_request_waf,
-        maybe_handle_mesh_backend,
+        maybe_handle_buffered_request_waf, maybe_handle_mesh_backend, mesh_hop_client_metadata,
+        mesh_hop_request_from_buffered,
     };
     use synvoid_mesh::service_target::ClientProtocol;
     use synvoid_proxy::{BackendType, ForwardedProtocol, RouteTarget};
@@ -131,8 +131,16 @@ mod behavioral {
         let path_for_waf = path.clone();
         let method_for_waf = method.clone();
 
-        let (mut on_drop, mut on_log, mut on_blocked, mut on_blocked_egress, mut on_challenged, mut elapsed_ms, mut render_block, mut tarpit) =
-            noop_waf_callbacks();
+        let (
+            mut on_drop,
+            mut on_log,
+            mut on_blocked,
+            mut on_blocked_egress,
+            mut on_challenged,
+            mut elapsed_ms,
+            mut render_block,
+            mut tarpit,
+        ) = noop_waf_callbacks();
 
         let waf_body = if body.is_empty() {
             None
