@@ -1,0 +1,76 @@
+name: aarch64 release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: aarch64-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-aarch64:
+    name: aarch64-unknown-linux-gnu release
+    runs-on: ubuntu-24.04-arm
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+      # Default builds ship bundled SYN-flood bytecode; skip live BPF rebuild in CI.
+      AYA_BUILD_SKIP: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo docker image prune -af
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable as of 2026-09-12
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            clang \
+            cmake \
+            libclang-dev \
+            liblzma-dev \
+            libssl-dev \
+            nasm \
+            pkg-config \
+            protobuf-compiler
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+
+      - name: Record build host
+        run: |
+          {
+            echo '## aarch64-unknown-linux-gnu release binary'
+            echo "- Source SHA: $GITHUB_SHA"
+            echo "- Runner: $RUNNER_OS / $RUNNER_ARCH"
+            echo "- Host triple: $(rustc -vV | sed -n 's/^host: //p')"
+            echo "- Kernel: $(uname -a)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build release binary
+        run: cargo build --locked --release --bin synvoid
+
+      - name: Assert ELF architecture
+        run: |
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          test "$triple" = "aarch64-unknown-linux-gnu"
+          file target/release/synvoid | grep -E 'ELF (64-bit|64 bit).*aarch64'
+
+      - name: Upload aarch64 release binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: synvoid-aarch64-unknown-linux-gnu-${{ github.run_id }}
+          path: target/release/synvoid
+          if-no-files-found: error
