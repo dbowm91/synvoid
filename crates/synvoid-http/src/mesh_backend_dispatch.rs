@@ -167,7 +167,7 @@ pub async fn maybe_handle_mesh_backend(
                     main_config.security.global_security_headers,
                 );
 
-                Ok(builder.body(body.boxed()).unwrap_or_else(|_| {
+                let response = builder.body(body.boxed()).unwrap_or_else(|_| {
                     crate::response_builder::build_response_with_alt_svc(
                         500,
                         crate::reason_phrase(500).to_string(),
@@ -175,7 +175,10 @@ pub async fn maybe_handle_mesh_backend(
                         alt_svc,
                         main_config,
                     )
-                }))
+                });
+                Ok(crate::response_helpers::dedupe_single_value_response_headers(
+                    response,
+                ))
             }
             Err(e) => {
                 on_upstream_failure();
