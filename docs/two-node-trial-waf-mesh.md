@@ -15,7 +15,7 @@ Replace `CAPATH` with `~/synvoid-two-node/certs` and use a browser-like UA.
 
 ```bash
 BASE="https://trial.two-node.invalid:18443"
-CURL="curl -sk --resolve trial.two-node.invalid:18443:127.0.0.1 --cacert $CAPATH/ca.crt -A Mozilla/5.0"
+CURL="curl -s --resolve trial.two-node.invalid:18443:127.0.0.1 --cacert $CAPATH/ca.crt -A Mozilla/5.0"
 ```
 
 | Test | Path | Expected |
@@ -24,8 +24,11 @@ CURL="curl -sk --resolve trial.two-node.invalid:18443:127.0.0.1 --cacert $CAPATH
 | SQLi | `/?id=1' OR 1=1--` | **403**, SynVoid WAF block page |
 | XSS | `/?q=<script>alert(1)</script>` | **403** |
 | Path traversal | `/..%2F..%2F..%2Fetc%2Fpasswd` | **403** |
+| SQLi (POST body) | `POST /api` body `id=1' OR 1=1--` | **403**, body inspected before mesh |
+| Spoofed client IP | `GET /` with `X-Forwarded-For: 203.0.113.9` and `Forwarded: for=203.0.113.9` | **200** when clean; mesh preface uses the **socket** peer, not those headers |
 
 Blocked responses must originate at the **edge** WAF before the mesh proxy forwards to the origin.
+Client-supplied `X-Forwarded-For` / `Forwarded` headers are stripped on the mesh hop; the origin sees identity from the authenticated service-target preface.
 
 ## Automation
 

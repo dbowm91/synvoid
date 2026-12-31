@@ -374,6 +374,8 @@ rcgen = "0.13"
 # workspace graph; no new supply-chain surface.
 synvoid-proxy = { path = "crates/synvoid-proxy", version = "0.1" }
 synvoid-waf = { path = "crates/synvoid-waf", version = "0.1" }
+synvoid-http = { path = "crates/synvoid-http", features = ["mesh"], version = "0.1" }
+synvoid-config = { path = "crates/synvoid-config", version = "0.1" }
 # Phase 76: tunneled WebSocket echo upstream in the adoption loopback.
 # Already in Cargo.lock via synvoid-http; no new supply-chain surface.
 tokio-tungstenite = "0.28"
@@ -436,6 +438,10 @@ harness = false
 # `cargo test --no-default-features` honest instead of failing to compile.
 [[test]]
 name = "mesh_startup_rollback"
+required-features = ["mesh"]
+
+[[test]]
+name = "mesh_waf_before_backend_guard"
 required-features = ["mesh"]
 
 # Phase 125: DNS runtime-DTO adapter parity fixtures exercise the
