@@ -216,8 +216,6 @@ async fn origin_binds_and_reports_its_port() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-<<<<<<< HEAD
-=======
 async fn simultaneous_startup_establishes_peer() {
     let TwoNodePair {
         mut origin,
@@ -359,7 +357,6 @@ async fn start_node_with_policy(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
->>>>>>> a0f9c0b1 (test(mesh): mutual-seed simultaneous start contract)
 async fn handshake_establishes_and_records_peer() {
     let TwoNodePair { origin, edge } = two_node_pair();
     assert_transport_inputs(&origin);
