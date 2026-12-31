@@ -329,15 +329,15 @@ impl MeshStartupPolicy {
         }
     }
 
-    /// Worker startup: only nodes with configured seeds or peers must block
-    /// until a session exists; origins without outbound dial targets may start
-    /// and accept inbound mesh handshakes.
+    /// Startup policy derived from the node's mesh role and seed list.
+    ///
+    /// ORIGIN nodes may list outbound seeds for discovery but still accept
+    /// simultaneous inbound pairing; EDGE nodes with seeds block until a peer
+    /// connects (`require_peers(60)`).
     pub fn for_mesh_config(config: &crate::config::MeshConfig) -> Self {
         if config.seeds.is_empty() && config.peers.is_empty() {
             Self::default()
         } else if config.role.is_origin() && !config.role.is_edge() {
-            // ORIGIN may list outbound seeds for discovery but must accept inbound
-            // pairing when peers start together; blocking startup causes mutual timeouts.
             Self::default()
         } else {
             Self::require_peers(60)
