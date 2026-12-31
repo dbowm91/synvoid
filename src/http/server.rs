@@ -96,6 +96,8 @@ pub(crate) struct HttpServerRuntime {
     pub mesh_transport: Option<Arc<MeshTransportManager>>,
     #[cfg(feature = "mesh")]
     pub mesh_proxy: Option<Arc<MeshProxy>>,
+    #[cfg(feature = "dns")]
+    pub acme_http01: Option<Arc<dyn synvoid_http::AcmeHttp01Challenge>>,
 }
 
 #[allow(dead_code)]
@@ -139,6 +141,8 @@ impl HttpServer {
             mesh_transport: None,
             #[cfg(feature = "mesh")]
             mesh_proxy: None,
+            #[cfg(feature = "dns")]
+            acme_http01: None,
         };
 
         Self {
@@ -232,6 +236,15 @@ impl HttpServer {
     #[cfg(feature = "mesh")]
     pub fn with_mesh_proxy(mut self, pool: Option<Arc<MeshProxy>>) -> Self {
         self.runtime.mesh_proxy = pool;
+        self
+    }
+
+    #[cfg(feature = "dns")]
+    pub fn with_acme_http01(
+        mut self,
+        handler: Option<Arc<dyn synvoid_http::AcmeHttp01Challenge>>,
+    ) -> Self {
+        self.runtime.acme_http01 = handler;
         self
     }
 

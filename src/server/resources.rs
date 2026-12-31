@@ -130,22 +130,19 @@ impl UnifiedServerResources {
             let resolver = Arc::new(crate::tls::cert_resolver::CertResolver::new(
                 tls_config.clone(),
             ));
-            match resolver.load_certificates() {
-                Err(e) if !tls_config.acme.enabled => {
+            if let Err(e) = resolver.load_certificates() {
+                if !tls_config.acme.enabled {
                     return Err(UnifiedServerResourceError::Tls(format!(
                         "failed to load TLS certificates: {e}"
                     )));
                 }
-                Err(e) => {
-                    tracing::warn!(
-                        "Failed to load TLS certificates yet (ACME enabled): {}. \
-                         HTTPS listeners will start once ACME installs a certificate.",
-                        e
-                    );
-                    None
-                }
-                _ => Some(resolver),
+                tracing::warn!(
+                    "TLS certificate load incomplete (ACME enabled): {}. \
+                     HTTPS listeners will start with bootstrap/cache material until issuance completes.",
+                    e
+                );
             }
+            Some(resolver)
         } else {
             None
         };
@@ -180,7 +177,19 @@ impl UnifiedServerResources {
 
         // DNS (feature-gated)
         #[cfg(feature = "dns")]
-        let (dns_server, acme_manager) = if plan.dns_enabled {
+        let acme_manager = if tls_config.acme.enabled {
+            cert_resolver.as_ref().map(|resolver| {
+                Arc::new(crate::tls::acme::AcmeManager::new(
+                    tls_config.acme.clone(),
+                    resolver.clone(),
+                ))
+            })
+        } else {
+            None
+        };
+
+        #[cfg(feature = "dns")]
+        let (dns_server, _acme_from_dns_block) = if plan.dns_enabled {
             let dns_cfg = main_config.dns.clone();
 
             // The canonical persisted-config -> runtime conversion. `DnsServer`
@@ -296,22 +305,9 @@ impl UnifiedServerResources {
                 }
             );
 
-            // Plain authoritative DNS has no dependency on a TLS certificate
-            // resolver. Enabled ACME still requires its existing TLS resources.
-            let acme_manager = if tls_config.acme.enabled {
-                let resolver = cert_resolver.as_ref().ok_or_else(|| {
-                    UnifiedServerResourceError::Dns("ACME requires cert resolver".into())
-                })?;
-                Some(Arc::new(crate::tls::acme::AcmeManager::new(
-                    tls_config.acme.clone(),
-                    resolver.clone(),
-                )))
-            } else {
-                None
-            };
-            (Some(Arc::new(dns_server)), acme_manager)
+            (Some(Arc::new(dns_server)), ())
         } else {
-            (None, None)
+            (None, ())
         };
 
         Ok(Self {

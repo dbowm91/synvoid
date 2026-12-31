@@ -56,6 +56,8 @@ pub struct NeutralServiceContext<W, D> {
     #[cfg(feature = "mesh")]
     pub mesh_proxy: Option<Arc<synvoid_mesh::MeshProxy>>,
     pub serverless_manager: Option<Arc<crate::serverless::manager::ServerlessManager>>,
+    #[cfg(feature = "dns")]
+    pub acme_http01: Option<Arc<dyn synvoid_http::AcmeHttp01Challenge>>,
 }
 
 // Manual impl: every field is an `Arc`, `Option`, or plain cloneable value, so
@@ -87,6 +89,8 @@ impl<W, D> Clone for NeutralServiceContext<W, D> {
             #[cfg(feature = "mesh")]
             mesh_proxy: self.mesh_proxy.clone(),
             serverless_manager: self.serverless_manager.clone(),
+            #[cfg(feature = "dns")]
+            acme_http01: self.acme_http01.clone(),
         }
     }
 }
@@ -165,6 +169,10 @@ where
         ctx.serverless_manager.clone(),
         Arc::clone(&ctx.upstream_client_registry),
         ja4_hash.clone(),
+        #[cfg(feature = "dns")]
+        ctx.acme_http01.clone(),
+        #[cfg(not(feature = "dns"))]
+        None,
     )
     .await?;
 

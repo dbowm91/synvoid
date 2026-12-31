@@ -263,6 +263,8 @@ fn lane_context(shared: &Shared) -> NeutralServiceContext<StubWaf, StubDrain> {
         #[cfg(feature = "mesh")]
         mesh_proxy: None,
         serverless_manager: None,
+        #[cfg(feature = "dns")]
+        acme_http01: None,
     }
 }
 

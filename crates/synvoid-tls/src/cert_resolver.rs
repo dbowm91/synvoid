@@ -49,25 +49,107 @@ impl CertResolver {
         self.reload_tx.clone()
     }
 
+    /// ACME issuance cache (`tls.acme.cache_dir` or the default path).
+    pub fn acme_cache_directory(&self) -> Option<PathBuf> {
+        if !self.config.acme.enabled {
+            return None;
+        }
+        Some(
+            self.config
+                .acme
+                .cache_dir
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("/var/lib/synvoid/acme")),
+        )
+    }
+
+    /// Directories that should trigger a reload when files change.
+    pub fn certificate_watch_directories(&self) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        if let Some(watch_dir) = &self.config.watch_dir {
+            dirs.push(watch_dir.clone());
+        }
+        if let Some(cache_dir) = self.acme_cache_directory() {
+            if dirs.iter().all(|d| d != &cache_dir) {
+                dirs.push(cache_dir);
+            }
+        }
+        dirs
+    }
+
     pub fn load_certificates(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let cert_path = match &self.config.cert_path {
-            Some(p) => p,
-            None => return Err("No certificate path configured".into()),
+        if let Some(cache_dir) = self.acme_cache_directory() {
+            if let Err(e) = self.load_certs_from_dir(&cache_dir) {
+                tracing::warn!("Failed to load certificates from ACME cache: {}", e);
+            }
+        }
+
+        match self.try_load_default_certificate() {
+            Ok(true) => {}
+            Ok(false) => {}
+            Err(e) => return Err(e),
+        }
+
+        if let Some(watch_dir) = &self.config.watch_dir {
+            let cache = self.acme_cache_directory();
+            if cache.as_ref() != Some(watch_dir) {
+                if let Err(e) = self.load_certs_from_dir(watch_dir) {
+                    tracing::warn!("Failed to load certificates from watch directory: {}", e);
+                }
+            }
+        }
+
+        if self.default_cert.read().is_none() {
+            if let Some(first) = self.certs.read().values().next().cloned() {
+                *self.default_cert.write() = Some(first);
+            }
+        }
+
+        if self.default_cert.read().is_none() && self.certs.read().is_empty() {
+            if self.config.acme.enabled {
+                self.install_acme_bootstrap_default()?;
+            } else {
+                return Err("No TLS certificates loaded".into());
+            }
+        }
+
+        if self.reload_tx.send(()).is_err() {
+            counter!("synvoid.tls.reload_events_dropped").increment(1);
+            tracing::warn!("Failed to notify TLS reload - receiver dropped");
+        }
+        Ok(())
+    }
+
+    /// Returns `Ok(true)` when a default certificate was loaded, `Ok(false)` when
+    /// paths are absent or skipped under ACME, and `Err` on a hard failure.
+    fn try_load_default_certificate(
+        &self,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let (cert_path, key_path) = match (&self.config.cert_path, &self.config.key_path) {
+            (Some(c), Some(k)) => (c, k),
+            _ => return Ok(false),
         };
 
-        let key_path = match &self.config.key_path {
-            Some(p) => p,
-            None => return Err("No key path configured".into()),
-        };
+        if !cert_path.exists() || !key_path.exists() {
+            if self.config.acme.enabled {
+                return Ok(false);
+            }
+            return Err(format!(
+                "Certificate files not found: {:?}, {:?}",
+                cert_path, key_path
+            )
+            .into());
+        }
 
         let certs = load_certs(cert_path)?;
         if certs.is_empty() {
+            if self.config.acme.enabled {
+                return Ok(false);
+            }
             return Err("No certificates found in file".into());
         }
 
         let key = load_private_key(key_path)?;
-
-        // Validate minimum key strength for security
         self.validate_key_strength(&key)?;
 
         let provider = default_provider();
@@ -76,9 +158,6 @@ impl CertResolver {
             .load_private_key(key.clone_key())
             .map_err(|e| format!("Failed to load private key: {}", e))?;
 
-        // Audit finding S4: `ocsp_required` turns a staple that cannot be
-        // loaded into a startup failure instead of a silent unstapled
-        // handshake.
         let ocsp_response = if self.config.ocsp_stapling_enabled {
             match self.config.ocsp_response_path.as_deref() {
                 Some(ocsp_path) => match load_ocsp_response(ocsp_path) {
@@ -126,20 +205,39 @@ impl CertResolver {
             ocsp: ocsp_response,
         };
 
-        self.validate_certified_key(&certified_key)?;
-
-        *self.default_cert.write() = Some(Arc::new(certified_key.clone()));
-
-        if let Some(watch_dir) = &self.config.watch_dir {
-            if let Err(e) = self.load_certs_from_dir(watch_dir) {
-                tracing::warn!("Failed to load certificates from watch directory: {}", e);
+        if let Err(e) = self.validate_certified_key(&certified_key) {
+            if self.config.acme.enabled {
+                tracing::warn!(
+                    "Default certificate rejected while ACME is enabled (will bootstrap): {}",
+                    e
+                );
+                return Ok(false);
             }
+            return Err(e);
         }
 
-        if self.reload_tx.send(()).is_err() {
-            counter!("synvoid.tls.reload_events_dropped").increment(1);
-            tracing::warn!("Failed to notify TLS reload - receiver dropped");
-        }
+        *self.default_cert.write() = Some(Arc::new(certified_key));
+        Ok(true)
+    }
+
+    fn install_acme_bootstrap_default(
+        &self,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let generated =
+            rcgen::generate_simple_self_signed(vec!["acme-bootstrap.invalid".into()])
+                .map_err(|e| format!("Failed to generate ACME bootstrap certificate: {}", e))?;
+        let certs = load_cert_from_pem(generated.cert.pem().as_bytes())?;
+        let key = load_private_key_from_pem(generated.key_pair.serialize_pem().as_bytes())?;
+        let provider = default_provider();
+        let signing_key = provider
+            .key_provider
+            .load_private_key(key.clone_key())
+            .map_err(|e| format!("Failed to load bootstrap private key: {}", e))?;
+        let certified_key = rustls::sign::CertifiedKey::new(certs, signing_key);
+        *self.default_cert.write() = Some(Arc::new(certified_key));
+        tracing::info!(
+            "Installed ephemeral ACME bootstrap certificate (replaced when issuance succeeds)"
+        );
         Ok(())
     }
 
@@ -445,6 +543,23 @@ fn load_certs(
     }
 
     Ok(certs)
+}
+
+fn load_private_key_from_pem(
+    pem_data: &[u8],
+) -> Result<PrivateKeyDer<'static>, Box<dyn std::error::Error + Send + Sync>> {
+    let mut reader = BufReader::new(pem_data);
+    while let Some((kind, der)) = pem::from_buf(&mut reader)? {
+        if kind == pem::SectionKind::PrivateKey
+            || kind == pem::SectionKind::EcPrivateKey
+            || kind == pem::SectionKind::RsaPrivateKey
+        {
+            if let Some(key) = PrivateKeyDer::from_pem(kind, der) {
+                return Ok(key);
+            }
+        }
+    }
+    Err("No private key found in PEM data".into())
 }
 
 fn load_private_key(

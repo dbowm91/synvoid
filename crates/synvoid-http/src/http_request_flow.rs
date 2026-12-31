@@ -21,6 +21,7 @@ use synvoid_proxy::client_registry::UpstreamClientRegistry;
 use synvoid_proxy::Router;
 use tokio::sync::Mutex;
 
+use crate::acme_http01::AcmeHttp01Challenge;
 use crate::request_frontdoor::{
     prepare_request_frontdoor, RequestFrontdoorContext, RequestFrontdoorOutcome,
 };
@@ -82,6 +83,7 @@ pub async fn prepare_http_request_flow<W, D>(
     >,
     _upstream_client_registry: Arc<UpstreamClientRegistry>,
     ja4_hash: Option<String>,
+    acme_http01: Option<Arc<dyn AcmeHttp01Challenge>>,
 ) -> Result<HttpRequestFlowOutcome, hyper::Error>
 where
     W: BufferedRequestWaf + crate::RequestBodyWaf + Send + Sync + 'static,
@@ -96,6 +98,7 @@ where
         drain_state,
         alt_svc: alt_svc_for_frontdoor,
         main_config: main_config_for_frontdoor,
+        acme_http01,
         #[cfg(feature = "mesh")]
         mesh_config,
         #[cfg(feature = "mesh")]
