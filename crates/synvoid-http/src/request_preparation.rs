@@ -319,8 +319,7 @@ where
     // stage was removed in Phase 19 (block-store admission lives in the worker
     // composition root). Every request proceeds directly to routing and the
     // full buffered/streaming WAF dispatch below.
-    let skip_waf = should_skip_waf_from_trust_cookie(waf.as_ref(), client_ip, cookies_ref)
-        || crate::acme_http01::is_acme_well_known_challenge_path(&path);
+    let skip_waf = should_skip_waf_from_trust_cookie(waf.as_ref(), client_ip, cookies_ref);
     if skip_waf {
         tracing::debug!(
             "Bypassing WAF check due to valid trust token for {}",
