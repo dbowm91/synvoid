@@ -176,9 +176,7 @@ pub async fn maybe_handle_mesh_backend(
                         main_config,
                     )
                 });
-                Ok(crate::response_helpers::dedupe_single_value_response_headers(
-                    response,
-                ))
+                Ok(crate::response_helpers::dedupe_single_value_response_headers(response))
             }
             Err(e) => {
                 on_upstream_failure();
