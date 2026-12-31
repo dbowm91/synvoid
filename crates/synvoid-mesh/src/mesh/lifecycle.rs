@@ -329,6 +329,17 @@ impl MeshStartupPolicy {
         }
     }
 
+    /// Worker startup: only nodes with configured seeds or peers must block
+    /// until a session exists; origins without outbound dial targets may start
+    /// and accept inbound mesh handshakes.
+    pub fn for_mesh_config(config: &crate::config::MeshConfig) -> Self {
+        if config.seeds.is_empty() && config.peers.is_empty() {
+            Self::default()
+        } else {
+            Self::require_peers(60)
+        }
+    }
+
     /// Whether any `require_*` field asks startup to treat a missing peer as
     /// fatal. With every field at its default the same condition is only
     /// reported as degraded.
