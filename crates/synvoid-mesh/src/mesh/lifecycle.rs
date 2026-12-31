@@ -335,6 +335,10 @@ impl MeshStartupPolicy {
     pub fn for_mesh_config(config: &crate::config::MeshConfig) -> Self {
         if config.seeds.is_empty() && config.peers.is_empty() {
             Self::default()
+        } else if config.role.is_origin() && !config.role.is_edge() {
+            // ORIGIN may list outbound seeds for discovery but must accept inbound
+            // pairing when peers start together; blocking startup causes mutual timeouts.
+            Self::default()
         } else {
             Self::require_peers(60)
         }

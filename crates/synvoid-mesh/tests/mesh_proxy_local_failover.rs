@@ -14,9 +14,16 @@ fn startup_policy_lenient_without_outbound_peers() {
     );
     cfg.seeds
         .push(synvoid_mesh::config::MeshSeedNode::default());
+    cfg.role = synvoid_mesh::config::MeshNodeRole::ORIGIN;
+    assert_eq!(
+        MeshStartupPolicy::for_mesh_config(&cfg).require_peer_within_secs,
+        0,
+        "pure origins keep lenient startup even when they list outbound seeds"
+    );
+    cfg.role = synvoid_mesh::config::MeshNodeRole::EDGE;
     assert_eq!(
         MeshStartupPolicy::for_mesh_config(&cfg).require_peer_within_secs,
         60,
-        "dialers with seeds must wait for a peer"
+        "edges with seeds must wait for a peer"
     );
 }

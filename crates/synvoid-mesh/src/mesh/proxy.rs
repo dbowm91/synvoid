@@ -1016,10 +1016,14 @@ impl MeshProxy {
                 let uri = req.uri().clone();
                 let headers = req.headers().clone();
 
+                let providers = self
+                    .merge_local_provider_fallback(upstream_id, vec![pi])
+                    .await;
+
                 return self
                     .proxy_to_peer_with_fallback(
                         upstream_id,
-                        vec![pi],
+                        providers,
                         req,
                         site_id,
                         method,
