@@ -322,7 +322,7 @@ fn spawn_optional_mesh_startup(
     registry.spawn_one_shot("mesh_startup", async move {
         let result = mesh_transport
             .start_with_policy(synvoid_mesh::lifecycle::MeshStartupPolicy::require_peers(
-                30,
+                60,
             ))
             .await;
         match result {

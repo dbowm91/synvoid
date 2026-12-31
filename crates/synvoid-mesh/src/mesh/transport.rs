@@ -3075,7 +3075,7 @@ impl MeshTransport {
             && report.connected_peer_count == 0
             && (!self.config.seeds.is_empty() || !self.config.peers.is_empty())
         {
-            self.wait_for_first_peer(policy).await;
+            self.wait_for_first_peer(policy, stage).await;
             report.connected_peer_count = self.peers.len();
             if report.connected_peer_count == 0 {
                 if policy.requires_any_peer() {
@@ -3122,15 +3122,34 @@ impl MeshTransport {
     }
 
     /// Poll the node-keyed registry until one session exists or the policy
-    /// deadline expires. `require_peer_within_secs == 0` checks once.
-    async fn wait_for_first_peer(&self, policy: &MeshStartupPolicy) {
+    /// deadline expires. While the QUIC listener is already live (post phase 9),
+    /// retries seed and configured-peer dials every 2s. `require_peer_within_secs
+    /// == 0` checks once without outbound retries.
+    async fn wait_for_first_peer(&self, policy: &MeshStartupPolicy, stage: &mut MeshStartupStage) {
         let deadline = Instant::now() + Duration::from_secs(policy.require_peer_within_secs);
+        const OUTBOUND_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+        let mut last_outbound_attempt = Instant::now() - OUTBOUND_RETRY_INTERVAL;
         loop {
             if !self.peers.is_empty() {
                 return;
             }
             if policy.require_peer_within_secs == 0 || Instant::now() >= deadline {
                 return;
+            }
+            if last_outbound_attempt.elapsed() >= OUTBOUND_RETRY_INTERVAL {
+                if !self.config.seeds.is_empty() {
+                    let _ = self.bootstrap_from_seeds(stage).await;
+                    if !self.peers.is_empty() {
+                        return;
+                    }
+                }
+                if !self.config.peers.is_empty() {
+                    let _ = self.connect_to_peers(stage).await;
+                    if !self.peers.is_empty() {
+                        return;
+                    }
+                }
+                last_outbound_attempt = Instant::now();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
