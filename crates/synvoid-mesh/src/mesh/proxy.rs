@@ -872,6 +872,12 @@ impl MeshProxy {
         B::Data: Send,
         B::Error: std::fmt::Debug + Send,
     {
+        #[cfg(feature = "test-utils")]
+        crate::test_support::record_route_request(
+            meta,
+            crate::test_support::forwarding_header_names(&req),
+        );
+
         let timeout_duration = Duration::from_secs(self.config.request_timeout_secs);
         let start = Instant::now();
 

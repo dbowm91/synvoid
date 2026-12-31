@@ -36,6 +36,7 @@ audit = []
 post-quantum = ["synvoid-http-client/post-quantum", "synvoid-admin/post-quantum"]  # Marker feature; PQ TLS handled by rustls prefer-post-quantum
 verify-pq = []
 mesh = ["synvoid-config/mesh", "synvoid-http/mesh", "synvoid-proxy/mesh", "synvoid-static-files/mesh", "synvoid-serverless/mesh", "synvoid-admin/mesh", "dep:synvoid-mesh", "dep:synvoid-mesh-protocol", "synvoid-mesh/mesh", "synvoid-block-store/mesh", "synvoid-honeypot/mesh"]
+mesh-test-hooks = ["synvoid-mesh/test-utils"]
 buffer = ["synvoid-utils/buffer"]
 erased_pool = []
 rkyv = []
@@ -442,7 +443,7 @@ required-features = ["mesh"]
 
 [[test]]
 name = "mesh_waf_before_backend_guard"
-required-features = ["mesh"]
+required-features = ["mesh", "mesh-test-hooks"]
 
 # Phase 125: DNS runtime-DTO adapter parity fixtures exercise the
 # application-owned persisted-config adapter, which is DNS-gated.

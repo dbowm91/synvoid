@@ -469,7 +469,7 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
              --test mesh_config_realization \
              --test mesh_proxy_feature_guard \
              --test mesh_waf_before_backend_guard \
-             --features mesh",
+             --features mesh,mesh-test-hooks",
         ),
         (
             "core-admin-tests",
@@ -1818,7 +1818,7 @@ pub fn run_guards(dry_run: bool, json_output: bool, verbose: bool) -> Result<(),
              --test mesh_config_realization \
              --test mesh_proxy_feature_guard \
              --test mesh_waf_before_backend_guard \
-             --features mesh",
+             --features mesh,mesh-test-hooks",
         ),
         (
             "core-admin-tests",

@@ -7,4 +7,7 @@
 pub mod mesh;
 pub mod stubs;
 
+#[cfg(feature = "test-utils")]
+pub mod test_support;
+
 pub use mesh::*;
