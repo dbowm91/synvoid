@@ -919,7 +919,8 @@ pub async fn start_mesh_generation(
     // Production startup: a node with configured seeds or peers must have a
     // live session within the bound. The lenient default stays available to
     // embedders and unit tests, but not to the worker's real mesh.
-    let policy = synvoid_mesh::lifecycle::MeshStartupPolicy::require_peers(60);
+    let policy =
+        synvoid_mesh::lifecycle::MeshStartupPolicy::for_mesh_config(&transport.get_mesh_config());
     match transport.start_with_policy(policy).await {
         Ok(report) => {
             if report.degraded_reasons.is_empty() {

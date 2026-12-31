@@ -320,11 +320,10 @@ fn spawn_optional_mesh_startup(
     >,
 ) {
     registry.spawn_one_shot("mesh_startup", async move {
-        let result = mesh_transport
-            .start_with_policy(synvoid_mesh::lifecycle::MeshStartupPolicy::require_peers(
-                60,
-            ))
-            .await;
+        let policy = synvoid_mesh::lifecycle::MeshStartupPolicy::for_mesh_config(
+            &mesh_transport.get_mesh_config(),
+        );
+        let result = mesh_transport.start_with_policy(policy).await;
         match result {
             Ok(report) => {
                 if report.degraded_reasons.is_empty() {
