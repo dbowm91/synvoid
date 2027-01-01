@@ -2424,9 +2424,9 @@ mod tests {
 
     #[test]
     fn client_forwarding_headers_are_not_reused_on_local_failover() {
-        assert!(is_client_forwarding_header(
-            &http::HeaderName::from_static("x-forwarded-for")
-        ));
+        assert!(is_client_forwarding_header(&http::HeaderName::from_static(
+            "x-forwarded-for"
+        )));
         assert!(!is_client_forwarding_header(&http::header::USER_AGENT));
     }
 

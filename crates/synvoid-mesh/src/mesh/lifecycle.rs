@@ -335,9 +335,9 @@ impl MeshStartupPolicy {
     /// simultaneous inbound pairing; EDGE nodes with seeds block until a peer
     /// connects (`require_peers(60)`).
     pub fn for_mesh_config(config: &crate::config::MeshConfig) -> Self {
-        if config.seeds.is_empty() && config.peers.is_empty() {
-            Self::default()
-        } else if config.role.is_origin() && !config.role.is_edge() {
+        let seedless = config.seeds.is_empty() && config.peers.is_empty();
+        let origin_only = config.role.is_origin() && !config.role.is_edge();
+        if seedless || origin_only {
             Self::default()
         } else {
             Self::require_peers(60)
