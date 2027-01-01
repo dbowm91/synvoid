@@ -26,37 +26,30 @@ impl ConnectionTokenGuard {
         }
     }
 
-    pub fn release_and_acquire(&self, new_token: ConnectionToken) -> Option<ConnectionToken> {
-        let mut guard = self
-            .token
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let old_token = guard.take();
-        *guard = Some(new_token);
-        old_token
-    }
-
     pub async fn maybe_enforce_site_connection_limits(
         &self,
-        connection_limiter: Option<&Arc<ConnectionLimiter>>,
+        _current_limiter: Option<&Arc<ConnectionLimiter>>,
         site_id: &str,
         client_ip: IpAddr,
         site_max_connections: Option<u32>,
         site_max_per_ip: Option<u32>,
     ) -> Result<(), ConnectionLimitError> {
-        if site_max_connections.is_none() && site_max_per_ip.is_none() {
-            return Ok(());
-        }
-
-        let Some(conn_limiter) = connection_limiter else {
-            return Ok(());
-        };
-
-        let new_token = conn_limiter
-            .try_acquire_with_limits(site_id, client_ip, site_max_connections, site_max_per_ip)
-            .await?;
-        self.release_and_acquire(new_token);
-        Ok(())
+        let mut guard = self
+            .token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let token = guard
+            .as_mut()
+            .ok_or(ConnectionLimitError::InvalidAttribution)?;
+        // A reloaded WAF may expose a different limiter. Attribute only on
+        // the generation that owns the original global lease.
+        self.limiter.attribute_site(
+            token,
+            site_id,
+            client_ip,
+            site_max_connections,
+            site_max_per_ip,
+        )
     }
 }
 
@@ -71,6 +64,62 @@ impl Drop for ConnectionTokenGuard {
             self.limiter.release(token);
         }
     }
+}
+
+struct GuardedBody<B> {
+    inner: B,
+    guard: Option<ConnectionTokenGuard>,
+}
+
+impl<B: http_body::Body + Unpin> http_body::Body for GuardedBody<B> {
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        let result = std::pin::Pin::new(&mut this.inner).poll_frame(cx);
+        if matches!(&result, std::task::Poll::Ready(None | Some(Err(_))))
+            || this.inner.is_end_stream()
+        {
+            this.guard.take();
+        }
+        result
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+pub(crate) fn hold_box_body<E: 'static>(
+    body: BoxBody<Bytes, E>,
+    guard: Option<ConnectionTokenGuard>,
+) -> BoxBody<Bytes, E> {
+    match guard {
+        Some(guard) => http_body_util::BodyExt::boxed(GuardedBody {
+            inner: body,
+            guard: Some(guard),
+        }),
+        None => body,
+    }
+}
+
+pub(crate) fn hold_wire_response(
+    response: crate::response_helpers::WireResponse,
+    guard: Option<ConnectionTokenGuard>,
+) -> crate::response_helpers::WireResponse {
+    use crate::response_helpers::WireBody;
+    response.map(|body| match body {
+        WireBody::Plain(body) => WireBody::Plain(hold_box_body(body, guard)),
+        WireBody::Event(body) => WireBody::Event(hold_box_body(body, guard)),
+    })
 }
 
 pub enum TrafficControlOutcome {
@@ -150,4 +199,135 @@ where
     }
 
     TrafficControlOutcome::Continue { conn_guard }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn guard_uses_pinned_limiter_despite_reload_and_releases_body_on_disconnect() {
+        let old = ConnectionLimiter::new(synvoid_config::ConnectionLimitsConfig {
+            max_connections: 1,
+            ..Default::default()
+        });
+        let new = ConnectionLimiter::new(Default::default());
+        let ip = IpAddr::from([127, 0, 0, 1]);
+        let guard =
+            ConnectionTokenGuard::new(old.clone(), old.try_acquire("_http3_", ip).await.unwrap());
+        guard
+            .maybe_enforce_site_connection_limits(Some(&new), "site-a", ip, Some(1), None)
+            .await
+            .unwrap();
+        assert_eq!(old.active_connections(), 1);
+        assert_eq!(new.active_connections(), 0);
+        let stream = futures::stream::once(async {
+            Ok::<_, Infallible>(http_body::Frame::data(Bytes::from_static(b"first")))
+        })
+        .chain(futures::stream::pending());
+        use futures::StreamExt;
+        let body =
+            http_body_util::BodyExt::boxed(http_body_util::StreamBody::new(Box::pin(stream)));
+        let mut response = hold_box_body(body, Some(guard));
+        assert_eq!(
+            response
+                .frame()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap(),
+            Bytes::from_static(b"first")
+        );
+        assert_eq!(old.active_connections(), 1);
+        drop(response);
+        assert_eq!(old.active_connections(), 0);
+        assert!(old.check_site_limit("site-a", Some(1)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn guard_releases_at_response_eof_without_waiting_for_body_drop() {
+        let limiter = ConnectionLimiter::new(Default::default());
+        let ip = IpAddr::from([127, 0, 0, 1]);
+        let guard = ConnectionTokenGuard::new(
+            limiter.clone(),
+            limiter.try_acquire("_http_", ip).await.unwrap(),
+        );
+        let mut response = hold_box_body(
+            http_body_util::Full::new(Bytes::from_static(b"ok")).boxed(),
+            Some(guard),
+        );
+        assert_eq!(limiter.active_connections(), 1);
+        assert_eq!(
+            response
+                .frame()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap(),
+            Bytes::from_static(b"ok")
+        );
+        assert_eq!(limiter.active_connections(), 0);
+    }
+    #[tokio::test]
+    async fn wire_wrapper_preserves_trailers_and_releases_on_event_error() {
+        use crate::response_helpers::{WireBody, WireBodyError};
+        let limiter = ConnectionLimiter::new(Default::default());
+        let ip = IpAddr::from([127, 0, 0, 1]);
+        let guard = ConnectionTokenGuard::new(
+            limiter.clone(),
+            limiter.try_acquire("_http_", ip).await.unwrap(),
+        );
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert("x-test", http::HeaderValue::from_static("trailer"));
+        let body = http_body_util::StreamBody::new(futures::stream::iter([
+            Ok::<_, Infallible>(http_body::Frame::data(Bytes::from_static(b"ok"))),
+            Ok(http_body::Frame::trailers(trailers)),
+        ]))
+        .boxed();
+        let mut wire = hold_wire_response(Response::new(WireBody::Plain(body)), Some(guard));
+        assert_eq!(
+            wire.body_mut()
+                .frame()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap(),
+            Bytes::from_static(b"ok")
+        );
+        assert_eq!(limiter.active_connections(), 1);
+        assert_eq!(
+            wire.body_mut()
+                .frame()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_trailers()
+                .unwrap()["x-test"],
+            "trailer"
+        );
+        assert!(wire.body_mut().frame().await.is_none());
+        assert_eq!(limiter.active_connections(), 0);
+
+        let guard = ConnectionTokenGuard::new(
+            limiter.clone(),
+            limiter.try_acquire("_http_", ip).await.unwrap(),
+        );
+        let body = http_body_util::StreamBody::new(futures::stream::iter([Err::<
+            http_body::Frame<Bytes>,
+            _,
+        >(
+            WireBodyError::UpstreamInterrupted,
+        )]))
+        .boxed();
+        let mut wire = hold_wire_response(Response::new(WireBody::Event(body)), Some(guard));
+        assert!(matches!(
+            wire.body_mut().frame().await.unwrap(),
+            Err(WireBodyError::UpstreamInterrupted)
+        ));
+        assert_eq!(limiter.active_connections(), 0);
+    }
 }

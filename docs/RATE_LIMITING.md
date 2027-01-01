@@ -159,6 +159,14 @@ strictly below `max_ip_entries`. It limits each site before that site can
 consume the process-wide budget alone, without evicting live counters.
 Multiple busy sites can still fill the shared budget together; there is no
 guaranteed reservation per site. The synthetic global key has its own quota.
+
+HTTP/3 uses the resolved, configured site identity for rate-limit and site
+bandwidth accounting. Different host aliases of one site share that site's
+state. If no route resolves, the request uses the existing global/IP WAF
+fallback rather than allocating a site record from its Host header. Its bytes
+remain in total HTTP/3 accounting but are not attributed to a configured site.
+A configured proxy fallback keeps its fixed synthetic site identity.
+
 Changing memory topology requires a restart. Monitor
 `synvoid_ratelimit_per_site_ip_capacity_limited` separately from the global
 table-capacity counter.

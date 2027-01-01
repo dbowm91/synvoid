@@ -72,6 +72,7 @@ impl AcmeHttp01Challenge for StubAcme {
 /// query names `attack-payload`.
 struct AcmePathAttackWaf {
     theme: ThemeConfig,
+    limiter: Option<Arc<ConnectionLimiter>>,
 }
 
 impl EarlyWafHooks for AcmePathAttackWaf {
@@ -153,7 +154,7 @@ impl BufferedRequestWaf for AcmePathAttackWaf {
     }
 
     fn connection_limiter(&self) -> Option<Arc<ConnectionLimiter>> {
-        None
+        self.limiter.clone()
     }
 
     fn is_over_bandwidth_limit(&self) -> bool {
@@ -255,6 +256,7 @@ fn test_router() -> Arc<Router> {
 fn test_waf() -> Arc<AcmePathAttackWaf> {
     Arc::new(AcmePathAttackWaf {
         theme: ThemeConfig::default(),
+        limiter: None,
     })
 }
 
@@ -591,4 +593,348 @@ async fn attack_query_on_non_challenge_acme_path_blocked_by_waf_when_acme_disabl
         .await,
         403
     );
+}
+
+#[tokio::test]
+async fn routed_site_guard_survives_preparation_and_stream_response() {
+    use futures::StreamExt;
+    use std::convert::Infallible;
+    use synvoid_config::site::proxy::BodyBufferingPolicy;
+    use synvoid_http::ConnectionTokenGuard;
+
+    let limiter = ConnectionLimiter::new(synvoid_config::ConnectionLimitsConfig {
+        max_connections: 1,
+        max_connections_per_ip: 1,
+        ..Default::default()
+    });
+    let waf = Arc::new(AcmePathAttackWaf {
+        theme: ThemeConfig::default(),
+        limiter: Some(limiter.clone()),
+    });
+    let main = Arc::new(MainConfig::default_config());
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    for streaming in [false, true] {
+        let mut site = SiteConfig::default_fallback_site("http://127.0.0.1:9".into());
+        site.site.domains = vec!["example.com".into(), "alias.example.com".into()];
+        site.traffic_shaping.connection.max_connections = Some(1);
+        site.traffic_shaping.connection.max_connections_per_ip = Some(1);
+        if streaming {
+            site.proxy.body_buffering_policy = Some(BodyBufferingPolicy::Streaming);
+        }
+        let router = Arc::new(Router::new(&main, HashMap::from([(site.site_id(), site)])));
+        for (host, version) in [
+            ("example.com", http::Version::HTTP_11),
+            ("ALIAS.EXAMPLE.COM", http::Version::HTTP_2),
+        ] {
+            let parts = http::Request::builder()
+                .version(version)
+                .method("GET")
+                .uri("/ordinary")
+                .header("host", host)
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0;
+            let req = InboundRequest {
+                parts,
+                body: InboundBody::empty(),
+                upgrade: None,
+            };
+            let preflight = prepare_request_preflight(
+                req,
+                ip,
+                None,
+                None,
+                router.clone(),
+                waf.clone(),
+                None,
+                main.clone(),
+                &HttpConfig::default(),
+                |_, _, _, _, _, _| {},
+                || {},
+            )
+            .await
+            .unwrap();
+            let RequestPreflightOutcome::Continue(preflight) = preflight else {
+                panic!("preflight rejected")
+            };
+            assert_eq!(preflight.target.site_id.as_ref(), "example.com");
+            let guard = ConnectionTokenGuard::new(
+                limiter.clone(),
+                limiter.try_acquire("_http_", ip).await.unwrap(),
+            );
+            let pass_limiter = limiter.clone();
+            let outcome = prepare_request_after_preflight(
+                *preflight,
+                ip,
+                router.clone(),
+                waf.clone(),
+                main.clone(),
+                HttpConfig::default(),
+                None,
+                None,
+                Some(guard),
+                std::time::Instant::now(),
+                |_, _, _, _, _, _, _| {},
+                |_, _| {},
+                move |body| async move {
+                    assert_eq!(pass_limiter.active_connections(), 1);
+                    assert!(pass_limiter
+                        .check_site_limit("example.com", Some(1))
+                        .await
+                        .is_err());
+                    if streaming {
+                        drop(body);
+                        let frames = futures::stream::once(async {
+                            Ok::<_, Infallible>(http_body::Frame::data(bytes::Bytes::from_static(
+                                b"first",
+                            )))
+                        })
+                        .chain(futures::stream::pending());
+                        let body =
+                            BodyExt::boxed(http_body_util::StreamBody::new(Box::pin(frames)));
+                        Ok(StreamingRequestFastPathOutcome::Respond(
+                            http::Response::new(body),
+                        ))
+                    } else {
+                        Ok(StreamingRequestFastPathOutcome::Continue(body))
+                    }
+                },
+                || {},
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(limiter.active_connections(), 1);
+            assert!(limiter
+                .check_site_limit("example.com", Some(1))
+                .await
+                .is_err());
+            match outcome {
+                RequestPreparationOutcome::Continue(prepared) if !streaming => drop(prepared),
+                RequestPreparationOutcome::Respond(mut response) if streaming => {
+                    assert_eq!(response.status(), http::StatusCode::OK);
+                    assert_eq!(
+                        response
+                            .body_mut()
+                            .frame()
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .into_data()
+                            .unwrap(),
+                        bytes::Bytes::from_static(b"first")
+                    );
+                    assert_eq!(limiter.active_connections(), 1);
+                    assert!(limiter.try_acquire("_http_", ip).await.is_err());
+                    drop(response);
+                }
+                _ => panic!("unexpected preparation outcome"),
+            }
+            assert_eq!(limiter.active_connections(), 0);
+            assert_eq!(limiter.active_connections_for_ip(ip), 0);
+            assert!(limiter
+                .check_site_limit("example.com", Some(1))
+                .await
+                .is_ok());
+        }
+    }
+}
+
+#[tokio::test]
+async fn loopback_h1_h2_disconnect_releases_routed_stream_response_lease() {
+    use bytes::Bytes;
+    use futures::StreamExt;
+    use std::convert::Infallible;
+    use synvoid_config::site::proxy::BodyBufferingPolicy;
+    use synvoid_http::{maybe_enforce_request_traffic_limits, TrafficControlOutcome};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        for h2 in [false, true] {
+            let limiter = ConnectionLimiter::new(synvoid_config::ConnectionLimitsConfig {
+                max_connections: 1,
+                max_connections_per_ip: 1,
+                ..Default::default()
+            });
+            let waf = Arc::new(AcmePathAttackWaf {
+                theme: ThemeConfig::default(),
+                limiter: Some(limiter.clone()),
+            });
+            let main = Arc::new(MainConfig::default_config());
+            let mut site = SiteConfig::default_fallback_site("http://127.0.0.1:9".into());
+            site.site.domains = vec!["example.com".into(), "alias.example.com".into()];
+            site.traffic_shaping.connection.max_connections = Some(1);
+            site.proxy.body_buffering_policy = Some(BodyBufferingPolicy::Streaming);
+            let router = Arc::new(Router::new(&main, HashMap::from([(site.site_id(), site)])));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (tcp, peer) = listener.accept().await.unwrap();
+                let service = hyper::service::service_fn(
+                    move |request: hyper::Request<hyper::body::Incoming>| {
+                        let (router, waf, main) = (router.clone(), waf.clone(), main.clone());
+                        async move {
+                            let start = std::time::Instant::now();
+                            let TrafficControlOutcome::Continue { conn_guard } =
+                                maybe_enforce_request_traffic_limits(
+                                    waf.connection_limiter(),
+                                    peer.ip(),
+                                    "/ordinary".into(),
+                                    start,
+                                    false,
+                                    None,
+                                    main.clone(),
+                                    |_, _, _, _, _, _, _| {},
+                                )
+                                .await
+                            else {
+                                panic!("unexpected global denial")
+                            };
+                            let preflight = prepare_request_preflight(
+                                synvoid_http::hyper_adapter::adapt_hyper_request(request),
+                                peer.ip(),
+                                None,
+                                None,
+                                router.clone(),
+                                waf.clone(),
+                                None,
+                                main.clone(),
+                                &HttpConfig::default(),
+                                |_, _, _, _, _, _| {},
+                                || {},
+                            )
+                            .await
+                            .unwrap();
+                            let RequestPreflightOutcome::Continue(preflight) = preflight else {
+                                panic!("preflight rejected")
+                            };
+                            assert_eq!(preflight.target.site_id.as_ref(), "example.com");
+                            let outcome = prepare_request_after_preflight(
+                                *preflight,
+                                peer.ip(),
+                                router,
+                                waf,
+                                main,
+                                HttpConfig::default(),
+                                None,
+                                None,
+                                conn_guard,
+                                start,
+                                |_, _, _, _, _, _, _| {},
+                                |_, _| {},
+                                |body| async move {
+                                    drop(body);
+                                    let frames = futures::stream::once(async {
+                                        Ok::<_, Infallible>(http_body::Frame::data(
+                                            Bytes::from_static(b"held-chunk"),
+                                        ))
+                                    })
+                                    .chain(futures::stream::pending());
+                                    Ok(StreamingRequestFastPathOutcome::Respond(
+                                        http::Response::new(BodyExt::boxed(
+                                            http_body_util::StreamBody::new(Box::pin(frames)),
+                                        )),
+                                    ))
+                                },
+                                || {},
+                                None,
+                            )
+                            .await
+                            .unwrap();
+                            let RequestPreparationOutcome::Respond(response) = outcome else {
+                                panic!("response not returned")
+                            };
+                            Ok::<_, Infallible>(response)
+                        }
+                    },
+                );
+                let io = hyper_util::rt::TokioIo::new(tcp);
+                if h2 {
+                    let _ = hyper::server::conn::http2::Builder::new(
+                        hyper_util::rt::TokioExecutor::new(),
+                    )
+                    .serve_connection(io, service)
+                    .await;
+                } else {
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(io, service)
+                        .await;
+                }
+            });
+            let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+            if h2 {
+                let (mut sender, conn) =
+                    hyper::client::conn::http2::handshake::<_, _, http_body_util::Empty<Bytes>>(
+                        hyper_util::rt::TokioExecutor::new(),
+                        hyper_util::rt::TokioIo::new(tcp),
+                    )
+                    .await
+                    .unwrap();
+                let driver = tokio::spawn(async move {
+                    let _ = conn.await;
+                });
+                let request = hyper::Request::builder()
+                    .uri("http://alias.example.com/ordinary")
+                    .header("host", "alias.example.com")
+                    .body(http_body_util::Empty::new())
+                    .unwrap();
+                let mut response = sender.send_request(request).await.unwrap();
+                assert_eq!(response.status(), http::StatusCode::OK);
+                assert_eq!(
+                    response
+                        .body_mut()
+                        .frame()
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .into_data()
+                        .unwrap(),
+                    Bytes::from_static(b"held-chunk")
+                );
+                assert_eq!(limiter.active_connections(), 1);
+                assert!(limiter
+                    .check_site_limit("example.com", Some(1))
+                    .await
+                    .is_err());
+                drop(response);
+                drop(sender);
+                driver.abort();
+                let _ = driver.await;
+            } else {
+                let mut tcp = tcp;
+                tcp.write_all(b"GET /ordinary HTTP/1.1\r\nHost: alias.example.com\r\n\r\n")
+                    .await
+                    .unwrap();
+                let mut wire = Vec::new();
+                while !wire
+                    .windows(b"held-chunk".len())
+                    .any(|w| w == b"held-chunk")
+                {
+                    let mut buf = [0u8; 1024];
+                    let n = tcp.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    wire.extend_from_slice(&buf[..n]);
+                }
+                assert!(wire.starts_with(b"HTTP/1.1 200"));
+                assert_eq!(limiter.active_connections(), 1);
+                assert!(limiter
+                    .check_site_limit("example.com", Some(1))
+                    .await
+                    .is_err());
+                drop(tcp);
+            }
+            server.await.unwrap();
+            // The H2 connection's stream driver may retire the body after the connection task returns.
+            while limiter.active_connections() != 0 {
+                tokio::task::yield_now().await;
+            }
+            assert!(limiter
+                .check_site_limit("example.com", Some(1))
+                .await
+                .is_ok());
+        }
+    })
+    .await
+    .expect("loopback disconnect completes within deadline");
 }
