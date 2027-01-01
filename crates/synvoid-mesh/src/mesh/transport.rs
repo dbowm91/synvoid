@@ -2743,8 +2743,11 @@ impl MeshTransport {
         // Phase 4: Bootstrap from seeds
         self.check_startup_failure_hook(StartupFailurePoint::DuringSeedBootstrap)
             .await?;
-        if !self.config.seeds.is_empty() {
-            match self.bootstrap_from_seeds(stage).await {
+        if !self.config.seeds.is_empty() && !self.origin_prefers_inbound_peer_pairing() {
+            match self
+                .startup_bounded_bootstrap_from_seeds(stage, policy)
+                .await
+            {
                 Ok(()) => {}
                 Err(e) => {
                     if policy.require_seed_connectivity {
@@ -2763,7 +2766,7 @@ impl MeshTransport {
         self.check_startup_failure_hook(StartupFailurePoint::DuringPeerConnect)
             .await?;
         if !self.config.peers.is_empty() {
-            match self.connect_to_peers(stage).await {
+            match self.startup_bounded_connect_to_peers(stage, policy).await {
                 Ok(()) => {}
                 Err(e) => {
                     if policy.require_configured_peers {
@@ -3066,6 +3069,18 @@ impl MeshTransport {
             stage.mark_runtime_started();
         }
 
+        // Phase 9.5: Retry outbound bootstrap after the listener is live. Phase
+        // 4 may have given up quickly while the peer was still starting.
+        if !self.config.seeds.is_empty()
+            && self.peers.is_empty()
+            && !self.origin_prefers_inbound_peer_pairing()
+        {
+            let _ = self.bootstrap_from_seeds(stage).await;
+        }
+        if !self.config.peers.is_empty() && self.peers.is_empty() {
+            let _ = self.connect_to_peers(stage).await;
+        }
+
         // Phase 10: Peer readiness. "Started" means a session exists, not that
         // the connect step returned. A node with configured seeds/peers and no
         // session cannot serve mesh-routed sites, so report that truth here
@@ -3075,7 +3090,7 @@ impl MeshTransport {
             && report.connected_peer_count == 0
             && (!self.config.seeds.is_empty() || !self.config.peers.is_empty())
         {
-            self.wait_for_first_peer(policy).await;
+            self.wait_for_first_peer(policy, stage).await;
             report.connected_peer_count = self.peers.len();
             if report.connected_peer_count == 0 {
                 if policy.requires_any_peer() {
@@ -3122,15 +3137,34 @@ impl MeshTransport {
     }
 
     /// Poll the node-keyed registry until one session exists or the policy
-    /// deadline expires. `require_peer_within_secs == 0` checks once.
-    async fn wait_for_first_peer(&self, policy: &MeshStartupPolicy) {
+    /// deadline expires. While the QUIC listener is already live (post phase 9),
+    /// retries seed and configured-peer dials every 2s. `require_peer_within_secs
+    /// == 0` checks once without outbound retries.
+    async fn wait_for_first_peer(&self, policy: &MeshStartupPolicy, stage: &mut MeshStartupStage) {
         let deadline = Instant::now() + Duration::from_secs(policy.require_peer_within_secs);
+        const OUTBOUND_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+        let mut last_outbound_attempt = Instant::now() - OUTBOUND_RETRY_INTERVAL;
         loop {
             if !self.peers.is_empty() {
                 return;
             }
             if policy.require_peer_within_secs == 0 || Instant::now() >= deadline {
                 return;
+            }
+            if last_outbound_attempt.elapsed() >= OUTBOUND_RETRY_INTERVAL {
+                if !self.config.seeds.is_empty() {
+                    let _ = self.bootstrap_from_seeds(stage).await;
+                    if !self.peers.is_empty() {
+                        return;
+                    }
+                }
+                if !self.config.peers.is_empty() {
+                    let _ = self.connect_to_peers(stage).await;
+                    if !self.peers.is_empty() {
+                        return;
+                    }
+                }
+                last_outbound_attempt = Instant::now();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -5164,6 +5198,64 @@ impl MeshTransport {
             .values()
             .filter(|e| e.kind() == kind)
             .count()
+    }
+
+    /// ORIGIN nodes with outbound seeds still pair via inbound handshakes while
+    /// a peer is starting; skipping startup outbound dials avoids racing the
+    /// edge dial and burning QUIC timeouts (see `MeshStartupPolicy::for_mesh_config`).
+    fn origin_prefers_inbound_peer_pairing(&self) -> bool {
+        self.config.role.is_origin() && !self.config.role.is_edge()
+    }
+
+    /// Upper bound on pre-listen outbound dials during startup. Full timeouts
+    /// here let simultaneous starters burn the peer-wait budget while the
+    /// remote listener is still booting; post-listen retries cover the rest.
+    const PRE_LISTEN_OUTBOUND_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(2);
+
+    /// Name avoids `bootstrap_from_seeds` as a substring so source guards resolve
+    /// the real seed bootstrap body, not this wrapper.
+    async fn startup_bounded_bootstrap_from_seeds(
+        &self,
+        stage: &mut MeshStartupStage,
+        policy: &MeshStartupPolicy,
+    ) -> Result<(), MeshTransportError> {
+        if policy.require_seed_connectivity {
+            return self.bootstrap_from_seeds(stage).await;
+        }
+        match tokio::time::timeout(
+            Self::PRE_LISTEN_OUTBOUND_BOOTSTRAP_TIMEOUT,
+            self.bootstrap_from_seeds(stage),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(MeshTransportError::ConnectionFailed(
+                "pre-listen seed bootstrap timed out".into(),
+            )),
+        }
+    }
+
+    /// Name avoids `connect_to_peer` as a substring so source guards resolve
+    /// the outbound `connect_to_peer` body, not this wrapper.
+    async fn startup_bounded_connect_to_peers(
+        &self,
+        stage: &mut MeshStartupStage,
+        policy: &MeshStartupPolicy,
+    ) -> Result<(), MeshTransportError> {
+        if policy.require_configured_peers {
+            return self.connect_to_peers(stage).await;
+        }
+        match tokio::time::timeout(
+            Self::PRE_LISTEN_OUTBOUND_BOOTSTRAP_TIMEOUT,
+            self.connect_to_peers(stage),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(MeshTransportError::ConnectionFailed(
+                "pre-listen configured-peer connect timed out".into(),
+            )),
+        }
     }
 
     #[allow(dead_code)]
