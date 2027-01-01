@@ -156,13 +156,14 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
             "cargo nextest run -p synvoid-mesh --cargo-profile ci --profile ci \
              --test mesh_fixture \
              --test mesh_peer_identity \
-             --test mesh_two_node_contract",
+             --test mesh_two_node_contract \
+             --test mesh_proxy_local_failover",
         ),
         (
             "mesh-contract-guard",
             "test \"$(cargo test -p synvoid-mesh --test mesh_two_node_contract \
-             --test mesh_peer_identity --profile ci -- --list 2>/dev/null \
-             | grep -c ': test$')\" -ge 17",
+             --test mesh_peer_identity --test mesh_proxy_local_failover \
+             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 19",
         ),
         (
             "mesh-http2-proxy",
