@@ -100,7 +100,7 @@ pub trait RequestBodyWaf {
     fn check_request_body(&self, chunk: &[u8]) -> (bool, Option<synvoid_waf::WafDecision>);
 }
 
-const MAX_WAF_BODY_SIZE: usize = 1024 * 1024;
+pub(crate) const MAX_WAF_BODY_SIZE: usize = 1024 * 1024;
 const CHUNK_WAF_SCAN_SIZE: usize = 64 * 1024;
 const CHUNK_WAF_THRESHOLD: usize = 256 * 1024;
 
