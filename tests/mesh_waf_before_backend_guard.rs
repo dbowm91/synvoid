@@ -104,10 +104,9 @@ fn mesh_site() -> SiteConfig {
 }
 
 fn mesh_proxy_for_edge() -> Arc<MeshProxy> {
-    let cfg = Arc::new(MeshConfig {
-        enabled: true,
-        ..MeshConfig::default()
-    });
+    let mut config = MeshConfig::default();
+    config.enabled = true;
+    let cfg = Arc::new(config);
     let topology = Arc::new(MeshTopology::new(Arc::clone(&cfg)));
     Arc::new(MeshProxy::new(cfg, topology, None))
 }
