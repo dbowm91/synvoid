@@ -9,9 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(_) => return Err("unsupported fixture variant".into()),
     };
     let mut key = Vec::new();
-    io::stdin()
-        .take((size + 1) as u64)
-        .read_to_end(&mut key)?;
+    io::stdin().take((size + 1) as u64).read_to_end(&mut key)?;
     let key = PublicKey(key);
     let (ciphertext, secret) = match variant.as_deref() {
         None => MlKem768::encapsulate(&key)?,
