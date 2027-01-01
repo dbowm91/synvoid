@@ -412,6 +412,12 @@ owners = ["synvoid-config", "synvoid-mesh"]
 reason = "validates [tunnel.mesh] DTO -> mesh runtime config realization (TLS/authority-freshness defaults)"
 
 [[test]]
+name = "mesh_waf_before_backend_guard"
+class = "static_policy"
+owners = ["synvoid-http", "synvoid-waf", "synvoid-mesh"]
+reason = "pins buffered WAF before mesh backend dispatch for edge mesh sites"
+
+[[test]]
 name = "mesh_proxy_feature_guard"
 class = "static_policy"
 owners = ["synvoid-proxy"]
