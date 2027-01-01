@@ -29,11 +29,14 @@ jobs:
       - name: Build controlled native peer and WASM module
         run: |
           cargo build --locked -p pqc --example wasm_peer_fixture
-          cargo build --locked -p synvoid-wasm-pow --lib --target wasm32-unknown-unknown
+          cargo build --locked -p synvoid-wasm-pow --lib --target wasm32-unknown-unknown --features controlled-ml-kem1024
           cargo install wasm-bindgen-cli --version 0.2.130 --locked
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/synvoid-wasm" target/wasm32-unknown-unknown/debug/synvoid_wasm_pow.wasm
       - name: Execute actual WASM/native cross-backend boundary
-        run: node crates/synvoid-wasm-pow/tests/native_peer.cjs "$RUNNER_TEMP/synvoid-wasm/synvoid_wasm_pow.js" target/debug/examples/wasm_peer_fixture
+        run: |
+          node crates/synvoid-wasm-pow/tests/native_peer.cjs "$RUNNER_TEMP/synvoid-wasm/synvoid_wasm_pow.js" target/debug/examples/wasm_peer_fixture
+          node crates/synvoid-wasm-pow/tests/native_peer_1024.cjs "$RUNNER_TEMP/synvoid-wasm/synvoid_wasm_pow.js" target/debug/examples/wasm_peer_fixture
+          cargo test --locked -p synvoid-wasm-pow --lib --features controlled-ml-kem1024 ml_kem_1024_public_key_and_length_contract
   actual-handler:
     runs-on: ubuntu-latest
     timeout-minutes: 60
