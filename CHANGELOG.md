@@ -19,6 +19,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Se
 
 WAF, bot-protection and multi-service audit follow-up (`plans/waf_security_multiservice_audit_followup_roadmap.md`).
 
+- **Buffered POST bodies are inspected by the full WAF check again.** The
+  request postlude passed `None` as the body to `check_request_full_owned`,
+  so a buffered body of 256 KiB or less carrying `Content-Length` reached
+  HTTP/1.1 and HTTP/2 backends uninspected, bypassing body attack detection
+  (for example SQL injection in a form body). The buffered body is now
+  passed to the full inspection, bounded by the existing 1 MiB
+  `MAX_WAF_BODY_SIZE`; larger bodies were already stream-scanned during
+  collection. Regression coverage: `tests/buffered_post_waf_guard.rs` drives
+  a malicious POST to a local upstream over HTTP/1.1 and HTTP/2 and asserts
+  403 with no upstream hit.
 - **Challenges can now be passed (W1).** `ChallengeManager` is built from
   `[defaults.bot]`, `[defaults.pow_challenge]` and `[defaults.css_challenge]`
   instead of a hardcoded `pow_enabled: false` / `css_enabled: false`; the PoW
