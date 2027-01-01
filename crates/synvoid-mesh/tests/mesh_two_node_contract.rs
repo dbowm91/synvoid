@@ -244,8 +244,14 @@ async fn simultaneous_startup_establishes_peer() {
     let edge_config = edge.config;
 
     let (origin_started, edge_started) = tokio::join!(
-        start_node_with_policy(origin_config.clone(), MeshStartupPolicy::for_mesh_config(&origin_config)),
-        start_node_with_policy(edge_config.clone(), MeshStartupPolicy::for_mesh_config(&edge_config)),
+        start_node_with_policy(
+            origin_config.clone(),
+            MeshStartupPolicy::for_mesh_config(&origin_config)
+        ),
+        start_node_with_policy(
+            edge_config.clone(),
+            MeshStartupPolicy::for_mesh_config(&edge_config)
+        ),
     );
 
     let origin_started = origin_started.expect("origin mesh startup");
@@ -296,8 +302,14 @@ async fn simultaneous_startup_with_mutual_seeds_establishes_peer() {
     let edge_config = edge.config;
 
     let (origin_started, edge_started) = tokio::join!(
-        start_node_with_policy(origin_config.clone(), MeshStartupPolicy::for_mesh_config(&origin_config)),
-        start_node_with_policy(edge_config.clone(), MeshStartupPolicy::for_mesh_config(&edge_config)),
+        start_node_with_policy(
+            origin_config.clone(),
+            MeshStartupPolicy::for_mesh_config(&origin_config)
+        ),
+        start_node_with_policy(
+            edge_config.clone(),
+            MeshStartupPolicy::for_mesh_config(&edge_config)
+        ),
     );
 
     let origin_started = origin_started.expect("origin mesh startup");
