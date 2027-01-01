@@ -327,6 +327,67 @@ async fn simultaneous_startup_with_mutual_seeds_establishes_peer() {
     edge_started.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn post_listen_outbound_dial_pairs_when_origin_starts_after_edge() {
+    let TwoNodePair {
+        mut origin,
+        mut edge,
+    } = two_node_pair();
+    assert_transport_inputs(&origin);
+    assert_transport_inputs(&edge);
+
+    let udp_a = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind origin udp port");
+    let udp_b = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind edge udp port");
+    let origin_port = udp_a.local_addr().expect("origin addr").port();
+    let edge_port = udp_b.local_addr().expect("edge addr").port();
+    drop((udp_a, udp_b));
+
+    let origin_id = origin.node_id.clone();
+    let edge_id = edge.node_id.clone();
+
+    origin.config.port = origin_port;
+    origin.config.seeds.clear();
+    origin.config.peers.clear();
+    edge.config.port = edge_port;
+    edge.config.seeds[0].address = format!("127.0.0.1:{origin_port}");
+    edge.config.seeds[0].node_id = Some(origin_id.clone());
+
+    let origin_config = origin.config;
+    let edge_config = edge.config;
+    let mut edge_policy = MeshStartupPolicy::for_mesh_config(&edge_config);
+    edge_policy.require_peer_within_secs = 15;
+
+    let origin_task = async move {
+        // Delay origin past edge's pre-listen dial window (4s) so edge MUST
+        // call start_server() first and then dial origin via post-listen retry.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        start_node_with_policy(
+            origin_config.clone(),
+            MeshStartupPolicy::for_mesh_config(&origin_config),
+        )
+        .await
+    };
+
+    let (origin_started, edge_started) = tokio::join!(
+        origin_task,
+        start_node_with_policy(edge_config, edge_policy),
+    );
+
+    let origin_started = origin_started.expect("origin mesh startup");
+    let edge_started = edge_started.expect("edge mesh startup must succeed via post-listen dial");
+
+    assert!(
+        edge_started.report.connected_peer_count > 0,
+        "edge saw no peer after post-listen dial; degraded: {:?}",
+        edge_started.report.degraded_reasons
+    );
+    wait_for_registered_peer(&origin_started, &edge_id).await;
+    wait_for_registered_peer(&edge_started, &origin_id).await;
+
+    origin_started.stop().await;
+    edge_started.stop().await;
+}
+
 async fn start_node_with_policy(
     config: MeshConfig,
     policy: MeshStartupPolicy,
