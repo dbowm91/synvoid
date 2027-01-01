@@ -1,0 +1,55 @@
+name: Frozen SynVoid x86-64 lab build
+on:
+  push:
+    branches: [work/qualification-x86-runtime-9ca29fd6]
+    paths: [.github/workflows/qualification-x86-runtime-9ca29fd6.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      AYA_BUILD_SKIP: "1"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_BUILD_JOBS: "2"
+      FROZEN_SOURCE: 9ca29fd6f9131bd611d0b4742d0953562c5638c5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 9ca29fd6f9131bd611d0b4742d0953562c5638c5
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Install hosted runner prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ca-certificates clang cmake libclang-dev liblzma-dev libssl-dev nasm pkg-config protobuf-compiler
+      - name: Build exact checkout and verify architecture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FROZEN_SOURCE"
+          cargo build --locked --release --bin synvoid
+          cargo build --locked --release -p synvoid-jail-runtime --bins
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "x86_64-unknown-linux-gnu"
+          mkdir -p dist/synvoid-x86_64-unknown-linux-gnu/bin
+          for bin in synvoid synvoid-wasm-jail synvoid-yara-jail; do
+            file "target/release/$bin" | grep -E 'ELF (64-bit|64 bit).*x86-64'
+            install -m 755 "target/release/$bin" "dist/synvoid-x86_64-unknown-linux-gnu/bin/$bin"
+          done
+          cp -a admin-ui/dist dist/synvoid-x86_64-unknown-linux-gnu/admin-ui/
+          cp -a static rules config root.hints dist/synvoid-x86_64-unknown-linux-gnu/
+          cp -a config/honeypot_endpoints.txt dist/synvoid-x86_64-unknown-linux-gnu/honeypot_endpoints.txt
+          printf 'source=%s\nworkflow_run=%s\n' "$FROZEN_SOURCE" "$GITHUB_RUN_ID" > dist/synvoid-x86_64-unknown-linux-gnu/qualification-provenance.txt
+          rustc -vV >> dist/synvoid-x86_64-unknown-linux-gnu/qualification-provenance.txt
+          tar -C dist -czf synvoid-x86_64-unknown-linux-gnu-9ca29fd6f913.tar.gz synvoid-x86_64-unknown-linux-gnu
+          sha256sum synvoid-x86_64-unknown-linux-gnu-9ca29fd6f913.tar.gz > synvoid-x86_64-unknown-linux-gnu-9ca29fd6f913.tar.gz.sha256
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: synvoid-x86_64-frozen-9ca29fd6
+          path: |
+            synvoid-x86_64-unknown-linux-gnu-9ca29fd6f913.tar.gz
+            synvoid-x86_64-unknown-linux-gnu-9ca29fd6f913.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
