@@ -187,7 +187,7 @@ pub async fn maybe_handle_mesh_backend(
                     main_config.security.global_security_headers,
                 );
 
-                Ok(builder.body(body.boxed()).unwrap_or_else(|_| {
+                let response = builder.body(body.boxed()).unwrap_or_else(|_| {
                     crate::response_builder::build_response_with_alt_svc(
                         500,
                         crate::reason_phrase(500).to_string(),
@@ -195,7 +195,8 @@ pub async fn maybe_handle_mesh_backend(
                         alt_svc,
                         main_config,
                     )
-                }))
+                });
+                Ok(crate::response_helpers::dedupe_single_value_response_headers(response))
             }
             Err(e) => {
                 on_upstream_failure();
@@ -232,9 +233,15 @@ fn build_mesh_proxy_request(
     body: Bytes,
 ) -> http::Request<http_body_util::Full<Bytes>> {
     let body_len = body.len();
+    let origin_form_uri = parts
+        .uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
     let mut builder = http::Request::builder()
         .method(parts.method.clone())
-        .uri(parts.uri.clone());
+        .uri(origin_form_uri);
+    let mut has_host = false;
     for (name, value) in parts.headers.iter() {
         if name == http::header::CONTENT_LENGTH
             || name == http::header::TRANSFER_ENCODING
@@ -243,9 +250,17 @@ fn build_mesh_proxy_request(
         {
             continue;
         }
+        if name == http::header::HOST {
+            has_host = true;
+        }
         // Non-UTF8 header values cannot be copied onto the HTTP/1 mesh hop; they
         // are omitted rather than lossy-encoded (clients must send valid text).
         builder = builder.header(name.as_str(), value.to_str().unwrap_or(""));
+    }
+    if !has_host {
+        if let Some(authority) = parts.uri.authority() {
+            builder = builder.header(http::header::HOST, authority.as_str());
+        }
     }
     builder = builder.header(http::header::CONTENT_LENGTH, body_len);
     builder
@@ -341,6 +356,31 @@ mod tests {
             request.headers().get("host").and_then(|v| v.to_str().ok()),
             Some("blog.example"),
             "Host is preserved"
+        );
+    }
+
+    #[test]
+    fn http2_request_uses_origin_form_and_synthesizes_host_from_authority() {
+        let parts = http::Request::builder()
+            .method("GET")
+            .version(http::Version::HTTP_2)
+            .uri("https://trial.two-node.invalid:18443/api/items?page=2")
+            .body(())
+            .expect("valid http2 fixture")
+            .into_parts()
+            .0;
+
+        let request = build_mesh_proxy_request(&parts, Bytes::new());
+
+        assert_eq!(
+            request.uri().to_string(),
+            "/api/items?page=2",
+            "mesh hop must use origin-form URI"
+        );
+        assert_eq!(
+            request.headers().get("host").and_then(|v| v.to_str().ok()),
+            Some("trial.two-node.invalid:18443"),
+            "mesh hop must synthesize Host from HTTP/2 :authority"
         );
     }
 }

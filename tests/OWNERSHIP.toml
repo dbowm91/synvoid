@@ -94,6 +94,12 @@ owners = []
 reason = "validates architecture boundary constraints across workspace"
 
 [[test]]
+name = "buffered_post_waf_guard"
+class = "composition"
+owners = ["synvoid-http", "synvoid-waf"]
+reason = "pins buffered POST body WAF inspection before upstream dispatch over HTTP/1.1 and HTTP/2 with a local non-mesh upstream"
+
+[[test]]
 name = "boundary_composition_guard"
 class = "static_policy"
 owners = ["synvoid-waf", "synvoid-proxy", "synvoid-http", "synvoid-http3"]
