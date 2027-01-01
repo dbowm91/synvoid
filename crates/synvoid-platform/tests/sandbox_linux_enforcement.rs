@@ -254,6 +254,56 @@ fn child_main() -> i32 {
                 Err(_) => 0, // enforced
             }
         }
+        "worker-required-file-leaves" => {
+            use std::io::{ErrorKind, Write};
+            use synvoid_platform::sandbox::prepare_sandbox;
+            let read_file = allowed.join("read.txt");
+            let write_file = write_dir.join("existing.txt");
+            let request = worker_request(&read_file, &write_file).read_path("/dev/null");
+            let _sandbox = match prepare_sandbox(request).and_then(|prepared| prepared.enter()) {
+                Ok(entered) => entered,
+                Err(error) => {
+                    eprintln!("file leaf sandbox entry: {error}");
+                    return 1;
+                }
+            };
+            let denied = |error: std::io::Error| error.kind() == ErrorKind::PermissionDenied;
+            if std::fs::read(&read_file).ok().as_deref() != Some(b"allowed")
+                || std::fs::read(&write_file).ok().as_deref() != Some(b"writable")
+                || std::fs::read("/dev/null").ok().as_deref() != Some(b"")
+            {
+                return 1;
+            }
+            if !std::fs::OpenOptions::new()
+                .append(true)
+                .open(&read_file)
+                .is_err_and(denied)
+                || !std::fs::read(allowed.join("sibling.txt")).is_err_and(denied)
+                || !std::fs::read(write_dir.join("sibling.txt")).is_err_and(denied)
+                || !std::fs::read_dir(&allowed).is_err_and(denied)
+                || !std::fs::read_dir(&write_dir).is_err_and(denied)
+                || !std::fs::OpenOptions::new()
+                    .append(true)
+                    .open("/dev/null")
+                    .is_err_and(denied)
+            {
+                return 2;
+            }
+            let mut file = match std::fs::OpenOptions::new().append(true).open(&write_file) {
+                Ok(file) => file,
+                Err(_) => return 1,
+            };
+            if file.write_all(b"-changed").is_err() {
+                return 1;
+            }
+            drop(file);
+            if !std::fs::write(write_dir.join("unlisted-new.txt"), b"no").is_err_and(denied)
+                || !std::fs::remove_file(&write_file).is_err_and(denied)
+            {
+                return 2;
+            }
+            0
+        }
         "worker-required-unsupported-guarantee" => {
             // A required guarantee that Landlock cannot express must fail
             // closed before the worker workload starts.
@@ -579,6 +629,36 @@ fn linux_worker_required_denies_unlisted_read() {
         run_probe("worker-required-denied-read", &allowed, &denied, &write),
         0
     );
+}
+
+#[test]
+fn linux_worker_required_file_leaves_have_only_applicable_rights() {
+    if std::env::var(PROBE_ENV).is_ok() || !requires_landlock() {
+        return;
+    }
+    let (_tmp, allowed, denied, write) = fixture_dirs();
+    std::fs::write(allowed.join("sibling.txt"), b"read-neighbor").unwrap();
+    std::fs::write(write.join("sibling.txt"), b"write-neighbor").unwrap();
+    std::fs::write(write.join("existing.txt"), b"writable").unwrap();
+    assert_eq!(
+        run_probe("worker-required-file-leaves", &allowed, &denied, &write),
+        0
+    );
+    assert_eq!(std::fs::read(allowed.join("read.txt")).unwrap(), b"allowed");
+    assert_eq!(
+        std::fs::read(allowed.join("sibling.txt")).unwrap(),
+        b"read-neighbor"
+    );
+    assert_eq!(
+        std::fs::read(write.join("sibling.txt")).unwrap(),
+        b"write-neighbor"
+    );
+    assert_eq!(
+        std::fs::read(write.join("existing.txt")).unwrap(),
+        b"writable-changed"
+    );
+    assert!(!write.join("unlisted-new.txt").exists());
+    println!("LANDLOCK_FILE_LEAF_MATRIX_PASS");
 }
 
 #[test]

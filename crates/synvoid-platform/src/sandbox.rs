@@ -448,14 +448,49 @@ pub mod linux {
             "landlock/abi-v1-vetted (crate ABI-9 surface)"
         }
 
+        fn path_rule(
+            path: &Path,
+            access: landlock::BitFlags<landlock::AccessFs>,
+        ) -> Result<landlock::PathBeneath<landlock::PathFd>, SandboxError> {
+            use landlock::{AccessFs, PathBeneath, PathFd};
+            use std::os::fd::AsFd;
+
+            let fd = PathFd::new(path).map_err(|e| {
+                SandboxError::InvalidPath(format!("landlock open {}: {e}", path.display()))
+            })?;
+            // Classify the already-open O_PATH object used by this rule.
+            // A pathname re-stat could instead inspect a replaced target.
+            let metadata = fd
+                .as_fd()
+                .try_clone_to_owned()
+                .and_then(|owned| std::fs::File::from(owned).metadata())
+                .map_err(|e| {
+                    SandboxError::InvalidPath(format!("landlock inspect {}: {e}", path.display()))
+                })?;
+            let access = if metadata.is_dir() {
+                access
+            } else {
+                // Landlock defines directory-only rights separately. A rule
+                // targeting a file/device cannot carry those rights; preserve
+                // only the requested rights that are legitimate on that fd.
+                access & AccessFs::from_file(VETTED_ABI)
+            };
+            if access.is_empty() {
+                return Err(SandboxError::InvalidPolicy(
+                    "landlock path has no applicable requested access rights".into(),
+                ));
+            }
+            Ok(PathBeneath::new(fd, access))
+        }
+
         fn build_and_enforce(
             &self,
             read_paths: &[&Path],
             write_paths: &[&Path],
         ) -> Result<landlock::RestrictionStatus, SandboxError> {
             use landlock::{
-                Access, AccessFs, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr,
-                RulesetCreatedAttr, RulesetStatus,
+                Access, AccessFs, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
+                RulesetStatus,
             };
             let access_all = AccessFs::from_all(VETTED_ABI);
             let access_read = AccessFs::from_read(VETTED_ABI);
@@ -477,21 +512,15 @@ pub mod linux {
             created = created.set_compatibility(landlock::CompatLevel::HardRequirement);
 
             for path in read_paths {
-                let fd = PathFd::new(path).map_err(|e| {
-                    SandboxError::InvalidPath(format!("landlock open {}: {e}", path.display()))
-                })?;
                 created = created
-                    .add_rule(PathBeneath::new(fd, access_read))
+                    .add_rule(Self::path_rule(path, access_read)?)
                     .map_err(|e| {
                         SandboxError::EntryFailed(format!("landlock add read rule: {e}"))
                     })?;
             }
             for path in write_paths {
-                let fd = PathFd::new(path).map_err(|e| {
-                    SandboxError::InvalidPath(format!("landlock open {}: {e}", path.display()))
-                })?;
                 created = created
-                    .add_rule(PathBeneath::new(fd, access_write))
+                    .add_rule(Self::path_rule(path, access_write)?)
                     .map_err(|e| {
                         SandboxError::EntryFailed(format!("landlock add write rule: {e}"))
                     })?;
