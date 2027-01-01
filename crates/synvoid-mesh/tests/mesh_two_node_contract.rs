@@ -216,6 +216,346 @@ async fn origin_binds_and_reports_its_port() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_startup_establishes_peer() {
+    let TwoNodePair {
+        mut origin,
+        mut edge,
+    } = two_node_pair();
+    assert_transport_inputs(&origin);
+    assert_transport_inputs(&edge);
+
+    let udp_a = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind origin udp port");
+    let udp_b = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind edge udp port");
+    let origin_port = udp_a.local_addr().expect("origin addr").port();
+    let edge_port = udp_b.local_addr().expect("edge addr").port();
+    drop((udp_a, udp_b));
+
+    let origin_id = origin.node_id.clone();
+    let edge_id = edge.node_id.clone();
+
+    origin.config.port = origin_port;
+    edge.config.port = edge_port;
+    edge.config.seeds[0].address = format!("127.0.0.1:{origin_port}");
+    edge.config.seeds[0].node_id = Some(origin_id.clone());
+    // Production-style asymmetry: only the edge lists a seed; the origin learns
+    // the edge from the inbound handshake. Fixed ports let both nodes start together.
+
+    let origin_config = origin.config;
+    let edge_config = edge.config;
+
+    let (origin_started, edge_started) = tokio::join!(
+        start_node_with_policy(
+            origin_config.clone(),
+            MeshStartupPolicy::for_mesh_config(&origin_config)
+        ),
+        start_node_with_policy(
+            edge_config.clone(),
+            MeshStartupPolicy::for_mesh_config(&edge_config)
+        ),
+    );
+
+    let origin_started = origin_started.expect("origin mesh startup");
+    let edge_started = edge_started.expect("edge mesh startup");
+
+    assert!(
+        edge_started.report.connected_peer_count > 0,
+        "edge saw no peer; degraded: {:?}",
+        edge_started.report.degraded_reasons
+    );
+    wait_for_registered_peer(&origin_started, &edge_id).await;
+    wait_for_registered_peer(&edge_started, &origin_id).await;
+
+    origin_started.stop().await;
+    edge_started.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_startup_with_mutual_seeds_establishes_peer() {
+    let TwoNodePair {
+        mut origin,
+        mut edge,
+    } = two_node_pair();
+    assert_transport_inputs(&origin);
+    assert_transport_inputs(&edge);
+
+    let udp_a = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind origin udp port");
+    let udp_b = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind edge udp port");
+    let origin_port = udp_a.local_addr().expect("origin addr").port();
+    let edge_port = udp_b.local_addr().expect("edge addr").port();
+    drop((udp_a, udp_b));
+
+    let origin_id = origin.node_id.clone();
+    let edge_id = edge.node_id.clone();
+
+    origin.config.port = origin_port;
+    edge.config.port = edge_port;
+    use synvoid_mesh::config::MeshSeedNode;
+    origin.config.seeds.push(MeshSeedNode {
+        address: format!("127.0.0.1:{edge_port}"),
+        node_id: Some(edge_id.clone()),
+        ..MeshSeedNode::default()
+    });
+    edge.config.seeds[0].address = format!("127.0.0.1:{origin_port}");
+    edge.config.seeds[0].node_id = Some(origin_id.clone());
+
+    let origin_config = origin.config;
+    let edge_config = edge.config;
+
+    let (origin_started, edge_started) = tokio::join!(
+        start_node_with_policy(
+            origin_config.clone(),
+            MeshStartupPolicy::for_mesh_config(&origin_config)
+        ),
+        start_node_with_policy(
+            edge_config.clone(),
+            MeshStartupPolicy::for_mesh_config(&edge_config)
+        ),
+    );
+
+    let origin_started = origin_started.expect("origin mesh startup");
+    let edge_started = edge_started.expect("edge mesh startup");
+
+    assert!(
+        edge_started.report.connected_peer_count > 0,
+        "edge saw no peer; degraded: {:?}",
+        edge_started.report.degraded_reasons
+    );
+    wait_for_registered_peer(&origin_started, &edge_id).await;
+    wait_for_registered_peer(&edge_started, &origin_id).await;
+
+    origin_started.stop().await;
+    edge_started.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn post_listen_outbound_dial_pairs_when_origin_starts_after_edge() {
+    let TwoNodePair {
+        mut origin,
+        mut edge,
+    } = two_node_pair();
+    assert_transport_inputs(&origin);
+    assert_transport_inputs(&edge);
+
+    let udp_a = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind origin udp port");
+    let udp_b = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind edge udp port");
+    let origin_port = udp_a.local_addr().expect("origin addr").port();
+    let edge_port = udp_b.local_addr().expect("edge addr").port();
+    drop((udp_a, udp_b));
+
+    let origin_id = origin.node_id.clone();
+    let edge_id = edge.node_id.clone();
+
+    origin.config.port = origin_port;
+    origin.config.seeds.clear();
+    origin.config.peers.clear();
+    edge.config.port = edge_port;
+    edge.config.seeds[0].address = format!("127.0.0.1:{origin_port}");
+    edge.config.seeds[0].node_id = Some(origin_id.clone());
+
+    let origin_config = origin.config;
+    let edge_config = edge.config;
+    let mut edge_policy = MeshStartupPolicy::for_mesh_config(&edge_config);
+    edge_policy.require_peer_within_secs = 15;
+
+    let origin_task = async move {
+        // Delay origin past edge's pre-listen dial window (4s) so edge MUST
+        // call start_server() first and then dial origin via post-listen retry.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        start_node_with_policy(
+            origin_config.clone(),
+            MeshStartupPolicy::for_mesh_config(&origin_config),
+        )
+        .await
+    };
+
+    let (origin_started, edge_started) = tokio::join!(
+        origin_task,
+        start_node_with_policy(edge_config, edge_policy),
+    );
+
+    let origin_started = origin_started.expect("origin mesh startup");
+    let edge_started = edge_started.expect("edge mesh startup must succeed via post-listen dial");
+
+    assert!(
+        edge_started.report.connected_peer_count > 0,
+        "edge saw no peer after post-listen dial; degraded: {:?}",
+        edge_started.report.degraded_reasons
+    );
+    wait_for_registered_peer(&origin_started, &edge_id).await;
+    wait_for_registered_peer(&edge_started, &origin_id).await;
+
+    origin_started.stop().await;
+    edge_started.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn origin_outbound_only_pairs_when_seed_is_already_listening() {
+    let TwoNodePair {
+        mut origin,
+        mut edge,
+    } = two_node_pair();
+    assert_transport_inputs(&origin);
+    assert_transport_inputs(&edge);
+    assert!(
+        origin.config.role.is_origin() && !origin.config.role.is_edge(),
+        "fixture origin must be origin-only"
+    );
+
+    // Seed never dials the origin: clear all outbound seeds and peers on the seed.
+    let seed_id = edge.node_id.clone();
+    let origin_id = origin.node_id.clone();
+    edge.config.seeds.clear();
+    edge.config.peers.clear();
+
+    let seed_config = edge.config;
+    let seed_started = start_node_with_policy(
+        seed_config.clone(),
+        MeshStartupPolicy::for_mesh_config(&seed_config),
+    )
+    .await
+    .expect("seed mesh startup");
+
+    use synvoid_mesh::config::MeshSeedNode;
+    origin.config.seeds = vec![MeshSeedNode {
+        address: format!("127.0.0.1:{}", seed_started.port),
+        node_id: Some(seed_id.clone()),
+        ..MeshSeedNode::default()
+    }];
+    origin.config.peers.clear();
+
+    let origin_config = origin.config;
+    let origin_started = start_node_with_policy(
+        origin_config.clone(),
+        MeshStartupPolicy::for_mesh_config(&origin_config),
+    )
+    .await
+    .expect("origin mesh startup");
+
+    wait_for_registered_peer(&origin_started, &seed_id).await;
+    wait_for_registered_peer(&seed_started, &origin_id).await;
+
+    let origin_view = wait_for_peer(&origin_started, &seed_id).await;
+    let seed_view = wait_for_peer(&seed_started, &origin_id).await;
+    assert_eq!(origin_view.role, MeshNodeRole::EDGE);
+    assert_eq!(seed_view.role, MeshNodeRole::ORIGIN);
+
+    origin_started.stop().await;
+    seed_started.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn origin_outbound_only_pairs_when_seed_starts_late() {
+    let TwoNodePair {
+        mut origin,
+        mut edge,
+    } = two_node_pair();
+    assert_transport_inputs(&origin);
+    assert_transport_inputs(&edge);
+    assert!(
+        origin.config.role.is_origin() && !origin.config.role.is_edge(),
+        "fixture origin must be origin-only"
+    );
+
+    let udp_seed = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind seed udp port");
+    let seed_port = udp_seed.local_addr().expect("seed addr").port();
+    drop(udp_seed);
+
+    let seed_id = edge.node_id.clone();
+    let origin_id = origin.node_id.clone();
+
+    // Seed never dials the origin: outbound-only from the origin side.
+    edge.config.port = seed_port;
+    edge.config.seeds.clear();
+    edge.config.peers.clear();
+
+    use synvoid_mesh::config::MeshSeedNode;
+    origin.config.seeds = vec![MeshSeedNode {
+        address: format!("127.0.0.1:{seed_port}"),
+        node_id: Some(seed_id.clone()),
+        ..MeshSeedNode::default()
+    }];
+    origin.config.peers.clear();
+
+    // Origin starts first and finishes startup with zero connected peers and a
+    // bound QUIC server endpoint before the seed even exists.
+    let origin_config = origin.config;
+    let origin_started = start_node_with_policy(
+        origin_config.clone(),
+        MeshStartupPolicy::for_mesh_config(&origin_config),
+    )
+    .await
+    .expect("origin mesh startup");
+    assert_eq!(
+        origin_started.report.connected_peer_count, 0,
+        "seed has not started yet so origin must start with 0 peers"
+    );
+
+    // Delay the seed so origin's server endpoint is already live and any initial
+    // maintenance tick has run against the closed port before the seed binds.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let seed_config = edge.config;
+    let seed_started = start_node_with_policy(
+        seed_config.clone(),
+        MeshStartupPolicy::for_mesh_config(&seed_config),
+    )
+    .await
+    .expect("late seed mesh startup");
+
+    wait_for_registered_peer(&origin_started, &seed_id).await;
+    wait_for_registered_peer(&seed_started, &origin_id).await;
+
+    let origin_view = wait_for_peer(&origin_started, &seed_id).await;
+    let seed_view = wait_for_peer(&seed_started, &origin_id).await;
+    assert_eq!(origin_view.role, MeshNodeRole::EDGE);
+    assert_eq!(seed_view.role, MeshNodeRole::ORIGIN);
+
+    origin_started.stop().await;
+    seed_started.stop().await;
+}
+
+async fn start_node_with_policy(
+    config: MeshConfig,
+    policy: MeshStartupPolicy,
+) -> Result<StartedNode, synvoid_mesh::transport::MeshTransportError> {
+    ensure_crypto_provider();
+    let cfg = Arc::new(config);
+    let topology = Arc::new(MeshTopology::new(cfg.clone()));
+    let manager = Arc::new(MeshTransportManager::new(
+        cfg.clone(),
+        topology.clone(),
+        None,
+    ));
+    let proxy = Arc::new(MeshProxy::new(cfg.clone(), topology.clone(), None));
+    let pool = Arc::new(MeshBackendPool::new(proxy, topology.clone()));
+
+    initialize_mesh_transports(&cfg, manager.clone(), pool, None, None, true)
+        .await
+        .expect("mesh transports initialize");
+
+    let quic = manager
+        .get_quic_transport()
+        .expect("initialization must register the QUIC transport");
+
+    let report = quic.get_inner().start_with_policy(policy).await?;
+
+    let port = quic
+        .get_inner()
+        .get_actual_quic_port()
+        .await
+        .expect("a started transport must report its bound port");
+
+    Ok(StartedNode {
+        node_id: cfg.node_id(),
+        port,
+        topology,
+        quic,
+        report,
+        stopped: AtomicBool::new(false),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn handshake_establishes_and_records_peer() {
     let TwoNodePair { origin, edge } = two_node_pair();
     assert_transport_inputs(&origin);
