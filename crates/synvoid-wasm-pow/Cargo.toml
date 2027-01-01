@@ -12,6 +12,9 @@ wasm-opt = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+controlled-ml-kem1024 = []
+
 [dependencies]
 wasm-bindgen = "0.2"
 sha2.workspace = true

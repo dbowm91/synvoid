@@ -668,7 +668,11 @@ impl RuleFeedManager {
             return Err(format!("HTTP error: {}", response.status));
         }
 
-        let body_str = String::from_utf8_lossy(&response.body);
+        self.decode_verified_response(&response.body)
+    }
+
+    fn decode_verified_response(&self, body: &[u8]) -> Result<ParsedRules, String> {
+        let body_str = String::from_utf8_lossy(body);
         let feed_response: RuleFeedResponse =
             serde_json::from_str(&body_str).map_err(|e| format!("Failed to parse JSON: {}", e))?;
 
@@ -1597,6 +1601,51 @@ mod tests {
         assert!(payload.contains(r#""version":"1.0.0""#));
         // Original signature should NOT be in payload
         assert!(!payload.contains("somesig"));
+    }
+
+    #[test]
+    fn controlled_legacy_feed_authentication() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use ed25519_dalek::Signer;
+
+        let manager = test_manager(false, None);
+        let key = SigningKey::from_bytes(&[42u8; 32]);
+        let canonical = include_str!("fixtures/rule_feed_canonical.json");
+        let mut feed: RuleFeedResponse = serde_json::from_str(canonical).unwrap();
+        assert_eq!(
+            RuleFeedManager::create_payload_for_signature(&feed),
+            canonical
+        );
+
+        let signature = key.sign(canonical.as_bytes());
+        feed.signature = URL_SAFE_NO_PAD.encode(signature.to_bytes());
+        let wire = serde_json::to_vec(&feed).unwrap();
+        let verified = manager.decode_verified_response(&wire).unwrap();
+        assert_eq!(verified.version, "2.0.0");
+        assert_eq!(verified.timestamp, 1_700_000_000);
+        assert_eq!(
+            verified.rules.sqli.unwrap().patterns.unwrap(),
+            vec!["fixture-rule"]
+        );
+
+        feed.version = "3.0.0".to_string();
+        assert!(manager
+            .decode_verified_response(&serde_json::to_vec(&feed).unwrap())
+            .is_err());
+        feed.version = "2.0.0".to_string();
+        feed.signature = URL_SAFE_NO_PAD.encode([0u8; 4627]);
+        assert!(manager
+            .decode_verified_response(&serde_json::to_vec(&feed).unwrap())
+            .is_err());
+        feed.signature.clear();
+        assert!(manager
+            .decode_verified_response(&serde_json::to_vec(&feed).unwrap())
+            .is_err());
+        let other = SigningKey::from_bytes(&[43u8; 32]);
+        feed.signature = URL_SAFE_NO_PAD.encode(other.sign(canonical.as_bytes()).to_bytes());
+        assert!(manager
+            .decode_verified_response(&serde_json::to_vec(&feed).unwrap())
+            .is_err());
     }
 
     #[test]
