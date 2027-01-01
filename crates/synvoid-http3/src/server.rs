@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
 use tokio::time::{error::Elapsed, timeout_at, Instant as TokioInstant};
 
 use metrics::{counter, gauge};
@@ -168,9 +169,20 @@ impl Http3Server {
         let mut shutdown_rx = self_arc.shutdown_rx.resubscribe();
         let handshakes = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
         let sessions = Arc::new(Semaphore::new(session_cap));
+        let mut connections = JoinSet::new();
 
         loop {
             tokio::select! {
+                biased;
+                _ = shutdown_rx.recv() => {
+                    tracing::info!("HTTP/3 server received shutdown signal");
+                    break;
+                }
+                Some(result) = connections.join_next(), if !connections.is_empty() => {
+                    if let Err(e) = result {
+                        tracing::warn!("HTTP/3 connection task failed: {}", e);
+                    }
+                }
                 incoming = endpoint.accept() => {
                     match incoming {
                         Some(conn) => {
@@ -197,7 +209,7 @@ impl Http3Server {
                             let deadline = TokioInstant::now() + HANDSHAKE_TIMEOUT;
                             let s = self_arc.clone();
                             let sessions = Arc::clone(&sessions);
-                            tokio::spawn(async move {
+                            connections.spawn(async move {
                                 let connection = match run_handshake(permit, deadline, async move { conn.await }).await {
                                     Ok(Ok(connection)) => connection,
                                     Ok(Err(e)) => {
@@ -229,14 +241,15 @@ impl Http3Server {
                         }
                     }
                 }
-                _ = shutdown_rx.recv() => {
-                    tracing::info!("HTTP/3 server received shutdown signal");
-                    endpoint.close(0u32.into(), b"Server shutdown");
-                    break;
-                }
             }
         }
 
+        endpoint.close(0u32.into(), b"Server shutdown");
+        while let Some(result) = connections.join_next().await {
+            if let Err(e) = result {
+                tracing::warn!("HTTP/3 connection task failed: {}", e);
+            }
+        }
         tracing::info!("HTTP/3 server shutdown complete");
         Ok(())
     }
@@ -274,6 +287,7 @@ impl Http3Server {
             }
         }
 
+        let closed_connection = connection.clone();
         let server_builder = h3::server::builder();
         let mut h3_conn = server_builder
             .build(h3_quinn::Connection::new(connection))
@@ -289,11 +303,22 @@ impl Http3Server {
             opened();
         }
 
+        let mut requests = JoinSet::new();
         loop {
-            match h3_conn.accept().await {
+            while let Some(result) = requests.try_join_next() {
+                if let Err(e) = result {
+                    tracing::warn!("HTTP/3 request task failed: {}", e);
+                }
+            }
+            let accepted = tokio::select! {
+                biased;
+                _ = closed_connection.closed() => break,
+                accepted = h3_conn.accept() => accepted,
+            };
+            match accepted {
                 Ok(Some(resolver)) => {
                     let s = self.clone();
-                    tokio::spawn(async move {
+                    requests.spawn(async move {
                         if let Err(e) = s.handle_request(resolver, remote_addr).await {
                             tracing::debug!("HTTP/3 request error: {}", e);
                         }
@@ -311,6 +336,8 @@ impl Http3Server {
             }
         }
 
+        // Do not return session capacity until all owned request futures have dropped.
+        requests.shutdown().await;
         gauge!("synvoid.http3.connections").decrement(1.0);
         if let Some(closed) = self.connection_closed.as_ref() {
             closed();

@@ -1,5 +1,7 @@
 name: HTTP3 loopback session qualification
 on:
+  pull_request:
+    paths: ["crates/synvoid-http3/**", ".github/workflows/http3-wire-qualification.yml", "Cargo.lock"]
   push:
     branches: [work/http3-admin-qualification]
 permissions:

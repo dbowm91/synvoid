@@ -51,6 +51,7 @@ pub use server::Http3Server;
 mod tests {
     use super::*;
     use std::net::IpAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use synvoid_config::site::SiteAttackDetectionConfig;
     use synvoid_config::site::SiteBotConfig;
@@ -59,7 +60,27 @@ mod tests {
 
     /// Mock WAF that implements both `Http3RequestWaf` and `WafAccess`
     /// without depending on concrete root-owned `WafCore`.
-    struct MockWaf;
+    #[derive(Default)]
+    struct MockWaf {
+        held: Option<Arc<HeldRequest>>,
+        limiter: Option<Arc<ConnectionLimiter>>,
+    }
+
+    #[derive(Default)]
+    struct HeldRequest {
+        entered: tokio::sync::Notify,
+        active: AtomicUsize,
+        dropped: AtomicUsize,
+    }
+
+    struct HeldGuard(Arc<HeldRequest>);
+
+    impl Drop for HeldGuard {
+        fn drop(&mut self) {
+            self.0.active.fetch_sub(1, Ordering::SeqCst);
+            self.0.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 
     #[async_trait::async_trait]
     impl Http3RequestWaf for MockWaf {
@@ -68,7 +89,7 @@ mod tests {
             _site_id: Option<&str>,
             _ip: IpAddr,
             _method: &str,
-            _path: &str,
+            path: &str,
             _query: Option<&str>,
             _headers: &http::HeaderMap,
             _body: Option<&[u8]>,
@@ -77,6 +98,12 @@ mod tests {
             _site_bot_config: Option<&SiteBotConfig>,
             _site_attack_config: Option<&SiteAttackDetectionConfig>,
         ) -> WafDecision {
+            if let Some(held) = self.held.as_ref().filter(|_| path == "/held") {
+                held.active.fetch_add(1, Ordering::SeqCst);
+                let _guard = HeldGuard(held.clone());
+                held.entered.notify_one();
+                std::future::pending::<()>().await;
+            }
             WafDecision::Pass
         }
 
@@ -87,7 +114,7 @@ mod tests {
 
     impl synvoid_waf::access::WafAccess for MockWaf {
         fn connection_limiter(&self) -> Option<Arc<ConnectionLimiter>> {
-            None
+            self.limiter.clone()
         }
 
         fn is_over_bandwidth_limit(&self) -> bool {
@@ -138,6 +165,13 @@ mod tests {
             let (shutdown, rx) = tokio::sync::broadcast::channel(1);
             let closed = Arc::new(tokio::sync::Notify::new());
             let closed_callback = closed.clone();
+            let held = Arc::new(HeldRequest::default());
+            let callback_held = held.clone();
+            let limiter = ConnectionLimiter::new(synvoid_config::ConnectionLimitsConfig {
+                max_connections: 1,
+                ..Default::default()
+            });
+            let callback_limiter = limiter.clone();
             let mut main = synvoid_config::MainConfig::default();
             main.fallback.mode = "return_404".into();
             let router = synvoid_proxy::Router::new(&main, Default::default());
@@ -145,14 +179,21 @@ mod tests {
                 addr,
                 main.http3.clone(),
                 router,
-                Arc::new(MockWaf),
+                Arc::new(MockWaf {
+                    held: Some(held.clone()),
+                    limiter: Some(limiter.clone()),
+                }),
                 main,
                 rx,
             )
             .with_udp_socket(socket)
             .with_connection_callbacks(
                 Arc::new(|| {}),
-                Arc::new(move || closed_callback.notify_one()),
+                Arc::new(move || {
+                    assert_eq!(callback_held.active.load(Ordering::SeqCst), 0);
+                    assert_eq!(callback_limiter.active_connections(), 0);
+                    closed_callback.notify_one();
+                }),
             );
             let task = tokio::spawn(server.serve_with_session_cap(Arc::new(server_tls), 1));
 
@@ -197,10 +238,56 @@ mod tests {
             }
             first.close(0u8.into(), b"");
             closed.notified().await;
-            let third = get(&endpoint, addr).await;
+            async fn hold(
+                endpoint: &quinn::Endpoint,
+                addr: std::net::SocketAddr,
+                held: &HeldRequest,
+            ) -> quinn::Connection {
+                let conn = endpoint.connect(addr, "localhost").unwrap().await.unwrap();
+                let (mut driver, mut sender) =
+                    h3::client::new(h3_quinn::Connection::new(conn.clone()))
+                        .await
+                        .unwrap();
+                tokio::spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+                let mut stream = sender
+                    .send_request(
+                        http::Request::builder()
+                            .uri("https://localhost/held")
+                            .body(())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                stream.finish().await.unwrap();
+                held.entered.notified().await;
+                let watch = conn.clone();
+                tokio::spawn(async move {
+                    watch.closed().await;
+                    drop((sender, stream));
+                });
+                conn
+            }
+
+            let third = hold(&endpoint, addr, &held).await;
+            assert_eq!(held.active.load(Ordering::SeqCst), 1);
+            assert_eq!(limiter.active_connections(), 1);
             third.close(0u8.into(), b"");
+            closed.notified().await;
+            assert_eq!(held.dropped.load(Ordering::SeqCst), 1);
+
+            let fourth = get(&endpoint, addr).await;
+            fourth.close(0u8.into(), b"");
+            closed.notified().await;
+
+            let fifth = hold(&endpoint, addr, &held).await;
+            assert_eq!(held.active.load(Ordering::SeqCst), 1);
+            assert_eq!(limiter.active_connections(), 1);
             shutdown.send(()).unwrap();
             task.await.unwrap().unwrap();
+            assert_eq!(held.active.load(Ordering::SeqCst), 0);
+            assert_eq!(held.dropped.load(Ordering::SeqCst), 2);
+            assert_eq!(limiter.active_connections(), 0);
+            fifth.closed().await;
         })
         .await
         .expect("ordinary loopback HTTP/3 scenario completed within deadline");
@@ -211,7 +298,7 @@ mod tests {
     /// architectural boundary from silently regressing.
     #[test]
     fn mock_waf_satisfies_http3_waf_backend() {
-        let waf: Arc<dyn Http3WafBackend> = Arc::new(MockWaf);
+        let waf: Arc<dyn Http3WafBackend> = Arc::new(MockWaf::default());
         assert!(!waf.is_over_bandwidth_limit());
         assert!(waf.connection_limiter().is_none());
         assert!(waf.streaming().is_none());
@@ -221,7 +308,7 @@ mod tests {
     /// trait object and calling methods on it.
     #[test]
     fn http3_waf_backend_is_object_safe() {
-        let waf: Arc<dyn Http3WafBackend> = Arc::new(MockWaf);
+        let waf: Arc<dyn Http3WafBackend> = Arc::new(MockWaf::default());
         let _ = waf.connection_limiter();
         let _ = waf.is_over_bandwidth_limit();
         let _ = waf.streaming();
@@ -236,7 +323,7 @@ mod tests {
     #[test]
     fn http3_waf_backend_does_not_use_concrete_waf_core() {
         use std::any::type_name;
-        let _waf: Arc<dyn Http3WafBackend> = Arc::new(MockWaf);
+        let _waf: Arc<dyn Http3WafBackend> = Arc::new(MockWaf::default());
         // The concrete type behind the trait object must NOT be WafCore.
         // If someone accidentally wires WafCore directly, this assertion
         // will catch it because type_name returns the concrete type.
