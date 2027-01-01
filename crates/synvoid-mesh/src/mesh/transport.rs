@@ -2766,10 +2766,7 @@ impl MeshTransport {
         self.check_startup_failure_hook(StartupFailurePoint::DuringPeerConnect)
             .await?;
         if !self.config.peers.is_empty() {
-            match self
-                .startup_bounded_connect_to_peers(stage, policy)
-                .await
-            {
+            match self.startup_bounded_connect_to_peers(stage, policy).await {
                 Ok(()) => {}
                 Err(e) => {
                     if policy.require_configured_peers {
