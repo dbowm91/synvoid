@@ -5437,32 +5437,50 @@ impl MeshTransport {
             (None, None)
         };
 
-        // Generate Ed25519 signature for global node authentication
-        let global_node_auth_sig = if self.config.role.is_global() {
+        // Generate Ed25519 Hello signature for roles whose peer validation
+        // requires proof of private-key possession (GLOBAL and ORIGIN).
+        let (global_node_auth_sig, hello_timestamp) = if self.config.role.is_origin() {
             if let Some(sk) = self.config.signing_key() {
                 if sk.len() == 32 {
                     let mut key_bytes = [0u8; 32];
                     key_bytes.copy_from_slice(sk);
-                    match crate::peer_auth::generate_global_node_auth(
-                        &self.config.node_id(),
-                        &key_bytes,
-                    ) {
-                        Ok((sig, _ts)) => Some(sig.into()),
+                    match crate::peer_auth::generate_origin_node_auth(&node_id, &key_bytes) {
+                        Ok((sig, ts)) => (Some(sig.into()), ts),
                         Err(e) => {
-                            tracing::warn!("Failed to generate global node auth signature: {}", e);
-                            None
+                            tracing::warn!("Failed to generate origin node auth signature: {}", e);
+                            (None, MeshMessage::generate_timestamp())
                         }
                     }
                 } else {
                     tracing::warn!("Signing key has invalid length for Ed25519: {}", sk.len());
-                    None
+                    (None, MeshMessage::generate_timestamp())
+                }
+            } else {
+                tracing::warn!("No signing key available for origin node authentication");
+                (None, MeshMessage::generate_timestamp())
+            }
+        } else if self.config.role.is_global() {
+            if let Some(sk) = self.config.signing_key() {
+                if sk.len() == 32 {
+                    let mut key_bytes = [0u8; 32];
+                    key_bytes.copy_from_slice(sk);
+                    match crate::peer_auth::generate_global_node_auth(&node_id, &key_bytes) {
+                        Ok((sig, ts)) => (Some(sig.into()), ts),
+                        Err(e) => {
+                            tracing::warn!("Failed to generate global node auth signature: {}", e);
+                            (None, MeshMessage::generate_timestamp())
+                        }
+                    }
+                } else {
+                    tracing::warn!("Signing key has invalid length for Ed25519: {}", sk.len());
+                    (None, MeshMessage::generate_timestamp())
                 }
             } else {
                 tracing::warn!("No signing key available for global node authentication");
-                None
+                (None, MeshMessage::generate_timestamp())
             }
         } else {
-            None
+            (None, MeshMessage::generate_timestamp())
         };
 
         let hello = MeshMessage::Hello {
@@ -5479,7 +5497,7 @@ impl MeshTransport {
             auth_token: None,
             network_id: self.config.network_id.clone().map(|s| s.into()),
             global_node_key: global_node_auth_sig,
-            timestamp: Some(MeshMessage::generate_timestamp()),
+            timestamp: Some(hello_timestamp),
             nonce: Some(MeshMessage::generate_nonce()),
             is_trusted: self.config.is_trusted_node(),
             quic_port,
