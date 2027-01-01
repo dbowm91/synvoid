@@ -1,7 +1,7 @@
 name: SynVoid EggFetch egress qualification
 on:
   push:
-    branches: [work/eggfetch-0-5-pqc-egress, work/integrated-eggfetch-eggserve-registry-adoption]
+    branches: [work/eggfetch-0-5-pqc-egress, work/integrated-eggfetch-eggserve-registry-adoption, work/integrated-production-qualification]
     paths:
       - .github/workflows/eggfetch-egress-qualification.yml
       - Cargo.toml

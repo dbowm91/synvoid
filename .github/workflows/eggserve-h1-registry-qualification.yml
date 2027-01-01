@@ -1,7 +1,7 @@
 name: SynVoid EggServe H1 registry qualification
 on:
   push:
-    branches: [work/eggserve-0-5-h1-adoption, work/integrated-eggfetch-eggserve-registry-adoption]
+    branches: [work/eggserve-0-5-h1-adoption, work/integrated-eggfetch-eggserve-registry-adoption, work/integrated-production-qualification]
     paths:
       - .github/workflows/eggserve-h1-registry-qualification.yml
       - Cargo.toml
