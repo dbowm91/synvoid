@@ -28,21 +28,19 @@ rustls = { version = "0.23", features = ["prefer-post-quantum", "aws-lc-rs"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = "1"
 webpki-roots = "0.26"
-# Phase 58: eggfetch qualification lane (originally pinned to 0.2.0; moved
-# forward to 0.2.1 by Phase 102 — same production eggfetch-core surface, the
-# upstream 0.2.1 release changes only release identity in the manifest).
-# Narrow native H1/H2 + Rustls profile only. No http3/proxy/cookies/compression/
-# redirect-retry policy: SynVoid keeps retry/upstream/WAF/cache/auth/compression/
-# redirect/QUIC-tunnel policy above transport. Pinned exactly during
-# qualification (pre-1.0 line).
+# Narrow native H1/H2 + Rustls profile. Keep SynVoid's retry, routing,
+# WAF, cache, auth, compression, redirects, and QUIC policy above transport.
+# Retain upstream stock PQ key-exchange capability with defaults disabled.
+eggnet-tls = { version = "=0.2.7", default-features = false, features = ["pqc"] }
 [dependencies.eggfetch-core]
-version = "=0.2.1"
+version = "=0.5.0"
 default-features = false
 features = [
     "native-http1",
     "native-http2",
     "tls-rustls",
     "tls-native-roots",
+    "tls-aws-lc-pqc",
 ]
 
 [target.'cfg(unix)'.dependencies]

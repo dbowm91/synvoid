@@ -82,9 +82,7 @@ pub(crate) fn build_tls_config(
     skip_verify: bool,
     skip_verify_reason: Option<&str>,
 ) -> rustls::ClientConfig {
-    use rustls::crypto::aws_lc_rs;
-
-    let provider = Arc::new(aws_lc_rs::default_provider());
+    let provider = crate::eggfetch_policy::eggfetch_crypto_provider();
     let provider_for_fallback = provider.clone();
 
     // Log crypto provider capabilities at first build

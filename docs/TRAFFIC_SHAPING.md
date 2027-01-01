@@ -133,6 +133,26 @@ connection_burst = 10
 | `connection.connection_queue_size` | inherit | Site queue depth |
 | `connection.connection_burst` | inherit | Site burst allowance |
 
+### Request admission accounting
+
+The global and global-per-IP connection counters account for active HTTP
+requests. Once routing identifies a configured site, configured site limits
+attribute the existing request lease to that site instead of obtaining a
+second global slot. A site's per-IP limit is local to that site and does not
+increase the global per-IP allowance. Aliases of one configured site share its
+site budget.
+
+For HTTP/1 and HTTP/2, the request lease remains held through WAF and backend
+response production, including a pending streaming response. It is returned
+when the response body completes, reports an error, or is dropped (for example,
+a disconnected client). This measures application response production, not the
+last byte transmitted by the socket or the lifetime of an upgraded WebSocket.
+HTTP/3 holds the lease through request dispatch; its site attribution currently
+occurs after body/WAF processing. Its initial global IP identifies the QUIC
+transport peer; site per-IP accounting uses the resolved trusted client IP.
+These limits do not cap pre-SNI TLS handshakes or provide a reserved minimum
+capacity for every site across listeners.
+
 ## Use Cases
 
 ### Use Case 1: Prevent Single Site Dominance

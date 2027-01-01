@@ -109,7 +109,7 @@ pub async fn handle_http3_streaming_upstream_pass<W>(
     path: &str,
     method: &Method,
     headers: &HeaderMap,
-    host: &str,
+    _host: &str,
     client_ip: IpAddr,
     request_stream: &mut W,
     max_request_size: usize,
@@ -244,7 +244,7 @@ where
     if streamed_body_len > 0 {
         if let Some(bw) = bandwidth {
             bw.record_ingress(streamed_body_len as u64, BandwidthProtocol::Http3);
-            bw.record_site_ingress(host, streamed_body_len as u64);
+            bw.record_site_ingress(route_target.site_id.as_ref(), streamed_body_len as u64);
         }
     }
 
@@ -309,7 +309,7 @@ where
                                         BandwidthProtocol::Http3,
                                         EgressDirection::Proxied,
                                     );
-                                    bw.record_site_egress(host, data_len);
+                                    bw.record_site_egress(route_target.site_id.as_ref(), data_len);
                                 }
                             }
                         }

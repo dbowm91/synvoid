@@ -81,6 +81,26 @@ pub use crate::transport_core::{
 
 pub use crate::transport_types::{MeshGlobalRateLimiter, MeshPeerConnection};
 
+struct ResponseProgress<'a, R> {
+    reader: R,
+    started: &'a mut bool,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for ResponseProgress<'_, R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let result = std::pin::Pin::new(&mut self.reader).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            *self.started = true;
+        }
+        result
+    }
+}
+
 // SAFETY_REASON: Reserved for future protocol handling
 #[allow(dead_code)]
 pub(crate) const MAX_PENDING_CONNECTIONS: usize = 100;
@@ -879,6 +899,237 @@ pub fn authenticate_inbound_hello(
         // already rejected a role that the allowlist does not grant.
         trusted: allowlisted,
     })
+}
+
+// Current edge compatibility path still buffers the final body. Preserve
+// failure and response-byte evidence until the fallible streaming API exists.
+async fn read_tracked_edge_response<R: tokio::io::AsyncRead + Unpin>(
+    stream: R,
+    is_head: bool,
+    header_timeout: Duration,
+    body_timeout: Duration,
+    header_cap: usize,
+    trailer_cap: usize,
+) -> Result<Response<BoxBody<Bytes, Infallible>>, MeshTransportError> {
+    let mut started = false;
+    let result = read_buffered_edge_response(
+        ResponseProgress {
+            reader: stream,
+            started: &mut started,
+        },
+        is_head,
+        header_timeout,
+        body_timeout,
+        header_cap,
+        trailer_cap,
+    )
+    .await;
+    result.map_err(|e| {
+        if started {
+            MeshTransportError::ResponseStarted(e.to_string())
+        } else {
+            e
+        }
+    })
+}
+
+async fn read_buffered_edge_response<R: tokio::io::AsyncRead + Unpin>(
+    mut stream: R,
+    is_head: bool,
+    header_timeout: Duration,
+    body_timeout: Duration,
+    header_cap: usize,
+    trailer_cap: usize,
+) -> Result<Response<BoxBody<Bytes, Infallible>>, MeshTransportError> {
+    use http_body_util::BodyExt;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let head = crate::transport_peer::read_http_response_sequence(
+        &mut stream,
+        header_timeout,
+        header_timeout,
+        header_cap,
+    )
+    .await
+    .map_err(|_| {
+        MeshTransportError::ReceiveFailed("Invalid or incomplete mesh response head".to_string())
+    })?;
+    let mut response_builder = hyper::Response::builder().status(head.status_code);
+    let headers = std::str::from_utf8(&head.header_bytes).map_err(|_| {
+        MeshTransportError::ReceiveFailed("Invalid mesh response header encoding".to_string())
+    })?;
+    for line in headers
+        .split("\r\n")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+    {
+        let (name, value) = line.split_once(':').ok_or_else(|| {
+            MeshTransportError::ReceiveFailed("Invalid mesh response header".to_string())
+        })?;
+        response_builder = response_builder.header(name.trim(), value.trim());
+    }
+    let no_body = is_head || head.status_code == 204 || head.status_code == 304;
+    if no_body {
+        if !head.body_prefix.is_empty() {
+            return Err(MeshTransportError::ReceiveFailed(
+                "Unexpected mesh response body".to_string(),
+            ));
+        }
+        let n = tokio::time::timeout(body_timeout, stream.read(&mut [0u8; 1]))
+            .await
+            .map_err(|_| MeshTransportError::Timeout)?
+            .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+        if n != 0 {
+            return Err(MeshTransportError::ReceiveFailed(
+                "Unexpected mesh response body".to_string(),
+            ));
+        }
+        return response_builder
+            .body(http_body_util::Full::new(Bytes::new()).boxed())
+            .map_err(|_| {
+                MeshTransportError::ReceiveFailed("Invalid mesh response headers".to_string())
+            });
+    }
+    if head.body_encoding == crate::transport_peer::HttpResponseBodyEncoding::None {
+        return Err(MeshTransportError::ReceiveFailed(
+            "Ambiguous mesh response framing".to_string(),
+        ));
+    }
+    let chunked = head.chunked;
+    let content_length = head.content_length;
+    let mut reader =
+        BufReader::with_capacity(4096, std::io::Cursor::new(head.body_prefix).chain(stream));
+
+    let response_body = tokio::time::timeout(body_timeout, async {
+        let response_body = if chunked {
+            let mut body = Vec::new();
+            loop {
+                let mut size_line = String::new();
+                (&mut reader)
+                    .take(trailer_cap as u64)
+                    .read_line(&mut size_line)
+                    .await
+                    .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+                let size_token = size_line
+                    .strip_suffix("\r\n")
+                    .and_then(|line| line.split(';').next())
+                    .filter(|token| {
+                        !token.is_empty() && token.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .ok_or_else(|| {
+                        MeshTransportError::ReceiveFailed("Invalid mesh chunk size".to_string())
+                    })?;
+                let size = usize::from_str_radix(size_token, 16).map_err(|_| {
+                    MeshTransportError::ReceiveFailed("Invalid mesh chunk size".to_string())
+                })?;
+                if size == 0 {
+                    let mut remaining = trailer_cap;
+                    loop {
+                        let mut trailer = Vec::new();
+                        let n = (&mut reader)
+                            .take(remaining as u64)
+                            .read_until(b'\n', &mut trailer)
+                            .await
+                            .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+                        if n == 0 || !trailer.ends_with(b"\r\n") {
+                            return Err(MeshTransportError::ReceiveFailed(
+                                "Incomplete mesh response trailer".to_string(),
+                            ));
+                        }
+                        remaining -= n;
+                        if trailer == b"\r\n" {
+                            break;
+                        }
+                        if !trailer.contains(&b':') {
+                            return Err(MeshTransportError::ReceiveFailed(
+                                "Invalid mesh response trailer".to_string(),
+                            ));
+                        }
+                    }
+                    break;
+                }
+                if body.len().saturating_add(size) > MAX_HTTP_BODY_SIZE {
+                    return Err(MeshTransportError::ReceiveFailed(format!(
+                        "Chunked body too large: exceeds {} bytes",
+                        MAX_HTTP_BODY_SIZE
+                    )));
+                }
+                let mut chunk = vec![0u8; size];
+                reader
+                    .read_exact(&mut chunk)
+                    .await
+                    .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+                body.extend_from_slice(&chunk);
+                let mut crlf = [0u8; 2];
+                reader
+                    .read_exact(&mut crlf)
+                    .await
+                    .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+                if crlf != *b"\r\n" {
+                    return Err(MeshTransportError::ReceiveFailed(
+                        "Invalid mesh chunk delimiter".to_string(),
+                    ));
+                }
+            }
+            body
+        } else if let Some(len) = content_length {
+            if len > MAX_HTTP_BODY_SIZE {
+                return Err(MeshTransportError::ReceiveFailed(format!(
+                    "Content-Length too large: {} bytes (max {})",
+                    len, MAX_HTTP_BODY_SIZE
+                )));
+            }
+            let mut body = vec![0u8; len];
+            reader
+                .read_exact(&mut body)
+                .await
+                .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+            body
+        } else {
+            let mut body = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if body.len().saturating_add(n) > MAX_HTTP_BODY_SIZE {
+                            return Err(MeshTransportError::ReceiveFailed(format!(
+                                "Response body too large: exceeds {} bytes",
+                                MAX_HTTP_BODY_SIZE
+                            )));
+                        }
+                        body.extend_from_slice(&buf[..n]);
+                    }
+                    Err(e) => return Err(MeshTransportError::ReceiveFailed(e.to_string())),
+                }
+            }
+            body
+        };
+
+        // Exactly one response per QUIC stream. A declared body followed by
+        // more bytes, a reset, or a missing FIN is not a successful response.
+        if chunked || content_length.is_some() {
+            let n = reader
+                .read(&mut [0u8; 1])
+                .await
+                .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+            if n != 0 {
+                return Err(MeshTransportError::ReceiveFailed(
+                    "Unexpected bytes after mesh response".to_string(),
+                ));
+            }
+        }
+        Ok::<_, MeshTransportError>(response_body)
+    })
+    .await
+    .map_err(|_| MeshTransportError::Timeout)??;
+
+    let full_body = http_body_util::Full::new(Bytes::from(response_body));
+    let boxed_body: BoxBody<Bytes, Infallible> = full_body.boxed();
+    let response = response_builder
+        .body(boxed_body)
+        .map_err(|e| MeshTransportError::SendFailed(format!("{:?}", e)))?;
+
+    Ok(response)
 }
 
 impl MeshTransport {
@@ -6627,165 +6878,20 @@ impl MeshTransport {
             MeshTransportError::SendFailed(format!("Failed to finish request stream: {:?}", e))
         })?;
 
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-        let mut reader = BufReader::with_capacity(4096, &mut recv_stream);
-
-        let mut response_headers = String::new();
-        let mut content_length: Option<usize> = None;
-        let mut chunked = false;
-
-        // A disappeared peer may leave QUIC alive until its connection idle
-        // timeout. Bound the response-head wait independently of that timer.
-        let header_deadline = tokio::time::Instant::now()
-            + Duration::from_secs(self.config.connection.peer_message_timeout_secs.max(1));
-        loop {
-            let mut line = String::new();
-            let bytes_read = tokio::time::timeout_at(header_deadline, reader.read_line(&mut line))
-                .await
-                .map_err(|_| MeshTransportError::Timeout)?
-                .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
-            if bytes_read == 0 {
-                let reason = if response_headers.is_empty() {
-                    "Mesh peer closed HTTP proxy stream before sending response headers"
-                } else {
-                    "Mesh peer closed HTTP proxy stream before completing response headers"
-                };
-                return Err(MeshTransportError::ReceiveFailed(reason.to_string()));
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                if response_headers.is_empty() {
-                    return Err(MeshTransportError::ReceiveFailed(
-                        "Mesh peer sent empty HTTP response head".to_string(),
-                    ));
-                }
-                break;
-            }
-            if trimmed.to_lowercase().starts_with("content-length:") {
-                content_length = Some(
-                    trimmed
-                        .split(':')
-                        .nth(1)
-                        .unwrap_or("")
-                        .trim()
-                        .parse()
-                        .unwrap_or(0),
-                );
-            }
-            if trimmed.to_lowercase().starts_with("transfer-encoding:")
-                && trimmed.to_lowercase().contains("chunked")
-            {
-                chunked = true;
-            }
-            response_headers.push_str(trimmed);
-            response_headers.push_str("\r\n");
-        }
-        response_headers.push_str("\r\n");
-
-        let status_line = response_headers.lines().next().ok_or_else(|| {
-            MeshTransportError::ReceiveFailed(
-                "Mesh peer returned empty HTTP response status line".to_string(),
-            )
-        })?;
-        let mut status_parts = status_line.split_whitespace();
-        let version = status_parts.next().unwrap_or("");
-        let status_code = status_parts
-            .next()
-            .and_then(|code| code.parse::<u16>().ok())
-            .filter(|code| version.starts_with("HTTP/") && (100..=599).contains(code))
-            .ok_or_else(|| {
-                MeshTransportError::ReceiveFailed(format!(
-                    "Invalid HTTP status line from mesh peer: {:?}",
-                    status_line
-                ))
-            })?;
-
-        let mut response_builder = hyper::Response::builder().status(status_code);
-
-        for line in response_headers.lines().skip(1) {
-            if let Some((name, value)) = line.split_once(':') {
-                response_builder = response_builder.header(name.trim(), value.trim());
-            }
-        }
-
-        let response_body = if chunked {
-            let mut body = Vec::new();
-            loop {
-                let mut size_line = String::new();
-                reader
-                    .read_line(&mut size_line)
-                    .await
-                    .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
-                let size = usize::from_str_radix(size_line.trim(), 16).unwrap_or(0);
-                if size == 0 {
-                    break;
-                }
-                if body.len().saturating_add(size) > MAX_HTTP_BODY_SIZE {
-                    return Err(MeshTransportError::ReceiveFailed(format!(
-                        "Chunked body too large: exceeds {} bytes",
-                        MAX_HTTP_BODY_SIZE
-                    )));
-                }
-                let mut chunk = vec![0u8; size];
-                reader
-                    .read_exact(&mut chunk)
-                    .await
-                    .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
-                body.extend_from_slice(&chunk);
-                let mut crlf = [0u8; 2];
-                reader
-                    .read_exact(&mut crlf)
-                    .await
-                    .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
-            }
-            body
-        } else if let Some(len) = content_length {
-            if len > MAX_HTTP_BODY_SIZE {
-                return Err(MeshTransportError::ReceiveFailed(format!(
-                    "Content-Length too large: {} bytes (max {})",
-                    len, MAX_HTTP_BODY_SIZE
-                )));
-            }
-            let mut body = vec![0u8; len];
-            reader
-                .read_exact(&mut body)
-                .await
-                .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
-            body
-        } else {
-            let mut body = Vec::new();
-            let mut buf = [0u8; 8192];
-            loop {
-                if body.len() >= MAX_HTTP_BODY_SIZE {
-                    return Err(MeshTransportError::ReceiveFailed(format!(
-                        "Response body too large: exceeds {} bytes",
-                        MAX_HTTP_BODY_SIZE
-                    )));
-                }
-                match reader.read(&mut buf).await {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if body.len().saturating_add(n) > MAX_HTTP_BODY_SIZE {
-                            return Err(MeshTransportError::ReceiveFailed(format!(
-                                "Response body too large: exceeds {} bytes",
-                                MAX_HTTP_BODY_SIZE
-                            )));
-                        }
-                        body.extend_from_slice(&buf[..n]);
-                    }
-                    Err(_) => break,
-                }
-            }
-            body
-        };
-
-        let full_body = http_body_util::Full::new(Bytes::from(response_body));
-        let boxed_body: BoxBody<Bytes, Infallible> = full_body.boxed();
-        let response = response_builder
-            .body(boxed_body)
-            .map_err(|e| MeshTransportError::SendFailed(format!("{:?}", e)))?;
-
-        Ok(response)
+        read_tracked_edge_response(
+            &mut recv_stream,
+            method == "HEAD",
+            Duration::from_secs(self.config.connection.peer_message_timeout_secs.max(1)),
+            Duration::from_secs(
+                self.config
+                    .connection
+                    .peer_http_response_body_total_timeout_secs
+                    .max(1),
+            ),
+            self.config.connection.max_peer_http_response_header_bytes,
+            self.config.connection.max_peer_http_response_trailer_bytes,
+        )
+        .await
     }
 
     fn check_rate_limit(&self) -> bool {
@@ -6932,6 +7038,216 @@ mod tests {
     use crate::mesh::topology::MeshTopology;
     use crate::mesh::transport::MeshTransport;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn mesh_edge_read_failure_seals_actual_provider_walk() {
+        use super::{read_tracked_edge_response, MeshTransportError};
+        use crate::proxy::{walk_providers_in_order, ProviderAttempt};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        use tokio::io::AsyncWriteExt;
+
+        for (method, initial, expected) in [
+            (
+                http::Method::GET,
+                &b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nabc"[..],
+                1,
+            ),
+            (http::Method::GET, &b""[..], 2),
+            (http::Method::POST, &b""[..], 1),
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let providers = ["first", "second"].map(|name| crate::protocol::ProviderInfo {
+                node_id: name.to_string(),
+                upstream_url: String::new(),
+                waf_policy: None,
+                hops: 0,
+                ttl: Duration::from_secs(60),
+                score: 1.0,
+                priority_tier: 1,
+                tier_claim: None,
+                org_id: None,
+                mesh_name: None,
+            });
+            let walk = walk_providers_in_order(providers.into(), &method, |_| {
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let wire = if call == 0 {
+                        initial
+                    } else {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+                    };
+                    let (mut peer, edge) = tokio::io::duplex(256);
+                    peer.write_all(wire).await.unwrap();
+                    peer.shutdown().await.unwrap();
+                    match read_tracked_edge_response(
+                        edge,
+                        false,
+                        Duration::from_secs(1),
+                        Duration::from_secs(1),
+                        256,
+                        64,
+                    )
+                    .await
+                    {
+                        Ok(response) => ProviderAttempt::Succeeded(response.status()),
+                        Err(error) => ProviderAttempt::Failed {
+                            response_started: matches!(
+                                error,
+                                MeshTransportError::ResponseStarted(_)
+                            ),
+                            error,
+                        },
+                    }
+                }
+            })
+            .await;
+            assert_eq!(calls.load(Ordering::SeqCst), expected);
+            assert_eq!(walk.selected.is_some(), expected == 2);
+            assert_eq!(
+                matches!(walk.failures[0].1, MeshTransportError::ResponseStarted(_)),
+                !initial.is_empty()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mesh_edge_read_rejects_partial_head_and_bad_chunk_and_deadline() {
+        use super::{read_tracked_edge_response, MeshTransportError};
+        use std::time::Duration;
+        use tokio::io::AsyncWriteExt;
+        for wire in [
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 2"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXX0\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nx"[..],
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nxx"[..],
+            &b"HTTP/1.1 200 OK\r\n\r\nambiguous"[..],
+        ] {
+            let (mut peer, edge) = tokio::io::duplex(256);
+            peer.write_all(wire).await.unwrap();
+            peer.shutdown().await.unwrap();
+            let result = read_tracked_edge_response(
+                edge,
+                false,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                256,
+                64,
+            )
+            .await;
+            assert!(matches!(
+                result,
+                Err(MeshTransportError::ResponseStarted(_))
+            ));
+        }
+        let (mut peer, edge) = tokio::io::duplex(256);
+        peer.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npartial")
+            .await
+            .unwrap();
+        let result = read_tracked_edge_response(
+            edge,
+            false,
+            Duration::from_secs(1),
+            Duration::from_millis(50),
+            256,
+            64,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(MeshTransportError::ResponseStarted(_))
+        ));
+        drop(peer);
+    }
+
+    #[tokio::test]
+    async fn mesh_edge_read_clean_fin_is_distinct_from_reset() {
+        use super::{read_tracked_edge_response, MeshTransportError};
+        use http_body_util::BodyExt;
+        use std::{
+            io,
+            pin::Pin,
+            task::{Context, Poll},
+            time::Duration,
+        };
+        use tokio::io::{AsyncRead, ReadBuf};
+
+        // A deterministic read error models a receive reset after a complete
+        // prefix; the separate two-node QUIC test exercises the real reset path.
+        struct ResetAfter(&'static [u8]);
+        impl AsyncRead for ResetAfter {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                if self.0.is_empty() {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        "fixture reset",
+                    )));
+                }
+                let n = buf.remaining().min(self.0.len());
+                buf.put_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Poll::Ready(Ok(()))
+            }
+        }
+        for (wire, head, expected) in [
+            (
+                &b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabc"[..],
+                false,
+                &b"abc"[..],
+            ),
+            (
+                &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"[..],
+                false,
+                &b"abc"[..],
+            ),
+            (
+                &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n"[..],
+                false,
+                &b"abc"[..],
+            ),
+            (
+                &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n"[..],
+                true,
+                &b""[..],
+            ),
+        ] {
+            let complete = read_tracked_edge_response(
+                wire,
+                head,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                256,
+                64,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                complete
+                    .into_body()
+                    .collect()
+                    .await
+                    .unwrap()
+                    .to_bytes()
+                    .as_ref(),
+                expected
+            );
+            let reset = read_tracked_edge_response(
+                ResetAfter(wire),
+                head,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                256,
+                64,
+            )
+            .await;
+            assert!(matches!(reset, Err(MeshTransportError::ResponseStarted(_))));
+        }
+    }
 
     #[test]
     fn mesh_tls_mode_requires_identity_for_strict() {

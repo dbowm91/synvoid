@@ -652,6 +652,91 @@ async fn differential_tls_custom_ca() {
 }
 
 #[tokio::test]
+async fn differential_tls_stock_hybrid_and_classical_fallback() {
+    use rustls::NamedGroup;
+
+    // The restricted peer makes the negotiated KEM unambiguous on both actual
+    // transport lanes. These ordinary policies retain certificate validation.
+    for expected in [NamedGroup::X25519MLKEM768, NamedGroup::X25519] {
+        let (pem, der, key) = rcgen_for(vec!["localhost".to_string()]);
+        let ca = ca_file_for(&pem);
+        let tls = tls_with_ca(&ca);
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups.retain(|group| group.name() == expected);
+        assert_eq!(provider.kx_groups.len(), 1);
+        let mut cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls::pki_types::CertificateDer::from(der)],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(key),
+                ),
+            )
+            .unwrap();
+        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut actual = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let stream = acceptor.accept(stream).await.unwrap();
+                actual.push(
+                    stream
+                        .get_ref()
+                        .1
+                        .negotiated_key_exchange_group()
+                        .unwrap()
+                        .name(),
+                );
+                let svc = service_fn(|_req: Request<Incoming>| async {
+                    Ok::<_, hyper::Error>(ok_text("verified-tls"))
+                });
+                http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await
+                    .unwrap();
+            }
+            actual
+        });
+        let url = format!("https://localhost:{}/", addr.port());
+        let legacy = legacy_buffered(
+            &legacy_client(&tls),
+            Method::GET,
+            &url,
+            None,
+            http::HeaderMap::new(),
+            Some(Duration::from_secs(10)),
+            None,
+        )
+        .await
+        .unwrap();
+        let eggfetch = egg_buffered(
+            &egg_lane(&tls),
+            Method::GET,
+            &url,
+            None,
+            http::HeaderMap::new(),
+            Some(Duration::from_secs(10)),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_same_observable(&legacy, &eggfetch, "x-probe-echo");
+        assert_eq!(eggfetch.body.as_ref(), b"verified-tls");
+        let actual = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual, vec![expected, expected]);
+    }
+}
+
+#[tokio::test]
 async fn differential_tls_failures_agree() {
     let (pem, der, key) = rcgen_for(vec!["localhost".to_string()]);
     let ca = ca_file_for(&pem);

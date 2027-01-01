@@ -200,6 +200,7 @@ where
     } = ctx;
 
     let PreparedRequest {
+        conn_guard,
         upgrade,
         target,
         parts,
@@ -370,7 +371,10 @@ where
             WorkerInlineCpuPhase::BufferedWaf,
             buffered_waf_started_at,
         );
-        return Ok(into_wire_response(response));
+        return Ok(crate::traffic_control::hold_wire_response(
+            into_wire_response(response),
+            conn_guard,
+        ));
     }
     record_inline_phase(
         &metrics,
@@ -501,7 +505,9 @@ where
         request_log_sink.get().cloned(),
     );
 
-    Ok(response)
+    Ok(crate::traffic_control::hold_wire_response(
+        response, conn_guard,
+    ))
 }
 
 /// Select the buffered body slice passed to full WAF inspection.

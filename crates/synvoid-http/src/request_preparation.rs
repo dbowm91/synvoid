@@ -439,6 +439,7 @@ where
 }
 
 pub struct PreparedRequest {
+    pub(crate) conn_guard: Option<ConnectionTokenGuard>,
     pub upgrade: Option<Box<dyn UpgradeCapability>>,
     pub target: RouteTarget,
     pub parts: http::request::Parts,
@@ -652,6 +653,7 @@ where
 
     Ok(RequestPreparationOutcome::Continue(Box::new(
         PreparedRequest {
+            conn_guard: None,
             upgrade,
             target,
             parts,
@@ -710,7 +712,7 @@ where
     let site_max_connections = site_traffic_config.max_connections;
     let site_max_per_ip = site_traffic_config.max_connections_per_ip;
     let connection_limiter = waf.connection_limiter();
-    if let Some(guard) = conn_guard {
+    if let Some(guard) = conn_guard.as_ref() {
         if let Err(e) = guard
             .maybe_enforce_site_connection_limits(
                 connection_limiter.as_ref(),
@@ -831,11 +833,13 @@ where
     {
         StreamingRequestFastPathOutcome::Continue(body) => body,
         StreamingRequestFastPathOutcome::Respond(response) => {
-            return Ok(RequestPreparationOutcome::Respond(response));
+            return Ok(RequestPreparationOutcome::Respond(response.map(|body| {
+                crate::traffic_control::hold_box_body(body, conn_guard)
+            })));
         }
     };
 
-    finalize_request_preparation(
+    let outcome = finalize_request_preparation(
         upgrade,
         target,
         parts,
@@ -854,7 +858,16 @@ where
         alt_svc,
         on_final_log,
     )
-    .await
+    .await?;
+    Ok(match outcome {
+        RequestPreparationOutcome::Continue(mut prepared) => {
+            prepared.conn_guard = conn_guard;
+            RequestPreparationOutcome::Continue(prepared)
+        }
+        RequestPreparationOutcome::Respond(response) => RequestPreparationOutcome::Respond(
+            response.map(|body| crate::traffic_control::hold_box_body(body, conn_guard)),
+        ),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

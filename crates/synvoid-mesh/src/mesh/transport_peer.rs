@@ -303,6 +303,31 @@ impl<R: tokio::io::AsyncRead + Unpin> PrefixReader<R> {
         Ok(buf[0])
     }
 
+    async fn read_some_with_timeout(
+        &mut self,
+        buf: &mut [u8],
+        deadline: tokio::time::Instant,
+        idle_timeout: Duration,
+    ) -> Result<usize, HttpResponseFramingError> {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(HttpResponseFramingError::Io("read timeout".to_string()));
+        }
+        if !self.prefix_exhausted {
+            let n = std::io::Read::read(&mut self.prefix, buf)
+                .map_err(|e| HttpResponseFramingError::Io(e.to_string()))?;
+            if n != 0 {
+                return Ok(n);
+            }
+            self.prefix_exhausted = true;
+        }
+        use tokio::io::AsyncReadExt;
+        tokio::time::timeout(idle_timeout.min(remaining), self.inner.read(buf))
+            .await
+            .map_err(|_| HttpResponseFramingError::Io("read timeout".to_string()))?
+            .map_err(|e| HttpResponseFramingError::Io(e.to_string()))
+    }
+
     async fn read_exact_with_timeout(
         &mut self,
         buf: &mut [u8],
@@ -1562,6 +1587,32 @@ fn is_rebuilt_away_header(name: &[u8], connection_named: &[Vec<u8>]) -> bool {
     connection_named.iter().any(|named| named == &lower)
 }
 
+// One absolute deadline covers both reads and backpressured writes. Each
+// successful partial write resets the idle timer but never extends the total.
+async fn write_stream_bytes<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    mut data: &[u8],
+    deadline: tokio::time::Instant,
+    idle_timeout: Duration,
+) -> Result<(), HttpResponseFramingError> {
+    use tokio::io::AsyncWriteExt;
+    while !data.is_empty() {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(HttpResponseFramingError::Io("write timeout".to_string()));
+        }
+        let n = tokio::time::timeout(idle_timeout.min(remaining), writer.write(data))
+            .await
+            .map_err(|_| HttpResponseFramingError::Io("write timeout".to_string()))?
+            .map_err(|e| HttpResponseFramingError::Io(e.to_string()))?;
+        if n == 0 {
+            return Err(HttpResponseFramingError::Io("write zero".to_string()));
+        }
+        data = &data[n..];
+    }
+    Ok(())
+}
+
 /// Copy a fixed-length HTTP body to `writer` incrementally.
 ///
 /// The caller has already validated framing; this helper enforces the
@@ -1580,8 +1631,6 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::AsyncWriteExt;
-
     if declared > max_bytes {
         return Err(HttpResponseFramingError::BodyTooLarge {
             limit: max_bytes,
@@ -1600,10 +1649,7 @@ where
     let deadline = tokio::time::Instant::now() + total_timeout;
     let mut written = 0usize;
     if !prefix.is_empty() {
-        writer
-            .write_all(&prefix)
-            .await
-            .map_err(|e| HttpResponseFramingError::Io(e.to_string()))?;
+        write_stream_bytes(writer, &prefix, deadline, idle_timeout).await?;
         written += prefix.len();
     }
 
@@ -1612,14 +1658,17 @@ where
     while written < declared {
         let remaining = declared - written;
         let want = remaining.min(buf.len());
-        reader
-            .read_exact_with_timeout(&mut buf[..want], deadline, idle_timeout)
+        let n = reader
+            .read_some_with_timeout(&mut buf[..want], deadline, idle_timeout)
             .await?;
-        writer
-            .write_all(&buf[..want])
-            .await
-            .map_err(|e| HttpResponseFramingError::Io(e.to_string()))?;
-        written += want;
+        if n == 0 {
+            return Err(HttpResponseFramingError::PrematureEof {
+                expected: declared,
+                received: written,
+            });
+        }
+        write_stream_bytes(writer, &buf[..n], deadline, idle_timeout).await?;
+        written += n;
     }
     Ok(written)
 }
@@ -1641,8 +1690,6 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::AsyncWriteExt;
-
     let deadline = tokio::time::Instant::now() + total_timeout;
     let mut total_wire_bytes = 0usize;
     let mut line_buf: Vec<u8> = Vec::with_capacity(64);
@@ -1667,17 +1714,13 @@ where
         }
 
         total_wire_bytes = checked_wire_total(total_wire_bytes, line_buf.len(), max_body_bytes)?;
-        writer
-            .write_all(&line_buf)
-            .await
-            .map_err(|e| HttpResponseFramingError::Io(e.to_string()))?;
-
         let line_str = String::from_utf8_lossy(&line_buf);
         let size_str = line_str.trim_end_matches("\r\n");
         let size_str = size_str.split(';').next().unwrap_or("");
         let chunk_size = parse_chunk_size(size_str)?;
 
         if chunk_size == 0 {
+            write_stream_bytes(writer, &line_buf, deadline, idle_timeout).await?;
             // Trailer section, independently bounded. Seed the terminator
             // window with the zero-chunk line's trailing CRLF, so an empty
             // trailer section ("0\r\n\r\n") terminates immediately.
@@ -1695,10 +1738,7 @@ where
                     });
                 }
                 total_wire_bytes = checked_wire_total(total_wire_bytes, 1, max_body_bytes)?;
-                writer
-                    .write_all(&[byte])
-                    .await
-                    .map_err(|e| HttpResponseFramingError::Io(e.to_string()))?;
+                write_stream_bytes(writer, &[byte], deadline, idle_timeout).await?;
                 tail.push(byte);
                 if tail.len() >= 4 {
                     let n = tail.len();
@@ -1713,19 +1753,33 @@ where
         // body-limit violation, never a wrap that shrinks the count.
         let payload_and_crlf = bounded_chunk_block(chunk_size, total_wire_bytes, max_body_bytes)?;
         total_wire_bytes = checked_wire_total(total_wire_bytes, payload_and_crlf, max_body_bytes)?;
-        let mut chunk_buf = vec![0u8; STREAM_COPY_CHUNK_BYTES.min(payload_and_crlf)];
-        let mut remaining = payload_and_crlf;
+        write_stream_bytes(writer, &line_buf, deadline, idle_timeout).await?;
+        let mut chunk_buf = vec![0u8; STREAM_COPY_CHUNK_BYTES.min(chunk_size)];
+        let mut remaining = chunk_size;
         while remaining > 0 {
             let want = remaining.min(chunk_buf.len());
-            reader
-                .read_exact_with_timeout(&mut chunk_buf[..want], deadline, idle_timeout)
+            let n = reader
+                .read_some_with_timeout(&mut chunk_buf[..want], deadline, idle_timeout)
                 .await?;
-            writer
-                .write_all(&chunk_buf[..want])
-                .await
-                .map_err(|e| HttpResponseFramingError::Io(e.to_string()))?;
-            remaining -= want;
+            if n == 0 {
+                return Err(HttpResponseFramingError::PrematureEof {
+                    expected: chunk_size,
+                    received: chunk_size - remaining,
+                });
+            }
+            write_stream_bytes(writer, &chunk_buf[..n], deadline, idle_timeout).await?;
+            remaining -= n;
         }
+        let mut crlf = [0; 2];
+        reader
+            .read_exact_with_timeout(&mut crlf, deadline, idle_timeout)
+            .await?;
+        if crlf != *b"\r\n" {
+            return Err(HttpResponseFramingError::MalformedChunkedBody(
+                "invalid chunk delimiter".to_string(),
+            ));
+        }
+        write_stream_bytes(writer, &crlf, deadline, idle_timeout).await?;
     }
 }
 
@@ -1742,7 +1796,7 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncReadExt;
 
     let deadline = tokio::time::Instant::now() + total_timeout;
     let mut total = 0usize;
@@ -1753,10 +1807,7 @@ where
                 declared: prefix.len(),
             });
         }
-        writer
-            .write_all(&prefix)
-            .await
-            .map_err(|e| HttpResponseFramingError::Io(e.to_string()))?;
+        write_stream_bytes(writer, &prefix, deadline, idle_timeout).await?;
         total += prefix.len();
     }
 
@@ -1781,10 +1832,7 @@ where
                 declared: total,
             });
         }
-        writer
-            .write_all(&buf[..n])
-            .await
-            .map_err(|e| HttpResponseFramingError::Io(e.to_string()))?;
+        write_stream_bytes(writer, &buf[..n], deadline, idle_timeout).await?;
     }
 }
 
@@ -6699,14 +6747,14 @@ impl MeshTransport {
         let max_header_bytes = connection.max_peer_http_response_header_bytes;
         let max_trailer_bytes = connection.max_peer_http_response_trailer_bytes;
 
-        let resp_head = match read_http_response_sequence(
-            &mut backend_conn,
-            idle_timeout,
-            header_total_timeout,
-            max_header_bytes,
-        )
-        .await
-        {
+        let response_head = tokio::select! {
+            biased;
+            _ = send_stream.stopped() => return Ok(()),
+            result = read_http_response_sequence(
+                &mut backend_conn, idle_timeout, header_total_timeout, max_header_bytes,
+            ) => result,
+        };
+        let resp_head = match response_head {
             Ok(h) => h,
             Err(e) => {
                 tracing::warn!("Backend response header read error: {}", e);
@@ -6792,43 +6840,31 @@ impl MeshTransport {
                 );
             }
 
-            send_stream
-                .write_all(&resp_head.header_bytes)
-                .await
-                .map_err(|e| MeshTransportError::SendFailed(e.to_string()))?;
-
-            let stream_result = if resp_head.chunked {
-                stream_chunked_http_body(
-                    &mut backend_conn,
-                    resp_head.body_prefix.clone(),
-                    send_stream,
-                    idle_timeout,
-                    response_body_total_timeout,
-                    response_cap,
-                    max_trailer_bytes,
-                )
-                .await
-            } else if let Some(cl) = resp_head.content_length {
-                stream_fixed_http_body(
-                    &mut backend_conn,
-                    resp_head.body_prefix.clone(),
-                    cl,
-                    send_stream,
-                    idle_timeout,
-                    response_body_total_timeout,
-                    response_cap,
-                )
-                .await
-            } else {
-                stream_close_delimited_http_body(
-                    &mut backend_conn,
-                    resp_head.body_prefix.clone(),
-                    send_stream,
-                    idle_timeout,
-                    response_body_total_timeout,
-                    response_cap,
-                )
-                .await
+            let deadline = tokio::time::Instant::now() + response_body_total_timeout;
+            let stopped = send_stream.stopped();
+            let stream_result = tokio::select! {
+                biased;
+                _ = stopped => Err(HttpResponseFramingError::Io("mesh response receiver stopped".to_string())),
+                result = async {
+                    write_stream_bytes(send_stream, &resp_head.header_bytes, deadline, idle_timeout).await?;
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if resp_head.chunked {
+                        stream_chunked_http_body(
+                            &mut backend_conn, resp_head.body_prefix, send_stream,
+                            idle_timeout, remaining, response_cap, max_trailer_bytes,
+                        ).await
+                    } else if let Some(cl) = resp_head.content_length {
+                        stream_fixed_http_body(
+                            &mut backend_conn, resp_head.body_prefix, cl, send_stream,
+                            idle_timeout, remaining, response_cap,
+                        ).await
+                    } else {
+                        stream_close_delimited_http_body(
+                            &mut backend_conn, resp_head.body_prefix, send_stream,
+                            idle_timeout, remaining, response_cap,
+                        ).await
+                    }
+                } => result,
             };
 
             match stream_result {
@@ -6836,15 +6872,14 @@ impl MeshTransport {
                     let _ = send_stream.finish();
                 }
                 Err(e) => {
-                    // Headers are already on the wire: the only safe signal is
-                    // an aborted body, which the peer detects as truncated.
+                    // FIN would turn an incomplete close-delimited response into success.
                     metrics::counter!("synvoid.mesh.proxy.streaming_body_failed").increment(1);
                     tracing::warn!(
                         service_id = %service_key,
                         "streaming response body failed: {}",
                         e
                     );
-                    let _ = send_stream.finish();
+                    let _ = send_stream.reset(quinn::VarInt::from_u32(1));
                 }
             }
             return Ok(());
