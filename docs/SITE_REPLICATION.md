@@ -56,3 +56,4 @@ replacing per-POP agent pushes unless every POP is in that origin set.
   exercises the stream/ack path when the receiver is wired.
 - `cargo test --test site_replication_fleet_model --profile ci` pins the
   default fleet model and replication validation.
+- Staging two-node procedure: [`two-node-trial-site-replication.md`](two-node-trial-site-replication.md)

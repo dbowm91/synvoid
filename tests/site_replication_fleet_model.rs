@@ -12,6 +12,16 @@ fn fleet_default_disables_mesh_site_replication() {
 }
 
 #[test]
+fn manual_per_pop_file_edits_are_not_mesh_replication() {
+    let mesh = MeshConfig::default();
+    assert!(
+        !mesh.site_config_replication,
+        "hand-editing sites/*.toml on one POP does not use mesh SiteConfigSync; \
+         operators need admin/API per POP or site_config_replication=true"
+    );
+}
+
+#[test]
 fn replication_flag_requires_mesh_enabled() {
     let mesh = MeshConfig {
         site_config_replication: true,
