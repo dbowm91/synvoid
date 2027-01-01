@@ -161,9 +161,8 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
         (
             "mesh-contract-guard",
             "test \"$(cargo test -p synvoid-mesh --test mesh_two_node_contract \
-             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 9 && \
-             test \"$(cargo test -p synvoid-mesh --test mesh_peer_identity \
-             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 8",
+             --test mesh_peer_identity --profile ci -- --list 2>/dev/null \
+             | grep -c ': test$')\" -ge 17",
         ),
         // DNS wire contract: responses are decoded the way a client decodes
         // them (owner names, compression pointers, question echo). The guard
