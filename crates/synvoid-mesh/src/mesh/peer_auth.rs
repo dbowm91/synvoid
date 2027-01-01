@@ -569,6 +569,7 @@ pub fn validate_peer_role(
             global_node_attestation_key,
             global_node_attestation_sig,
             authorized_global_pubkeys,
+            allowlisted,
         ) {
             errors.push(format!("Origin validation failed: {}", e));
         }
@@ -604,6 +605,7 @@ pub fn validate_peer_role(
             global_node_attestation_key,
             global_node_attestation_sig,
             authorized_global_pubkeys,
+            allowlisted,
         );
     }
 
@@ -942,6 +944,7 @@ fn validate_origin_node(
     global_node_attestation_key: Option<&str>,
     global_node_attestation_sig: Option<&str>,
     authorized_global_pubkeys: &[String],
+    allowlisted: bool,
 ) -> Result<(), String> {
     if let Some(revocation_list) = revoked_nodes {
         if let Some(revocation_info) = revocation_list.is_node_revoked(peer_node_id) {
@@ -971,6 +974,26 @@ fn validate_origin_node(
     let challenge = format!("origin:{}:{}", peer_node_id, timestamp);
 
     verify_signature(pubkey, &challenge, signature, peer_node_id, "Origin node")?;
+
+    // An allowlisted origin has an explicit role grant in `peered_wafs` and
+    // has already proved live possession of its private key via the
+    // self-signature over `origin:{id}:{ts}` above, so a separate global-node
+    // attestation is optional. If a distinct attester key and signature were
+    // presented, still verify them below.
+    let has_separate_attestation = match (global_node_attestation_key, global_node_attestation_sig)
+    {
+        (Some(att_key), Some(_)) => {
+            let same_as_peer = crate::mesh::config::decode_node_public_key(att_key)
+                .ok()
+                .zip(crate::mesh::config::decode_node_public_key(pubkey).ok())
+                .is_some_and(|(a, b)| a == b);
+            !same_as_peer
+        }
+        _ => false,
+    };
+    if allowlisted && !has_separate_attestation {
+        return Ok(());
+    }
 
     let attestation_key = global_node_attestation_key.ok_or_else(|| {
         format!(
@@ -1182,6 +1205,18 @@ pub fn generate_global_node_auth(
     let signing_key = ed25519_dalek::SigningKey::from_bytes(secret_key);
     let timestamp = synvoid_utils::current_timestamp();
     let challenge = format!("{}:{}", node_id, timestamp);
+    let signature = signing_key.sign(challenge.as_bytes());
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    Ok((URL_SAFE_NO_PAD.encode(signature.to_bytes()), timestamp))
+}
+
+pub fn generate_origin_node_auth(
+    node_id: &str,
+    secret_key: &[u8; 32],
+) -> Result<(String, u64), String> {
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(secret_key);
+    let timestamp = synvoid_utils::current_timestamp();
+    let challenge = format!("origin:{}:{}", node_id, timestamp);
     let signature = signing_key.sign(challenge.as_bytes());
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     Ok((URL_SAFE_NO_PAD.encode(signature.to_bytes()), timestamp))
@@ -1840,6 +1875,182 @@ mod tests {
             false,
         );
         assert!(result.is_ok(), "allowlisted edge rejected: {result:?}");
+    }
+
+    #[test]
+    fn test_allowlisted_origin_requires_valid_self_signature_without_global_attestation() {
+        let (secret, public) = generate_test_keypair();
+        let (attacker_secret, _) = generate_different_keypair(0x0b);
+        let node_id = node_id_for_public_key(&public);
+
+        let (valid_sig, now) = generate_origin_node_auth(&node_id, &secret).expect("sign origin");
+
+        // Valid self-signature over origin:{id}:{ts} passes without global attestation.
+        let accepted = validate_peer_role(
+            &crate::config::MeshNodeRole::ORIGIN,
+            &crate::config::MeshNodeRole::ORIGIN,
+            true,
+            &[],
+            &node_id,
+            Some(&public),
+            Some(&valid_sig),
+            now,
+            300,
+            None,
+            Some(&public),
+            Some(&valid_sig),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(
+            accepted.is_ok(),
+            "valid self-signed allowlisted origin rejected: {accepted:?}"
+        );
+
+        // Missing signature (replayed public key without private key) MUST be rejected.
+        let missing_sig = validate_peer_role(
+            &crate::config::MeshNodeRole::ORIGIN,
+            &crate::config::MeshNodeRole::ORIGIN,
+            true,
+            &[],
+            &node_id,
+            Some(&public),
+            None,
+            now,
+            300,
+            None,
+            Some(&public),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(
+            missing_sig.is_err(),
+            "allowlisted origin without self-signature must be rejected"
+        );
+
+        // Replayed public key signed by attacker's private key MUST be rejected.
+        let (wrong_key_sig, wrong_ts) =
+            generate_origin_node_auth(&node_id, &attacker_secret).expect("attacker sign");
+        let replayed = validate_peer_role(
+            &crate::config::MeshNodeRole::ORIGIN,
+            &crate::config::MeshNodeRole::ORIGIN,
+            true,
+            &[],
+            &node_id,
+            Some(&public),
+            Some(&wrong_key_sig),
+            wrong_ts,
+            300,
+            None,
+            Some(&public),
+            Some(&wrong_key_sig),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(
+            replayed.is_err(),
+            "replayed origin public key signed by another key must be rejected"
+        );
+
+        // Stale self-signature MUST be rejected even when signed by the real private key.
+        let stale_ts = now.saturating_sub(600);
+        let stale_challenge = format!("origin:{}:{}", node_id, stale_ts);
+        let stale_sig = URL_SAFE_NO_PAD.encode(
+            ed25519_dalek::SigningKey::from_bytes(&secret)
+                .sign(stale_challenge.as_bytes())
+                .to_bytes(),
+        );
+        let stale = validate_peer_role(
+            &crate::config::MeshNodeRole::ORIGIN,
+            &crate::config::MeshNodeRole::ORIGIN,
+            true,
+            &[],
+            &node_id,
+            Some(&public),
+            Some(&stale_sig),
+            stale_ts,
+            300,
+            None,
+            Some(&public),
+            Some(&stale_sig),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(
+            stale.is_err(),
+            "stale allowlisted origin signature must be rejected"
+        );
+
+        // Revoked allowlisted origin MUST still be rejected even with a valid self-signature.
+        let revoked_list = GlobalNodeRevocationList::new();
+        revoked_list.add_revoked_node(&node_id, "compromised");
+        let revoked = validate_peer_role(
+            &crate::config::MeshNodeRole::ORIGIN,
+            &crate::config::MeshNodeRole::ORIGIN,
+            true,
+            &[],
+            &node_id,
+            Some(&public),
+            Some(&valid_sig),
+            now,
+            300,
+            Some(&revoked_list),
+            Some(&public),
+            Some(&valid_sig),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(
+            revoked.is_err(),
+            "revoked allowlisted origin must still be rejected"
+        );
+
+        // Unlisted origin with a valid self-signature still requires global attestation.
+        let unlisted = validate_peer_role(
+            &crate::config::MeshNodeRole::ORIGIN,
+            &crate::config::MeshNodeRole::ORIGIN,
+            false,
+            &[],
+            &node_id,
+            Some(&public),
+            Some(&valid_sig),
+            now,
+            300,
+            None,
+            Some(&public),
+            Some(&valid_sig),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(
+            unlisted.is_err(),
+            "unlisted origin must still require global attestation"
+        );
     }
 
     #[test]

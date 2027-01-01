@@ -193,8 +193,17 @@ impl QuicRuntime {
         let transport_config = self.build_transport_config();
         server_config.transport = transport_config;
 
-        let endpoint = Endpoint::server(server_config, bind_addr)
+        let mut endpoint = Endpoint::server(server_config, bind_addr)
             .map_err(|e| format!("Failed to create QUIC endpoint: {}", e))?;
+
+        if self.config.client.enabled {
+            let client_transport_config = self.build_transport_config();
+            let client_config = self
+                .tls_config
+                .build_client_config_with_transport(None, Some(client_transport_config))
+                .map_err(|e| format!("Failed to build default client config: {}", e))?;
+            endpoint.set_default_client_config(client_config);
+        }
 
         tracing::info!("QUIC tunnel server listening on {}", bind_addr);
         gauge!("synvoid.tunnel.quic.server.enabled").set(1.0);
@@ -310,22 +319,22 @@ impl QuicRuntime {
         addr: SocketAddr,
         server_name: &str,
     ) -> Result<QuicConnection, Box<dyn std::error::Error + Send + Sync>> {
+        let transport_config = self.build_transport_config();
+        let client_config = self
+            .tls_config
+            .build_client_config_with_transport(Some(server_name), Some(transport_config))
+            .map_err(|e| format!("Failed to build client config: {}", e))?;
+
         let endpoint = {
             let mut endpoint_guard = self.endpoint.lock().await;
             if let Some(ep) = endpoint_guard.as_ref() {
                 ep.clone()
             } else {
-                let transport_config = self.build_transport_config();
-                let client_config = self
-                    .tls_config
-                    .build_client_config_with_transport(Some(server_name), Some(transport_config))
-                    .map_err(|e| format!("Failed to build client config: {}", e))?;
-
                 let bind_addr: SocketAddr = "0.0.0.0:0".parse()?;
                 let mut ep = Endpoint::client(bind_addr)
                     .map_err(|e| format!("Failed to create client endpoint: {}", e))?;
 
-                ep.set_default_client_config(client_config);
+                ep.set_default_client_config(client_config.clone());
 
                 let _ = endpoint_guard.insert(ep.clone());
                 ep
@@ -335,7 +344,7 @@ impl QuicRuntime {
         let connect_timeout = self.connect_timeout;
 
         let connecting = endpoint
-            .connect(addr, server_name)
+            .connect_with(client_config, addr, server_name)
             .map_err(|e| format!("Failed to initiate connection: {}", e))?;
 
         let connection = tokio::time::timeout(connect_timeout, connecting)

@@ -655,6 +655,27 @@ impl MeshTransport {
             }
         }
 
+        if self.peers.is_empty() && !self.config.peers.is_empty() {
+            for peer_config in &self.config.peers {
+                match self.connect_to_peer(peer_config, None).await {
+                    Ok(_) => {
+                        tracing::info!("Reconnected to configured peer {}", peer_config.address);
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::debug!(
+                            "Configured peer reconnect to {} failed: {}",
+                            peer_config.address,
+                            e
+                        );
+                    }
+                }
+            }
+            if !self.peers.is_empty() {
+                return;
+            }
+        }
+
         let targets = self.topology.get_prioritized_connection_targets().await;
 
         for (node_id, priority) in targets {

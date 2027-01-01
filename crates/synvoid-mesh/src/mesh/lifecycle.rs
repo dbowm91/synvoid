@@ -331,9 +331,9 @@ impl MeshStartupPolicy {
 
     /// Startup policy derived from the node's mesh role and seed list.
     ///
-    /// ORIGIN nodes may list outbound seeds for discovery but still accept
-    /// simultaneous inbound pairing; EDGE nodes with seeds block until a peer
-    /// connects (`require_peers(60)`).
+    /// ORIGIN nodes with outbound seeds still accept simultaneous inbound
+    /// pairing during startup; EDGE nodes with seeds must block until a peer
+    /// connects.
     pub fn for_mesh_config(config: &crate::config::MeshConfig) -> Self {
         let seedless = config.seeds.is_empty() && config.peers.is_empty();
         let origin_only = config.role.is_origin() && !config.role.is_edge();

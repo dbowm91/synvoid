@@ -2827,19 +2827,39 @@ impl MeshTransport {
         if connection_config.min_peer_connections > 0 {
             let maintenance_transport = transport_for_maintenance.clone();
             let maintenance_interval = Duration::from_secs(30);
+            let disconnected_retry_interval = Duration::from_secs(2);
             let mut bg_shutdown = shutdown_rx.clone();
             stage
                 .task_group
                 .spawn_background("connection_maintenance", async move {
-                    let mut interval = tokio::time::interval(maintenance_interval);
                     loop {
+                        if *bg_shutdown.borrow() {
+                            break;
+                        }
+                        let delay = if maintenance_transport.peers.is_empty()
+                            && (!maintenance_transport.config.seeds.is_empty()
+                                || !maintenance_transport.config.peers.is_empty())
+                        {
+                            disconnected_retry_interval
+                        } else {
+                            maintenance_interval
+                        };
                         tokio::select! {
-                            _ = interval.tick() => {
-                                maintenance_transport.maintain_connections().await;
-                                maintenance_transport.perform_auto_slash().await;
+                            biased;
+                            res = bg_shutdown.changed() => {
+                                if res.is_err() || *bg_shutdown.borrow() { break; }
                             }
-                            _ = bg_shutdown.changed() => {
-                                if *bg_shutdown.borrow() { break; }
+                            _ = tokio::time::sleep(delay) => {
+                                tokio::select! {
+                                    biased;
+                                    res = bg_shutdown.changed() => {
+                                        if res.is_err() || *bg_shutdown.borrow() { break; }
+                                    }
+                                    _ = async {
+                                        maintenance_transport.maintain_connections().await;
+                                        maintenance_transport.perform_auto_slash().await;
+                                    } => {}
+                                }
                             }
                         }
                     }
@@ -2853,16 +2873,28 @@ impl MeshTransport {
                 .spawn_background("peer_health_check", async move {
                     let mut interval = tokio::time::interval(health_interval);
                     loop {
+                        if *health_shutdown.borrow() {
+                            break;
+                        }
                         tokio::select! {
+                            biased;
+                            res = health_shutdown.changed() => {
+                                if res.is_err() || *health_shutdown.borrow() { break; }
+                            }
                             _ = interval.tick() => {
                                 let peers: Vec<String> = health_transport
                                     .connected_peer_ids();
-                                for peer_id in peers {
-                                    health_transport.perform_health_check(&peer_id).await;
+                                tokio::select! {
+                                    biased;
+                                    res = health_shutdown.changed() => {
+                                        if res.is_err() || *health_shutdown.borrow() { break; }
+                                    }
+                                    _ = async {
+                                        for peer_id in peers {
+                                            health_transport.perform_health_check(&peer_id).await;
+                                        }
+                                    } => {}
                                 }
-                            }
-                            _ = health_shutdown.changed() => {
-                                if *health_shutdown.borrow() { break; }
                             }
                         }
                     }
@@ -5405,32 +5437,50 @@ impl MeshTransport {
             (None, None)
         };
 
-        // Generate Ed25519 signature for global node authentication
-        let global_node_auth_sig = if self.config.role.is_global() {
+        // Generate Ed25519 Hello signature for roles whose peer validation
+        // requires proof of private-key possession (GLOBAL and ORIGIN).
+        let (global_node_auth_sig, hello_timestamp) = if self.config.role.is_origin() {
             if let Some(sk) = self.config.signing_key() {
                 if sk.len() == 32 {
                     let mut key_bytes = [0u8; 32];
                     key_bytes.copy_from_slice(sk);
-                    match crate::peer_auth::generate_global_node_auth(
-                        &self.config.node_id(),
-                        &key_bytes,
-                    ) {
-                        Ok((sig, _ts)) => Some(sig.into()),
+                    match crate::peer_auth::generate_origin_node_auth(&node_id, &key_bytes) {
+                        Ok((sig, ts)) => (Some(sig.into()), ts),
                         Err(e) => {
-                            tracing::warn!("Failed to generate global node auth signature: {}", e);
-                            None
+                            tracing::warn!("Failed to generate origin node auth signature: {}", e);
+                            (None, MeshMessage::generate_timestamp())
                         }
                     }
                 } else {
                     tracing::warn!("Signing key has invalid length for Ed25519: {}", sk.len());
-                    None
+                    (None, MeshMessage::generate_timestamp())
+                }
+            } else {
+                tracing::warn!("No signing key available for origin node authentication");
+                (None, MeshMessage::generate_timestamp())
+            }
+        } else if self.config.role.is_global() {
+            if let Some(sk) = self.config.signing_key() {
+                if sk.len() == 32 {
+                    let mut key_bytes = [0u8; 32];
+                    key_bytes.copy_from_slice(sk);
+                    match crate::peer_auth::generate_global_node_auth(&node_id, &key_bytes) {
+                        Ok((sig, ts)) => (Some(sig.into()), ts),
+                        Err(e) => {
+                            tracing::warn!("Failed to generate global node auth signature: {}", e);
+                            (None, MeshMessage::generate_timestamp())
+                        }
+                    }
+                } else {
+                    tracing::warn!("Signing key has invalid length for Ed25519: {}", sk.len());
+                    (None, MeshMessage::generate_timestamp())
                 }
             } else {
                 tracing::warn!("No signing key available for global node authentication");
-                None
+                (None, MeshMessage::generate_timestamp())
             }
         } else {
-            None
+            (None, MeshMessage::generate_timestamp())
         };
 
         let hello = MeshMessage::Hello {
@@ -5447,7 +5497,7 @@ impl MeshTransport {
             auth_token: None,
             network_id: self.config.network_id.clone().map(|s| s.into()),
             global_node_key: global_node_auth_sig,
-            timestamp: Some(MeshMessage::generate_timestamp()),
+            timestamp: Some(hello_timestamp),
             nonce: Some(MeshMessage::generate_nonce()),
             is_trusted: self.config.is_trusted_node(),
             quic_port,
@@ -6526,17 +6576,28 @@ impl MeshTransport {
         })?;
 
         let method = request.method().to_string();
-        let uri = request.uri().to_string();
+        let origin_form_uri = request
+            .uri()
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or("/");
+        let uri_authority = request.uri().authority().map(|a| a.as_str());
         let headers = request.headers();
 
         // Service-target preface first: the peer validates it before parsing
-        // the HTTP request. `Host` stays untouched in the request headers.
+        // the HTTP request. `Host` stays untouched in the request headers, or
+        // is synthesized from the URI authority for HTTP/2-style requests.
         send_stream
             .write_all(&preface)
             .await
             .map_err(|e| MeshTransportError::SendFailed(format!("{:?}", e)))?;
 
-        let mut header_str = format!("{} {} HTTP/1.1\r\n", method, uri);
+        let mut header_str = format!("{} {} HTTP/1.1\r\n", method, origin_form_uri);
+        if !headers.contains_key(http::header::HOST) {
+            if let Some(authority) = uri_authority {
+                header_str.push_str(&format!("Host: {}\r\n", authority));
+            }
+        }
         for (name, value) in headers.iter() {
             header_str.push_str(&format!("{}: {}\r\n", name, value.to_str().unwrap_or("")));
         }
@@ -6579,12 +6640,25 @@ impl MeshTransport {
             + Duration::from_secs(self.config.connection.peer_message_timeout_secs.max(1));
         loop {
             let mut line = String::new();
-            tokio::time::timeout_at(header_deadline, reader.read_line(&mut line))
+            let bytes_read = tokio::time::timeout_at(header_deadline, reader.read_line(&mut line))
                 .await
                 .map_err(|_| MeshTransportError::Timeout)?
                 .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+            if bytes_read == 0 {
+                let reason = if response_headers.is_empty() {
+                    "Mesh peer closed HTTP proxy stream before sending response headers"
+                } else {
+                    "Mesh peer closed HTTP proxy stream before completing response headers"
+                };
+                return Err(MeshTransportError::ReceiveFailed(reason.to_string()));
+            }
             let trimmed = line.trim();
             if trimmed.is_empty() {
+                if response_headers.is_empty() {
+                    return Err(MeshTransportError::ReceiveFailed(
+                        "Mesh peer sent empty HTTP response head".to_string(),
+                    ));
+                }
                 break;
             }
             if trimmed.to_lowercase().starts_with("content-length:") {
@@ -6608,16 +6682,23 @@ impl MeshTransport {
         }
         response_headers.push_str("\r\n");
 
-        let status_line = response_headers
-            .lines()
+        let status_line = response_headers.lines().next().ok_or_else(|| {
+            MeshTransportError::ReceiveFailed(
+                "Mesh peer returned empty HTTP response status line".to_string(),
+            )
+        })?;
+        let mut status_parts = status_line.split_whitespace();
+        let version = status_parts.next().unwrap_or("");
+        let status_code = status_parts
             .next()
-            .unwrap_or("HTTP/1.1 500 Internal Server Error");
-        let status_code = status_line
-            .split_whitespace()
-            .nth(1)
-            .unwrap_or("500")
-            .parse::<u16>()
-            .unwrap_or(500);
+            .and_then(|code| code.parse::<u16>().ok())
+            .filter(|code| version.starts_with("HTTP/") && (100..=599).contains(code))
+            .ok_or_else(|| {
+                MeshTransportError::ReceiveFailed(format!(
+                    "Invalid HTTP status line from mesh peer: {:?}",
+                    status_line
+                ))
+            })?;
 
         let mut response_builder = hyper::Response::builder().status(status_code);
 
