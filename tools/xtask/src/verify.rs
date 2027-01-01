@@ -155,14 +155,29 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
             "mesh-contract",
             "cargo nextest run -p synvoid-mesh --cargo-profile ci --profile ci \
              --test mesh_fixture \
+             --test mesh_peer_identity \
              --test mesh_two_node_contract \
              --test mesh_proxy_local_failover",
         ),
         (
             "mesh-contract-guard",
             "test \"$(cargo test -p synvoid-mesh --test mesh_two_node_contract \
-             --test mesh_proxy_local_failover --profile ci -- --list 2>/dev/null \
-             | grep -c ': test$')\" -ge 8",
+             --test mesh_peer_identity --test mesh_proxy_local_failover \
+             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 19",
+        ),
+        (
+            "mesh-http2-proxy",
+            "cargo nextest run -p synvoid-mesh --cargo-profile ci --profile ci \
+             --test mesh_http2_proxy_contract \
+             && cargo test -p synvoid-http --lib --features mesh --profile ci \
+             mesh_backend_dispatch::tests",
+        ),
+        (
+            "mesh-http2-proxy-guard",
+            "test \"$(cargo test -p synvoid-mesh --test mesh_http2_proxy_contract \
+             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 2 \
+             && test \"$(cargo test -p synvoid-http --lib --features mesh --profile ci \
+             mesh_backend_dispatch::tests -- --list 2>/dev/null | grep -c ': test$')\" -ge 3",
         ),
         // DNS wire contract: responses are decoded the way a client decodes
         // them (owner names, compression pointers, question echo). The guard
@@ -470,6 +485,7 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
              --test config_capability_preflight_guard \
              --test mesh_config_realization \
              --test mesh_proxy_feature_guard \
+             --test buffered_post_waf_guard \
              --features mesh",
         ),
         (
@@ -1818,6 +1834,7 @@ pub fn run_guards(dry_run: bool, json_output: bool, verbose: bool) -> Result<(),
              --test config_capability_preflight_guard \
              --test mesh_config_realization \
              --test mesh_proxy_feature_guard \
+             --test buffered_post_waf_guard \
              --features mesh",
         ),
         (

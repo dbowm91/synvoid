@@ -488,3 +488,126 @@ fn identity_binding_rejects_a_missing_key() {
     assert!(bind_node_id_to_public_key(&identity.node_id, Some(&identity.public_key)).is_ok());
     assert!(bind_node_id_to_public_key(&origin.node_id, Some(&identity.public_key)).is_err());
 }
+
+#[test]
+fn allowlisted_origin_hello_requires_fresh_self_signature_in_permissive_and_strict_modes() {
+    let origin_id = TestIdentity::generate(0xa1);
+    let attacker = TestIdentity::generate(0xa2);
+
+    let origin_sig = |signer: &TestIdentity, node_id: &str, ts: u64| -> String {
+        let challenge = format!("origin:{}:{}", node_id, ts);
+        URL_SAFE_NO_PAD.encode(signer.signing_key.sign(challenge.as_bytes()).to_bytes())
+    };
+
+    let base_config = config_granting(&[(&origin_id.node_id, MeshPeerRoleGrant::Origin)]);
+    let mode_cases: [(&str, Option<MeshTlsMode>, bool); 3] = [
+        ("strict", Some(MeshTlsMode::Strict), true),
+        ("permissive", Some(MeshTlsMode::Permissive), true),
+        ("legacy_permissive", None, false),
+    ];
+
+    for (label, tls_mode, strict_validation) in mode_cases {
+        let mut config = base_config.clone();
+        config.tls.mode = tls_mode;
+        config.tls.strict_certificate_validation = strict_validation;
+        let now = synvoid_mesh::safe_unix_timestamp();
+
+        // 1. Missing signature (replaying origin's node_id + public_key without private key).
+        let err = authenticate_inbound_hello(
+            &config,
+            None,
+            MESH_MESSAGE_VERSION,
+            &origin_id.node_id,
+            MeshNodeRole::ORIGIN,
+            config.network_id.as_deref(),
+            Some(&origin_id.public_key),
+            None,
+            now,
+            None,
+            None,
+            None,
+            None,
+            Some(&origin_id.public_key),
+            None,
+        )
+        .expect_err("replayed origin public key with missing signature must be rejected");
+        assert!(
+            matches!(err, MeshTransportError::AuthFailed(_)),
+            "{label}: expected AuthFailed for missing signature, got {err:?}"
+        );
+
+        // 2. Replayed origin public key signed by an attacker's private key.
+        let forged_sig = origin_sig(&attacker, &origin_id.node_id, now);
+        let err = authenticate_inbound_hello(
+            &config,
+            None,
+            MESH_MESSAGE_VERSION,
+            &origin_id.node_id,
+            MeshNodeRole::ORIGIN,
+            config.network_id.as_deref(),
+            Some(&origin_id.public_key),
+            Some(&forged_sig),
+            now,
+            None,
+            None,
+            None,
+            None,
+            Some(&origin_id.public_key),
+            Some(&forged_sig),
+        )
+        .expect_err("replayed origin public key without its private key must be rejected");
+        assert!(
+            matches!(err, MeshTransportError::AuthFailed(_)),
+            "{label}: expected AuthFailed for forged signature, got {err:?}"
+        );
+
+        // 3. Stale self-signature (>300s old), even when signed by the real origin key.
+        let stale_ts = now.saturating_sub(600);
+        let stale_sig = origin_sig(&origin_id, &origin_id.node_id, stale_ts);
+        let err = authenticate_inbound_hello(
+            &config,
+            None,
+            MESH_MESSAGE_VERSION,
+            &origin_id.node_id,
+            MeshNodeRole::ORIGIN,
+            config.network_id.as_deref(),
+            Some(&origin_id.public_key),
+            Some(&stale_sig),
+            stale_ts,
+            None,
+            None,
+            None,
+            None,
+            Some(&origin_id.public_key),
+            Some(&stale_sig),
+        )
+        .expect_err("stale origin self-signature must be rejected");
+        assert!(
+            matches!(err, MeshTransportError::AuthFailed(_)),
+            "{label}: expected AuthFailed for stale signature, got {err:?}"
+        );
+
+        // 4. Positive control: fresh self-signature from the real origin key is accepted.
+        let valid_sig = origin_sig(&origin_id, &origin_id.node_id, now);
+        let accepted = authenticate_inbound_hello(
+            &config,
+            None,
+            MESH_MESSAGE_VERSION,
+            &origin_id.node_id,
+            MeshNodeRole::ORIGIN,
+            config.network_id.as_deref(),
+            Some(&origin_id.public_key),
+            Some(&valid_sig),
+            now,
+            None,
+            None,
+            None,
+            None,
+            Some(&origin_id.public_key),
+            Some(&valid_sig),
+        )
+        .unwrap_or_else(|e| panic!("{label}: valid self-signed allowlisted origin rejected: {e}"));
+        assert_eq!(accepted.role, MeshNodeRole::ORIGIN);
+        assert!(accepted.trusted);
+    }
+}
