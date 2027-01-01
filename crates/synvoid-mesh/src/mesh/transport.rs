@@ -6434,17 +6434,28 @@ impl MeshTransport {
         })?;
 
         let method = request.method().to_string();
-        let uri = request.uri().to_string();
+        let origin_form_uri = request
+            .uri()
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or("/");
+        let uri_authority = request.uri().authority().map(|a| a.as_str());
         let headers = request.headers();
 
         // Service-target preface first: the peer validates it before parsing
-        // the HTTP request. `Host` stays untouched in the request headers.
+        // the HTTP request. `Host` stays untouched in the request headers, or
+        // is synthesized from the URI authority for HTTP/2-style requests.
         send_stream
             .write_all(&preface)
             .await
             .map_err(|e| MeshTransportError::SendFailed(format!("{:?}", e)))?;
 
-        let mut header_str = format!("{} {} HTTP/1.1\r\n", method, uri);
+        let mut header_str = format!("{} {} HTTP/1.1\r\n", method, origin_form_uri);
+        if !headers.contains_key(http::header::HOST) {
+            if let Some(authority) = uri_authority {
+                header_str.push_str(&format!("Host: {}\r\n", authority));
+            }
+        }
         for (name, value) in headers.iter() {
             header_str.push_str(&format!("{}: {}\r\n", name, value.to_str().unwrap_or("")));
         }
@@ -6487,12 +6498,25 @@ impl MeshTransport {
             + Duration::from_secs(self.config.connection.peer_message_timeout_secs.max(1));
         loop {
             let mut line = String::new();
-            tokio::time::timeout_at(header_deadline, reader.read_line(&mut line))
+            let bytes_read = tokio::time::timeout_at(header_deadline, reader.read_line(&mut line))
                 .await
                 .map_err(|_| MeshTransportError::Timeout)?
                 .map_err(|e| MeshTransportError::ReceiveFailed(e.to_string()))?;
+            if bytes_read == 0 {
+                let reason = if response_headers.is_empty() {
+                    "Mesh peer closed HTTP proxy stream before sending response headers"
+                } else {
+                    "Mesh peer closed HTTP proxy stream before completing response headers"
+                };
+                return Err(MeshTransportError::ReceiveFailed(reason.to_string()));
+            }
             let trimmed = line.trim();
             if trimmed.is_empty() {
+                if response_headers.is_empty() {
+                    return Err(MeshTransportError::ReceiveFailed(
+                        "Mesh peer sent empty HTTP response head".to_string(),
+                    ));
+                }
                 break;
             }
             if trimmed.to_lowercase().starts_with("content-length:") {
@@ -6516,16 +6540,23 @@ impl MeshTransport {
         }
         response_headers.push_str("\r\n");
 
-        let status_line = response_headers
-            .lines()
+        let status_line = response_headers.lines().next().ok_or_else(|| {
+            MeshTransportError::ReceiveFailed(
+                "Mesh peer returned empty HTTP response status line".to_string(),
+            )
+        })?;
+        let mut status_parts = status_line.split_whitespace();
+        let version = status_parts.next().unwrap_or("");
+        let status_code = status_parts
             .next()
-            .unwrap_or("HTTP/1.1 500 Internal Server Error");
-        let status_code = status_line
-            .split_whitespace()
-            .nth(1)
-            .unwrap_or("500")
-            .parse::<u16>()
-            .unwrap_or(500);
+            .and_then(|code| code.parse::<u16>().ok())
+            .filter(|code| version.starts_with("HTTP/") && (100..=599).contains(code))
+            .ok_or_else(|| {
+                MeshTransportError::ReceiveFailed(format!(
+                    "Invalid HTTP status line from mesh peer: {:?}",
+                    status_line
+                ))
+            })?;
 
         let mut response_builder = hyper::Response::builder().status(status_code);
 
