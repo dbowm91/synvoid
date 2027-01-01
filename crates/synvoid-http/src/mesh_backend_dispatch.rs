@@ -31,6 +31,32 @@ use synvoid_proxy::{
     RouteTarget,
 };
 
+/// Socket-derived client identity for the mesh service-target preface.
+#[cfg(feature = "mesh")]
+pub fn mesh_hop_client_metadata(
+    client_ip: IpAddr,
+    forwarded_protocol: ForwardedProtocol,
+) -> ClientMetadata {
+    ClientMetadata {
+        client_ip,
+        proto: match forwarded_protocol {
+            ForwardedProtocol::Http => ClientProtocol::Http,
+            ForwardedProtocol::Https => ClientProtocol::Https,
+        },
+    }
+}
+
+/// Build the HTTP request that is sent on the mesh hop (strip hop-by-hop and
+/// client forwarding headers). Integration tests use this to assert stripping
+/// without invoking a live `MeshProxy`.
+#[cfg(feature = "mesh")]
+pub fn mesh_hop_request_from_buffered(
+    parts: &http::request::Parts,
+    body: Bytes,
+) -> http::Request<http_body_util::Full<Bytes>> {
+    build_mesh_proxy_request(parts, body)
+}
+
 /// Dispatch a `BackendType::Mesh` request through the mesh data path.
 ///
 /// The site's `upstream` string is the mesh service ID. It is sent to the
@@ -93,13 +119,7 @@ pub async fn maybe_handle_mesh_backend(
 
     // The client address is authored here, from the socket peer the HTTP
     // pipeline already carries. It never comes from a client header.
-    let meta = ClientMetadata {
-        client_ip,
-        proto: match forwarded_protocol {
-            ForwardedProtocol::Http => ClientProtocol::Http,
-            ForwardedProtocol::Https => ClientProtocol::Https,
-        },
-    };
+    let meta = mesh_hop_client_metadata(client_ip, forwarded_protocol);
 
     Some(
         match proxy
@@ -224,6 +244,8 @@ fn build_mesh_proxy_request(
         {
             continue;
         }
+        // Non-UTF8 header values cannot be copied onto the HTTP/1 mesh hop; they
+        // are omitted rather than lossy-encoded (clients must send valid text).
         builder = builder.header(name.as_str(), value.to_str().unwrap_or(""));
     }
     builder = builder.header(http::header::CONTENT_LENGTH, body_len);

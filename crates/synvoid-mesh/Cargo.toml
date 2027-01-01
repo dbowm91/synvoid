@@ -13,6 +13,7 @@ path = "src/lib.rs"
 default = []
 dns = []
 mesh = ["synvoid-serverless/mesh"]
+test-utils = []
 audit = []
 verify-pq = []
 

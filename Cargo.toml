@@ -36,6 +36,7 @@ audit = []
 post-quantum = ["synvoid-http-client/post-quantum", "synvoid-admin/post-quantum"]  # Marker feature; PQ TLS handled by rustls prefer-post-quantum
 verify-pq = []
 mesh = ["synvoid-config/mesh", "synvoid-http/mesh", "synvoid-proxy/mesh", "synvoid-static-files/mesh", "synvoid-serverless/mesh", "synvoid-admin/mesh", "dep:synvoid-mesh", "dep:synvoid-mesh-protocol", "synvoid-mesh/mesh", "synvoid-block-store/mesh", "synvoid-honeypot/mesh"]
+mesh-test-hooks = ["synvoid-mesh/test-utils"]
 buffer = ["synvoid-utils/buffer"]
 erased_pool = []
 rkyv = []
@@ -374,6 +375,8 @@ rcgen = "0.13"
 # workspace graph; no new supply-chain surface.
 synvoid-proxy = { path = "crates/synvoid-proxy", version = "0.1" }
 synvoid-waf = { path = "crates/synvoid-waf", version = "0.1" }
+synvoid-http = { path = "crates/synvoid-http", features = ["mesh"], version = "0.1" }
+synvoid-config = { path = "crates/synvoid-config", version = "0.1" }
 # Phase 76: tunneled WebSocket echo upstream in the adoption loopback.
 # Already in Cargo.lock via synvoid-http; no new supply-chain surface.
 tokio-tungstenite = "0.28"
@@ -437,6 +440,10 @@ harness = false
 [[test]]
 name = "mesh_startup_rollback"
 required-features = ["mesh"]
+
+[[test]]
+name = "mesh_waf_before_backend_guard"
+required-features = ["mesh", "mesh-test-hooks"]
 
 # Phase 125: DNS runtime-DTO adapter parity fixtures exercise the
 # application-owned persisted-config adapter, which is DNS-gated.
