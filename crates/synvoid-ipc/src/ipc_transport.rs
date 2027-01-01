@@ -548,6 +548,12 @@ impl IpcStream {
         self
     }
 
+    /// Whether this stream currently uses signed framing. On a negotiated
+    /// stream this becomes true only after a valid signed envelope is read.
+    pub fn uses_signed_framing(&self) -> bool {
+        self.signer.is_some() && (self._enforce_signing || self.negotiated_signed)
+    }
+
     pub fn is_signed(&self) -> bool {
         self.signer.is_some()
     }
@@ -670,8 +676,10 @@ mod tests {
                 .await
                 .unwrap()
                 .with_signer_negotiated(signer);
+            assert!(!stream.uses_signed_framing());
             let first: Option<String> = stream.recv().await.unwrap();
             assert_eq!(first, Some("hello".to_string()));
+            assert!(!stream.uses_signed_framing());
             stream.send(&"welcome".to_string()).await.unwrap();
             let eof: Option<String> = stream.recv().await.unwrap();
             assert!(eof.is_none());
@@ -698,8 +706,10 @@ mod tests {
                 .await
                 .unwrap()
                 .with_signer_negotiated(server_signer);
+            assert!(!stream.uses_signed_framing());
             let first: Option<String> = stream.recv().await.unwrap();
             assert_eq!(first, Some("signed-hello".to_string()));
+            assert!(stream.uses_signed_framing());
             stream.send(&"signed-welcome".to_string()).await.unwrap();
         });
 

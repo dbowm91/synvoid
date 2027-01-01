@@ -1,0 +1,46 @@
+name: SynVoid signed worker restart qualification
+on:
+  pull_request:
+    paths:
+      - crates/synvoid-ipc/**
+      - src/worker/unified_server/state.rs
+      - src/supervisor/ipc.rs
+      - scripts/qualify-ipc-worker-restart.py
+      - .github/workflows/ipc-worker-restart-qualification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  restart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AYA_BUILD_SKIP: "1"
+      CARGO_PROFILE_CI_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+      - name: Strict signed IPC owner tests
+        run: |
+          set -euo pipefail
+          D="$(mktemp -d /tmp/svipc.XXXXXXXX)"
+          trap 'rm -rf "$D"' EXIT
+          mkdir "$D/tmp" "$D/run"
+          TMPDIR="$D/tmp" XDG_RUNTIME_DIR="$D/run" cargo test --locked --profile ci -p synvoid-ipc --lib -- --test-threads=1
+      - name: Explicit missing or damaged worker key is refused
+        run: cargo test --locked --profile ci --lib configured_worker_key_never_falls_back_to_unsigned
+      - name: Build foreground server
+        run: cargo build --locked --profile ci --bin synvoid
+      - name: Recover actual signed worker in isolated loopback namespace
+        run: |
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- python3 -I scripts/qualify-ipc-worker-restart.py --synvoid target/ci/synvoid
+          ' bash "$(id -un)"
