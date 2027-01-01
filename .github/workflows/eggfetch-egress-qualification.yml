@@ -1,0 +1,45 @@
+name: SynVoid EggFetch egress qualification
+on:
+  push:
+    branches: [work/eggfetch-0-5-pqc-egress]
+    paths:
+      - .github/workflows/eggfetch-egress-qualification.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - crates/synvoid-http-client/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  egress-qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+          components: clippy, rustfmt
+      - name: Verify the bounded H1/H2 feature profile
+        run: |
+          set -euo pipefail
+          cargo tree --locked -p synvoid-http-client -e features > egress-features.txt
+          for feature in native-http1 native-http2 tls-rustls tls-native-roots tls-aws-lc-pqc; do
+            grep -Fq "eggfetch-core feature \"$feature\"" egress-features.txt
+          done
+          if grep -Eq 'eggfetch-core feature "(default|http1|http2|http3|proxy|cookies|compression-[^"]*|logical-retry|redirects|high-level-url)"' egress-features.txt; then
+            echo "Unexpected EggFetch transport or high-level policy feature"
+            exit 1
+          fi
+          cargo tree --locked -p synvoid-http-client -e normal > egress-normal.txt
+          if grep -Eq '(^| )quinn v|(^| )eggfetch-http-connect v' egress-normal.txt; then
+            echo "Unexpected QUIC or proxy dependency in the native egress lane"
+            exit 1
+          fi
+      - name: Qualify actual H1/H2 egress and hybrid fallback
+        run: cargo test --locked -p synvoid-http-client --profile ci -- --test-threads=1
+      - name: Clippy
+        run: cargo clippy --locked -p synvoid-http-client --all-targets --profile ci -- -D warnings

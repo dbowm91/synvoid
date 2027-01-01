@@ -38,17 +38,17 @@ use crate::tls::UpstreamTlsConfig;
 /// process default for legacy `ClientConfig::builder()` paths own that
 /// decision separately).
 ///
-/// Cheap to clone/share (`Arc`); provider identity is stable per process so
-/// it never fragments connection-pool identity.
+/// Both callers select the same group order and cipher suites; connection-pool
+/// identity stays owned by SynVoid.
 pub(crate) fn eggfetch_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     static PROVIDER_LOGGED: std::sync::Once = std::sync::Once::new();
     PROVIDER_LOGGED.call_once(|| {
         tracing::info!(
-            "Eggfetch TLS translator initialized with explicit aws-lc-rs provider \
-             (PQ support: enabled — rustls prefer-post-quantum compiled in)"
+            "Upstream TLS initialized with an explicit aws-lc-rs provider \
+             (hybrid X25519MLKEM768 preferred; classical fallback supported)"
         );
     });
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    eggnet_tls::pqc::prefer_hybrid_provider()
 }
 
 /// Translate neutral SynVoid TLS policy into an eggfetch [`eggfetch_core::TlsConfig`].
@@ -207,14 +207,40 @@ mod tests {
 
     #[test]
     fn provider_helper_is_stable_and_explicit() {
-        // Both lanes share one authority: repeated calls yield equivalent
-        // provider capability (aws-lc-rs default provider construction is
-        // deterministic for the process).
+        // Both lanes share one authority and preserve classical fallback.
         let a = eggfetch_crypto_provider();
         let b = eggfetch_crypto_provider();
+        let group_names = |provider: &rustls::crypto::CryptoProvider| {
+            provider
+                .kx_groups
+                .iter()
+                .map(|group| group.name())
+                .collect::<Vec<_>>()
+        };
+        let groups = group_names(&a);
+        assert_eq!(groups, group_names(&b));
+        assert_eq!(groups.first(), Some(&rustls::NamedGroup::X25519MLKEM768));
+        let old = rustls::crypto::aws_lc_rs::default_provider();
         assert_eq!(
-            format!("{:?}", a.cipher_suites.len()),
-            format!("{:?}", b.cipher_suites.len())
+            groups
+                .iter()
+                .copied()
+                .filter(|name| *name != rustls::NamedGroup::X25519MLKEM768)
+                .collect::<Vec<_>>(),
+            group_names(&old)
+                .into_iter()
+                .filter(|name| *name != rustls::NamedGroup::X25519MLKEM768)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            a.cipher_suites
+                .iter()
+                .map(|suite| suite.suite())
+                .collect::<Vec<_>>(),
+            old.cipher_suites
+                .iter()
+                .map(|suite| suite.suite())
+                .collect::<Vec<_>>(),
         );
     }
 }

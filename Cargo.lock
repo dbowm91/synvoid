@@ -2335,11 +2335,12 @@ dependencies = [
 
 [[package]]
 name = "eggfetch-core"
-version = "0.2.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "826f2baa59cf84f0ba06017685f60065121d69419856a1a57669f184ea7e5b99"
+checksum = "9b7cbb546e1b770b76e5ee35f84ae502596741d018fecc4cd85efa4a6f5bfe00"
 dependencies = [
  "bytes",
+ "eggnet-tls",
  "futures-core",
  "futures-util",
  "h2",
@@ -2351,6 +2352,7 @@ dependencies = [
  "hyper-util",
  "pem-rfc7468 0.1.1",
  "pin-project-lite",
+ "quinn",
  "rustls",
  "rustls-native-certs",
  "thiserror 2.0.21",
@@ -2358,6 +2360,16 @@ dependencies = [
  "tokio-rustls",
  "tower-service",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "eggnet-tls"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c85f4412835948f2cbead10e8934f59a358d653dc64461e98c012b6cb3e42ac6"
+dependencies = [
+ "rustls",
+ "rustls-pki-types",
 ]
 
 [[package]]
@@ -6713,6 +6725,7 @@ version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "fastbloom",
  "getrandom 0.4.3",
@@ -8573,6 +8586,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "eggfetch-core",
+ "eggnet-tls",
  "http 1.4.1",
  "http-body",
  "http-body-util",
