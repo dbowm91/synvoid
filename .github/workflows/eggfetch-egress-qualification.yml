@@ -6,6 +6,7 @@ on:
       - .github/workflows/eggfetch-egress-qualification.yml
       - Cargo.toml
       - Cargo.lock
+      - admin-ui/build-source.sha256
       - rust-toolchain.toml
       - crates/synvoid-http-client/**
   workflow_dispatch:
