@@ -79,9 +79,19 @@ loop and the lifetime of its dispatched request tasks. On connection close
 or accept failure, the server cancels and joins those tasks before returning
 the slot and reporting the connection closed. Listener shutdown closes the
 QUIC endpoint and waits for its owned handshake and session tasks. QUIC's
-closing/draining state can outlive the slot. Request tasks are not independently
-counted by the session budget; this is not a cap on total QUIC endpoint state,
-UDP traffic, or total memory.
+closing/draining state can outlive the slot.
+
+There is also a fixed admission budget of 1,024 active request tasks per
+listener and 100 per established connection, independent of the optional
+traffic shaper and existing handshake/session limits. A request must acquire
+both slots before header resolution or WAF/backend work; no request is queued
+or dispatched at capacity. Because the pinned H3 implementation lacks a
+pre-resolution stream rejection API, either exhausted request budget closes
+that connection with `H3_EXCESSIVE_LOAD` rather than parsing additional headers.
+Other active requests on that connection are cancelled and joined; unrelated
+admitted connections are not closed. Both request permits are held until the
+task returns or is cancelled. These are not per-site limits, and they do not
+cap total QUIC endpoint state, UDP traffic, or total memory.
 
 ## Per-Site HTTP/3
 
@@ -146,6 +156,7 @@ synvoid_http3_responses                      # counter: responses produced
 synvoid_http3_flood_limited
 synvoid_http3_flood_blackhole
 synvoid_http3_connection_limited
+synvoid_http3_request_admission_rejected_total  # scope=listener or connection
 
 # Errors
 synvoid_http3_connection_errors
