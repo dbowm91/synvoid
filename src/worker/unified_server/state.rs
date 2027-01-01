@@ -72,7 +72,7 @@ fn load_worker_ipc_signer(
             return Err(invalid_key());
         }
         let mut key = [0u8; 32];
-        for (i, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
+        for (i, chunk) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let digits = std::str::from_utf8(chunk).map_err(|_| invalid_key())?;
             key[i] = u8::from_str_radix(digits, 16).map_err(|_| invalid_key())?;
         }

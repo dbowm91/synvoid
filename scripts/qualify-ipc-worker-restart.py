@@ -55,7 +55,7 @@ def case(binary, parent, mode):
     root = parent / mode
     config = root / "config"
     (config / "sites").mkdir(parents=True)
-    for name in ("run", "tmp", "logs", "data", "state", "cache"):
+    for name in ("run", "tmp", "logs", "data", "state", "cache", "config-home", "upload", "quarantine"):
         (root / name).mkdir(mode=0o700)
     marker = secrets.token_hex(16).encode()
 
@@ -107,7 +107,9 @@ enabled = false
 level = "info"
 access_log = false
 access_log_dir = {quote(root / "logs")}
-[defaults]
+[defaults.upload]
+sandbox_dir = {quote(root / "upload")}
+quarantine_dir = {quote(root / "quarantine")}
 [ip_feeds]
 enabled = false
 [rule_feed]
@@ -136,6 +138,9 @@ enabled = false
                "TMPDIR": str(root / "tmp"), "XDG_RUNTIME_DIR": str(root / "run"),
                "XDG_DATA_HOME": str(root / "data"), "XDG_STATE_HOME": str(root / "state"),
                "XDG_CACHE_HOME": str(root / "cache"), "XDG_CONFIG_HOME": str(root / "config-home"),
+               # Linux PlatformPaths uses these exact deployment overrides.
+               "XDG_DATA_DIRS": str(root / "data"), "XDG_LOG_DIR": str(root / "logs"),
+               "XDG_CACHE_DIR": str(root / "cache"), "XDG_CONFIG_DIRS": str(root / "config-home"),
                "SYNVOID_IPC_KEY": secrets.token_hex(32), "RUST_LOG": "info"}
         command = [str(binary), "--config-path", str(config)]
         subprocess.run(command + ["--configtest"], cwd=root, env=env, timeout=30, check=True)
@@ -145,7 +150,7 @@ enabled = false
                                      stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                      start_new_session=True)
 
-            def healthy_worker(exclude=None):
+            def healthy_worker(exclude=None, expected_sandbox_entries=0):
                 deadline = time.monotonic() + 60
                 while time.monotonic() < deadline:
                     if child.poll() is not None:
@@ -165,7 +170,9 @@ enabled = false
                     # A sandboxed child may not delete its read-only key;
                     # the signed, PID-bound owner must retire it.
                     no_keys = not list((root / "tmp").glob("synvoid-ipc-key-*/key"))
-                    if served and no_keys and len(workers) == 1:
+                    sandbox_entries = log_path.read_text(errors="replace").count("Worker sandbox enforced:")
+                    sandbox_ok = sandbox_entries == expected_sandbox_entries
+                    if served and no_keys and sandbox_ok and len(workers) == 1:
                         worker = next(iter(workers.items()))
                         if worker != exclude:
                             return worker
@@ -173,7 +180,8 @@ enabled = false
                 raise RuntimeError("Worker did not serve exact origin marker with consumed signing handoff")
 
             try:
-                original = healthy_worker()
+                entries = int(mode == "required")
+                original = healthy_worker(expected_sandbox_entries=entries)
                 print(f"sandbox={mode}: initial real worker served marker and retired key", flush=True)
                 # pidfd is an exact process reference, not a global PID kill.
                 fd = os.pidfd_open(original[0])
@@ -183,7 +191,7 @@ enabled = false
                     signal.pidfd_send_signal(fd, signal.SIGKILL)
                 finally:
                     os.close(fd)
-                replacement = healthy_worker(exclude=original)
+                replacement = healthy_worker(exclude=original, expected_sandbox_entries=2 * entries)
                 assert replacement != original
                 assert original[0] not in owned_workers(child.pid, binary)
                 assert not list((root / "tmp").glob("*panic.log"))
