@@ -8,20 +8,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use synvoid::http::service_core::{handle_neutral_request, NeutralServiceContext};
-use synvoid::theme::ThemeConfig;
-use synvoid::waf::attack_detection::AttackDetectionConfig;
-use synvoid::{WafCore, WafCoreConfig};
-use synvoid_config::defaults::{
-    BlockedDefaults, BotDefaults, CssChallengeDefaults, ErrorPagesDefaults, PowChallengeDefaults,
-};
-use synvoid_config::limits::RateLimitMemoryConfig;
+use synvoid::waf::waf_policy_parts_from;
+use synvoid::WafCore;
 use synvoid_config::site::BackendConfig;
-use synvoid_config::traffic::BandwidthConfig;
-use synvoid_config::{ChallengeDefaults, TestModeConfig};
-use synvoid_config::{
-    GlobalRateLimitConfig, HttpConfig, IpRateLimitConfig, MainConfig, RateLimitConfigStore,
-    SiteConfig,
-};
+use synvoid_config::{GlobalRateLimitConfig, HttpConfig, IpRateLimitConfig, MainConfig, SiteConfig};
 use synvoid_http::hyper_adapter::adapt_hyper_request;
 use synvoid_mesh::config::MeshConfig;
 use synvoid_mesh::proxy::MeshProxy;
@@ -30,7 +20,6 @@ use synvoid_mesh::topology::MeshTopology;
 use synvoid_proxy::client_registry::UpstreamClientRegistry;
 use synvoid_proxy::ForwardedProtocol;
 use synvoid_proxy::Router;
-use synvoid_waf::primitives::WafConfig as WafPolicyConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -87,61 +76,25 @@ fn permissive_ip_rate() -> IpRateLimitConfig {
 }
 
 fn edge_waf_core() -> Arc<WafCore> {
-    Arc::new(WafCore::new(WafCoreConfig {
-        rate_config: RateLimitConfigStore {
-            ip: permissive_ip_rate(),
-            global: GlobalRateLimitConfig {
-                per_second: 10_000,
-                per_minute: 100_000,
-                per_5min: 500_000,
-                max_connections: 10_000,
-            },
-            cleanup_interval_secs: 0,
-        },
-        memory_config: RateLimitMemoryConfig::default(),
-        bot_config: BotDefaults::default(),
-        endpoint_config: BlockedDefaults::default(),
-        waf_config: WafPolicyConfig::new(
-            false,
-            false,
-            "/login".to_string(),
-            false,
-            false,
-            TestModeConfig::default(),
-            3600,
-        ),
-        challenge_config: synvoid::waf::assembly::challenge_config_from(
-            &BotDefaults::default(),
-            &PowChallengeDefaults::default(),
-            &CssChallengeDefaults::default(),
-            &ThemeConfig::default(),
-            &ChallengeDefaults::default(),
-        ),
-        whitelist: Vec::new(),
-        attack_detection_config: Some(AttackDetectionConfig::default()),
-        auth_manager: None,
-        threat_level_config: None,
-        ip_feed_config: None,
-        probe_config: None,
-        suspicious_words_config: None,
-        upstream_errors_config: None,
-        traffic_shaping_config: None,
-        bandwidth_config: BandwidthConfig::default(),
-        asn_scraping_config: None,
-        geoip: None,
-        geoip_identity: synvoid::waf::asn_tracker::ProviderIdentity::default(),
-        data_dir: Some(std::env::temp_dir().join("synvoid-mesh-waf-guard-test")),
-        test_mode: TestModeConfig::default(),
-        tarpit_defaults: None,
-        error_pages: ErrorPagesDefaults::default(),
-        error_page_theme: ThemeConfig::default(),
-    }))
+    let mut main = MainConfig::default_config();
+    main.defaults.ratelimit.ip = permissive_ip_rate();
+    main.defaults.ratelimit.global = GlobalRateLimitConfig {
+        per_second: 10_000,
+        per_minute: 100_000,
+        per_5min: 500_000,
+        max_connections: 10_000,
+    };
+    main.rate_limit_memory.cleanup_interval_secs = 0;
+    let mut parts = waf_policy_parts_from(&main, None, None);
+    parts.data_dir = Some(std::env::temp_dir().join("synvoid-mesh-waf-guard-test"));
+    Arc::new(WafCore::new(parts.into_core_config()))
 }
 
 fn mesh_site() -> SiteConfig {
     let mut site = SiteConfig::default_fallback_site("http://127.0.0.1:9".to_string());
     site.site.domains = vec![SITE_HOST.to_string()];
-    site.bot.enabled = Some(false);
+    site.bot.challenge_type = Some("none".to_string());
+    site.bot.block_scrapers = Some(false);
     site.proxy.backend = Some(BackendConfig::Mesh {
         upstream: MESH_SERVICE.to_string(),
     });
