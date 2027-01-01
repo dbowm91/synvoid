@@ -1282,6 +1282,41 @@ mod tests {
     }
 
     #[test]
+    fn controlled_ml_kem_offer_uses_the_native_peer_secret() {
+        let (client_pk, client_sk) = pqc::MlKem768::generate_keypair().unwrap();
+        let (ciphertext, server_secret) =
+            perform_ml_kem_encapsulation(&client_pk.to_base64()).unwrap();
+        let ciphertext = pqc::MlKem768::ciphertext_from_base64(&ciphertext).unwrap();
+        let client_secret = pqc::MlKem768::decapsulate(&ciphertext, &client_sk).unwrap();
+        assert_eq!(client_secret.as_bytes(), server_secret.as_slice());
+
+        for malformed in [
+            String::new(),
+            "!".to_string(),
+            URL_SAFE_NO_PAD.encode([0u8; 32]),
+        ] {
+            assert!(perform_ml_kem_encapsulation(&malformed).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn controlled_legacy_browser_confirmation_requires_client_identity() {
+        let state = KeyExchangeHttpState::new(Arc::new(MeshConfig::default()));
+        let session_id = "unconfirmed-fixture";
+        let req: KeyConfirmHttp = serde_json::from_value(serde_json::json!({
+            "session_id": session_id,
+            "client_x25519_pubkey": URL_SAFE_NO_PAD.encode([7u8; 32]),
+        }))
+        .unwrap();
+        let response = key_confirm_http(State(state.clone()), Json(req)).await;
+        assert!(matches!(
+            response,
+            Err((axum::http::StatusCode::BAD_REQUEST, _))
+        ));
+        assert!(state.get_session(session_id).await.is_none());
+    }
+
+    #[test]
     fn test_ml_kem_key_sizes() {
         use pqc::MlKem768;
 
