@@ -17,6 +17,7 @@ use synvoid_proxy::{BackendType, Router};
 use crate::backend_dispatch::{
     handle_pass_backend_dispatch, BackendDispatchContext, BackendDispatchMetrics,
 };
+use crate::body_policy::MAX_WAF_BODY_SIZE;
 use crate::buffered_request_waf_dispatch::maybe_handle_buffered_request_waf_core;
 use crate::http_request_flow::RequestLogFn;
 use crate::request_log_sink::RequestLogSinkHandle;
@@ -249,6 +250,7 @@ where
     let site_bot_config_for_waf_for_closure = site_bot_config_for_waf.clone();
     let site_attack_config_for_waf_for_closure = site_attack_config_for_waf.clone();
     let query_string_for_closure = query_string.map(|s| s.to_string());
+    let body_for_closure = buffered_waf_body_for_check(body_slice.as_ref());
     let ja4_for_closure = ja4_hash.clone();
     let waf_for_closure = Arc::clone(&waf);
     // Phase 51: call the internal decision core directly. `method_str`/`path`
@@ -273,6 +275,7 @@ where
             let site_bot_config_for_waf = site_bot_config_for_waf_for_closure.clone();
             let site_attack_config_for_waf = site_attack_config_for_waf_for_closure.clone();
             let query_string = query_string_for_closure.clone();
+            let body = body_for_closure.clone();
             let ja4_hash = ja4_for_closure.clone();
             async move {
                 waf.check_request_full_owned(
@@ -282,7 +285,7 @@ where
                     path,
                     query_string,
                     headers_for_waf_for_check,
-                    None,
+                    body,
                     user_agent,
                     ja4_hash,
                     Some(site_bot_config_for_waf),
@@ -501,6 +504,17 @@ where
     Ok(response)
 }
 
+/// Select the buffered body slice passed to full WAF inspection.
+///
+/// Bodies above `MAX_WAF_BODY_SIZE` were already stream-scanned during
+/// collection; smaller buffered bodies skipped the streaming threshold and
+/// must be inspected here.
+fn buffered_waf_body_for_check(body_slice: Option<&Arc<Bytes>>) -> Option<Bytes> {
+    body_slice
+        .filter(|arc| !arc.is_empty() && arc.len() <= MAX_WAF_BODY_SIZE)
+        .map(|arc| arc.as_ref().clone())
+}
+
 fn record_inline_phase(
     metrics: &Option<Arc<WorkerMetrics>>,
     phase: WorkerInlineCpuPhase,
@@ -508,5 +522,33 @@ fn record_inline_phase(
 ) {
     if let Some(metrics) = metrics {
         metrics.record_inline_cpu_phase_time_ms(phase, started_at.elapsed().as_millis() as u64);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffered_waf_body_for_check_keeps_bounded_non_empty_bodies() {
+        assert_eq!(buffered_waf_body_for_check(None), None);
+
+        let empty = Arc::new(Bytes::new());
+        assert_eq!(buffered_waf_body_for_check(Some(&empty)), None);
+
+        let payload = Arc::new(Bytes::from_static(b"id=1' OR 1=1--"));
+        assert_eq!(
+            buffered_waf_body_for_check(Some(&payload)),
+            Some(Bytes::from_static(b"id=1' OR 1=1--"))
+        );
+
+        let at_limit = Arc::new(Bytes::from(vec![b'a'; MAX_WAF_BODY_SIZE]));
+        assert_eq!(
+            buffered_waf_body_for_check(Some(&at_limit)).map(|b| b.len()),
+            Some(MAX_WAF_BODY_SIZE)
+        );
+
+        let over_limit = Arc::new(Bytes::from(vec![b'a'; MAX_WAF_BODY_SIZE + 1]));
+        assert_eq!(buffered_waf_body_for_check(Some(&over_limit)), None);
     }
 }

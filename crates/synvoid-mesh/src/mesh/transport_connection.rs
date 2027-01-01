@@ -625,13 +625,55 @@ impl MeshTransport {
 
         let current_count = self.peers.len();
 
-        if current_count >= min_connections {
+        if current_count >= min_connections.max(1) {
             tracing::debug!(
                 "Connection pool sufficient: {}/{}",
                 current_count,
                 min_connections
             );
             return;
+        }
+
+        if current_count == 0 && !self.config.seeds.is_empty() {
+            for seed in self.config.get_verified_seeds() {
+                let peer_config = MeshPeerConfig {
+                    address: seed.address.clone(),
+                    auth_token: None,
+                };
+                match self.connect_to_peer(&peer_config, None).await {
+                    Ok(_) => {
+                        tracing::info!("Reconnected to seed {}", seed.address);
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::debug!("Seed reconnect to {} failed: {}", seed.address, e);
+                    }
+                }
+            }
+            if !self.peers.is_empty() {
+                return;
+            }
+        }
+
+        if self.peers.is_empty() && !self.config.peers.is_empty() {
+            for peer_config in &self.config.peers {
+                match self.connect_to_peer(peer_config, None).await {
+                    Ok(_) => {
+                        tracing::info!("Reconnected to configured peer {}", peer_config.address);
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::debug!(
+                            "Configured peer reconnect to {} failed: {}",
+                            peer_config.address,
+                            e
+                        );
+                    }
+                }
+            }
+            if !self.peers.is_empty() {
+                return;
+            }
         }
 
         let targets = self.topology.get_prioritized_connection_targets().await;
