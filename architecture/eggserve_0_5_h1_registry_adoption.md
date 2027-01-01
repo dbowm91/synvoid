@@ -25,7 +25,12 @@ requests, fragmented and abandoned bodies, keepalive and connection
 shutdown, real plaintext and TLS-H1 loopback, H2 negotiation
 regression and TLS/plaintext policy parity.
 
-The branch-only qualification workflow runs the unmodified native
-tests at their original crate/root entry points and verifies the
-narrow dependency feature profile. This is not a strict post-quantum
+The branch-only qualification workflow runs the native tests at their
+original crate/root entry points and verifies the narrow dependency
+feature profile. The September queue-all assertion predates the
+December admission hardening (#56), where SynVoid changed request
+admission to a nonblocking capacity check. Its replacement holds one
+real upstream exchange on each lane in turn and verifies that concurrent
+excess requests on both lanes receive 503 before the holder is released,
+then that both lanes recover. No runtime admission policy is changed. This is not a strict post-quantum
 algorithm policy or CNSA compliance claim.
