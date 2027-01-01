@@ -1,0 +1,57 @@
+name: SynVoid EggServe H1 registry qualification
+on:
+  push:
+    branches: [work/eggserve-0-5-h1-adoption]
+    paths:
+      - .github/workflows/eggserve-h1-registry-qualification.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - admin-ui/build-source.sha256
+      - crates/synvoid-http/**
+      - src/http/**
+      - tests/eggserve_*.rs
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  h1-qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      AYA_BUILD_SKIP: "1"
+      CARGO_PROFILE_CI_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Verify exact H1 transport dependency boundary
+        run: |
+          set -euo pipefail
+          cargo tree --locked -p synvoid -e features > h1-features.txt
+          grep -Fq 'eggserve-server v0.5.4' h1-features.txt
+          grep -Fq 'eggserve-primitives v0.2.6' h1-features.txt
+          grep -Fq 'eggserve-primitives feature "http-interop"' h1-features.txt
+          if grep -Eq 'eggserve-server feature "(default|http2|tls|tower|http-interop)"' h1-features.txt; then
+            echo "Unexpected EggServe server feature"
+            exit 1
+          fi
+      - name: Qualify body, WAF, streaming, tunnel and close contracts
+        run: cargo test --locked -p synvoid-http --profile ci --test eggserve_0_3_1_qualification -- --test-threads=1
+      - name: Qualify actual root adapter conversions and driver
+        run: cargo test --locked -p synvoid --lib --profile ci http::eggserve_h1::tests -- --test-threads=1
+      - name: Qualify actual root plaintext and TLS H1 bridges
+        run: |
+          cargo test --locked -p synvoid --profile ci \
+            --test eggserve_plaintext_adoption \
+            --test eggserve_h1_differential \
+            --test eggserve_h1_runtime_corrective \
+            --test eggserve_tls_h1_convergence \
+            --test http_h1_tls_transport \
+            --test http_tls_parity \
+            -- --test-threads=1
