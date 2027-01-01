@@ -164,6 +164,20 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
              --test mesh_peer_identity --profile ci -- --list 2>/dev/null \
              | grep -c ': test$')\" -ge 17",
         ),
+        (
+            "mesh-http2-proxy",
+            "cargo nextest run -p synvoid-mesh --cargo-profile ci --profile ci \
+             --test mesh_http2_proxy_contract \
+             && cargo test -p synvoid-http --lib --features mesh --profile ci \
+             mesh_backend_dispatch::tests",
+        ),
+        (
+            "mesh-http2-proxy-guard",
+            "test \"$(cargo test -p synvoid-mesh --test mesh_http2_proxy_contract \
+             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 2 \
+             && test \"$(cargo test -p synvoid-http --lib --features mesh --profile ci \
+             mesh_backend_dispatch::tests -- --list 2>/dev/null | grep -c ': test$')\" -ge 3",
+        ),
         // DNS wire contract: responses are decoded the way a client decodes
         // them (owner names, compression pointers, question echo). The guard
         // step exists because a suite that silently runs zero cases is how the
