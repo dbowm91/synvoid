@@ -157,13 +157,17 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
              --test mesh_fixture \
              --test mesh_peer_identity \
              --test mesh_two_node_contract \
-             --test mesh_proxy_local_failover",
+             --test mesh_proxy_local_failover \
+             --test mesh_body_streaming \
+             && cargo test -p synvoid-mesh --lib --profile ci mesh_edge_read_",
         ),
         (
             "mesh-contract-guard",
             "test \"$(cargo test -p synvoid-mesh --test mesh_two_node_contract \
              --test mesh_peer_identity --test mesh_proxy_local_failover \
-             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 19",
+             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 19 \
+             && test \"$(cargo test -p synvoid-mesh --test mesh_body_streaming --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 9 \
+             && test \"$(cargo test -p synvoid-mesh --lib --profile ci mesh_edge_read_ -- --list 2>/dev/null | grep -c ': test$')\" -ge 3",
         ),
         (
             "mesh-http2-proxy",
@@ -175,7 +179,7 @@ fn verify_steps() -> Vec<(&'static str, &'static str)> {
         (
             "mesh-http2-proxy-guard",
             "test \"$(cargo test -p synvoid-mesh --test mesh_http2_proxy_contract \
-             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 2 \
+             --profile ci -- --list 2>/dev/null | grep -c ': test$')\" -ge 3 \
              && test \"$(cargo test -p synvoid-http --lib --features mesh --profile ci \
              mesh_backend_dispatch::tests -- --list 2>/dev/null | grep -c ': test$')\" -ge 3",
         ),

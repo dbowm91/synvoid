@@ -545,7 +545,9 @@ allow_transforms = true               # default: true
 Fixed-length bodies over the service cap are rejected before forwarding: `413`
 for a request and `502` for a response. Chunked bodies cannot be sized up
 front, so the cap is enforced while copying; crossing it aborts the stream (a
-chunked request receives `413`, a chunked response body is truncated).
+chunked request receives `413`; after response headers have been sent the
+origin resets the QUIC stream instead of ending it successfully). Close-delimited
+responses likewise distinguish a clean FIN from a reset or read failure.
 WebSocket and `CONNECT` requests are rejected with `503` over mesh.
 
 End-to-end ceilings: the edge proxy currently buffers the request body for
@@ -555,7 +557,19 @@ origin but is not reachable through an edge, and an over-limit request fails
 before the service cap can apply. Keep service caps at or below 8 MiB
 (request) and 50 MiB (response) until the edge forwards bodies incrementally.
 Origin-side streaming still bounds origin memory, but it does not remove the
-edge buffer.
+edge buffer. The streaming copy forwards available partial reads rather than
+waiting for a full 16 KiB buffer, and bounds backpressured writes with its idle
+and total deadlines. A peer stopping the response stream cancels the pending
+origin response read/copy. At the buffered edge, malformed/truncated bodies,
+missing FIN, and receive resets are errors, never a successful partial response;
+response-byte evidence prevents retrying that attempt even for a safe method.
+
+These measures do not make client-visible streaming end-to-end. The response
+body type on the HTTP edge is still infallible and fully collected, and response
+transforms/cache/accounting assume a whole body. The local-origin fallback also
+still collects the entire body, and the 8 MiB request replay cap is currently
+checked after collection; these need independent bounding before enabling a
+fallible, backpressured response body across the full HTTP edge.
 
 ### Support Statement
 

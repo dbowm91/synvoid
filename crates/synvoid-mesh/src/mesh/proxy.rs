@@ -110,6 +110,17 @@ struct MeshConnection {
     started_at: std::time::Instant,
 }
 
+struct ActiveMeshConnection<'a> {
+    entries: &'a DashMap<String, MeshConnection>,
+    request_id: &'a str,
+}
+
+impl Drop for ActiveMeshConnection<'_> {
+    fn drop(&mut self) {
+        self.entries.remove(self.request_id);
+    }
+}
+
 #[derive(Clone)]
 pub struct CachedPolicy {
     pub provider_node_id: String,
@@ -1217,10 +1228,8 @@ impl MeshProxy {
                     }
                 };
 
-                // `proxy_to_peer` yields either a complete buffered response or
-                // an error, so an error never carries response bytes to the
-                // caller. The method check in `walk_providers_in_order` is the
-                // binding replay guard.
+                // Even the buffered path fences replay once a response byte
+                // was observed; the method check also forbids unsafe replays.
                 match self
                     .proxy_to_peer(
                         &node_id,
@@ -1289,8 +1298,8 @@ impl MeshProxy {
 
                         tracing::warn!("Provider {} failed for {}: {}", node_id, upstream_id, e);
                         ProviderAttempt::Failed {
+                            response_started: matches!(e, MeshProxyError::ResponseStarted(_)),
                             error: e,
-                            response_started: false,
                         }
                     }
                 }
@@ -1619,7 +1628,7 @@ impl MeshProxy {
         let body = body
             .collect()
             .await
-            .map_err(|e| MeshProxyError::SendFailed(format!("local upstream body: {:?}", e)))?
+            .map_err(|e| MeshProxyError::ResponseStarted(format!("local upstream body: {:?}", e)))?
             .to_bytes();
 
         let mut builder = Response::builder().status(parts.status);
@@ -1630,7 +1639,7 @@ impl MeshProxy {
         }
         builder
             .body(http_body_util::Full::new(body).boxed())
-            .map_err(|e| MeshProxyError::SendFailed(e.to_string()))
+            .map_err(|e| MeshProxyError::ResponseStarted(e.to_string()))
     }
 
     async fn proxy_to_peer<B>(
@@ -1696,6 +1705,11 @@ impl MeshProxy {
             },
         );
 
+        let connection = ActiveMeshConnection {
+            entries: &self.active_connections,
+            request_id: &request_id,
+        };
+
         let uri = req.uri().to_string();
         let method = req.method().clone();
 
@@ -1731,8 +1745,13 @@ impl MeshProxy {
             .proxy_http_request(peer_node_id, upstream_id, meta, req)
             .await;
 
-        self.active_connections.remove(&request_id);
-        let response = response.map_err(|e| MeshProxyError::ConnectionFailed(e.to_string()))?;
+        drop(connection);
+        let response = response.map_err(|e| match e {
+            crate::transport::MeshTransportError::ResponseStarted(reason) => {
+                MeshProxyError::ResponseStarted(reason)
+            }
+            other => MeshProxyError::ConnectionFailed(other.to_string()),
+        })?;
 
         let mut response = self.transform_response(response, upstream_id, &uri).await;
         {
@@ -2347,6 +2366,8 @@ pub enum MeshProxyError {
     UpstreamBlocked(String),
     #[error("Connection failed: {0}")]
     ConnectionFailed(String),
+    #[error("HTTP response failed after response bytes: {0}")]
+    ResponseStarted(String),
     #[error("Request failed: {0}")]
     RequestFailed(String),
     #[error("Response build error: {0}")]

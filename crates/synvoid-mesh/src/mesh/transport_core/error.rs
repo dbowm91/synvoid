@@ -16,6 +16,8 @@ pub enum MeshTransportError {
     SendFailed(String),
     #[error("Receive failed: {0}")]
     ReceiveFailed(String),
+    #[error("HTTP response failed after response bytes: {0}")]
+    ResponseStarted(String),
     #[error("Version mismatch: expected {expected}, got {got}")]
     VersionMismatch { expected: u8, got: u8 },
     #[error("Unexpected message type")]
