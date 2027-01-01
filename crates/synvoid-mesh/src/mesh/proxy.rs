@@ -909,7 +909,12 @@ impl MeshProxy {
         &self,
         providers: Vec<crate::protocol::ProviderInfo>,
     ) -> Vec<crate::protocol::ProviderInfo> {
-        weighted_shuffle(providers)
+        let self_id = self.config.node_id();
+        let (local, remote): (Vec<_>, Vec<_>) =
+            providers.into_iter().partition(|p| p.node_id == self_id);
+        let mut ordered = weighted_shuffle(remote);
+        ordered.extend(local);
+        ordered
     }
 
     /// Route one request without client metadata.
@@ -1635,15 +1640,15 @@ impl MeshProxy {
         B::Data: Send,
         B::Error: std::fmt::Debug + Send,
     {
+        if peer_node_id == self.config.node_id() {
+            return self.proxy_to_local_upstream(upstream_id, req, meta).await;
+        }
+
         let peer = self
             .topology
             .get_peer(peer_node_id)
             .await
             .ok_or_else(|| MeshProxyError::PeerNotFound(peer_node_id.to_string()))?;
-
-        if peer_node_id == self.config.node_id() {
-            return self.proxy_to_local_upstream(upstream_id, req, meta).await;
-        }
 
         if !peer.is_healthy() {
             return Err(MeshProxyError::PeerUnhealthy(peer_node_id.to_string()));
