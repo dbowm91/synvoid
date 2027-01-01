@@ -2745,7 +2745,7 @@ impl MeshTransport {
             .await?;
         if !self.config.seeds.is_empty() && !self.origin_prefers_inbound_peer_pairing() {
             match self
-                .bootstrap_from_seeds_with_startup_timeout(stage, policy)
+                .startup_bounded_bootstrap_from_seeds(stage, policy)
                 .await
             {
                 Ok(()) => {}
@@ -2767,7 +2767,7 @@ impl MeshTransport {
             .await?;
         if !self.config.peers.is_empty() {
             match self
-                .connect_to_peers_with_startup_timeout(stage, policy)
+                .startup_bounded_connect_to_peers(stage, policy)
                 .await
             {
                 Ok(()) => {}
@@ -5215,7 +5215,9 @@ impl MeshTransport {
     /// remote listener is still booting; post-listen retries cover the rest.
     const PRE_LISTEN_OUTBOUND_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(2);
 
-    async fn bootstrap_from_seeds_with_startup_timeout(
+    /// Name avoids `bootstrap_from_seeds` as a substring so source guards resolve
+    /// the real seed bootstrap body, not this wrapper.
+    async fn startup_bounded_bootstrap_from_seeds(
         &self,
         stage: &mut MeshStartupStage,
         policy: &MeshStartupPolicy,
@@ -5236,7 +5238,9 @@ impl MeshTransport {
         }
     }
 
-    async fn connect_to_peers_with_startup_timeout(
+    /// Name avoids `connect_to_peer` as a substring so source guards resolve
+    /// the outbound `connect_to_peer` body, not this wrapper.
+    async fn startup_bounded_connect_to_peers(
         &self,
         stage: &mut MeshStartupStage,
         policy: &MeshStartupPolicy,
