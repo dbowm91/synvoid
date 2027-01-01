@@ -7,6 +7,11 @@ use web_sys::{Request, RequestInit, RequestMode, Response, Window};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 mod pqc;
+#[cfg(feature = "controlled-ml-kem1024")]
+mod pqc1024;
+
+#[cfg(feature = "controlled-ml-kem1024")]
+pub use pqc1024::MlKem1024Client;
 
 const MAX_NONCE: u64 = 100_000_000;
 

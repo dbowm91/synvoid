@@ -83,3 +83,19 @@ migration is separately required.
 
 The Node lane proves the generated WASM module's primitive boundary, not
 browser fetch, origin trust, or end-to-end handshake behavior.
+
+## ML-KEM-1024 preparation
+
+The isolated `MlKem1024Client` WASM API now provides the FIPS 203 category 5
+parameter set alongside the existing ML-KEM-768 API, behind a build-time
+qualification-only feature. It is absent from default builds and not called
+by any existing browser path. Fresh entropy is required; the RustCrypto key owns its
+zeroizing decapsulation state and the WASM class exposes only its public key
+until one decapsulation consumes the owner. This avoids copying the secret
+key into a JS object, but browser/WASM memory is not isolated from hostile JS.
+A returned shared secret is only primitive output, never session success.
+The controlled actual WASM/native-test lane verifies the 1024 wire lengths
+and rejects a 768-sized key or ciphertext, malformed/noncanonical keys,
+same-size tampering (different secret), wrong keys, and reuse after success
+or parse rejection. It does not yet implement the authenticated strict
+profile or change the existing deployed 768/legacy behavior.
