@@ -2743,8 +2743,11 @@ impl MeshTransport {
         // Phase 4: Bootstrap from seeds
         self.check_startup_failure_hook(StartupFailurePoint::DuringSeedBootstrap)
             .await?;
-        if !self.config.seeds.is_empty() {
-            match self.bootstrap_from_seeds(stage).await {
+        if !self.config.seeds.is_empty() && !self.origin_prefers_inbound_peer_pairing() {
+            match self
+                .bootstrap_from_seeds_with_startup_timeout(stage, policy)
+                .await
+            {
                 Ok(()) => {}
                 Err(e) => {
                     if policy.require_seed_connectivity {
@@ -2763,7 +2766,10 @@ impl MeshTransport {
         self.check_startup_failure_hook(StartupFailurePoint::DuringPeerConnect)
             .await?;
         if !self.config.peers.is_empty() {
-            match self.connect_to_peers(stage).await {
+            match self
+                .connect_to_peers_with_startup_timeout(stage, policy)
+                .await
+            {
                 Ok(()) => {}
                 Err(e) => {
                     if policy.require_configured_peers {
@@ -3064,6 +3070,18 @@ impl MeshTransport {
                     Self::mesh_accept_loop(transport, incoming, accept_shutdown).await;
                 });
             stage.mark_runtime_started();
+        }
+
+        // Phase 9.5: Retry outbound bootstrap after the listener is live. Phase
+        // 4 may have given up quickly while the peer was still starting.
+        if !self.config.seeds.is_empty()
+            && self.peers.is_empty()
+            && !self.origin_prefers_inbound_peer_pairing()
+        {
+            let _ = self.bootstrap_from_seeds(stage).await;
+        }
+        if !self.config.peers.is_empty() && self.peers.is_empty() {
+            let _ = self.connect_to_peers(stage).await;
         }
 
         // Phase 10: Peer readiness. "Started" means a session exists, not that
@@ -5183,6 +5201,60 @@ impl MeshTransport {
             .values()
             .filter(|e| e.kind() == kind)
             .count()
+    }
+
+    /// ORIGIN nodes with outbound seeds still pair via inbound handshakes while
+    /// a peer is starting; skipping startup outbound dials avoids racing the
+    /// edge dial and burning QUIC timeouts (see `MeshStartupPolicy::for_mesh_config`).
+    fn origin_prefers_inbound_peer_pairing(&self) -> bool {
+        self.config.role.is_origin() && !self.config.role.is_edge()
+    }
+
+    /// Upper bound on pre-listen outbound dials during startup. Full timeouts
+    /// here let simultaneous starters burn the peer-wait budget while the
+    /// remote listener is still booting; post-listen retries cover the rest.
+    const PRE_LISTEN_OUTBOUND_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(2);
+
+    async fn bootstrap_from_seeds_with_startup_timeout(
+        &self,
+        stage: &mut MeshStartupStage,
+        policy: &MeshStartupPolicy,
+    ) -> Result<(), MeshTransportError> {
+        if policy.require_seed_connectivity {
+            return self.bootstrap_from_seeds(stage).await;
+        }
+        match tokio::time::timeout(
+            Self::PRE_LISTEN_OUTBOUND_BOOTSTRAP_TIMEOUT,
+            self.bootstrap_from_seeds(stage),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(MeshTransportError::ConnectionFailed(
+                "pre-listen seed bootstrap timed out".into(),
+            )),
+        }
+    }
+
+    async fn connect_to_peers_with_startup_timeout(
+        &self,
+        stage: &mut MeshStartupStage,
+        policy: &MeshStartupPolicy,
+    ) -> Result<(), MeshTransportError> {
+        if policy.require_configured_peers {
+            return self.connect_to_peers(stage).await;
+        }
+        match tokio::time::timeout(
+            Self::PRE_LISTEN_OUTBOUND_BOOTSTRAP_TIMEOUT,
+            self.connect_to_peers(stage),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(MeshTransportError::ConnectionFailed(
+                "pre-listen configured-peer connect timed out".into(),
+            )),
+        }
     }
 
     #[allow(dead_code)]
