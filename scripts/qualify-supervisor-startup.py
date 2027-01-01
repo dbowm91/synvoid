@@ -41,6 +41,17 @@ mode = "return_404"
 enabled = false
 [metrics]
 enabled = false
+[tls]
+enabled = false
+[http3]
+enabled = false
+[dns]
+enabled = false
+[geoip]
+enabled = false
+update_enabled = false
+[icmp_filter]
+enabled = false
 [logging]
 level = "info"
 access_log = false
@@ -174,7 +185,7 @@ def main():
     parser.add_argument("--synvoid", type=Path, required=True)
     args = parser.parse_args()
     binary = args.synvoid.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="sv-supervisor-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="svq-") as temporary:
         for enabled in (False, True):
             serve_case(binary, Path(temporary), enabled)
 
