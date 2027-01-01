@@ -1,0 +1,56 @@
+name: Controlled WAF rule-feed signature qualification
+on:
+  pull_request:
+    paths:
+      - 'src/waf/rule_feed.rs'
+      - 'src/waf/fixtures/rule_feed_canonical.json'
+      - 'tests/fixtures/waf/rule_feed_strict_rehearsal.rs'
+      - '.github/workflows/waf-rule-feed-signature-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  legacy-entry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      AYA_BUILD_SKIP: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: '1.98.1'
+          components: rustfmt
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Verify actual rule-feed decoder and legacy trust policy
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked -p synvoid --lib --profile ci controlled_legacy_feed_authentication -- --nocapture
+  strict-provider:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: eggstack/eggserve
+          ref: 2e126d265e925126f35dbd4187ea263acf4814ee
+          path: controlled-provider
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: '1.98.1'
+          components: rustfmt
+      - name: Rehearse against exact unpublished provider, without production dependency
+        run: |
+          set -euo pipefail
+          test "$(git -C controlled-provider rev-parse HEAD)" = "2e126d265e925126f35dbd4187ea263acf4814ee"
+          mkdir -p controlled-provider/crates/eggnet-sign/tests
+          cp tests/fixtures/waf/rule_feed_strict_rehearsal.rs controlled-provider/crates/eggnet-sign/tests/
+          cp src/waf/fixtures/rule_feed_canonical.json controlled-provider/crates/eggnet-sign/tests/
+          cd controlled-provider
+          cargo test --locked -p eggnet-sign --test rule_feed_strict_rehearsal -- --nocapture
