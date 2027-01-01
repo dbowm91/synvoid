@@ -569,6 +569,7 @@ pub fn validate_peer_role(
             global_node_attestation_key,
             global_node_attestation_sig,
             authorized_global_pubkeys,
+            allowlisted,
         ) {
             errors.push(format!("Origin validation failed: {}", e));
         }
@@ -604,6 +605,7 @@ pub fn validate_peer_role(
             global_node_attestation_key,
             global_node_attestation_sig,
             authorized_global_pubkeys,
+            allowlisted,
         );
     }
 
@@ -942,6 +944,7 @@ fn validate_origin_node(
     global_node_attestation_key: Option<&str>,
     global_node_attestation_sig: Option<&str>,
     authorized_global_pubkeys: &[String],
+    allowlisted: bool,
 ) -> Result<(), String> {
     if let Some(revocation_list) = revoked_nodes {
         if let Some(revocation_info) = revocation_list.is_node_revoked(peer_node_id) {
@@ -950,6 +953,14 @@ fn validate_origin_node(
                 peer_node_id, revocation_info.reason, revocation_info.revoked_at
             ));
         }
+    }
+
+    // A listed origin is authenticated by its allowlist role grant plus the
+    // certificate/key binding the transport enforces, so a global-node
+    // attestation is optional when neither signature nor attestation is sent.
+    // If either is presented, it still has to verify.
+    if allowlisted && peer_signature.is_none() && global_node_attestation_sig.is_none() {
+        return Ok(());
     }
 
     let pubkey = peer_public_key.ok_or_else(|| {
@@ -1840,6 +1851,89 @@ mod tests {
             false,
         );
         assert!(result.is_ok(), "allowlisted edge rejected: {result:?}");
+    }
+
+    #[test]
+    fn test_allowlisted_origin_skips_global_attestation_unless_revoked_or_signed() {
+        let (_, public) = generate_test_keypair();
+        let node_id = node_id_for_public_key(&public);
+
+        let accepted = validate_peer_role(
+            &crate::config::MeshNodeRole::ORIGIN,
+            &crate::config::MeshNodeRole::ORIGIN,
+            true,
+            &[],
+            &node_id,
+            Some(&public),
+            None,
+            0,
+            300,
+            None,
+            Some(&public),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(
+            accepted.is_ok(),
+            "allowlisted origin rejected: {accepted:?}"
+        );
+
+        let revoked_list = GlobalNodeRevocationList::new();
+        revoked_list.add_revoked_node(&node_id, "compromised");
+        let revoked = validate_peer_role(
+            &crate::config::MeshNodeRole::ORIGIN,
+            &crate::config::MeshNodeRole::ORIGIN,
+            true,
+            &[],
+            &node_id,
+            Some(&public),
+            None,
+            0,
+            300,
+            Some(&revoked_list),
+            Some(&public),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(
+            revoked.is_err(),
+            "revoked allowlisted origin must still be rejected"
+        );
+
+        let bad_sig = validate_peer_role(
+            &crate::config::MeshNodeRole::ORIGIN,
+            &crate::config::MeshNodeRole::ORIGIN,
+            true,
+            &[],
+            &node_id,
+            Some(&public),
+            Some("not-a-valid-signature"),
+            synvoid_utils::current_timestamp(),
+            300,
+            None,
+            Some(&public),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(
+            bad_sig.is_err(),
+            "allowlisted origin presenting an invalid signature must still be rejected"
+        );
     }
 
     #[test]

@@ -2827,19 +2827,39 @@ impl MeshTransport {
         if connection_config.min_peer_connections > 0 {
             let maintenance_transport = transport_for_maintenance.clone();
             let maintenance_interval = Duration::from_secs(30);
+            let disconnected_retry_interval = Duration::from_secs(2);
             let mut bg_shutdown = shutdown_rx.clone();
             stage
                 .task_group
                 .spawn_background("connection_maintenance", async move {
-                    let mut interval = tokio::time::interval(maintenance_interval);
                     loop {
+                        if *bg_shutdown.borrow() {
+                            break;
+                        }
+                        let delay = if maintenance_transport.peers.is_empty()
+                            && (!maintenance_transport.config.seeds.is_empty()
+                                || !maintenance_transport.config.peers.is_empty())
+                        {
+                            disconnected_retry_interval
+                        } else {
+                            maintenance_interval
+                        };
                         tokio::select! {
-                            _ = interval.tick() => {
-                                maintenance_transport.maintain_connections().await;
-                                maintenance_transport.perform_auto_slash().await;
+                            biased;
+                            res = bg_shutdown.changed() => {
+                                if res.is_err() || *bg_shutdown.borrow() { break; }
                             }
-                            _ = bg_shutdown.changed() => {
-                                if *bg_shutdown.borrow() { break; }
+                            _ = tokio::time::sleep(delay) => {
+                                tokio::select! {
+                                    biased;
+                                    res = bg_shutdown.changed() => {
+                                        if res.is_err() || *bg_shutdown.borrow() { break; }
+                                    }
+                                    _ = async {
+                                        maintenance_transport.maintain_connections().await;
+                                        maintenance_transport.perform_auto_slash().await;
+                                    } => {}
+                                }
                             }
                         }
                     }
@@ -2853,16 +2873,28 @@ impl MeshTransport {
                 .spawn_background("peer_health_check", async move {
                     let mut interval = tokio::time::interval(health_interval);
                     loop {
+                        if *health_shutdown.borrow() {
+                            break;
+                        }
                         tokio::select! {
+                            biased;
+                            res = health_shutdown.changed() => {
+                                if res.is_err() || *health_shutdown.borrow() { break; }
+                            }
                             _ = interval.tick() => {
                                 let peers: Vec<String> = health_transport
                                     .connected_peer_ids();
-                                for peer_id in peers {
-                                    health_transport.perform_health_check(&peer_id).await;
+                                tokio::select! {
+                                    biased;
+                                    res = health_shutdown.changed() => {
+                                        if res.is_err() || *health_shutdown.borrow() { break; }
+                                    }
+                                    _ = async {
+                                        for peer_id in peers {
+                                            health_transport.perform_health_check(&peer_id).await;
+                                        }
+                                    } => {}
                                 }
-                            }
-                            _ = health_shutdown.changed() => {
-                                if *health_shutdown.borrow() { break; }
                             }
                         }
                     }
