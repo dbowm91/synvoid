@@ -41,17 +41,38 @@ use crate::organization::OrganizationManager;
 use crate::protocol::{ProviderInfo, UpstreamProtocol, WafPolicy};
 use crate::service_target::ClientMetadata;
 use crate::stubs::metrics::bandwidth::get_global_bandwidth_tracker_or_log;
-use crate::topology::MeshTopology;
+use crate::topology::{MeshTopology, PeerStatus};
 use crate::transport::MeshTransport;
 use synvoid_proxy::headers::is_hop_by_hop_header_name;
+
+fn is_client_forwarding_header(name: &http::HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "x-forwarded-for" | "x-real-ip" | "forwarded" | "x-forwarded-proto" | "x-forwarded-host"
+    )
+}
+
+/// Preserve the client's `Host` when failing over to a loopback upstream; only
+/// fall back to the upstream authority when the mesh hop carried no host.
+fn local_upstream_host_header(
+    header_pairs: &[(http::HeaderName, http::HeaderValue)],
+    upstream_authority: &str,
+) -> String {
+    header_pairs
+        .iter()
+        .find(|(name, _)| *name == http::header::HOST)
+        .and_then(|(_, value)| value.to_str().ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| upstream_authority.to_string())
+}
 use synvoid_proxy_cache::key::CacheKeyBuilder;
 use synvoid_proxy_cache::ProxyCache;
 use synvoid_proxy_cache::ProxyCacheSettings;
 
 /// Default TTL for cached routing policies (1 hour)
 const DEFAULT_POLICY_CACHE_TTL_SECS: u64 = 3600;
-/// Cooldown period after provider failure before retry (10 seconds)
-const FAILED_PROVIDER_COOLDOWN_SECS: u64 = 10;
+/// Cooldown period after provider failure before retry (2 seconds)
+const FAILED_PROVIDER_COOLDOWN_SECS: u64 = 2;
 /// Window for health metrics calculation (5 minutes)
 const HEALTH_METRICS_WINDOW_SECS: u64 = 300;
 /// Number of consecutive provider failures before broadcasting block to mesh
@@ -792,11 +813,47 @@ impl MeshProxy {
         let node_id = provider_node_id.to_string();
         tokio::spawn(async move {
             topology
+                .update_peer_status(&node_id, PeerStatus::Unhealthy)
+                .await;
+            topology
                 .update_peer_audit_stats_weighted(&node_id, 0, 0, 0, 1)
                 .await;
         });
 
         failure_count
+    }
+
+    async fn local_provider_for_upstream(&self, upstream_id: &str) -> Option<ProviderInfo> {
+        if !self.topology.has_local_upstream(upstream_id).await {
+            return None;
+        }
+        let local = self.topology.get_upstream_info(upstream_id).await?;
+        Some(ProviderInfo {
+            node_id: self.config.node_id(),
+            upstream_url: local.upstream_url,
+            waf_policy: local.waf_policy,
+            hops: 0,
+            ttl: Duration::from_secs(300),
+            score: 1.0,
+            priority_tier: local.priority_tier,
+            tier_claim: None,
+            org_id: None,
+            mesh_name: self.config.mesh_name().map(|s| s.to_string()),
+        })
+    }
+
+    pub(crate) async fn merge_local_provider_fallback(
+        &self,
+        upstream_id: &str,
+        mut providers: Vec<ProviderInfo>,
+    ) -> Vec<ProviderInfo> {
+        if let Some(local) = self.local_provider_for_upstream(upstream_id).await {
+            let self_id = self.config.node_id();
+            if !providers.iter().any(|p| p.node_id == self_id) {
+                providers.push(local);
+            }
+        }
+        providers
     }
 
     async fn get_providers_for_upstream(
@@ -823,11 +880,28 @@ impl MeshProxy {
                     }
                 }
                 if providers_with_capability.is_empty() {
-                    return Err(MeshProxyError::NoRouteToUpstream(upstream_id.to_string()));
+                    let fallback = self
+                        .merge_local_provider_fallback(upstream_id, Vec::new())
+                        .await;
+                    if fallback.is_empty() {
+                        return Err(MeshProxyError::NoRouteToUpstream(upstream_id.to_string()));
+                    }
+                    return Ok(fallback);
                 }
-                Ok(providers_with_capability)
+                Ok(self
+                    .merge_local_provider_fallback(upstream_id, providers_with_capability)
+                    .await)
             }
-            Err(e) => Err(MeshProxyError::ConnectionFailed(e.to_string())),
+            Err(e) => {
+                let fallback = self
+                    .merge_local_provider_fallback(upstream_id, Vec::new())
+                    .await;
+                if fallback.is_empty() {
+                    Err(MeshProxyError::ConnectionFailed(e.to_string()))
+                } else {
+                    Ok(fallback)
+                }
+            }
         }
     }
 
@@ -835,7 +909,12 @@ impl MeshProxy {
         &self,
         providers: Vec<crate::protocol::ProviderInfo>,
     ) -> Vec<crate::protocol::ProviderInfo> {
-        weighted_shuffle(providers)
+        let self_id = self.config.node_id();
+        let (local, remote): (Vec<_>, Vec<_>) =
+            providers.into_iter().partition(|p| p.node_id == self_id);
+        let mut ordered = weighted_shuffle(remote);
+        ordered.extend(local);
+        ordered
     }
 
     /// Route one request without client metadata.
@@ -963,10 +1042,14 @@ impl MeshProxy {
                 let uri = req.uri().clone();
                 let headers = req.headers().clone();
 
+                let providers = self
+                    .merge_local_provider_fallback(upstream_id, vec![pi])
+                    .await;
+
                 return self
                     .proxy_to_peer_with_fallback(
                         upstream_id,
-                        vec![pi],
+                        providers,
                         req,
                         site_id,
                         method,
@@ -1437,6 +1520,113 @@ impl MeshProxy {
         }
     }
 
+    async fn proxy_to_local_upstream<B>(
+        &self,
+        upstream_id: &str,
+        req: Request<B>,
+        meta: Option<&ClientMetadata>,
+    ) -> Result<Response<BoxBody<Bytes, Infallible>>, MeshProxyError>
+    where
+        B: HttpBody + Send,
+        B::Data: Send,
+        B::Error: std::fmt::Debug + Send,
+    {
+        use hyper_util::client::legacy::connect::HttpConnector;
+        use hyper_util::client::legacy::Client;
+        use hyper_util::rt::TokioExecutor;
+
+        let info = self
+            .topology
+            .get_upstream_info(upstream_id)
+            .await
+            .ok_or_else(|| MeshProxyError::NoRouteToUpstream(upstream_id.to_string()))?;
+
+        let base = url::Url::parse(&info.upstream_url).map_err(|e| {
+            MeshProxyError::ConnectionFailed(format!("invalid local upstream URL: {e}"))
+        })?;
+
+        let method = req.method().clone();
+        let header_pairs: Vec<(http::HeaderName, http::HeaderValue)> = req
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let path_and_query = req
+            .uri()
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or("/");
+        let target = base.join(path_and_query).map_err(|e| {
+            MeshProxyError::ConnectionFailed(format!(
+                "invalid request path for local upstream: {e}"
+            ))
+        })?;
+
+        let body_bytes = req
+            .into_body()
+            .collect()
+            .await
+            .map_err(|e| MeshProxyError::SendFailed(format!("failed to read body: {:?}", e)))?
+            .to_bytes();
+
+        let upstream_authority = match base.port() {
+            Some(port) if port != 80 && port != 443 => {
+                format!("{}:{}", base.host_str().unwrap_or("127.0.0.1"), port)
+            }
+            _ => base.host_str().unwrap_or("127.0.0.1").to_string(),
+        };
+        let host_header = local_upstream_host_header(&header_pairs, &upstream_authority);
+
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(target.as_str())
+            .header(http::header::HOST, &host_header);
+        for (name, value) in header_pairs.iter() {
+            if *name == http::header::HOST
+                || is_hop_by_hop_header_name(name)
+                || is_client_forwarding_header(name)
+            {
+                continue;
+            }
+            builder = builder.header(name, value);
+        }
+
+        if let Some(meta) = meta {
+            builder = builder
+                .header("X-Forwarded-For", meta.client_ip.to_string())
+                .header("X-Real-IP", meta.client_ip.to_string())
+                .header("X-Forwarded-Proto", meta.proto.as_str());
+        }
+
+        let outbound = builder
+            .body(http_body_util::Full::new(body_bytes))
+            .map_err(|e| MeshProxyError::SendFailed(e.to_string()))?;
+
+        let connector = HttpConnector::new();
+        let client = Client::builder(TokioExecutor::new()).build(connector);
+        let response = client
+            .request(outbound)
+            .await
+            .map_err(|e| MeshProxyError::ConnectionFailed(e.to_string()))?;
+
+        let (parts, body) = response.into_parts();
+        let body = body
+            .collect()
+            .await
+            .map_err(|e| MeshProxyError::SendFailed(format!("local upstream body: {:?}", e)))?
+            .to_bytes();
+
+        let mut builder = Response::builder().status(parts.status);
+        for (name, value) in parts.headers.iter() {
+            if !is_hop_by_hop_header_name(name) {
+                builder = builder.header(name, value);
+            }
+        }
+        builder
+            .body(http_body_util::Full::new(body).boxed())
+            .map_err(|e| MeshProxyError::SendFailed(e.to_string()))
+    }
+
     async fn proxy_to_peer<B>(
         &self,
         peer_node_id: &str,
@@ -1450,6 +1640,10 @@ impl MeshProxy {
         B::Data: Send,
         B::Error: std::fmt::Debug + Send,
     {
+        if peer_node_id == self.config.node_id() {
+            return self.proxy_to_local_upstream(upstream_id, req, meta).await;
+        }
+
         let peer = self
             .topology
             .get_peer(peer_node_id)
@@ -2215,6 +2409,30 @@ mod tests {
         let result = weighted_shuffle(single.clone());
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].node_id, "only");
+    }
+
+    #[test]
+    fn local_upstream_host_prefers_client_host_over_upstream_authority() {
+        let pairs = vec![(
+            http::header::HOST,
+            http::HeaderValue::from_static("trial.two-node.invalid"),
+        )];
+        assert_eq!(
+            local_upstream_host_header(&pairs, "127.0.0.1:19001"),
+            "trial.two-node.invalid"
+        );
+        assert_eq!(
+            local_upstream_host_header(&[], "127.0.0.1:19001"),
+            "127.0.0.1:19001"
+        );
+    }
+
+    #[test]
+    fn client_forwarding_headers_are_not_reused_on_local_failover() {
+        assert!(is_client_forwarding_header(&http::HeaderName::from_static(
+            "x-forwarded-for"
+        )));
+        assert!(!is_client_forwarding_header(&http::header::USER_AGENT));
     }
 
     #[test]
