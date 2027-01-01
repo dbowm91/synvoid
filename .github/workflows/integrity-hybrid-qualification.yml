@@ -1,0 +1,52 @@
+name: Controlled integrity hybrid qualification
+on:
+  pull_request:
+    paths:
+      - 'crates/synvoid-mesh/src/mesh/passover_key_exchange.rs'
+      - 'crates/synvoid-wasm-pow/**'
+      - 'pqc/**'
+      - '.github/workflows/integrity-hybrid-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-wasm-peer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      AYA_BUILD_SKIP: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: '1.98.1'
+          targets: wasm32-unknown-unknown
+          components: rustfmt
+      - name: Format gate for fixture changes
+        run: cargo fmt --all -- --check
+      - name: Build controlled native peer and WASM module
+        run: |
+          cargo build --locked -p pqc --example wasm_peer_fixture
+          cargo build --locked -p synvoid-wasm-pow --lib --target wasm32-unknown-unknown
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/synvoid-wasm" target/wasm32-unknown-unknown/debug/synvoid_wasm_pow.wasm
+      - name: Execute actual WASM/native cross-backend boundary
+        run: node crates/synvoid-wasm-pow/tests/native_peer.cjs "$RUNNER_TEMP/synvoid-wasm/synvoid_wasm_pow.js" target/debug/examples/wasm_peer_fixture
+  actual-handler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      AYA_BUILD_SKIP: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: '1.98.1'
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Run native handler witnesses
+        run: cargo test --locked -p synvoid-mesh --lib --profile ci controlled_ -- --nocapture
