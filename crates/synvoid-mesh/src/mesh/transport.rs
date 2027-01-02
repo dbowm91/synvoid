@@ -2851,6 +2851,12 @@ impl MeshTransport {
                     "Cannot start: current state is {state}"
                 )));
             }
+            if self.config.connection.health_check_interval_secs == 0 {
+                return Err(MeshTransportError::StartupFailed(
+                    "mesh.connection.health_check_interval_secs must be greater than zero"
+                        .to_owned(),
+                ));
+            }
             state.transition_to_starting().map_err(|e| {
                 MeshTransportError::StartupFailed(format!("State transition failed: {e}"))
             })?;

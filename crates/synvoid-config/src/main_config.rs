@@ -839,6 +839,39 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "mesh")]
+    fn mesh_partial_connection_health_interval_defaults_and_rejects_zero() {
+        for path in ["mesh", "tunnel.mesh"] {
+            let base = format!(
+                "{}\n[{path}]\nenabled = true\n[{path}.connection]\nmin_peer_connections = 1\nmax_peer_connections = 2\npeer_message_timeout_secs = 5\n",
+                valid_toml()
+            );
+            for (line, expected) in [("", 30), ("health_check_interval_secs = 7\n", 7)] {
+                let parsed = MainConfig::from_toml_str(&format!("{base}{line}"))
+                    .expect("valid partial mesh configuration");
+                let mesh = if path == "mesh" {
+                    parsed.mesh.unwrap()
+                } else {
+                    parsed.tunnel.mesh.unwrap()
+                };
+                assert_eq!(mesh.connection.health_check_interval_secs, expected);
+                assert_eq!(
+                    serde_json::to_value(&mesh).unwrap()["connection"]
+                        ["health_check_interval_secs"],
+                    expected
+                );
+            }
+            let err = MainConfig::from_toml_str(&format!("{base}health_check_interval_secs = 0\n"))
+                .expect_err("zero interval must fail before runtime composition");
+            assert!(
+                err.to_string()
+                    .contains(&format!("{path}.connection.health_check_interval_secs")),
+                "wrong validation path: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn admin_public_bind_requires_tls_or_explicit_insecure_flag() {
         let mut cfg = MainConfig::default_config();
         cfg.admin.token = TEST_TOKEN.to_string();

@@ -304,7 +304,7 @@ network_id = "production"
 [tunnel.mesh.connection]
 keepalive_interval_secs = 10     # default: 10
 announce_interval_secs = 30      # default: 30
-health_check_interval_secs = 30  # default: 30
+health_check_interval_secs = 30  # default: 30; must be positive
 min_peer_connections = 1         # default: 1
 max_peer_connections = 20        # default: 20
 ```

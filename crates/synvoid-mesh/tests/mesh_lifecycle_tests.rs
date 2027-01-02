@@ -646,7 +646,11 @@ fn test_shutdown_report_extended_fields() {
 
 /// Create a minimal `MeshTransport` for testing peer session ownership.
 fn make_test_transport() -> Arc<MeshTransport> {
-    let config = Arc::new(MeshConfig::default());
+    make_test_transport_with_config(MeshConfig::default())
+}
+
+fn make_test_transport_with_config(config: MeshConfig) -> Arc<MeshTransport> {
+    let config = Arc::new(config);
     let topology = Arc::new(MeshTopology::new(config.clone()));
     let cert_manager = Arc::new(RwLock::new(MeshCertManager::new(&config)));
 
@@ -661,6 +665,44 @@ fn make_test_transport() -> Arc<MeshTransport> {
         None, // stake_manager
         None, // backend_pool
     ))
+}
+
+#[tokio::test]
+async fn mesh_health_interval_bridge_and_startup_validation() {
+    let dto: synvoid_config::mesh::MeshConfig = serde_json::from_value(serde_json::json!({
+        "enabled": true,
+        "connection": {"min_peer_connections": 1, "max_peer_connections": 2,
+                       "peer_message_timeout_secs": 5}
+    }))
+    .unwrap();
+    let runtime: MeshConfig = serde_json::from_value(serde_json::to_value(dto).unwrap()).unwrap();
+    assert_eq!(runtime.connection.health_check_interval_secs, 30);
+    tokio::time::interval(Duration::from_secs(
+        runtime.connection.health_check_interval_secs,
+    ))
+    .tick()
+    .await;
+
+    let mut invalid = runtime;
+    invalid.connection.health_check_interval_secs = 0;
+    let transport = make_test_transport_with_config(invalid);
+    let mut exits = transport.subscribe_exits();
+    let result = transport
+        .start_with_policy(MeshStartupPolicy::default())
+        .await;
+    let error = result.expect_err("direct runtime startup must reject a zero interval");
+    assert!(error
+        .to_string()
+        .contains("mesh.connection.health_check_interval_secs"));
+    assert_eq!(
+        transport.lifecycle_state().await,
+        MeshLifecycleState::Stopped
+    );
+    assert!(transport.startup_report().is_none());
+    assert!(matches!(
+        exits.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }
 
 #[test]
