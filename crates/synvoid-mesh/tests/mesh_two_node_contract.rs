@@ -240,6 +240,17 @@ async fn simultaneous_startup_establishes_peer() {
     // Production-style asymmetry: only the edge lists a seed; the origin learns
     // the edge from the inbound handshake. Fixed ports let both nodes start together.
 
+    let dto: synvoid_config::mesh::MeshConnectionConfig = serde_json::from_value(
+        serde_json::json!({"min_peer_connections": 1, "max_peer_connections": 2,
+                           "peer_message_timeout_secs": 5}),
+    )
+    .unwrap();
+    let connection = serde_json::to_value(dto).unwrap();
+    origin.config.connection = serde_json::from_value(connection.clone()).unwrap();
+    edge.config.connection = serde_json::from_value(connection).unwrap();
+    assert_eq!(origin.config.connection.health_check_interval_secs, 30);
+    assert_eq!(edge.config.connection.health_check_interval_secs, 30);
+
     let origin_config = origin.config;
     let edge_config = edge.config;
 

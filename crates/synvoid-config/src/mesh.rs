@@ -421,7 +421,7 @@ pub struct MeshConnectionConfig {
     pub min_peer_connections: usize,
     #[serde(default = "default_max_peers")]
     pub max_peer_connections: usize,
-    #[serde(default)]
+    #[serde(default = "default_health_check_interval")]
     pub health_check_interval_secs: u64,
     #[serde(default = "default_announce_interval")]
     pub announce_interval_secs: u64,
@@ -489,6 +489,9 @@ fn default_min_peers() -> usize {
 }
 fn default_max_peers() -> usize {
     20
+}
+fn default_health_check_interval() -> u64 {
+    30
 }
 fn default_announce_interval() -> u64 {
     30
@@ -562,7 +565,7 @@ impl Default for MeshConnectionConfig {
         Self {
             min_peer_connections: 1,
             max_peer_connections: 20,
-            health_check_interval_secs: 30,
+            health_check_interval_secs: default_health_check_interval(),
             announce_interval_secs: 30,
             keepalive_interval_secs: 10,
             max_concurrent_peer_streams: 64,
@@ -937,12 +940,18 @@ impl MeshSupervisionConfig {
 impl MeshConfig {
     /// Validate mesh config when it reaches runtime (Phase 41).
     ///
-    /// Currently validates supervision truthfulness. Disabled mesh
-    /// (`enabled = false`) still validates supervision so staged restart
-    /// tuning cannot hide behind a disabled flag.
+    /// Disabled mesh (`enabled = false`) still validates supervision and
+    /// health-check configuration so staged tuning cannot hide behind a
+    /// disabled flag.
     pub fn validate(&self) -> Result<(), crate::validation::ConfigValidationError> {
         use crate::validation::ConfigValidationError;
         self.supervision.validate()?;
+        if self.connection.health_check_interval_secs == 0 {
+            return Err(ConfigValidationError {
+                field: "mesh.connection.health_check_interval_secs".to_string(),
+                message: "health check interval must be greater than zero".to_string(),
+            });
+        }
         if self.site_config_replication && !self.enabled {
             return Err(ConfigValidationError {
                 field: "mesh.site_config_replication".to_string(),
