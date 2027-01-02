@@ -50,45 +50,46 @@ pub fn should_skip_prebind_port_check(total_workers: usize, reuse_port: bool) ->
     total_workers > 1 && reuse_port
 }
 
+fn load_worker_ipc_signer(
+    key_file: Option<&std::ffi::OsStr>,
+    key_hex: Option<&std::ffi::OsStr>,
+) -> std::io::Result<Option<Arc<crate::process::IpcSigner>>> {
+    let invalid_key = || {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "configured worker IPC key unavailable or invalid",
+        )
+    };
+    if let Some(key_file) = key_file {
+        let path = key_file.to_str().ok_or_else(invalid_key)?;
+        return crate::process::ipc_signed::read_ipc_key_file(path)
+            .map(Some)
+            .ok_or_else(invalid_key);
+    }
+    if let Some(key_hex) = key_hex {
+        let hex = key_hex.to_str().ok_or_else(invalid_key)?;
+        if hex.len() != 64 {
+            return Err(invalid_key());
+        }
+        let mut key = [0u8; 32];
+        for (i, chunk) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+            let digits = std::str::from_utf8(chunk).map_err(|_| invalid_key())?;
+            key[i] = u8::from_str_radix(digits, 16).map_err(|_| invalid_key())?;
+        }
+        return Ok(Some(Arc::new(crate::process::IpcSigner::new(&key))));
+    }
+    Ok(None)
+}
+
 pub async fn setup_worker_ipc(
     supervisor_socket: &std::path::Path,
     worker_id: &WorkerId,
 ) -> Result<Arc<TokioMutex<AsyncIpcStream>>, Box<dyn std::error::Error + Send + Sync>> {
-    // Read IPC session key from environment (passed via temp file by supervisor)
-    let signer = if let Ok(key_file) = std::env::var("SYNVOID_IPC_KEY_FILE") {
-        crate::process::ipc_signed::read_ipc_key_file(&key_file)
-    } else if let Ok(key_hex) = std::env::var("SYNVOID_IPC_KEY") {
-        if key_hex.len() == 64 {
-            let mut key = [0u8; 32];
-            let mut valid = true;
-            for (i, chunk) in key_hex.as_bytes().chunks(2).enumerate() {
-                if chunk.len() != 2 {
-                    valid = false;
-                    break;
-                }
-                let Ok(s) = std::str::from_utf8(chunk) else {
-                    valid = false;
-                    break;
-                };
-                match u8::from_str_radix(s, 16) {
-                    Ok(b) => key[i] = b,
-                    Err(_) => {
-                        valid = false;
-                        break;
-                    }
-                }
-            }
-            if valid {
-                Some(std::sync::Arc::new(crate::process::IpcSigner::new(&key)))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    // A supplied handoff is mandatory; a failed read must not become an unsigned connection.
+    let signer = load_worker_ipc_signer(
+        std::env::var_os("SYNVOID_IPC_KEY_FILE").as_deref(),
+        std::env::var_os("SYNVOID_IPC_KEY").as_deref(),
+    )?;
 
     let mut stream = if let Some(signer) = signer {
         crate::process::connect_to_supervisor_signed(signer).await?
@@ -416,6 +417,37 @@ pub async fn wait_for_drain(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn configured_worker_key_never_falls_back_to_unsigned() {
+        use std::ffi::OsStr;
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("key");
+        let env_key = "ab".repeat(32);
+        assert!(
+            load_worker_ipc_signer(Some(file.as_os_str()), Some(OsStr::new(&env_key))).is_err()
+        );
+        assert!(load_worker_ipc_signer(None, Some(OsStr::new("malformed"))).is_err());
+        assert!(load_worker_ipc_signer(None, None).unwrap().is_none());
+        let mut owner = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file)
+            .unwrap();
+        owner.write_all(env_key.as_bytes()).unwrap();
+        drop(owner);
+        assert!(load_worker_ipc_signer(Some(file.as_os_str()), None)
+            .unwrap()
+            .is_some());
+        assert!(!file.exists());
+        assert!(
+            load_worker_ipc_signer(Some(file.as_os_str()), Some(OsStr::new(&env_key))).is_err()
+        );
+    }
+
     use super::*;
     use std::path::PathBuf;
 

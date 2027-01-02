@@ -63,6 +63,12 @@ Landlock ABI probe (real ruleset creation with `HardRequirement`), never
 kernel-release text. Required restrictions use `HardRequirement`;
 `RestrictionStatus` must read `FullyEnforced` + `no_new_privs`, verified
 post-entry (`PR_GET_NO_NEW_PRIVS` in child tests). Rule fds are RAII-owned.
+Read and write rules can name directories or individual filesystem objects.
+For an individual file or device, the backend grants only the requested rights
+that Landlock defines for that object; it does not grant directory listing,
+creation, removal, or access to neighboring files. Directory policy, strict
+compatibility, and the fully-enforced/no-new-privileges checks are unchanged.
+
 Explicit deny paths are typed `Unsupported` (fail closed — Landlock cannot
 represent deny under an allowed ancestor).
 

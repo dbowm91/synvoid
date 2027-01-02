@@ -241,6 +241,9 @@ async fn handle_worker_connection_internal(
                                 return;
                             }
                         }
+                        if ipc.uses_signed_framing() {
+                            process_manager.retire_worker_ipc_handoff(&message, actual_pid);
+                        }
                         if let Some(wid) = worker_id {
                             let mut bindings = worker_pid_bindings
                                 .write()
