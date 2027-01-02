@@ -37,20 +37,22 @@ fn build_html_response(status: StatusCode, extra_headers: &[(&str, String)]) -> 
 
 fn record_bandwidth_egress(
     bandwidth: Option<&Arc<BandwidthTracker>>,
-    host: &str,
+    site_id: Option<&str>,
     body_len: u64,
     direction: EgressDirection,
 ) {
     if let Some(bw) = bandwidth {
         bw.record_egress(body_len, BandwidthProtocol::Http3, direction);
-        bw.record_site_egress(host, body_len);
+        if let Some(site_id) = site_id {
+            bw.record_site_egress(site_id, body_len);
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub async fn maybe_handle_http3_waf_decision<W, TarpitFn>(
     decision: WafDecision,
-    host: &str,
+    site_id: Option<&str>,
     request_stream: &mut W,
     bandwidth: Option<&Arc<BandwidthTracker>>,
     stall_timeout: Duration,
@@ -83,7 +85,7 @@ where
                     );
                     let body = r#"{"error":"Too many requests"}"#;
                     let body_len = body.len() as u64;
-                    record_bandwidth_egress(bandwidth, host, body_len, EgressDirection::Blocked);
+                    record_bandwidth_egress(bandwidth, site_id, body_len, EgressDirection::Blocked);
                     let response = build_json_error_response(StatusCode::TOO_MANY_REQUESTS);
                     send_response_with_body(request_stream, response, Bytes::from(body)).await?;
                     request_stream.finish().await?;
@@ -103,7 +105,12 @@ where
         WafDecision::Block(status, _) => {
             counter!("synvoid.http3.requests.blocked").increment(1);
             let (response, body) = build_waf_block_response(status);
-            record_bandwidth_egress(bandwidth, host, body.len() as u64, EgressDirection::Blocked);
+            record_bandwidth_egress(
+                bandwidth,
+                site_id,
+                body.len() as u64,
+                EgressDirection::Blocked,
+            );
             send_response_with_body(request_stream, response, body).await?;
             request_stream.finish().await?;
             Ok(Http3WafDecisionOutcome::EarlyReturn)
@@ -111,7 +118,7 @@ where
         WafDecision::Challenge(_type, html) => {
             counter!("synvoid.http3.requests.challenged").increment(1);
             let body_len = html.len() as u64;
-            record_bandwidth_egress(bandwidth, host, body_len, EgressDirection::Challenged);
+            record_bandwidth_egress(bandwidth, site_id, body_len, EgressDirection::Challenged);
             let response = build_html_response(StatusCode::OK, &[]);
             send_response_with_body(request_stream, response, Bytes::from(html)).await?;
             request_stream.finish().await?;
@@ -126,7 +133,7 @@ where
         } => {
             counter!("synvoid.http3.requests.challenged").increment(1);
             let body_len = html.len() as u64;
-            record_bandwidth_egress(bandwidth, host, body_len, EgressDirection::Challenged);
+            record_bandwidth_egress(bandwidth, site_id, body_len, EgressDirection::Challenged);
             let cookie = format!(
                 "{}={}; path=/; max-age={}; Secure; SameSite=Strict; HttpOnly",
                 session_cookie_name, session_cookie_value, session_cookie_max_age
@@ -140,7 +147,7 @@ where
             counter!("synvoid.http3.requests.tarpitted").increment(1);
             let html = generate_tarpit_html(&tar_path);
             let body_len = html.len() as u64;
-            record_bandwidth_egress(bandwidth, host, body_len, EgressDirection::Blocked);
+            record_bandwidth_egress(bandwidth, site_id, body_len, EgressDirection::Blocked);
             let response = build_html_response(StatusCode::OK, &[]);
             send_response_with_body(request_stream, response, Bytes::from(html)).await?;
             request_stream.finish().await?;
@@ -209,7 +216,7 @@ mod tests {
             let mut stream = MockRequestStream::new();
             let outcome = maybe_handle_http3_waf_decision(
                 WafDecision::Block(status, "private policy note".to_owned()),
-                "fixture.test",
+                Some("fixture.test"),
                 &mut stream,
                 None,
                 Duration::ZERO,
@@ -240,7 +247,7 @@ mod tests {
 
         let result = maybe_handle_http3_waf_decision(
             WafDecision::Stall,
-            "test.example.com",
+            Some("test.example.com"),
             &mut stream,
             None,
             Duration::from_millis(10),
@@ -264,7 +271,7 @@ mod tests {
 
         let result = maybe_handle_http3_waf_decision(
             WafDecision::Stall,
-            "test.example.com",
+            Some("test.example.com"),
             &mut stream,
             None,
             Duration::from_millis(10),
@@ -287,7 +294,7 @@ mod tests {
 
         let result = maybe_handle_http3_waf_decision(
             WafDecision::Stall,
-            "test.example.com",
+            Some("test.example.com"),
             &mut stream,
             None,
             Duration::from_millis(10),
@@ -311,7 +318,7 @@ mod tests {
 
         let result = maybe_handle_http3_waf_decision(
             WafDecision::Stall,
-            "test.example.com",
+            Some("test.example.com"),
             &mut stream,
             None,
             Duration::from_millis(10),
@@ -332,7 +339,7 @@ mod tests {
 
         let result = maybe_handle_http3_waf_decision(
             WafDecision::Pass,
-            "test.example.com",
+            Some("test.example.com"),
             &mut stream,
             None,
             Duration::from_millis(10),

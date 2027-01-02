@@ -431,6 +431,63 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn unresolved_route_global_bucket_keeps_ip_guard_and_known_site_state() {
+        let memory = RateLimitMemoryConfig {
+            max_ip_entries: 3,
+            max_ip_entries_per_site: Some(1),
+            cleanup_interval_secs: 0,
+            num_shards: 2,
+        };
+        let manager = RateLimiterManager::new(
+            IpRateLimitConfig {
+                per_second: 1,
+                per_minute: 10,
+                per_5min: 50,
+                per_10min: 100,
+                per_hour: 500,
+                per_day: 1000,
+                burst: 0,
+            },
+            GlobalRateLimitConfig {
+                per_second: 100,
+                per_minute: 1000,
+                per_5min: 5000,
+                max_connections: 100,
+            },
+            0,
+            memory,
+        );
+        let client = "192.0.2.1".parse().unwrap();
+        // Unknown routes deliberately share the existing None/global fallback.
+        assert!(matches!(
+            manager.check_rate_limit(None, client).await,
+            RateLimitResult::Allowed
+        ));
+        assert!(
+            matches!(manager.check_rate_limit(None, client).await, RateLimitResult::Limited { limit_type, .. } if limit_type == "ip_per_second")
+        );
+        assert!(matches!(
+            manager.check_rate_limit(None, client).await,
+            RateLimitResult::Limited { .. }
+        ));
+        assert_eq!(manager.state.site_shards.len(), 1);
+        assert!(manager.state.site_shards.contains_key("global"));
+        assert_eq!(manager.get_total_entries(), 1);
+        // Already configured sites retain independent windows and quota ownership.
+        for site in ["a.example", "b.example"] {
+            assert!(matches!(
+                manager.check_rate_limit(Some(site), client).await,
+                RateLimitResult::Allowed
+            ));
+            assert!(
+                matches!(manager.check_rate_limit(Some(site), client).await, RateLimitResult::Limited { limit_type, .. } if limit_type == "site_ip_per_second")
+            );
+        }
+        assert_eq!(manager.state.site_shards.len(), 3);
+        assert_eq!(manager.get_total_entries(), 3);
+    }
+
+    #[tokio::test]
     async fn site_ip_entry_budget_backpressures_and_recovers() {
         let mut memory = RateLimitMemoryConfig::default();
         memory.max_ip_entries = 1;

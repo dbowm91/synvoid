@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
 use tokio::time::{error::Elapsed, timeout_at, Instant as TokioInstant};
 
 use metrics::{counter, gauge};
@@ -23,6 +24,8 @@ const MAX_PENDING_HANDSHAKES: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 // Until listener-specific configuration exists, use a fixed application cap.
 const MAX_ESTABLISHED_SESSIONS: usize = 1024;
+const MAX_ACTIVE_REQUESTS_PER_LISTENER: usize = 1024;
+const MAX_ACTIVE_REQUESTS_PER_CONNECTION: usize = 100;
 
 async fn run_handshake<F>(
     permit: OwnedSemaphorePermit,
@@ -44,6 +47,27 @@ fn try_admit_session(sessions: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> 
             None
         }
     }
+}
+
+fn try_admit_request(
+    listener: &Arc<Semaphore>,
+    connection: &Arc<Semaphore>,
+) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), &'static str> {
+    let connection_permit = Arc::clone(connection)
+        .try_acquire_owned()
+        .map_err(|_| "connection")?;
+    let listener_permit = Arc::clone(listener)
+        .try_acquire_owned()
+        .map_err(|_| "listener")?;
+    Ok((connection_permit, listener_permit))
+}
+
+fn close_overloaded(connection: &quinn::Connection) {
+    connection.close(
+        quinn::VarInt::from_u64(h3::error::Code::H3_EXCESSIVE_LOAD.value())
+            .expect("HTTP/3 error code fits QUIC varint"),
+        b"",
+    );
 }
 
 pub struct Http3Server {
@@ -126,14 +150,21 @@ impl Http3Server {
         self,
         tls_config: Arc<rustls::ServerConfig>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.serve_with_session_cap(tls_config, MAX_ESTABLISHED_SESSIONS)
-            .await
+        self.serve_with_budgets(
+            tls_config,
+            MAX_ESTABLISHED_SESSIONS,
+            MAX_ACTIVE_REQUESTS_PER_LISTENER,
+            MAX_ACTIVE_REQUESTS_PER_CONNECTION,
+        )
+        .await
     }
 
-    pub(crate) async fn serve_with_session_cap(
+    pub(crate) async fn serve_with_budgets(
         mut self,
         tls_config: Arc<rustls::ServerConfig>,
         session_cap: usize,
+        request_cap: usize,
+        connection_request_cap: usize,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let quic_server_config = quinn::crypto::rustls::QuicServerConfig::try_from(tls_config)
             .map_err(|e| format!("Failed to create QUIC server config: {}", e))?;
@@ -168,9 +199,21 @@ impl Http3Server {
         let mut shutdown_rx = self_arc.shutdown_rx.resubscribe();
         let handshakes = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
         let sessions = Arc::new(Semaphore::new(session_cap));
+        let request_slots = Arc::new(Semaphore::new(request_cap));
+        let mut connections = JoinSet::new();
 
         loop {
             tokio::select! {
+                biased;
+                _ = shutdown_rx.recv() => {
+                    tracing::info!("HTTP/3 server received shutdown signal");
+                    break;
+                }
+                Some(result) = connections.join_next(), if !connections.is_empty() => {
+                    if let Err(e) = result {
+                        tracing::warn!("HTTP/3 connection task failed: {}", e);
+                    }
+                }
                 incoming = endpoint.accept() => {
                     match incoming {
                         Some(conn) => {
@@ -197,7 +240,8 @@ impl Http3Server {
                             let deadline = TokioInstant::now() + HANDSHAKE_TIMEOUT;
                             let s = self_arc.clone();
                             let sessions = Arc::clone(&sessions);
-                            tokio::spawn(async move {
+                            let request_slots = Arc::clone(&request_slots);
+                            connections.spawn(async move {
                                 let connection = match run_handshake(permit, deadline, async move { conn.await }).await {
                                     Ok(Ok(connection)) => connection,
                                     Ok(Err(e)) => {
@@ -211,14 +255,10 @@ impl Http3Server {
                                     }
                                 };
                                 let Some(session_permit) = try_admit_session(&sessions) else {
-                                    connection.close(
-                                        quinn::VarInt::from_u64(h3::error::Code::H3_EXCESSIVE_LOAD.value())
-                                            .expect("HTTP/3 error code fits QUIC varint"),
-                                        b"",
-                                    );
+                                    close_overloaded(&connection);
                                     return;
                                 };
-                                if let Err(e) = s.handle_quic_connection(connection, session_permit).await {
+                                if let Err(e) = s.handle_quic_connection(connection, session_permit, request_slots, connection_request_cap).await {
                                     tracing::debug!("HTTP/3 connection error: {}", e);
                                 }
                             });
@@ -229,14 +269,15 @@ impl Http3Server {
                         }
                     }
                 }
-                _ = shutdown_rx.recv() => {
-                    tracing::info!("HTTP/3 server received shutdown signal");
-                    endpoint.close(0u32.into(), b"Server shutdown");
-                    break;
-                }
             }
         }
 
+        endpoint.close(0u32.into(), b"Server shutdown");
+        while let Some(result) = connections.join_next().await {
+            if let Err(e) = result {
+                tracing::warn!("HTTP/3 connection task failed: {}", e);
+            }
+        }
         tracing::info!("HTTP/3 server shutdown complete");
         Ok(())
     }
@@ -246,6 +287,8 @@ impl Http3Server {
         connection: quinn::Connection,
         // Keep the lease until H3 setup/serving terminates, including early errors.
         _session_permit: OwnedSemaphorePermit,
+        listener_request_slots: Arc<Semaphore>,
+        connection_request_cap: usize,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let remote_addr = connection.remote_address();
         let client_ip = remote_addr.ip();
@@ -274,6 +317,7 @@ impl Http3Server {
             }
         }
 
+        let closed_connection = connection.clone();
         let server_builder = h3::server::builder();
         let mut h3_conn = server_builder
             .build(h3_quinn::Connection::new(connection))
@@ -289,11 +333,37 @@ impl Http3Server {
             opened();
         }
 
+        let connection_request_slots = Arc::new(Semaphore::new(connection_request_cap));
+        let mut requests = JoinSet::new();
         loop {
-            match h3_conn.accept().await {
+            while let Some(result) = requests.try_join_next() {
+                if let Err(e) = result {
+                    tracing::warn!("HTTP/3 request task failed: {}", e);
+                }
+            }
+            let accepted = tokio::select! {
+                biased;
+                _ = closed_connection.closed() => break,
+                accepted = h3_conn.accept() => accepted,
+            };
+            match accepted {
                 Ok(Some(resolver)) => {
+                    let request_permits = match try_admit_request(
+                        &listener_request_slots,
+                        &connection_request_slots,
+                    ) {
+                        Ok(permits) => permits,
+                        Err(scope) => {
+                            counter!("synvoid.http3.request_admission_rejected_total", "scope" => scope).increment(1);
+                            // h3 0.0.8 registers accepted streams before resolution and has no
+                            // pre-resolve rejection API. Close instead of parsing at capacity.
+                            close_overloaded(&closed_connection);
+                            break;
+                        }
+                    };
                     let s = self.clone();
-                    tokio::spawn(async move {
+                    requests.spawn(async move {
+                        let _permits = request_permits;
                         if let Err(e) = s.handle_request(resolver, remote_addr).await {
                             tracing::debug!("HTTP/3 request error: {}", e);
                         }
@@ -311,6 +381,8 @@ impl Http3Server {
             }
         }
 
+        // Do not return session capacity until all owned request futures have dropped.
+        requests.shutdown().await;
         gauge!("synvoid.http3.connections").decrement(1.0);
         if let Some(closed) = self.connection_closed.as_ref() {
             closed();
@@ -452,5 +524,32 @@ mod established_session_budget_tests {
             .unwrap()
         );
         assert!(try_admit_session(&sessions).is_none());
+    }
+}
+
+#[cfg(test)]
+mod request_budget_tests {
+    use super::*;
+
+    #[test]
+    fn independent_request_limits_release_on_denial_and_drop() {
+        let listener = Arc::new(Semaphore::new(2));
+        let a = Arc::new(Semaphore::new(1));
+        let b = Arc::new(Semaphore::new(1));
+        let c = Arc::new(Semaphore::new(1));
+        let a_lease = try_admit_request(&listener, &a).unwrap();
+        assert_eq!(try_admit_request(&listener, &a).unwrap_err(), "connection");
+        assert_eq!(listener.available_permits(), 1);
+        let b_lease = try_admit_request(&listener, &b).unwrap();
+        assert_eq!(try_admit_request(&listener, &c).unwrap_err(), "listener");
+        assert_eq!(c.available_permits(), 1);
+        drop(a_lease);
+        let c_lease = try_admit_request(&listener, &c).unwrap();
+        assert_eq!(listener.available_permits(), 0);
+        drop((b_lease, c_lease));
+        assert_eq!(listener.available_permits(), 2);
+        assert_eq!(a.available_permits(), 1);
+        assert_eq!(b.available_permits(), 1);
+        assert_eq!(c.available_permits(), 1);
     }
 }

@@ -643,6 +643,45 @@ async fn run_supervisor_eggbench_telemetry_bridge(
     SupervisorTaskOutcome::Completed
 }
 
+fn build_supervisor_state(
+    config_manager: ConfigManager,
+    main_config: &synvoid_config::MainConfig,
+) -> SupervisorState {
+    let data_dir = if main_config.persistence.enabled {
+        main_config.persistence.data_dir.as_ref().map(PathBuf::from)
+    } else {
+        None
+    };
+    // Disabling persistence must not disable the active block list.
+    let block_store = Arc::new(BlockStore::new(
+        true,
+        data_dir,
+        main_config.blocklist_limits.clone(),
+    ));
+
+    let rule_feed_config = main_config.rule_feed.clone();
+    let rule_feed_manager = if rule_feed_config.enabled {
+        match RuleFeedManagerForWaf::new(rule_feed_config) {
+            Ok(manager) => {
+                manager.start_background_fetching();
+                Some(manager)
+            }
+            Err(e) => {
+                tracing::error!("Rule feed initialization failed: {}", e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let trackers = SupervisorStateTrackers {
+        rule_feed_manager,
+        ..SupervisorStateTrackers::default()
+    };
+    SupervisorState::new(Arc::new(RwLock::new(config_manager)), trackers, block_store)
+}
+
 pub fn run_supervisor_mode(
     config_path: Option<PathBuf>,
     foreground: bool,
@@ -681,51 +720,6 @@ pub fn run_supervisor_mode(
         std::process::exit(1);
     }
 
-    // Initialize core subsystems (ported from Supervisor)
-    let data_dir = main_config.persistence.data_dir.as_ref().map(PathBuf::from);
-    let block_store = Arc::new(BlockStore::new(
-        true,
-        data_dir,
-        main_config.blocklist_limits.clone(),
-    ));
-
-    let rule_feed_config = main_config.rule_feed.clone();
-    let rule_feed_manager = if rule_feed_config.enabled {
-        match RuleFeedManagerForWaf::new(rule_feed_config) {
-            Ok(manager) => {
-                manager.start_background_fetching();
-                Some(manager)
-            }
-            Err(e) => {
-                tracing::error!("Rule feed initialization failed: {}", e);
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    let shared_config = Arc::new(RwLock::new(config_manager));
-
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            tracing::error!("Failed to build Tokio runtime: {}", e);
-            return;
-        }
-    };
-
-    let trackers = SupervisorStateTrackers {
-        rule_feed_manager,
-        ..SupervisorStateTrackers::default()
-    };
-
-    let state = SupervisorState::new(shared_config, trackers, block_store);
-
     // Determine runtime directory for status file
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -745,6 +739,20 @@ pub fn run_supervisor_mode(
         crate::startup::daemon::daemonize(pid_manager);
     }
 
+    // Daemonization forks on Unix; construct the runtime and spawn tasks only in
+    // the final supervisor process.
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            tracing::error!("Failed to build Tokio runtime: {}", e);
+            return;
+        }
+    };
+
     tracing::info!("Starting synvoid Supervisor Process");
 
     let pm_config = ProcessManagerConfig {
@@ -763,6 +771,7 @@ pub fn run_supervisor_mode(
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         rt.block_on(async {
+            let state = build_supervisor_state(config_manager, &main_config);
             match SupervisorProcess::new(state, pm_config).await {
                 Ok(mut supervisor) => supervisor.run().await,
                 Err(e) => Err(e),
@@ -779,6 +788,61 @@ pub fn run_supervisor_mode(
         Err(panic_info) => {
             tracing::error!("synvoid supervisor process panicked: {:?}", panic_info);
             std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn configured_rule_feed_starts_on_supervisor_runtime() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = ConfigManager::new(directory.path().to_path_buf());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut main = synvoid_config::MainConfig::default_config();
+        main.rule_feed.enabled = true;
+        main.rule_feed.url = format!("http://{}/rules", listener.local_addr().unwrap());
+        main.rule_feed.public_key = Some("11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".into());
+        let state = build_supervisor_state(cfg, &main);
+        assert!(state.rule_feed_manager.is_some());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 512];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let size = stream.read(&mut buffer).await.unwrap();
+                assert!(size > 0 && request.len() < 8192);
+                request.extend_from_slice(&buffer[..size]);
+            }
+            assert!(request.starts_with(b"GET /rules HTTP/1.1\r\n"));
+            stream
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("configured feed starts within its supervisor runtime");
+    }
+
+    #[tokio::test]
+    async fn persistence_toggle_retains_supervisor_blocking() {
+        for enabled in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let cfg = ConfigManager::new(directory.path().to_path_buf());
+            let mut main = synvoid_config::MainConfig::default_config();
+            main.persistence.enabled = enabled;
+            main.persistence.data_dir = Some(directory.path().to_string_lossy().into_owned());
+            main.blocklist_limits.persist_interval_secs = 0;
+            let state = build_supervisor_state(cfg, &main);
+            let ip = "192.0.2.1".parse().unwrap();
+            assert!(state.block_store.block_ip(ip, "fixture", 30, "global"));
+            assert!(state.block_store.is_blocked(&ip, "global").is_some());
+            assert_eq!(state.block_store.has_cursor_persistence(), enabled);
+            state.block_store.shutdown().await;
+            assert_eq!(directory.path().join("blocks.json").exists(), enabled);
         }
     }
 }

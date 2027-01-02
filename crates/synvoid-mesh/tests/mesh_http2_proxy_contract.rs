@@ -259,3 +259,76 @@ async fn empty_eof_on_mesh_http_stream_returns_gateway_error_not_500() {
     origin.quic.get_inner().stop().await;
     backend_task.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mesh_cancel_closes_stalled_origin_and_truncated_close_delimited_is_error() {
+    use tokio::sync::oneshot;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_port = listener.local_addr().unwrap().port();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (close_tx, close_rx) = oneshot::channel();
+    let backend_task = tokio::spawn(async move {
+        let mut ready_tx = Some(ready_tx);
+        let mut close_tx = Some(close_tx);
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") {
+                assert!(head.len() < 16384);
+                stream.read_exact(&mut byte).await.unwrap();
+                head.push(byte[0]);
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\npartial").await.unwrap();
+            if attempt == 0 {
+                ready_tx.take().unwrap().send(()).unwrap();
+                let n = stream.read(&mut byte).await.unwrap();
+                assert_eq!(n, 0, "cancellation must close backend socket");
+                close_tx.take().unwrap().send(()).unwrap();
+            } else {
+                // Default service cap is 64 KiB. A close-delimited body that
+                // crosses it must be reset, never delivered as truncated 200.
+                let _ = stream.write_all(&vec![b'x'; 65536]).await;
+            }
+        }
+    });
+    let (origin, edge, origin_id, _) = start_paired_edge_and_origin(backend_port).await;
+    let transport = edge.quic.get_inner();
+    let req = || {
+        http::Request::builder()
+            .method("GET")
+            .uri("/fixture")
+            .header("Host", "trial.two-node.invalid")
+            .body(Full::new(Bytes::new()))
+            .unwrap()
+    };
+    let cancelled = tokio::spawn({
+        let proxy = edge.proxy.clone();
+        async move { proxy.route_request("trial-static", req()).await }
+    });
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, ready_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(edge.proxy.get_connection_stats().active_connections, 1);
+    cancelled.abort();
+    assert!(cancelled.await.unwrap_err().is_cancelled());
+    assert_eq!(edge.proxy.get_connection_stats().active_connections, 0);
+    tokio::time::timeout(Duration::from_secs(5), close_rx)
+        .await
+        .expect("origin must stop before its default idle deadline")
+        .unwrap();
+    let result = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        transport.proxy_http_request(&origin_id, "trial-static", None, req()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        result.is_err(),
+        "truncated close-delimited reply must not be successful"
+    );
+    edge.quic.get_inner().stop().await;
+    origin.quic.get_inner().stop().await;
+    backend_task.await.unwrap();
+}

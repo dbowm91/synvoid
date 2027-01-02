@@ -198,9 +198,10 @@ subtle = "2"
 # which 0.3.1 canonical normalization strips as hop-by-hop and never
 # re-adds). 0.4.0/0.2.2 adds runtime-owned `Trailer` synthesis gated on
 # `TE: trailers` + a head-time declaration — the separately justified
-# upstream release the plan's pin constraint allows.
-eggserve-server = { version = "=0.4.0", default-features = false }
-eggserve-primitives = { version = "=0.2.2", default-features = false, features = ["http-interop"] }
+# upstream release the plan's pin constraint allowed. The 0.5.4/0.2.6 registry
+# pins retain the same ownership and feature profile.
+eggserve-server = { version = "=0.5.4", default-features = false }
+eggserve-primitives = { version = "=0.2.6", default-features = false, features = ["http-interop"] }
 
 # HSM / PKCS#11 support (Phase 30): owned by `synvoid-dnssec-keystore`
 # behind its opt-in `pkcs11`/`hsm` features (root `dns-hsm`). There is no

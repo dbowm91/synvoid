@@ -44,7 +44,7 @@ pub async fn handle_http3_buffered_upstream_pass<W>(
     path: &str,
     method: &Method,
     headers: &HeaderMap,
-    host: &str,
+    _host: &str,
     client_ip: IpAddr,
     request_stream: &mut W,
     body_bytes: Vec<u8>,
@@ -194,7 +194,7 @@ where
                                     BandwidthProtocol::Http3,
                                     EgressDirection::Proxied,
                                 );
-                                bw.record_site_egress(host, data_len);
+                                bw.record_site_egress(route_target.site_id.as_ref(), data_len);
                             }
                         }
                     }

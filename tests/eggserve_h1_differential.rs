@@ -259,7 +259,16 @@ fn site_with_policy(
     site
 }
 
+struct AdmissionGate {
+    entered: Semaphore,
+    release: Semaphore,
+}
+
 async fn spawn_upstream_echo() -> SocketAddr {
+    spawn_upstream_echo_with_gate(None).await
+}
+
+async fn spawn_upstream_echo_with_gate(gate: Option<Arc<AdmissionGate>>) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -267,37 +276,47 @@ async fn spawn_upstream_echo() -> SocketAddr {
             let Ok((stream, _)) = listener.accept().await else {
                 return;
             };
+            let gate = gate.clone();
             tokio::spawn(async move {
                 use http_body_util::BodyExt as _;
                 let io = hyper_util::rt::TokioIo::new(stream);
                 let svc = hyper::service::service_fn(
-                    |req: hyper::Request<hyper::body::Incoming>| async move {
-                        let (parts, body) = req.into_parts();
-                        let bytes = body.collect().await.unwrap().to_bytes();
-                        let text = format!(
-                            "echo:{}:{}:{}:{}",
-                            parts.method,
-                            parts.uri.path(),
-                            bytes.len(),
-                            String::from_utf8_lossy(&bytes)
-                        );
-                        let mut resp =
-                            hyper::Response::new(http_body_util::Full::new(Bytes::from(text)));
-                        resp.headers_mut()
-                            .append("set-cookie", "e1=1".parse::<http::HeaderValue>().unwrap());
-                        resp.headers_mut()
-                            .append("set-cookie", "e2=2".parse::<http::HeaderValue>().unwrap());
-                        resp.headers_mut().insert(
-                            "last-modified",
-                            "Sun, 06 Nov 1994 08:49:37 GMT"
-                                .parse::<http::HeaderValue>()
-                                .unwrap(),
-                        );
-                        resp.headers_mut().insert(
-                            "cache-control",
-                            "no-store".parse::<http::HeaderValue>().unwrap(),
-                        );
-                        Ok::<_, std::convert::Infallible>(resp)
+                    move |req: hyper::Request<hyper::body::Incoming>| {
+                        let gate = gate.clone();
+                        async move {
+                            let (parts, body) = req.into_parts();
+                            if let Some(gate) =
+                                gate.filter(|_| parts.uri.path() == "/admission-hold")
+                            {
+                                gate.entered.add_permits(1);
+                                gate.release.acquire().await.unwrap().forget();
+                            }
+                            let bytes = body.collect().await.unwrap().to_bytes();
+                            let text = format!(
+                                "echo:{}:{}:{}:{}",
+                                parts.method,
+                                parts.uri.path(),
+                                bytes.len(),
+                                String::from_utf8_lossy(&bytes)
+                            );
+                            let mut resp =
+                                hyper::Response::new(http_body_util::Full::new(Bytes::from(text)));
+                            resp.headers_mut()
+                                .append("set-cookie", "e1=1".parse::<http::HeaderValue>().unwrap());
+                            resp.headers_mut()
+                                .append("set-cookie", "e2=2".parse::<http::HeaderValue>().unwrap());
+                            resp.headers_mut().insert(
+                                "last-modified",
+                                "Sun, 06 Nov 1994 08:49:37 GMT"
+                                    .parse::<http::HeaderValue>()
+                                    .unwrap(),
+                            );
+                            resp.headers_mut().insert(
+                                "cache-control",
+                                "no-store".parse::<http::HeaderValue>().unwrap(),
+                            );
+                            Ok::<_, std::convert::Infallible>(resp)
+                        }
                     },
                 );
                 // Wide-open parser: the echo must accept whatever the lanes
@@ -1363,25 +1382,58 @@ async fn config_deprecated_keys_stay_compatible() {
 }
 
 #[tokio::test]
-async fn config_admission_queues() {
-    let echo = spawn_upstream_echo().await;
+async fn config_admission_rejects_without_queueing() {
+    let gate = Arc::new(AdmissionGate {
+        entered: Semaphore::new(0),
+        release: Semaphore::new(0),
+    });
+    let echo = spawn_upstream_echo_with_gate(Some(gate.clone())).await;
     let shared = build_shared(echo, Arc::new(AtomicUsize::new(0)));
-    let lanes = lane_pair_for(&shared, synvoid_config::http::HttpConfig::default(), 1).await;
-    // Single permit: concurrent exchanges all succeed via queueing.
-    let mut handles = Vec::new();
-    for lane in [
-        lanes.hyper_addr,
-        lanes.egg_addr,
-        lanes.hyper_addr,
-        lanes.egg_addr,
-    ] {
-        handles.push(tokio::spawn(async move {
-            raw_exchange(lane, &get("a.test", "/")).await
-        }));
-    }
-    for handle in handles {
-        let wire = handle.await.unwrap();
-        assert!(wire.starts_with("HTTP/1.1 200"), "{wire}");
+    let config = synvoid_config::http::HttpConfig {
+        max_connections: 1,
+        ..Default::default()
+    };
+    let ctx = lane_context(&shared, config.clone(), config.max_connections as usize);
+    let cap = ctx.connection_limit.clone();
+    let hyper = spawn_hyper_lane(ctx.clone(), Arc::new(AtomicUsize::new(0)), config.clone()).await;
+    let eggserve = spawn_eggserve_lane(ctx, &config, shutdown_slot()).await;
+
+    for holder in [hyper, eggserve] {
+        let in_flight =
+            tokio::spawn(
+                async move { raw_exchange(holder, &get("a.test", "/admission-hold")).await },
+            );
+        tokio::time::timeout(Duration::from_secs(10), gate.entered.acquire())
+            .await
+            .expect("request never reached the gated upstream")
+            .unwrap()
+            .forget();
+        assert_eq!(cap.available_permits(), 0);
+
+        let mut excess = Vec::new();
+        for lane in [hyper, eggserve, hyper, eggserve] {
+            excess.push(tokio::spawn(async move {
+                raw_exchange(lane, &get("a.test", "/")).await
+            }));
+        }
+        for handle in excess {
+            let wire = handle.await.unwrap();
+            assert!(wire.starts_with("HTTP/1.1 503 "), "{wire}");
+            assert!(wire.ends_with("Service Unavailable"), "{wire}");
+        }
+        assert!(!in_flight.is_finished());
+        assert_eq!(cap.available_permits(), 0);
+
+        gate.release.add_permits(1);
+        let wire = in_flight.await.unwrap();
+        assert!(wire.starts_with("HTTP/1.1 200 "), "{wire}");
+        assert!(wire.contains("echo:GET:/admission-hold:"), "{wire}");
+        assert_eq!(cap.available_permits(), 1);
+        for lane in [hyper, eggserve] {
+            let wire = raw_exchange(lane, &get("a.test", "/")).await;
+            assert!(wire.starts_with("HTTP/1.1 200 "), "{wire}");
+            assert_eq!(cap.available_permits(), 1);
+        }
     }
 }
 

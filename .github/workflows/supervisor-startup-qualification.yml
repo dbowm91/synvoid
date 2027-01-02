@@ -1,0 +1,40 @@
+name: SynVoid supervisor startup qualification
+on:
+  pull_request:
+    paths:
+      - src/supervisor/process.rs
+      - crates/synvoid-block-store/**
+      - src/waf/rule_feed.rs
+      - crates/synvoid-config/**
+      - scripts/qualify-supervisor-startup.py
+      - .github/workflows/supervisor-startup-qualification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  startup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AYA_BUILD_SKIP: "1"
+      CARGO_PROFILE_CI_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+      - name: Exercise supervisor state and local rule-feed task
+        run: cargo test --locked --profile ci --lib supervisor::process::startup_tests -- --test-threads=1
+      - name: Build foreground executable
+        run: cargo build --locked --profile ci --bin synvoid
+      - name: Start real supervisor with isolated data dirs and local feed
+        run: |
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- python3 -I scripts/qualify-supervisor-startup.py --synvoid target/ci/synvoid
+          ' bash "$(id -un)"

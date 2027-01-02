@@ -332,12 +332,6 @@ pub struct ProcessManager {
     metrics: Arc<ProcessManagerMetrics>,
     pending_thread_count: Arc<PLRwLock<Option<u32>>>,
     unified_server_port: Arc<PLRwLock<Option<u16>>>,
-    /// IPC session-key file path, written once per supervisor lifetime and
-    /// shared by all spawned children. The path is PID-scoped
-    /// (`synvoid_ipc_key_<supervisor-pid>`), so a second `create_new`
-    /// would fail against our own live file — without this cache, every
-    /// spawn after worker 0 aborted the whole batch.
-    ipc_key_file_path: std::sync::OnceLock<String>,
     _block_store: Option<Arc<dyn std::any::Any + Send + Sync>>,
     ipc_rate_limiter: IpcRateLimiter,
     ipc_signer: Option<Arc<IpcSigner>>,
@@ -456,7 +450,6 @@ impl ProcessManager {
                 metrics: Arc::new(ProcessManagerMetrics::default()),
                 pending_thread_count: Arc::new(PLRwLock::new(initial_worker_threads)),
                 unified_server_port: Arc::new(PLRwLock::new(None)),
-                ipc_key_file_path: std::sync::OnceLock::new(),
                 _block_store: block_store,
                 ipc_rate_limiter,
                 ipc_signer,
@@ -632,8 +625,15 @@ impl ProcessManager {
         worker_id
     }
 
-    fn build_worker_command(&self, binary_path: &Path) -> std::io::Result<Command> {
+    fn build_worker_command(
+        &self,
+        binary_path: &Path,
+    ) -> std::io::Result<(Command, Option<crate::worker::WorkerIpcKeyHandoff>)> {
         let mut cmd = Command::new(binary_path);
+        // Never inherit a previous handoff or a plaintext key accidentally.
+        cmd.env_remove("SYNVOID_IPC_KEY_FILE");
+        cmd.env_remove("SYNVOID_IPC_KEY");
+        let mut handoff = None;
 
         if let Some(ref level) = self.config.log_level {
             cmd.arg("--log-level").arg(level);
@@ -643,9 +643,10 @@ impl ProcessManager {
         // in process listings (/proc/<pid>/environ, ps aux, etc.)
         if let Some(ref key) = self.config.ipc_session_key {
             let key_hex = key.iter().map(|b| format!("{:02x}", b)).collect::<String>();
-            match self.ipc_key_file_path(&key_hex) {
-                Ok(path) => {
-                    cmd.env("SYNVOID_IPC_KEY_FILE", path);
+            match crate::worker::WorkerIpcKeyHandoff::create(&key_hex) {
+                Ok(key_file) => {
+                    cmd.env("SYNVOID_IPC_KEY_FILE", key_file.path());
+                    handoff = Some(key_file);
                 }
                 Err(e) => {
                     if self.config.allow_insecure_ipc_key {
@@ -679,120 +680,7 @@ impl ProcessManager {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
 
-        Ok(cmd)
-    }
-
-    /// Supervisor-lifetime-shared IPC key file path. Written once; every
-    /// spawned child (unified workers, CPU worker) receives the same path.
-    /// A second `create_new` against our own live PID-scoped file fails
-    /// `AlreadyExists` and would abort the spawn batch, so the path is
-    /// cached after the first successful write.
-    fn ipc_key_file_path(&self, key_hex: &str) -> std::io::Result<String> {
-        if let Some(path) = self.ipc_key_file_path.get() {
-            return Ok(path.clone());
-        }
-        let path = self.write_ipc_key_to_tempfile(key_hex)?;
-        let _ = self.ipc_key_file_path.set(path.clone());
-        Ok(self.ipc_key_file_path.get().cloned().unwrap_or(path))
-    }
-
-    fn write_ipc_key_to_tempfile(&self, key_hex: &str) -> std::io::Result<String> {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-
-        let temp_dir = std::env::temp_dir();
-        let pid = std::process::id();
-        let file_path = temp_dir.join(format!("synvoid_ipc_key_{}", pid));
-
-        {
-            // Try to create the file with create_new + O_NOFOLLOW to prevent
-            // symlink attacks (L-03). TOCTOU between check and write is mitigated
-            // by O_EXCL|O_NOFOLLOW.
-            let res = {
-                let mut opts = OpenOptions::new();
-                opts.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    opts.custom_flags(libc::O_NOFOLLOW);
-                }
-                opts.open(&file_path)
-            };
-            match res {
-                Ok(mut file) => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-                    }
-                    file.write_all(key_hex.as_bytes())?;
-                    file.flush()?;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // File exists - check if it's from a stale previous run
-                    if let Some(stale_pid) = Self::parse_ipc_key_pid(&file_path) {
-                        if !Self::is_pid_alive(stale_pid) {
-                            // Stale file from dead process - delete and retry
-                            tracing::debug!(
-                                "Removing stale IPC key temp file for dead PID {}",
-                                stale_pid
-                            );
-                            std::fs::remove_file(&file_path)?;
-                            let mut file = {
-                                let mut opts = OpenOptions::new();
-                                opts.write(true).create_new(true);
-                                #[cfg(unix)]
-                                {
-                                    use std::os::unix::fs::OpenOptionsExt;
-                                    opts.custom_flags(libc::O_NOFOLLOW);
-                                }
-                                opts.open(&file_path)?
-                            };
-                            #[cfg(unix)]
-                            {
-                                use std::os::unix::fs::PermissionsExt;
-                                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-                            }
-                            file.write_all(key_hex.as_bytes())?;
-                            file.flush()?;
-                        } else {
-                            // Another process with same PID is alive - fail
-                            return Err(e);
-                        }
-                    } else {
-                        // Can't parse PID - fail
-                        return Err(e);
-                    }
-                }
-                Err(e) => return Err(e),
-            }
-        }
-
-        Ok(file_path.to_string_lossy().into_owned())
-    }
-
-    fn parse_ipc_key_pid(file_path: &std::path::Path) -> Option<u32> {
-        file_path
-            .file_name()?
-            .to_str()?
-            .strip_prefix("synvoid_ipc_key_")?
-            .parse()
-            .ok()
-    }
-
-    #[cfg(unix)]
-    fn is_pid_alive(pid: u32) -> bool {
-        // Send signal 0 to check if process exists (doesn't actually send signal)
-        match checked_pid(pid) {
-            Some(p) => nix::sys::signal::kill(p, None).is_ok(),
-            None => false,
-        }
-    }
-
-    #[cfg(not(unix))]
-    fn is_pid_alive(_pid: u32) -> bool {
-        // On non-Unix, assume alive to be safe
-        true
+        Ok((cmd, handoff))
     }
 
     fn record_spawn(&self, id: &WorkerId, pid: u32, port: Option<u16>, event: ProcessEvent) {
@@ -841,7 +729,7 @@ impl ProcessManager {
     ) -> std::io::Result<WorkerId> {
         let worker_binary = self.find_worker_binary()?;
 
-        let mut cmd = self.build_worker_command(&worker_binary)?;
+        let (mut cmd, handoff) = self.build_worker_command(&worker_binary)?;
         cmd.arg("--worker")
             .arg("--worker-id")
             .arg(id.as_usize().to_string())
@@ -866,6 +754,7 @@ impl ProcessManager {
             let mut workers = self.workers.write();
             if let Some(worker) = workers.get_mut(&id.as_usize()) {
                 worker.set_child(child);
+                worker.base.ipc_key_handoff = handoff;
             }
             pid
         };
@@ -897,7 +786,7 @@ impl ProcessManager {
             None => self.find_worker_binary()?,
         };
 
-        let mut cmd = self.build_worker_command(&worker_binary)?;
+        let (mut cmd, handoff) = self.build_worker_command(&worker_binary)?;
         cmd.arg("--worker")
             .arg("--worker-id")
             .arg(id.as_usize().to_string())
@@ -915,7 +804,8 @@ impl ProcessManager {
         let child = cmd.spawn()?;
 
         let pid = child.id();
-        let worker_process = WorkerProcess::new(id, pid, port, child, 0);
+        let mut worker_process = WorkerProcess::new(id, pid, port, child, 0);
+        worker_process.base.ipc_key_handoff = handoff;
 
         {
             let mut workers = self.workers.write();
@@ -942,13 +832,14 @@ impl ProcessManager {
     pub fn spawn_cpu_worker(&self) -> std::io::Result<usize> {
         let worker_binary = self.find_worker_binary()?;
 
-        let mut cmd = self.build_worker_command(&worker_binary)?;
+        let (mut cmd, handoff) = self.build_worker_command(&worker_binary)?;
         cmd.arg("--cpu-worker").arg("--cpu-worker-id").arg("0");
 
         let child = cmd.spawn()?;
         let pid = child.id();
 
-        let cpu_worker_process = CpuWorkerProcess::new(0, pid, child);
+        let mut cpu_worker_process = CpuWorkerProcess::new(0, pid, child);
+        cpu_worker_process.base.ipc_key_handoff = handoff;
 
         {
             let mut cpu_worker = self.cpu_worker.write();
@@ -982,7 +873,7 @@ impl ProcessManager {
         let pending_threads = *self.pending_thread_count.read();
         let worker_threads = pending_threads.unwrap_or(2) as usize;
 
-        let mut cmd = self.build_worker_command(&worker_binary)?;
+        let (mut cmd, handoff) = self.build_worker_command(&worker_binary)?;
         cmd.arg("--unified-server-worker")
             .arg("--worker-id")
             .arg(id.as_usize().to_string())
@@ -1012,8 +903,9 @@ impl ProcessManager {
         // failure) advance monotonically and never reset to zero. The
         // generation is not PID-derived and requires no wire change.
         let generation = self.next_unified_server_worker_generation(id);
-        let unified_worker_process =
+        let mut unified_worker_process =
             UnifiedServerWorkerProcess::new_with_generation(id, pid, child, generation);
+        unified_worker_process.base.ipc_key_handoff = handoff;
 
         {
             let mut unified_server_workers = self.unified_server_workers.write();
@@ -1180,6 +1072,7 @@ impl ProcessManager {
             if let Some(mut child) = worker.child_mut().take() {
                 let _ = child.kill();
             }
+            worker.base.ipc_key_handoff = None;
         }
         let _ = self
             .event_tx
@@ -1303,6 +1196,36 @@ impl ProcessManager {
             .values()
             .filter_map(|w| w.ipc.clone())
             .collect()
+    }
+
+    /// Complete a provisioned key handoff after a verified signed startup
+    /// message and OS peer-PID check. The worker sandbox may prevent unlinking
+    /// its read-only grant; only the recorded owner can retire that file.
+    pub fn retire_worker_ipc_handoff(&self, message: &Message, peer_pid: u32) {
+        match message {
+            Message::WorkerStarted { id, pid, .. } if *pid == peer_pid => {
+                if let Some(worker) = self.workers.write().get_mut(&id.as_usize()) {
+                    if worker.pid() == Some(peer_pid) {
+                        worker.base.ipc_key_handoff = None;
+                    }
+                }
+            }
+            Message::CpuWorkerStarted { worker_id, pid } if *pid == peer_pid => {
+                if let Some(worker) = self.cpu_worker.write().as_mut() {
+                    if worker.worker_id == *worker_id && worker.pid() == Some(peer_pid) {
+                        worker.base.ipc_key_handoff = None;
+                    }
+                }
+            }
+            Message::UnifiedServerWorkerStarted { id, pid, .. } if *pid == peer_pid => {
+                if let Some(worker) = self.unified_server_workers.write().get_mut(&id.as_usize()) {
+                    if worker.pid() == Some(peer_pid) {
+                        worker.base.ipc_key_handoff = None;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn get_all_unified_server_worker_ids(&self) -> Vec<WorkerId> {
@@ -1466,6 +1389,7 @@ impl ProcessManager {
                 pid: None,
                 status: WorkerStatus::Starting,
                 child: None,
+                ipc_key_handoff: None,
                 started_at: Instant::now(),
                 last_heartbeat: Instant::now(),
             },
@@ -1638,6 +1562,7 @@ impl ProcessManager {
             if let Some(mut child) = worker.child_mut().take() {
                 let _ = child.kill();
             }
+            worker.base.ipc_key_handoff = None;
         }
         let _ = self
             .event_tx
@@ -2080,6 +2005,7 @@ impl ProcessManager {
                         }
                         *worker.status_mut() = WorkerStatus::Failed;
                         *worker.child_mut() = None;
+                        worker.base.ipc_key_handoff = None;
                     }
                     Ok(None) => {}
                     Err(e) => {
@@ -2209,6 +2135,7 @@ impl ProcessManager {
                         let exit_code = status.code();
                         let is_resize_restart = exit_code == Some(100);
                         *worker.child_mut() = None;
+                        worker.base.ipc_key_handoff = None;
                         (true, is_resize_restart)
                     } else {
                         (false, false)
@@ -2443,6 +2370,7 @@ impl ProcessManager {
                 if let Some(child) = worker.child_mut() {
                     let _ = child.kill();
                 }
+                worker.base.ipc_key_handoff = None;
             }
         }
 
@@ -2452,6 +2380,7 @@ impl ProcessManager {
                 if let Some(child) = worker.child_mut() {
                     let _ = child.kill();
                 }
+                worker.base.ipc_key_handoff = None;
             }
         }
     }
@@ -2554,6 +2483,7 @@ impl ProcessManager {
                 if let Some(mut child) = worker.child_mut().take() {
                     let _ = child.kill();
                 }
+                worker.base.ipc_key_handoff = None;
                 *worker.status_mut() = WorkerStatus::Stopped;
             }
         }
@@ -2875,6 +2805,142 @@ pub fn check_ports_available(ports: &[u16]) -> std::io::Result<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worker_replacement_receives_fresh_one_time_signed_ipc_key() {
+        use crate::ipc_signed::read_ipc_key_file;
+        use crate::ipc_transport::IpcStream;
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::net::UnixStream;
+
+        let (pm, _rx) = ProcessManager::new(ProcessManagerConfig::default(), None);
+        let expected = Arc::new(IpcSigner::new(&pm.get_ipc_session_key().unwrap()));
+        let exe = std::env::current_exe().unwrap();
+        let mut paths = Vec::new();
+        // Two initial workers may be spawned before either has read its key.
+        // A third spawn occurs only after both previous keys were consumed.
+        let initial = [
+            pm.build_worker_command(&exe).unwrap(),
+            pm.build_worker_command(&exe).unwrap(),
+        ];
+        for (generation, (cmd, handoff)) in
+            (1u64..=2).zip(initial).chain(std::iter::once_with(|| {
+                (3, pm.build_worker_command(&exe).unwrap())
+            }))
+        {
+            let path = cmd
+                .get_envs()
+                .find(|(name, _)| *name == "SYNVOID_IPC_KEY_FILE")
+                .and_then(|(_, value)| value)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            let path = std::path::PathBuf::from(path);
+            assert!(!paths.contains(&path));
+            paths.push(path.clone());
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                std::fs::metadata(path.parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+            let worker = read_ipc_key_file(path.to_str().unwrap())
+                .unwrap_or_else(|| panic!("generation {generation} has no one-time IPC key"));
+            assert!(!path.exists());
+            assert!(read_ipc_key_file(path.to_str().unwrap()).is_none());
+            drop(handoff);
+            assert!(!path.parent().unwrap().exists());
+            let (a, b) = UnixStream::pair().unwrap();
+            let mut client = IpcStream::from_unix_stream_with_signer(a, worker);
+            let mut supervisor = IpcStream::from_unix_stream_with_signer(b, expected.clone());
+            client.send(&generation).await.unwrap();
+            let got = supervisor.recv_with_timeout::<u64>(1000).await.unwrap();
+            assert_eq!(got, Some(generation));
+        }
+
+        // The exact strict supervisor verifier must refuse a wrong key and
+        // a plain frame; replacement must not require relaxing signing.
+        for signed in [true, false] {
+            let (a, b) = UnixStream::pair().unwrap();
+            let mut client = if signed {
+                IpcStream::from_unix_stream_with_signer(
+                    a,
+                    Arc::new(IpcSigner::new(&crate::ipc_signed::generate_session_key())),
+                )
+            } else {
+                IpcStream::from_unix_stream(a)
+            };
+            let mut supervisor = IpcStream::from_unix_stream_with_signer(b, expected.clone());
+            client.send(&5u64).await.unwrap();
+            assert!(supervisor.recv_with_timeout::<u64>(1000).await.is_err());
+        }
+    }
+
+    #[test]
+    fn ipc_key_handoff_retires_only_for_owned_worker_pid() {
+        let (pm, _rx) = ProcessManager::new(ProcessManagerConfig::default(), None);
+        let exe = std::env::current_exe().unwrap();
+        let (_, handoff) = pm.build_worker_command(&exe).unwrap();
+        let path = handoff.as_ref().unwrap().path();
+        let id = WorkerId(3);
+        pm.register_unified_server_worker_record(id, Some(301));
+        pm.unified_server_workers
+            .write()
+            .get_mut(&3)
+            .unwrap()
+            .base
+            .ipc_key_handoff = handoff;
+        let startup = |pid| Message::UnifiedServerWorkerStarted {
+            id,
+            pid,
+            timestamp: 1,
+        };
+        pm.retire_worker_ipc_handoff(&startup(301), 302);
+        pm.retire_worker_ipc_handoff(&startup(302), 302);
+        assert!(path.exists());
+        pm.retire_worker_ipc_handoff(&startup(301), 301);
+        assert!(!path.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn unconsumed_ipc_key_is_removed_on_failed_spawn_and_dead_worker() {
+        let (pm, _rx) = ProcessManager::new(ProcessManagerConfig::default(), None);
+        let missing = tempfile::tempdir()
+            .unwrap()
+            .path()
+            .join("missing-executable");
+        let (mut cmd, handoff) = pm.build_worker_command(&missing).unwrap();
+        let path = handoff.as_ref().unwrap().path();
+        assert!(path.exists());
+        assert!(cmd.spawn().is_err());
+        drop(handoff);
+        assert!(!path.parent().unwrap().exists());
+
+        let exe = std::env::current_exe().unwrap();
+        let (mut cmd, handoff) = pm.build_worker_command(&exe).unwrap();
+        let path = handoff.as_ref().unwrap().path();
+        // Synthetic child deliberately exits without consuming the key.
+        let mut child = cmd
+            .arg("--list")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        let mut worker = WorkerProcess::new(WorkerId(7), child.id(), 9007, child, 0);
+        worker.base.ipc_key_handoff = handoff;
+        pm.workers.write().insert(7, worker);
+        let (_, restart) = pm.detect_dead_workers();
+        assert_eq!(restart, vec![(7, 0)]);
+        assert!(!path.parent().unwrap().exists());
+    }
+
     use super::*;
 
     #[test]

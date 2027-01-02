@@ -2,6 +2,8 @@
 //!
 //! Contains the worker process structs used by ProcessManager.
 
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::Child;
 use std::sync::Arc;
 use std::time::Instant;
@@ -44,11 +46,77 @@ macro_rules! delegate_to_base {
     };
 }
 
+/// An exclusive one-time key file for one spawn attempt. The directory is
+/// owned by the worker record until its process exits (or the spawn fails).
+#[derive(Debug)]
+pub(crate) struct WorkerIpcKeyHandoff {
+    directory: tempfile::TempDir,
+}
+
+impl WorkerIpcKeyHandoff {
+    pub(crate) fn create(key_hex: &str) -> io::Result<Self> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("synvoid-ipc-key-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let handoff = Self {
+            directory: builder.tempdir()?,
+        };
+        let path = handoff.path();
+        if path.to_str().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "IPC key path is not UTF-8",
+            ));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(&path)?;
+        file.write_all(key_hex.as_bytes())?;
+        file.flush()?;
+        #[cfg(not(unix))]
+        {
+            let mut permissions = file.metadata()?.permissions();
+            permissions.set_readonly(true);
+            file.set_permissions(permissions)?;
+        }
+        Ok(handoff)
+    }
+
+    pub(crate) fn path(&self) -> PathBuf {
+        self.directory.path().join("key")
+    }
+}
+
+impl Drop for WorkerIpcKeyHandoff {
+    fn drop(&mut self) {
+        // The non-Unix reader requires a read-only key and may be unable to
+        // unlink it. This is our private per-spawn directory, never a reused path.
+        #[cfg(not(unix))]
+        if let Ok(metadata) = std::fs::symlink_metadata(self.path()) {
+            if metadata.is_file() && !metadata.file_type().is_symlink() {
+                let mut permissions = metadata.permissions();
+                permissions.set_readonly(false);
+                let _ = std::fs::set_permissions(self.path(), permissions);
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct BaseWorkerProcess {
     pub pid: Option<u32>,
     pub status: WorkerStatus,
     pub child: Option<Child>,
+    pub(crate) ipc_key_handoff: Option<WorkerIpcKeyHandoff>,
     pub started_at: Instant,
     pub last_heartbeat: Instant,
 }
@@ -59,6 +127,7 @@ impl BaseWorkerProcess {
             pid: Some(pid),
             status: WorkerStatus::Starting,
             child: Some(child),
+            ipc_key_handoff: None,
             started_at: Instant::now(),
             last_heartbeat: Instant::now(),
         }
@@ -123,6 +192,7 @@ impl WorkerProcess {
                 pid: None,
                 status: WorkerStatus::Starting,
                 child: None,
+                ipc_key_handoff: None,
                 started_at: Instant::now(),
                 last_heartbeat: Instant::now(),
             },
@@ -232,6 +302,7 @@ impl UnifiedServerWorkerProcess {
                 pid,
                 status: WorkerStatus::Starting,
                 child: None,
+                ipc_key_handoff: None,
                 started_at: Instant::now(),
                 last_heartbeat: Instant::now(),
             },
